@@ -61,14 +61,18 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   **CLIMBING / CRUISE / DESCENT / APPROACH / LANDING / TAXI / AT STAND**.
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
-  (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent.
+  (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
+  gate/stand selected in GSX is read automatically and applied to the matching departure or
+  arrival gate (when GSX selects a new stand).
 - **Home live map** — active flights only, each drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
   (`#E60005`) planes that glide forward continuously along that route, synced to the live
   tracker position and ground speed and never stopping or moving backwards. Grey/red departure
   & arrival dots, optional weather radar / satellite layers, plus a clean Today's-flights list.
 - **My flight** — only the active flight or next upcoming flight, with full route text,
-  countdown, timeline, gates (arrival gate carries over as the next leg's departure gate),
+  countdown, timeline, gates (editable gate fields that stay stable while GSX/polling refreshes
+  run; GSX-selected gate readout and auto-sync; arrival gate carries over as the next leg's
+  departure gate),
   collapsible Turnaround dropdown (before/after + services bullet list), release, weather card
   fading arrival ↔ departure, arrival/departure briefings with collapsible runways and ILS/LOC
   frequencies, and a blue SimBrief route map with a Labels on/off toggle.
@@ -119,7 +123,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.11.3 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.11.4 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

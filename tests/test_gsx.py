@@ -392,3 +392,44 @@ def test_gsx_pax_progress_uses_real_total_not_gsx_fraction():
     ]})
     progress = {s["id"]: s["progress"] for s in plain["services"]}
     assert progress == {"Refueling": "1200/3000 kg", "Boarding": "42/173"}
+
+
+def test_gsx_normalize_gate_and_airport():
+    # Real GSX Pro 4.1.2 shape: parking label + airport + gate properties.
+    status = gsx_service.normalize_snapshot(
+        {"gsxRunning": True},
+        {
+            "state": 5,
+            "stateText": "Our airplane is Parked",
+            "airport": {"icao": "LSZH", "name": "Zurich", "country": "Switzerland"},
+            "parking": "Dock A | Gate A 48",
+            "gateProperties": ["Gate Medium", "jetway", "underground fuel"],
+            "services": [],
+        },
+    )
+    assert status["gate"] == "A48"
+    assert status["gate_raw"] == "Dock A | Gate A 48"
+    assert status["airport"]["icao"] == "LSZH"
+    assert status["gate_properties"][:2] == ["Gate Medium", "jetway"]
+
+    assert gsx_service.normalize_gate_name("Dock A | Gate A 48") == "A48"
+    assert gsx_service.normalize_gate_name("Stand 24") == "24"
+    assert gsx_service.normalize_gate_name("Gate B12") == "B12"
+    assert gsx_service.normalize_gate_name("Gate C 6") == "C6"
+    assert gsx_service.normalize_gate_name("") == ""
+
+    # Parking missing from the snapshot: read it from the GSX status line.
+    fallback = gsx_service.normalize_snapshot(
+        {"gsxRunning": True},
+        {
+            "state": 5,
+            "stateText": "Our airplane is Parked",
+            "airport": {"icao": "LSGG", "name": "Geneva"},
+            "statusHtml": (
+                '<div class="status-line">LSGG - Geneva &bull; Switzerland &bull; Dock C | Gate C 6</div>'
+            ),
+            "services": [],
+        },
+    )
+    assert fallback["gate"] == "C6"
+    assert fallback["airport"]["icao"] == "LSGG"

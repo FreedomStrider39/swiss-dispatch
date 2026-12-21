@@ -433,6 +433,39 @@ def _service_progress(item: dict) -> str:
     return ""
 
 
+_GATE_PREFIX_RE = re.compile(
+    r"^(?:gate|stand|parking(?:\s+position)?|position|apron|ramp)\s+", re.I
+)
+
+
+def normalize_gate_name(raw: Any) -> str:
+    """Short gate/stand code from GSX's ``parking`` label.
+
+    Real GSX examples: ``"Dock A | Gate A 48"`` -> ``"A48"``; ``"Stand 24"`` -> ``"24"``;
+    ``"Gate B12"`` -> ``"B12"``. The result fits the 12-character gate input.
+    """
+    text = " ".join(str(raw or "").split())
+    if not text:
+        return ""
+    # Drop the dock/apron prefix ("Dock A | Gate A 48") and keep the actual stand part.
+    if "|" in text:
+        text = text.rsplit("|", 1)[-1].strip()
+    text = _GATE_PREFIX_RE.sub("", text, count=1).strip()
+    # "A 48" -> "A48" (common GSX spacing); leave pure numeric or already compact codes alone.
+    text = re.sub(r"^([A-Za-z]{1,3})\s+(\d+[A-Za-z]?)$", r"\1\2", text)
+    return text[:12]
+
+
+def _parking_from_lines(lines: list[str]) -> str:
+    """Fallback when ``parking`` is absent: find a 'Dock ... | Gate ...' status line."""
+    for line in lines:
+        for part in line.split("\u2022"):
+            part = part.strip()
+            if "|" in part and re.search(r"\b(?:gate|stand|dock|parking|ramp|apron)\b", part, re.I):
+                return part
+    return ""
+
+
 def normalize_snapshot(hello: dict | None, snapshot: dict | None) -> dict:
     """Turn the GSX state (snapshot + patches) into the compact status the UI shows."""
     hello = hello or {}
@@ -478,6 +511,17 @@ def normalize_snapshot(hello: dict | None, snapshot: dict | None) -> dict:
     state_text = _friendly_state_text(state.get("stateText"))
     lines = [_friendly_state_text(line) for line in _clean_html_lines(state.get("statusHtml"))]
     aircraft = str(state.get("aircraft") or "").strip()
+    raw_parking = str(state.get("parking") or "").strip() or _parking_from_lines(lines)
+    gate = normalize_gate_name(raw_parking)
+    airport_raw = state.get("airport") if isinstance(state.get("airport"), dict) else {}
+    airport_icao = str(airport_raw.get("icao") or "").strip().upper()
+    airport = {
+        "icao": airport_icao or None,
+        "name": str(airport_raw.get("name") or "").strip() or None,
+        "country": str(airport_raw.get("country") or "").strip() or None,
+    } if (airport_icao or airport_raw.get("name")) else None
+    props_raw = state.get("gateProperties") if isinstance(state.get("gateProperties"), list) else []
+    gate_properties = [str(p) for p in props_raw if p is not None][:8]
     phase = ""
     detail = ""
     if running:
@@ -507,6 +551,10 @@ def normalize_snapshot(hello: dict | None, snapshot: dict | None) -> dict:
         "state": state.get("state"),
         "aircraft": aircraft,
         "operators": state.get("operators") if isinstance(state.get("operators"), dict) else {},
+        "airport": airport,
+        "gate": gate,
+        "gate_raw": raw_parking,
+        "gate_properties": gate_properties,
     }
 
 
@@ -518,6 +566,7 @@ def _collect(now: datetime) -> dict:
             "installed": False, "available": False, "source": "off", "running": False,
             "remote_enabled": False, "port": DEFAULT_PORT, "phase": "Not detected", "detail": "",
             "services": [], "message": "", "note": None, "observed_at": iso(now),
+            "airport": None, "gate": "", "gate_raw": "", "gate_properties": [],
         }
     settings = read_settings(base)
     log = read_couatl_log(base)
@@ -530,6 +579,7 @@ def _collect(now: datetime) -> dict:
         "message": log.get("last_message") or "",
         "message_time": log.get("last_message_time") or "",
         "note": None, "observed_at": iso(now),
+        "airport": None, "gate": "", "gate_raw": "", "gate_properties": [],
     }
     if settings.get("remote_enabled"):
         try:
@@ -567,6 +617,7 @@ async def get_gsx_status(now: datetime | None = None) -> dict:
             "installed": False, "available": False, "source": "off", "running": False,
             "remote_enabled": False, "port": DEFAULT_PORT, "phase": "Not detected", "detail": "",
             "services": [], "message": "", "note": None, "observed_at": iso(now),
+            "airport": None, "gate": "", "gate_raw": "", "gate_properties": [],
         }
     _cache["at"] = time.time()
     # Poll faster while GSX is actually talking to us / running; idle GSX can wait longer.

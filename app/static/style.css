@@ -6144,3 +6144,21 @@ details[open] > summary .drop-chev {
 .file-panel > summary.panel-head .drop-chev { margin-left: auto; }
 .file-panel[open] > summary.panel-head { margin-bottom: 16px; padding-bottom: 13px; border-bottom: 1px solid var(--line); }
 .file-panel:not([open]) > summary.panel-head { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+
+/* GSX-selected gate readout in the gates card. */
+.gate-gsx-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(204, 0, 0, 0.08);
+  border: 1px solid rgba(204, 0, 0, 0.2);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.gate-gsx-note b { color: var(--red); font-size: 12px; }
+.gate-gsx-note span { color: var(--muted-2); font-weight: 500; }

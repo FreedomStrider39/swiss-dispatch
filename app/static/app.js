@@ -170,6 +170,9 @@ const state = {
   tracker: { name: 'elevatex', events: [], error: null },
   gsx: null,
   gsxSig: '',
+  gsxGateSyncing: false,
+  gsxGateApplied: {},
+  mfHoldUntil: 0,
   selectedId: null,
   chainFilter: '',
   chainStatus: 'all',   // Flights list filter: all | live | upcoming | completed
@@ -3679,6 +3682,72 @@ function gsxPollingNeeded() {
   return true;
 }
 
+// The gate/stand currently selected in GSX, mapped onto a flight's departure or
+// arrival side using the airport GSX reports and whether the flight has landed.
+function gsxGateForFlight(f) {
+  const g = state.gsx;
+  if (!g || !g.available || !g.gate || !f) return null;
+  const ap = String(g.airport?.icao || '').trim().toUpperCase();
+  if (!ap) return null;
+  const orig = String(f.origin?.icao || '').trim().toUpperCase();
+  const dest = String(f.dest?.icao || '').trim().toUpperCase();
+  const trackStatus = String(f.track?.status || '').toLowerCase();
+  const landed = Boolean(f.actual_on_utc || f.track?.on_utc || ['landed', 'in_block'].includes(trackStatus));
+  let side = null;
+  if (orig === dest) side = landed ? 'arrival' : 'departure';
+  else if (ap === orig) side = 'departure';
+  else if (ap === dest) side = 'arrival';
+  if (!side) return null;
+  return {
+    gate: String(g.gate).trim().slice(0, 12),
+    raw: String(g.gate_raw || g.gate).trim(),
+    airport: ap,
+    side,
+  };
+}
+
+// Auto-apply the GSX-selected gate to the relevant upcoming/live flight. It never
+// overwrites the gate form while the pilot is typing or just interacting with it.
+async function syncGateFromGsx() {
+  const g = state.gsx;
+  if (!g || !g.available || !g.gate || state.gsxGateSyncing) return;
+  if (state.activeTab === 'myflight' && myFlightFormBusy()) return;
+  const matches = (state.flights || [])
+    .map(withEffectiveStatus)
+    .filter((f) => ['live', 'upcoming'].includes(f.status) && isMyFlight(f))
+    .map((f) => ({ f, info: gsxGateForFlight(f) }))
+    .filter((x) => x.info);
+  if (!matches.length) return;
+  matches.sort((a, b) => (a.f.status === 'live' ? 0 : 1) - (b.f.status === 'live' ? 0 : 1)
+    || Date.parse(a.f.etd_utc || 0) - Date.parse(b.f.etd_utc || 0));
+  for (const { f, info } of matches) {
+    const slotKey = `${f.id}:${info.side}`;
+    const appliedKey = `${info.airport}:${info.gate.toUpperCase()}`;
+    const current = String((f.gates || {})[info.side] || '').trim();
+    if (current.toUpperCase() === info.gate.toUpperCase()) {
+      state.gsxGateApplied[slotKey] = appliedKey;
+      continue;
+    }
+    // Only react when GSX actually selects a new gate; a manual save after that stays put
+    // until the pilot picks another stand in GSX.
+    if (state.gsxGateApplied[slotKey] === appliedKey) continue;
+    state.gsxGateSyncing = true;
+    try {
+      const payload = info.side === 'departure' ? { dep_gate: info.gate } : { arr_gate: info.gate };
+      const res = await api(`/api/flights/${f.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      state.gsxGateApplied[slotKey] = appliedKey;
+      await loadFlights();
+      toast(`${f.flight_number} ${info.side === 'departure' ? 'departure' : 'arrival'} gate set from GSX: ${info.gate}`, 'ok');
+      if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
+    } catch {
+      /* best effort - the next GSX poll retries */
+    } finally {
+      state.gsxGateSyncing = false;
+    }
+    return;
+  }
+}
+
 async function loadGsxStatus() {
   if (uiSuspended()) return;
   if (!gsxPollingNeeded()) return;
@@ -3686,6 +3755,7 @@ async function loadGsxStatus() {
     const data = await api('/api/gsx');
     const sig = JSON.stringify({ ...data, observed_at: null });
     state.gsx = data;
+    syncGateFromGsx().catch(() => {});
     if (sig !== state.gsxSig) {
       state.gsxSig = sig;
       refreshGsxSlot();
@@ -4687,12 +4757,14 @@ function renderGatesSection(f, editable = isMyFlight(f)) {
   const arr = g.arrival || '';
   const orig = f.origin.iata || f.origin.icao;
   const dest = f.dest.iata || f.dest.icao;
+  const gsxGate = gsxGateForFlight(f);
   return `
     <section class="fcard gates-box" data-card="gates">
       <header class="fcard-head">
         <h4>Gates</h4>
         <span class="fcard-meta gate-summary">${esc(orig)} <b>${esc(dep || 'N/A')}</b> <i>→</i> ${esc(dest)} <b>${esc(arr || 'N/A')}</b></span>
       </header>
+      ${gsxGate ? `<div class="gate-gsx-note" title="${esc(gsxGate.raw || '')}">GSX selected gate at ${esc(gsxGate.airport)}: <b class="mono">${esc(gsxGate.gate)}</b> <span>(${gsxGate.side === 'departure' ? 'departure' : 'arrival'} gate)</span></div>` : ''}
       ${editable ? `
       <div class="gates-body">
         <form class="gates-form" id="gates-form" data-flight-id="${f.id}" autocomplete="off">
@@ -4732,12 +4804,19 @@ async function saveFlightGates(ev) {
   const status = $('#gates-status');
   const btn = form.querySelector('[data-gates-save]');
   if (btn) btn.disabled = true;
+  state.mfHoldUntil = Date.now() + 5000;
   try {
     const data = await api(`/api/flights/${fid}`, {
       method: 'PATCH',
       body: JSON.stringify({ dep_gate: dep, arr_gate: arr }),
     });
     await loadFlights();
+    state.mfHoldUntil = 0;
+    if (state.activeTab === 'myflight') {
+      const host = $('#myflight-page');
+      if (host) host.dataset.rendered = '0';
+      renderMyFlightPage();
+    }
     const st = $('#gates-status');
     if (st) {
       st.classList.remove('error');
@@ -4754,6 +4833,7 @@ async function saveFlightGates(ev) {
       st.textContent = e.message;
     }
   } finally {
+    state.mfHoldUntil = 0;
     const again = $('#gates-form [data-gates-save]');
     if (again) again.disabled = false;
   }
@@ -5879,8 +5959,11 @@ function renderFullRouteStrip(f) {
 
 function myFlightFormBusy() {
   const active = document.activeElement;
-  return Boolean(active && active.closest && active.closest('#myflight-page')
+  const typing = Boolean(active && active.closest && active.closest('#myflight-page')
     && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName));
+  // Keep the page stable for a moment after any click/keypress inside My flight so a
+  // background GSX/poll refresh can never swap the gate form out from under the pilot.
+  return typing || Date.now() < (state.mfHoldUntil || 0);
 }
 
 function renderMyFlightPage() {
@@ -8665,9 +8748,18 @@ function bindEvents() {
     }
   });
 
+  // Any pointer/keyboard interaction inside My flight briefly pauses full-page
+  // re-renders (GSX/poll refreshes) so inputs, especially the gate fields, stay put.
+  ['pointerdown', 'keydown', 'input', 'focusin'].forEach((type) => {
+    document.addEventListener(type, (ev) => {
+      if (!ev.target?.closest?.('#myflight-page')) return;
+      state.mfHoldUntil = Date.now() + 2500;
+    }, true);
+  });
   document.addEventListener('focusout', (ev) => {
     if (!ev.target?.closest?.('#myflight-page')) return;
-    setTimeout(() => { if (!myFlightFormBusy()) renderMyFlightPage(); }, 60);
+    const wait = Math.max(60, (state.mfHoldUntil || 0) - Date.now() + 50);
+    setTimeout(() => { if (!myFlightFormBusy()) renderMyFlightPage(); }, wait);
   });
   const minBtn = $('#minimize-btn');
   const showMinBtn = () => {
