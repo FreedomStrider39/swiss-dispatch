@@ -2339,8 +2339,16 @@ async def import_simbrief(
     if not route:
         raise ValueError("The SimBrief OFP has no route to import.")
     # Importing the OFP only updates the flight's route; times, block, pax, level, alternate
-    # and the other SimBrief parameters keep the values filed in Dispatch.
-    return update_flight(conn, flight_id, {"route": route}, now)
+    # and the other SimBrief parameters keep the values filed in Dispatch. The internal OFP
+    # navlog snapshot is refreshed too so the route map and live forecast use this OFP.
+    patch: dict = {"route": route}
+    plan = preview.get("ofp_plan")
+    if plan:
+        params = opsmeta.params_with_plan(
+            opsmeta.parse_params(base.get("simbrief_params_json")), plan
+        )
+        patch["simbrief_params"] = params
+    return update_flight(conn, flight_id, patch, now)
 
 
 async def refresh_ofp_plan(

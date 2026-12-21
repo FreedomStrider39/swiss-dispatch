@@ -1616,11 +1616,20 @@ def test_simbrief_prefill_enforces_identity_and_airframe_fields():
 def test_import_simbrief_into_scheduled_flight(monkeypatch):
     calls = []
 
+    payload = _simbrief_payload()
+    payload["navlog"] = {
+        "fix": [
+            {"ident": "LSZH", "pos_lat": "47.4647", "pos_long": "8.5492", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.68", "pos_long": "9.02", "via_airway": "DEGES1S", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.5", "stage": "DES"},
+        ]
+    }
+
     async def fake_fetch(pilot, static_id=None):
         calls.append((pilot, static_id))
         if static_id:
             raise simbrief_service.SimBriefError("OFP not found", 404)
-        return _simbrief_payload()
+        return payload
 
     monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
     with TestClient(app) as client:
@@ -1639,8 +1648,9 @@ def test_import_simbrief_into_scheduled_flight(monkeypatch):
         assert updated["pax"] is None
         assert updated["block_min"] == flight["block_min"]
         assert updated["etd_utc"] == flight["etd_utc"]
-        assert updated["simbrief_params"] == {}
-        assert "ofp_plan" not in updated or updated["ofp_plan"] is None
+        # Only the internal navlog snapshot travels along (for the route map / forecast).
+        assert list(updated["simbrief_params"].keys()) == ["_ofp_plan"]
+        assert updated["ofp_plan"]["fixes"][1]["id"] == "DEGES"
         assert calls[0] == ("123456", f"DISPATCH_{flight['id']}")
         assert calls[1] == ("123456", None)
 

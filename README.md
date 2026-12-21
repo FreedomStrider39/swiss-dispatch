@@ -43,9 +43,12 @@ Fleet | Assistant** - with the global **LT / Z** time toggle in the top bar:
   read-only slips with the timing-coloured tracking line, and the Flight details panel with
   auto-cycling Live / Weather tabs (Weather cross-fades departure and arrival weather; Live has
   a Flight data card whose values fade between ft/m and km/h/mph).
-- **My flight** - your own flight briefing: operations (countdown, timeline, gates, ground time,
-  release, turnaround services, OFP, log) beside the briefing (forecast, live tracking, weather,
-  arrival and departure briefings).
+- **My flight** - your own flight briefing for the active flight or the next upcoming one only
+  (completed and cancelled flights leave this page; when the current flight is done the next
+  upcoming flight appears): operations (countdown, timeline, gates, ground time, release,
+  turnaround services, OFP, log) beside the briefing (forecast, live tracking, weather,
+  arrival and departure briefings), with the blue **Route map** at the bottom showing the
+  SimBrief route through all waypoints.
 - **My schedule** - your flights in agenda order with Amend, Cancel (soft cancel, shown in red)
   and Restore.
 - **Fleet** â€” fleet overview with each airframe's photo, position, status, next flight, one-click
@@ -601,9 +604,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
     names the airport being shown. Departure/arrival gates, briefings and the other flights on
     the registration stay on **My flight**.
-- **My flight page (top-level, owner only)**: your current or next flight with a picker for your
-  other flights (`Live` first, then upcoming, completed, cancelled) and **Amend** /
-  **Cancel flight** (or **Restore flight**) buttons. Two columns:
+- **My flight page (top-level, owner only)**: only the active flight or the next upcoming flight
+  (soonest filed ETD) - there is no all-flights picker; completed flights disappear and the
+  next upcoming flight takes over automatically. **Amend** / **Cancel flight** (or **Restore
+  flight**) buttons sit in the header. Two columns:
   - **Operations** - **Pre-flight order** guide (6 numbered steps with pop-up tooltips on\n    hover/tap: OFP -> sign release -> gates -> turnaround & services -> ground time -> follow\n    live), countdown, Timeline, **Gates** (editable inputs + **Save gates**), ground
     time after this flight, **Flight release**, Turnaround after this flight, **Turnaround
     before departure**, **Turnaround services** (rule-based services + equipment and handling
@@ -611,6 +615,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     SimBrief**, the flight plan log and remarks.
   - **Briefing** - Flight forecast, Live tracking, Arrival weather board, Arrival briefing,
     Departure weather board and Departure briefing.
+  Below the two columns, the **Route map** card shows the flight's SimBrief route on the same
+  dark Leaflet + Protomaps map as the Home page: the route line and every waypoint (with its
+  name and origin/destination labels) are drawn in blue, fitted to the whole route. It uses
+  the stored SimBrief OFP navlog (refreshed automatically when missing, and when **Import
+  SimBrief OFP** updates the route).
   Other pilots never see this page's flights or the release; in single-pilot local mode every
   flight is yours.
 - **My schedule page (top-level, owner only)**: your flights in agenda order - **Active now**,

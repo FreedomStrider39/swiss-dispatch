@@ -5338,20 +5338,18 @@ function rankOfFlight(f) {
   return ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
 }
 function pickMyFlight() {
-  const mine = myFlightsList();
+  const mine = myFlightsList().filter((f) => f.status === 'live' || f.status === 'upcoming');
   if (!mine.length) return null;
-  if (state.myFlightId) {
-    const picked = mine.find((f) => f.id === Number(state.myFlightId));
-    if (picked) return picked;
-  }
-  const live = mine.find((f) => f.status === 'live');
-  if (live) return live;
+  const live = mine.filter((f) => f.status === 'live')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  if (live.length) return live[0];
   const upcoming = mine.filter((f) => f.status === 'upcoming')
     .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
-  if (upcoming.length) return upcoming[0];
-  const completed = mine.filter((f) => f.status === 'completed')
-    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
-  return completed[0] || mine[0];
+  if (state.myFlightId) {
+    const picked = upcoming.find((f) => f.id === Number(state.myFlightId));
+    if (picked) return picked;
+  }
+  return upcoming[0] || null;
 }
 
 // Step-by-step pre-flight guide with pop-up tooltips (hover / focus / tap).
@@ -5444,7 +5442,8 @@ function renderMyFlightPage() {
     </header>`;
   const f = pickMyFlight();
   if (!f) {
-    host.innerHTML = `${head}<div class="empty">No flights on file yet.<br><span class="muted">File a flight plan on the Flight Plan tab to see your briefing here.</span></div>`;
+    updateMyFlightRouteMap(null);
+    host.innerHTML = `${head}<div class="empty">No upcoming flights.<br><span class="muted">Completed flights leave My flight - file your next flight plan on the Flight Plan tab.</span></div>`;
     return;
   }
   const orig = f.origin.iata || f.origin.icao;
@@ -5453,18 +5452,6 @@ function renderMyFlightPage() {
   const dTz = f.dest.tz || 'UTC';
   const forecast = flightForecast(f, Date.now());
   const t = f.track || {};
-  const sortedMine = mine.slice().sort((a, b) => rankOfFlight(a) - rankOfFlight(b)
-    || (a.status === 'completed' ? Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc) : Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc)));
-  const selector = sortedMine.length > 1 ? `
-      <div class="mf-selector" role="tablist" aria-label="My flights">
-        ${sortedMine.map((x) => `
-          <button type="button" class="mf-pick${x.id === f.id ? ' active' : ''} ${esc(x.status)}" data-mf-pick="${x.id}">
-            <b class="mono">${esc(x.flight_number)}</b>
-            <span class="mono">${esc(x.origin.iata || x.origin.icao)} → ${esc(x.dest.iata || x.dest.icao)}</span>
-            <small class="mono">${esc(showTime(x.etd_utc, x.origin.tz || 'UTC'))}</small>
-            <span class="chip ${esc(x.status)}">${STATUS_LABEL[x.status] || esc(x.status)}</span>
-          </button>`).join('')}
-      </div>` : '';
   const isCancelled = f.status === 'cancelled';
   const opsCol = `
       ${renderPreflightGuide(f)}
@@ -5498,7 +5485,6 @@ function renderMyFlightPage() {
       ${renderDepartureBriefing(f)}`;
   host.innerHTML = `
     ${head}
-    ${selector}
     <article class="watch-card mf-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
              data-in="${esc(t.in_utc || '')}" data-out="${esc(t.out_utc || '')}" data-off="${esc(t.off_utc || '')}"
              data-on="${esc(t.on_utc || '')}" data-track="${esc(t.status || '')}" data-tz="${esc(oTz)}"
@@ -5541,7 +5527,127 @@ function renderMyFlightPage() {
   loadStationMetar(f.arrival_briefing?.airport?.icao || f.dest?.icao);
   loadStationMetar(f.origin?.icao || '');
   ensureOfpPlan(f);
+  updateMyFlightRouteMap(f);
   tickCountdowns();
+}
+
+/* ---------- My flight route map: Leaflet + Protomaps black map, route + all waypoints in blue ---------- */
+
+let MF_ROUTE_MAP = null;
+let MF_ROUTE_LAYER = null;
+let MF_ROUTE_SIG = '';
+let MF_ROUTE_FITTED = false;
+
+function ensureMyFlightRouteMap() {
+  if (MF_ROUTE_MAP) return MF_ROUTE_MAP;
+  const el = $('#mf-route-map');
+  if (!el || !window.L) return null;
+  const map = L.map(el, {
+    zoomControl: false,
+    attributionControl: true,
+    maxBounds: [[-85, -180], [85, 180]],
+    maxBoundsViscosity: 1.0,
+    minZoom: 1,
+    maxZoom: 10,
+    center: [26, 6],
+    zoom: 2,
+    zoomSnap: 0.25,
+    wheelPxPerZoomLevel: 90,
+    preferCanvas: true,
+  });
+  if (map.attributionControl) map.attributionControl.setPrefix(false);
+  if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
+    protomapsL.leafletLayer({
+      url: FLIGHT_MAP_TILE_URL,
+      flavor: 'black',
+      lang: 'en',
+      attribution: FLIGHT_MAP_ATTRIBUTION,
+      maxDataZoom: 15,
+    }).addTo(map);
+  }
+  MF_ROUTE_LAYER = L.layerGroup().addTo(map);
+  MF_ROUTE_MAP = map;
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => {
+      try { map.invalidateSize(); } catch (e) { /* ignore */ }
+    });
+    ro.observe(el);
+  }
+  return map;
+}
+
+function addMyFlightRouteWaypoints(layer, pts) {
+  const fixes = pts.filter((p) => p.id);
+  fixes.forEach((wp) => {
+    if (wp.airport) {
+      L.circleMarker([wp.lat, wp.lon], {
+        radius: 4.5, color: '#d6ecff', weight: 1.8, fillColor: '#2f8fff', fillOpacity: 1, interactive: false,
+      }).addTo(layer).bindTooltip(esc(wp.id), {
+        permanent: true, direction: 'top', offset: [0, -5], className: 'mf-route-ap-tip', opacity: 1,
+      });
+      return;
+    }
+    L.marker([wp.lat, wp.lon], {
+      icon: L.divIcon({
+        className: 'mf-route-wp-icon',
+        html: '<svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true"><path d="M4 0.7 7.4 7.1H0.6Z" fill="#4fb0ff" stroke="#06121c" stroke-width="0.8"/></svg>',
+        iconSize: [8, 8],
+        iconAnchor: [4, 4],
+      }),
+      interactive: false,
+      keyboard: false,
+      zIndexOffset: 300,
+    }).addTo(layer).bindTooltip(esc(wp.id), {
+      permanent: true, direction: 'top', offset: [0, -5], className: 'mf-route-wp-tip', opacity: 1,
+    });
+  });
+}
+
+function updateMyFlightRouteMap(f) {
+  const wrap = $('#myflight-route-wrap');
+  if (!wrap) return;
+  if (!f) {
+    wrap.hidden = true;
+    MF_ROUTE_SIG = '';
+    MF_ROUTE_FITTED = false;
+    if (MF_ROUTE_LAYER) MF_ROUTE_LAYER.clearLayers();
+    return;
+  }
+  wrap.hidden = false;
+  const visible = wrap.offsetParent !== null;
+  const fixes = Array.isArray(f.ofp_plan?.fixes) ? f.ofp_plan.fixes : [];
+  const meta = $('#mf-route-meta');
+  if (meta) {
+    meta.textContent = `${f.flight_number} · ${f.origin?.icao || ''} → ${f.dest?.icao || ''} · ${fixes.length ? `${fixes.length} waypoints` : 'route'}`;
+  }
+  const map = ensureMyFlightRouteMap();
+  if (!map) return;
+  const pts = flightMapRoutePoints({ ref: f, origin: f.origin, dest: f.dest });
+  const sig = JSON.stringify([f.id, f.route || '', f.origin?.icao || '', f.dest?.icao || '',
+    pts.map((p) => [p.id || '', p.lat, p.lon])]);
+  const changed = sig !== MF_ROUTE_SIG;
+  if (changed) {
+    MF_ROUTE_SIG = sig;
+    MF_ROUTE_FITTED = false;
+    MF_ROUTE_LAYER.clearLayers();
+    if (pts.length > 1) {
+      addFlightMapRoute(MF_ROUTE_LAYER, pts, {
+        color: '#4fb0ff', weight: 2.4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
+      });
+    }
+    addMyFlightRouteWaypoints(MF_ROUTE_LAYER, pts);
+  }
+  if (!visible) return;
+  map.invalidateSize();
+  if (pts.length && (changed || !MF_ROUTE_FITTED)) {
+    const latlngs = pts.map((p) => [p.lat, p.lon]);
+    if (latlngs.length > 1) {
+      map.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30], maxZoom: 7, animate: false });
+    } else {
+      map.setView(latlngs[0], 5, { animate: false });
+    }
+    MF_ROUTE_FITTED = true;
+  }
 }
 
 /* ---------- My schedule page (owner only): agenda + amend/cancel ---------- */

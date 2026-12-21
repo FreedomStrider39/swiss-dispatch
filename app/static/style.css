@@ -5387,6 +5387,39 @@ details[open] > summary .drop-chev {
 .mf-pick:hover { border-color: var(--line-2); }
 .mf-pick.active { border-color: var(--ink-2); box-shadow: inset 0 -2px 0 var(--red); background: var(--bg); }
 .mf-pick.cancelled b, .mf-pick.cancelled span { color: var(--red-dark); }
+.mf-route-wrap { padding-top: 0; }
+.mf-route-card { gap: 10px; }
+.mf-route-wrap .mf-route-map { width: 100%; height: 440px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #060f17; cursor: grab; }
+.mf-route-wrap .mf-route-map.leaflet-container { height: 440px; }
+.mf-route-map:active { cursor: grabbing; }
+.mf-route-map.leaflet-container { background: #060f17; font-family: var(--sans); outline: none; }
+.mf-route-wp-icon { background: transparent; border: 0; }
+.mf-route-wp-tip {
+  background: rgba(6, 12, 18, 0.9);
+  border: 1px solid rgba(79, 176, 255, 0.55);
+  border-radius: 4px;
+  box-shadow: none;
+  color: #cfe8ff;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.leaflet-tooltip-top.mf-route-wp-tip::before { border-top-color: rgba(79, 176, 255, 0.55); }
+.mf-route-ap-tip {
+  background: rgba(6, 12, 18, 0.92);
+  border: 1px solid rgba(79, 176, 255, 0.8);
+  border-radius: 4px;
+  box-shadow: none;
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.leaflet-tooltip-top.mf-route-ap-tip::before { border-top-color: rgba(79, 176, 255, 0.8); }
 .mf-card { display: flex; flex-direction: column; gap: 14px; }
 .mf-ident { padding-bottom: 2px; }
 .mf-grid {
