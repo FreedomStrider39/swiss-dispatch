@@ -847,6 +847,24 @@ def get_one_flight(flight_id: int, at: str | None = None) -> dict:
         raise _http(exc) from exc
 
 
+@app.get("/api/flights/{flight_id}/track")
+def get_flight_track(flight_id: int, limit: int = 5000) -> dict:
+    """Chronological tracker snapshots for one flight (used for the altitude-coloured trail)."""
+    with session() as conn:
+        if not row(conn, "SELECT id FROM flight WHERE id = ?", (flight_id,)):
+            raise HTTPException(status_code=404, detail="Flight not found")
+        points = rows(
+            conn,
+            """SELECT observed_at AS t, lat, lon, alt_ft, status
+               FROM track_snapshot
+               WHERE flight_id = ? AND lat IS NOT NULL AND lon IS NOT NULL
+               ORDER BY observed_at ASC, id ASC
+               LIMIT ?""",
+            (flight_id, max(1, min(int(limit), 20000))),
+        )
+    return {"flight_id": flight_id, "count": len(points), "points": points}
+
+
 @app.patch("/api/flights/{flight_id}")
 def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) -> dict:
     clock = _clock(at)

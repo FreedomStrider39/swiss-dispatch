@@ -426,3 +426,30 @@ def test_air_time_and_departure_briefing_payload():
         assert isinstance(db["runways"], list)
         if db["runways"]:
             assert db["runways"][0]["le_ident"]
+
+
+def test_flight_track_history_endpoint_returns_altitude_snapshots():
+    import datetime as _dt
+
+    with TestClient(app) as client:
+        f = file_flight(client, flight_number="LX14", origin="LSZH", dest="EDDB",
+                        etd_local="06:30", block_min=70)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            for i, alt in enumerate((5000, 18000, 31000)):
+                apply_state(conn, aircraft, TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX14", status="airborne",
+                    lat=51.0 + i * 0.5, lon=9.0 + i, alt_ft=alt, ground_speed_kt=400 + i,
+                    source="elevatex",
+                ), now=_dt.datetime(2027, 6, 15, 4, 40 + i, tzinfo=_dt.UTC))
+            conn.commit()
+        r = client.get(f"/api/flights/{f['id']}/track")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["flight_id"] == f["id"] and body["count"] >= 3
+        points = body["points"]
+        assert len(points) == body["count"]
+        assert points[0]["t"] <= points[-1]["t"]
+        assert {p["alt_ft"] for p in points} >= {5000, 18000, 31000}
+        assert all(p["lat"] is not None and p["lon"] is not None for p in points)
+        assert client.get("/api/flights/999999/track").status_code == 404

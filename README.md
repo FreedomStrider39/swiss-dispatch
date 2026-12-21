@@ -482,19 +482,24 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **Home - Flight map (bottom of Home)**: a dark **Leaflet + Protomaps vector map** using the
   **same tile source and black style as the ElevateX public map**
   (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
-  bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed
-  SWISS Dispatch flights** - not real-world traffic. Route lines are **white dotted lines**
-  drawn through the **whole SimBrief OFP navlog with its waypoints** (falling back to a
-  great-circle arc when a flight has no OFP plan); waypoint dots are shown along every route
-  and labelled on the selected flight (key fixes at low zoom, all fixes at zoom 4+). Aircraft
-  are **white plane icons with a red outline**, rotated to their heading; **red dots with
-  labels mark the home bases ZRH (LSZH) and GVA (LSGG)**. Scheduled flights sit at their
-  origin; active flights follow the tracker position when available (otherwise interpolated
-  along the route by elapsed time) with the dotted route running ahead and behind them;
-  **completed flights leave no aircraft on the map** (only their dotted completed routes
-  remain while Routes is on, or whenever the Completed filter is selected). Map layer toggles:
-  - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every flight
-    (the selected flight's route is always drawn with its waypoint labels).
+  bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed SWISS
+  Dispatch flights** - not real-world traffic. Aircraft are **white airliner silhouettes with
+  a red stripe on the tail/rudder** (no outline), rotated to their heading. Route lines are
+  **white dotted lines** drawn through the **whole SimBrief OFP navlog with its waypoints**
+  (falling back to a great-circle arc when a flight has no OFP plan); waypoint dots are shown
+  along every planned route. Scheduled flights sit at their origin; active flights follow the
+  tracker position when available (otherwise interpolated along the route by elapsed time)
+  with the dotted route running ahead and behind them; **completed flights leave no aircraft
+  on the map** - their routes are traced as **curved flight-map style lines** to their
+  destinations (while Routes is on, or whenever the Completed filter is selected).
+  **Clicking a flight** shows a **faint grey dotted straight line from the aircraft (user) to
+  the destination** and, for flights the user actually flew (tracker snapshots from
+  `track_snapshot`), the **flown trail coloured by altitude** like a flight tracker (red/amber
+  low, yellow, green, blue, purple high); completed flights show the curved line plus their
+  altitude trail. Flight info in the side panel is white text. Map layer toggles:
+  - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every planned
+    flight and the curved lines of completed routes (the selected flight is drawn as the
+    altitude trail + faint grey direct line instead).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
   - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
     strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).
@@ -1068,6 +1073,9 @@ the default date for a new filing is the home base's local date.
 - `POST /api/assistant/chat` - `{messages: [{role, content}]}` â†’ NVIDIA NIM reply
   `{reply, model, usage, actions, changed}` with live Dispatch context; can execute flight,
   settings and aircraft tools; requires the NVIDIA API key
+- `GET /api/flights/{id}/track?limit=` - chronological tracker snapshots for one flight
+  (`{flight_id, count, points: [{t, lat, lon, alt_ft, status}]}`) used for the altitude-coloured
+  trail on the Home flight map; 404 when the flight does not exist
 - `GET /api/metar?station=LSZH&force=` - cached METAR for any station (default home base) with raw text plus a
   normalised `weather` block (condition/icon label, temperature, dew point, humidity, wind,
   visibility, QNH, clouds, flight category)
