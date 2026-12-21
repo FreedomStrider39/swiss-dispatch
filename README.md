@@ -479,20 +479,23 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   labels can never overlap mid-transition; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and
   My schedule rows (cancelled flights show a static red CANCELLED pill).
-- **Home - Flight map (bottom of Home)**: a clean, ElevateX-style dark world map that shows
-  **only your filed SWISS flights** from Dispatch - not real-world traffic. Each flight has its
-  great-circle route arc coloured by timing (green on time, orange delayed, red late), with a
-  small plane icon on top: scheduled flights sit at their origin, completed flights at their
-  destination (dashed route), and active flights follow the tracker position when available
-  (otherwise they are interpolated along the route by elapsed time). The `Active / Scheduled /
-  Completed` filter applies to both map and list; `Routes` toggles the route arcs. Click a
-  flight (or search by flight, route, registration, type or gate) to highlight its route - the
-  flown part in white, origin/destination markers and labels - and show a side card with status
-  / timing chips, airports, % flown, distance and remaining nm, Est. off-blocks / Est. on-blocks
-  / Air time, live ALT / GS / HDG when tracked, gates and an *Open flight* shortcut. The list
-  updates whenever the flights refresh (10 s while live, 60 s idle). Drag to pan, wheel or +/- to
-  zoom (up to 10x), Reset returns to the world view; coastlines are bundled Natural Earth data
-  (no external map tiles or libraries).
+- **Home - Flight map (bottom of Home)**: a clean dark **Leaflet + Protomaps vector map**
+  using the **same tile source and black style as the ElevateX public map**
+  (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
+  bundled under `app/static/vendor/`; tiles need an internet connection). It shows **only your
+  filed SWISS Dispatch flights** - not real-world traffic. Each flight has its great-circle
+  route arc coloured by timing (green on time, orange delayed, red late), with a small plane
+  icon on top: scheduled flights sit at their origin, completed flights at their destination
+  (dashed route), and active flights follow the tracker position when available (otherwise
+  they are interpolated along the route by elapsed time). The `Active / Scheduled / Completed`
+  filter applies to both map and list; `Routes` toggles the route arcs. Click a flight (or
+  search by flight, route, registration, type or gate) to highlight its route - the flown part
+  in white, origin/destination markers and labels - and show a side card with status / timing
+  chips, airports, % flown, distance and remaining nm, Est. off-blocks / Est. on-blocks / Air
+  time, live ALT / GS / HDG when tracked, gates and an *Open flight* shortcut. Picking a flight
+  from the list fits its whole route on the map. The list updates whenever the flights refresh
+  (10 s while live, 60 s idle). Drag to pan, wheel or +/- to zoom, Reset fits all your flights.
+  Map attribution: Protomaps / OpenStreetMap.
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on

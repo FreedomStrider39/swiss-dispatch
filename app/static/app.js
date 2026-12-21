@@ -7981,7 +7981,7 @@ function bindEvents() {
   });
 }
 
-/* ---------- Home flight map: our filed SWISS flights with routes and live positions ---------- */
+/* ---------- Home flight map: our filed SWISS flights on the ElevateX map source (Protomaps) ---------- */
 
 const LIVE_MAP = {
   flights: [],
@@ -7989,34 +7989,18 @@ const LIVE_MAP = {
   statusFilter: 'all', // all | live | upcoming | completed
   showRoutes: true,
   selectedId: null,
-  hoverId: null,
-  view: { scale: 1, ox: 0, oy: 0 },
-  width: 0,
-  height: 0,
-  land: null,
-  landPath: null,
   query: '',
-  dragging: null,
-  drawQueued: false,
-  landPromise: null,
-  resizeObserver: null,
+  fitted: false,
+  map: null,
+  routesLayer: null,
+  markersLayer: null,
+  selectedLayer: null,
 };
 
+// Same vector tile source and black flavour as the ElevateX public map (map.elevatex.app).
+const FLIGHT_MAP_TILE_URL = 'https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=c912aee6cdb088e7';
+const FLIGHT_MAP_ATTRIBUTION = '&copy; <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', delayed: '#e39a1f', late: '#e5484d' };
-
-function liveMapPalette() {
-  return {
-    ocean: '#060f17',
-    land: '#132630',
-    landStroke: '#274653',
-    grid: 'rgba(130,175,205,0.08)',
-    gridStrong: 'rgba(130,175,205,0.16)',
-    ok: LIVE_MAP_TIMING_COLORS.on_time,
-    delayed: LIVE_MAP_TIMING_COLORS.delayed,
-    late: LIVE_MAP_TIMING_COLORS.late,
-    select: '#ffd166',
-  };
-}
 
 function liveMapDistanceNm(lat1, lon1, lat2, lon2) {
   const radiusNm = 3440.065;
@@ -8061,54 +8045,6 @@ function liveMapBearing(lat1, lon1, lat2, lon2) {
   const y = Math.sin(dl) * Math.cos(p2);
   const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
   return (Math.atan2(y, x) / toRad + 360) % 360;
-}
-
-function buildLiveMapLandPath(W, H) {
-  const path = new Path2D();
-  if (!LIVE_MAP.land) return path;
-  for (const feature of LIVE_MAP.land.features || []) {
-    const geom = feature.geometry;
-    if (!geom) continue;
-    const polys = geom.type === 'Polygon' ? [geom.coordinates]
-      : geom.type === 'MultiPolygon' ? geom.coordinates : [];
-    for (const poly of polys) {
-      for (const ring of poly) {
-        if (!ring || !ring.length) continue;
-        for (let i = 0; i < ring.length; i += 1) {
-          const lon = ring[i][0], lat = ring[i][1];
-          const x = ((lon + 180) / 360) * W;
-          const y = ((90 - lat) / 180) * H;
-          if (i === 0) path.moveTo(x, y); else path.lineTo(x, y);
-        }
-        path.closePath();
-      }
-    }
-  }
-  return path;
-}
-
-function ensureLiveMapPaths(W, H) {
-  if (LIVE_MAP.baseW !== W || LIVE_MAP.baseH !== H || !LIVE_MAP.landPath) {
-    LIVE_MAP.baseW = W; LIVE_MAP.baseH = H;
-    LIVE_MAP.landPath = buildLiveMapLandPath(W, H);
-  }
-}
-
-function ensureLiveMapLand() {
-  if (LIVE_MAP.land) return Promise.resolve();
-  if (LIVE_MAP.landPromise) return LIVE_MAP.landPromise;
-  LIVE_MAP.landPromise = fetch('/static/world-110m.json')
-    .then((res) => (res.ok ? res.json() : null))
-    .then((geo) => {
-      if (geo && Array.isArray(geo.features)) {
-        LIVE_MAP.land = geo;
-        LIVE_MAP.baseW = 0;
-        requestLiveMapDraw();
-      }
-    })
-    .catch(() => {})
-    .finally(() => { LIVE_MAP.landPromise = null; });
-  return LIVE_MAP.landPromise;
 }
 
 function liveMapRecordFromFlight(f, now = Date.now()) {
@@ -8186,243 +8122,207 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
 }
 
 function liveMapFiltered() {
-  const f = LIVE_MAP.statusFilter;
-  if (f === 'all') return LIVE_MAP.flights;
-  return LIVE_MAP.flights.filter((a) => a.status === f);
+  const filter = LIVE_MAP.statusFilter;
+  if (filter === 'all') return LIVE_MAP.flights;
+  return LIVE_MAP.flights.filter((a) => a.status === filter);
 }
 
-function liveMapProject(lat, lon, W, H, v) {
-  const nx = (lon + 180) / 360;
-  const ny = (90 - lat) / 180;
-  return [
-    W / 2 + (nx * W - W / 2) * v.scale + v.ox,
-    H / 2 + (ny * H - H / 2) * v.scale + v.oy,
-  ];
-}
+/* ---------- Leaflet + Protomaps map ----- */
 
-function clampLiveMapView() {
-  const v = LIVE_MAP.view;
-  const W = LIVE_MAP.width || 1, H = LIVE_MAP.height || 1;
-  if (v.scale <= 1.001) {
-    v.scale = 1; v.ox = 0; v.oy = 0;
-    return;
+function ensureFlightMap() {
+  if (LIVE_MAP.map || !window.L) return LIVE_MAP.map;
+  const el = $('#live-map');
+  if (!el) return null;
+  const map = L.map(el, {
+    zoomControl: false,
+    attributionControl: true,
+    worldCopyJump: true,
+    minZoom: 2,
+    maxZoom: 12,
+    center: [26, 6],
+    zoom: 2,
+    zoomSnap: 0.25,
+    wheelPxPerZoomLevel: 90,
+    preferCanvas: true,
+  });
+  if (map.attributionControl) map.attributionControl.setPrefix(false);
+  if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
+    protomapsL.leafletLayer({
+      url: FLIGHT_MAP_TILE_URL,
+      flavor: 'black',
+      lang: 'en',
+      attribution: FLIGHT_MAP_ATTRIBUTION,
+      maxDataZoom: 15,
+    }).addTo(map);
   }
-  const maxX = Math.max(0, (W * v.scale - W) / 2);
-  const maxY = Math.max(0, (H * v.scale - H) / 2);
-  v.ox = Math.max(-maxX, Math.min(maxX, v.ox));
-  v.oy = Math.max(-maxY, Math.min(maxY, v.oy));
+  LIVE_MAP.map = map;
+  LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
+  LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
+  LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
+  map.on('click', () => {
+    if (!LIVE_MAP.selectedId) return;
+    LIVE_MAP.selectedId = null;
+    renderLiveMapSide();
+    drawFlightMapSelection();
+  });
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => {
+      try { map.invalidateSize(); } catch (e) { /* ignore */ }
+    });
+    ro.observe(el);
+  }
+  return map;
 }
 
-function requestLiveMapDraw() {
-  if (LIVE_MAP.drawQueued) return;
-  LIVE_MAP.drawQueued = true;
-  requestAnimationFrame(() => {
-    LIVE_MAP.drawQueued = false;
-    drawLiveMap();
+function flightMapTipHtml(a) {
+  const o = a.origin, d = a.dest;
+  const orig = o?.iata || o?.icao || '';
+  const dest = d?.iata || d?.icao || '';
+  const time = showTime(a.ref.etd_utc, a.ref.origin?.tz || 'UTC');
+  return `<b>${esc(a.flight)}</b>${a.reg ? ` <span class="mono">${esc(a.reg)}</span>` : ''}`
+    + `<span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : '&mdash;'}${time ? ` &middot; ${esc(time)}` : ''}</span>`
+    + `<small>${esc(STATUS_LABEL[a.status] || a.status)} &middot; ${esc(a.ref.timing?.label || '')}${a.alt_ft != null ? ` &middot; ${esc(liveMapAltitudeText(a))}` : ''}</small>`;
+}
+
+function flightMapPlaneIcon(a, { size = 24, selected = false } = {}) {
+  const html = `<div class="fmap-plane fmap-${a.status}${selected ? ' is-selected' : ''}" style="--fm-color:${a.color}">`
+    + `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" style="transform:rotate(${Number(a.heading) || 0}deg)">`
+    + '<path d="M12 1.6 17.9 20.1 12 16.2 6.1 20.1Z"/></svg></div>';
+  return L.divIcon({
+    className: 'fmap-icon',
+    html,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
   });
 }
 
-function drawLiveMap() {
-  const canvas = $('#live-map-canvas');
-  const stage = $('#map-stage');
-  if (!canvas || !stage) return;
-  const rect = stage.getBoundingClientRect();
-  const W = Math.round(rect.width), H = Math.round(rect.height);
-  if (W < 20 || H < 20) return;
-  LIVE_MAP.width = W; LIVE_MAP.height = H;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
+// Split a great-circle point list into segments that do not cross the antimeridian.
+function flightMapArcSegments(points) {
+  const segments = [];
+  let current = [];
+  let prevLon = null;
+  for (const [lat, lon] of points) {
+    if (prevLon !== null && Math.abs(lon - prevLon) > 180) {
+      if (current.length > 1) segments.push(current);
+      current = [];
+    }
+    current.push([lat, lon]);
+    prevLon = lon;
   }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const P = liveMapPalette();
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = P.ocean;
-  ctx.fillRect(0, 0, W, H);
+  if (current.length > 1) segments.push(current);
+  return segments;
+}
 
-  ensureLiveMapPaths(W, H);
-  const v = LIVE_MAP.view;
-  const cx = W / 2 + v.ox, cy = H / 2 + v.oy;
+function flightMapRoutePoints(a) {
+  if (!a.dest) return [];
+  return liveMapGreatCircle(a.origin.lat, a.origin.lon, a.dest.lat, a.dest.lon, 72);
+}
 
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(v.scale, v.scale);
-  ctx.translate(-W / 2, -H / 2);
-  ctx.lineWidth = 1 / v.scale;
-  ctx.strokeStyle = P.grid;
-  for (let lon = -150; lon <= 180; lon += 30) {
-    const x = ((lon + 180) / 360) * W;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+function addFlightMapRoute(layer, points, options) {
+  for (const seg of flightMapArcSegments(points)) {
+    L.polyline(seg, options).addTo(layer);
   }
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const y = ((90 - lat) / 180) * H;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-  }
-  ctx.strokeStyle = P.gridStrong;
-  ctx.beginPath();
-  ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2);
-  ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H);
-  ctx.stroke();
-  if (LIVE_MAP.landPath) {
-    ctx.fillStyle = P.land;
-    ctx.fill(LIVE_MAP.landPath);
-    ctx.strokeStyle = P.landStroke;
-    ctx.lineWidth = 0.8 / v.scale;
-    ctx.stroke(LIVE_MAP.landPath);
-  }
-  ctx.restore();
+}
 
-  const flights = liveMapFiltered();
-  const selected = LIVE_MAP.selectedId ? flights.find((a) => a.id === LIVE_MAP.selectedId) : null;
-  const hovered = LIVE_MAP.hoverId ? flights.find((a) => a.id === LIVE_MAP.hoverId) : null;
-
-  // Route arcs for our flights (faint, timing-coloured). The selected route is drawn on top.
-  if (LIVE_MAP.showRoutes) {
-    for (const a of flights) {
-      if (selected && a.id === selected.id) continue;
-      if (!a.dest) continue;
-      drawLiveMapArc(ctx, a, W, H, v, {
-        stroke: a.color, alpha: 0.4, width: 1.2, dash: a.status === 'completed' ? [5, 5] : [],
+function drawFlightMapSelection() {
+  const map = LIVE_MAP.map;
+  if (!map || !LIVE_MAP.selectedLayer) return;
+  LIVE_MAP.selectedLayer.clearLayers();
+  const a = LIVE_MAP.selectedId ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId) : null;
+  if (!a) return;
+  const pts = flightMapRoutePoints(a);
+  if (pts.length > 1) {
+    addFlightMapRoute(LIVE_MAP.selectedLayer, pts, {
+      color: a.color, weight: 2, opacity: 0.85, dashArray: '5 5', lineCap: 'round',
+    });
+    if (a.frac > 0) {
+      const reach = Math.max(1, Math.round(a.frac * (pts.length - 1)));
+      addFlightMapRoute(LIVE_MAP.selectedLayer, pts.slice(0, reach + 1), {
+        color: '#f5f9fc', weight: 2.8, opacity: 1, lineCap: 'round',
       });
     }
-  }
-
-  // Aircraft icons for every flight.
-  for (const a of flights) {
-    if (selected && a.id === selected.id) continue;
-    if (hovered && a.id === hovered.id) continue;
-    const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
-    if (x < -14 || x > W + 14 || y < -14 || y > H + 14) continue;
-    drawLiveMapPlane(ctx, x, y, a, v, {
-      size: a.status === 'live' ? 8 : 6.5,
-      alpha: a.status === 'completed' ? 0.72 : 1,
-      halo: false,
+    const o = a.origin, d = a.dest;
+    L.circleMarker([o.lat, o.lon], {
+      radius: 5, color: a.color, weight: 2, fillColor: '#07111a', fillOpacity: 1,
+    }).addTo(LIVE_MAP.selectedLayer).bindTooltip(o.iata || o.icao || '', {
+      permanent: true, direction: 'top', offset: [0, -6], className: 'fmap-airport-tip',
+    });
+    L.circleMarker([d.lat, d.lon], {
+      radius: 5, color: a.color, weight: 2, fillColor: '#07111a', fillOpacity: 1,
+    }).addTo(LIVE_MAP.selectedLayer).bindTooltip(d.iata || d.icao || '', {
+      permanent: true, direction: 'bottom', offset: [0, 6], className: 'fmap-airport-tip',
     });
   }
+  L.circleMarker([a.lat, a.lon], {
+    radius: 16, color: a.color, weight: 1.6, opacity: 0.75, fill: false, interactive: false,
+  }).addTo(LIVE_MAP.selectedLayer);
+  L.marker([a.lat, a.lon], {
+    icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
+    interactive: false,
+    zIndexOffset: 2000,
+  }).addTo(LIVE_MAP.selectedLayer);
+}
 
-  if (selected) {
-    drawLiveMapArc(ctx, selected, W, H, v, { stroke: selected.color, alpha: 0.85, width: 1.6, dash: [5, 4] });
-    if (selected.dest && selected.frac > 0) {
-      drawLiveMapArc(ctx, selected, W, H, v, { stroke: '#f5f9fc', alpha: 1, width: 2.4, maxFrac: selected.frac });
-    }
-    drawLiveMapRouteMarkers(ctx, selected, W, H, v);
+function redrawFlightMap() {
+  const map = ensureFlightMap();
+  if (!map) return;
+  const flights = liveMapFiltered();
+  LIVE_MAP.routesLayer.clearLayers();
+  LIVE_MAP.markersLayer.clearLayers();
+  for (const a of flights) {
+    if (!LIVE_MAP.showRoutes || !a.dest || a.id === LIVE_MAP.selectedId) continue;
+    addFlightMapRoute(LIVE_MAP.routesLayer, flightMapRoutePoints(a), {
+      color: a.color,
+      weight: 1.6,
+      opacity: a.status === 'completed' ? 0.5 : 0.72,
+      dashArray: a.status === 'completed' ? '5 5' : null,
+      lineCap: 'round',
+    });
   }
-
-  if (hovered && (!selected || hovered.id !== selected.id)) {
-    const [x, y] = liveMapProject(hovered.lat, hovered.lon, W, H, v);
-    drawLiveMapPlane(ctx, x, y, hovered, v, { size: 8.5, alpha: 1, halo: true });
+  for (const a of flights) {
+    const live = a.status === 'live';
+    const size = live ? 27 : a.status === 'upcoming' ? 23 : 20;
+    const marker = L.marker([a.lat, a.lon], {
+      icon: flightMapPlaneIcon(a, { size }),
+      zIndexOffset: live ? 1000 : a.status === 'upcoming' ? 500 : 100,
+      riseOnHover: true,
+      keyboard: false,
+    });
+    marker.bindTooltip(flightMapTipHtml(a), {
+      direction: 'top', offset: [0, -(size / 2 + 2)], opacity: 1, className: 'fmap-tip',
+    });
+    marker.on('click', () => liveMapPick(a.id, { center: false }));
+    marker.addTo(LIVE_MAP.markersLayer);
   }
-  if (selected) {
-    const [x, y] = liveMapProject(selected.lat, selected.lon, W, H, v);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, 14, 0, Math.PI * 2);
-    ctx.strokeStyle = selected.color;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    ctx.restore();
-    drawLiveMapPlane(ctx, x, y, selected, v, { size: 10, alpha: 1, halo: false, outline: true });
+  drawFlightMapSelection();
+  if (!LIVE_MAP.fitted && LIVE_MAP.flights.length) {
+    LIVE_MAP.fitted = true;
+    fitFlightMap({ animate: false });
   }
 }
 
-function liveMapArcScreenPoints(a, W, H, v) {
-  if (!a.dest) return [];
-  const o = a.origin, d = a.dest;
-  return liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 64).map(([lat, lon]) => {
-    const [x, y] = liveMapProject(lat, lon, W, H, v);
-    return { lat, lon, x, y };
-  });
-}
-
-function drawLiveMapArc(ctx, a, W, H, v, opts) {
-  const pts = liveMapArcScreenPoints(a, W, H, v);
-  if (pts.length < 2) return;
-  const last = opts.maxFrac != null
-    ? Math.max(1, Math.round(opts.maxFrac * (pts.length - 1)))
-    : pts.length - 1;
-  ctx.save();
-  ctx.strokeStyle = opts.stroke;
-  ctx.globalAlpha = opts.alpha;
-  ctx.lineWidth = opts.width;
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.setLineDash(opts.dash || []);
-  ctx.beginPath();
-  let prevLon = null;
-  for (let i = 0; i <= last; i += 1) {
-    const pt = pts[i];
-    if (prevLon === null || Math.abs(pt.lon - prevLon) > 180) ctx.moveTo(pt.x, pt.y);
-    else ctx.lineTo(pt.x, pt.y);
-    prevLon = pt.lon;
+function fitFlightMap({ animate = true } = {}) {
+  const map = LIVE_MAP.map;
+  if (!map) return;
+  const points = [];
+  for (const a of LIVE_MAP.flights) {
+    if (!a.origin) continue;
+    points.push([a.origin.lat, a.origin.lon]);
+    if (a.dest) points.push([a.dest.lat, a.dest.lon]);
   }
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawLiveMapRouteMarkers(ctx, a, W, H, v) {
-  if (!a.dest) return;
-  const o = a.origin, d = a.dest;
-  const [ox, oy] = liveMapProject(o.lat, o.lon, W, H, v);
-  const [dx, dy] = liveMapProject(d.lat, d.lon, W, H, v);
-  for (const [x, y, code, above] of [
-    [ox, oy, o.iata || o.icao || '', true],
-    [dx, dy, d.iata || d.icao || '', false],
-  ]) {
-    ctx.save();
-    ctx.fillStyle = '#07111a';
-    ctx.strokeStyle = a.color;
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    if (code) {
-      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      const w = ctx.measureText(code).width;
-      let tx = x + 9;
-      if (tx + w > W - 6) { tx = x - 9; ctx.textAlign = 'right'; }
-      const ty = Math.max(12, Math.min(H - 12, above ? y - 11 : y + 11));
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(4,9,14,0.92)';
-      ctx.strokeText(code, tx, ty);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(code, tx, ty);
-    }
-    ctx.restore();
+  if (!points.length) {
+    map.setView([26, 6], 2, { animate });
+    return;
+  }
+  const bounds = L.latLngBounds(points);
+  if (bounds.getNorth() - bounds.getSouth() < 0.2 && bounds.getEast() - bounds.getWest() < 0.2) {
+    map.setView(points[0], 5, { animate });
+  } else {
+    map.fitBounds(bounds.pad(0.35), { maxZoom: 5, animate });
   }
 }
 
-function drawLiveMapPlane(ctx, x, y, a, v, { size = 8, alpha = 1, halo = false, outline = false }) {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  if (halo) {
-    ctx.beginPath();
-    ctx.arc(x, y, size + 4, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(6,15,23,0.72)';
-    ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-  }
-  ctx.translate(x, y);
-  ctx.rotate((Number(a.heading) || 0) * Math.PI / 180);
-  const s = size / 8;
-  ctx.fillStyle = a.color;
-  ctx.strokeStyle = outline ? '#ffffff' : 'rgba(4,9,14,0.85)';
-  ctx.lineWidth = outline ? 1.6 : 1.1;
-  ctx.beginPath();
-  ctx.moveTo(0, -8 * s);
-  ctx.lineTo(5.6 * s, 6 * s);
-  ctx.lineTo(0, 3 * s);
-  ctx.lineTo(-5.6 * s, 6 * s);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-}
+/* ---------- Side panel: list, selected flight, search ----- */
 
 function liveMapAltitudeText(a) {
   const alt = Number(a.alt_ft);
@@ -8596,13 +8496,13 @@ function refreshLiveMapAfterFlights() {
   if (LIVE_MAP.selectedId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.selectedId)) {
     LIVE_MAP.selectedId = null;
   }
-  if (LIVE_MAP.hoverId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.hoverId)) {
-    LIVE_MAP.hoverId = null;
+  const map = ensureFlightMap();
+  if (map) {
+    try { map.invalidateSize(); } catch (e) { /* ignore */ }
   }
-  ensureLiveMapLand().then(() => requestLiveMapDraw());
   renderLiveMapSide();
   updateLiveMapChrome();
-  requestLiveMapDraw();
+  redrawFlightMap();
 }
 
 function liveMapPick(id, { center = false } = {}) {
@@ -8610,90 +8510,24 @@ function liveMapPick(id, { center = false } = {}) {
   if (!a) return;
   LIVE_MAP.selectedId = a.id;
   renderLiveMapSide();
-  if (center) liveMapCenterOn(a);
-  requestLiveMapDraw();
-}
-
-function liveMapCenterOn(a) {
-  if (!LIVE_MAP.width || !LIVE_MAP.height) return;
-  const W = LIVE_MAP.width, H = LIVE_MAP.height, v = LIVE_MAP.view;
-  const nx = (a.lon + 180) / 360;
-  const ny = (90 - a.lat) / 180;
-  v.scale = Math.max(v.scale, 2.2);
-  v.ox = -(nx * W - W / 2) * v.scale;
-  v.oy = -(ny * H - H / 2) * v.scale;
-  clampLiveMapView();
-  requestLiveMapDraw();
-}
-
-function liveMapZoom(factor, atX = null, atY = null) {
-  const W = LIVE_MAP.width, H = LIVE_MAP.height;
-  if (!W || !H) return;
-  const v = LIVE_MAP.view;
-  const old = v.scale;
-  const next = Math.max(1, Math.min(10, old * factor));
-  if (Math.abs(next - old) < 0.001) return;
-  const cx = atX == null ? W / 2 : atX;
-  const cy = atY == null ? H / 2 : atY;
-  v.ox = cx - W / 2 - (cx - W / 2 - v.ox) * (next / old);
-  v.oy = cy - H / 2 - (cy - H / 2 - v.oy) * (next / old);
-  v.scale = next;
-  clampLiveMapView();
-  requestLiveMapDraw();
-}
-
-function liveMapReset() {
-  LIVE_MAP.view = { scale: 1, ox: 0, oy: 0 };
-  requestLiveMapDraw();
-}
-
-function findLiveMapAircraftAt(px, py) {
-  const W = LIVE_MAP.width, H = LIVE_MAP.height;
-  if (!W || !H) return null;
-  const v = LIVE_MAP.view;
-  let best = null;
-  let bestDist = 12;
-  for (const a of liveMapFiltered()) {
-    const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
-    const dist = Math.hypot(x - px, y - py);
-    if (dist < bestDist) {
-      best = a;
-      bestDist = dist;
+  drawFlightMapSelection();
+  if (center && LIVE_MAP.map) {
+    if (a.dest) {
+      const bounds = L.latLngBounds([[a.origin.lat, a.origin.lon], [a.dest.lat, a.dest.lon]]);
+      LIVE_MAP.map.fitBounds(bounds.pad(0.35), { maxZoom: 5, animate: true });
+    } else {
+      LIVE_MAP.map.setView([a.lat, a.lon], Math.max(LIVE_MAP.map.getZoom(), 4), { animate: true });
     }
   }
-  return best;
-}
-
-function showLiveMapTip(a, px, py) {
-  const tip = $('#map-tip');
-  if (!tip) return;
-  if (!a) { tip.hidden = true; return; }
-  const o = a.origin, d = a.dest;
-  const orig = o?.iata || o?.icao || '';
-  const dest = d?.iata || d?.icao || '';
-  const time = showTime(a.ref.etd_utc, a.ref.origin?.tz || 'UTC');
-  tip.innerHTML = `
-    <b>${esc(a.flight)}</b>${a.reg ? ` <span class="mono">${esc(a.reg)}</span>` : ''}
-    <span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : '&mdash;'}${time ? ` &middot; ${esc(time)}` : ''}</span>
-    <small>${esc(STATUS_LABEL[a.status] || a.status)} &middot; ${esc(a.ref.timing?.label || '')}${a.alt_ft != null ? ` &middot; ${esc(liveMapAltitudeText(a))}` : ''}</small>`;
-  tip.hidden = false;
-  const W = LIVE_MAP.width || 600;
-  const left = Math.min(Math.max(8, px + 14), Math.max(8, W - 210));
-  const top = Math.max(8, py - 58);
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
-}
-
-function hideLiveMapTip() {
-  const tip = $('#map-tip');
-  if (tip) tip.hidden = true;
+  if (LIVE_MAP.markersLayer) {
+    // keep selected plane on top of the routes layer without rebuilding markers
+    redrawFlightMap();
+  }
 }
 
 function initLiveMap() {
   const root = $('#home-live-map');
-  const canvas = $('#live-map-canvas');
-  const stage = $('#map-stage');
-  if (!root || !canvas || !stage) return;
+  if (!root) return;
   if (root.dataset.mapInit === '1') return;
   root.dataset.mapInit = '1';
 
@@ -8703,21 +8537,21 @@ function initLiveMap() {
       LIVE_MAP.statusFilter = srcBtn.dataset.mapSource;
       renderLiveMapSide();
       updateLiveMapChrome();
-      requestLiveMapDraw();
+      redrawFlightMap();
       return;
     }
     if (ev.target.closest('#map-routes-toggle')) {
       LIVE_MAP.showRoutes = !LIVE_MAP.showRoutes;
       updateLiveMapChrome();
-      requestLiveMapDraw();
+      redrawFlightMap();
       return;
     }
     const zoomBtn = ev.target.closest('[data-map-zoom]');
-    if (zoomBtn) {
+    if (zoomBtn && LIVE_MAP.map) {
       const action = zoomBtn.dataset.mapZoom;
-      if (action === 'in') liveMapZoom(1.45);
-      else if (action === 'out') liveMapZoom(1 / 1.45);
-      else liveMapReset();
+      if (action === 'in') LIVE_MAP.map.zoomIn();
+      else if (action === 'out') LIVE_MAP.map.zoomOut();
+      else fitFlightMap({ animate: true });
       return;
     }
     const pick = ev.target.closest('[data-map-pick]');
@@ -8737,82 +8571,7 @@ function initLiveMap() {
     renderLiveMapList();
   });
 
-  canvas.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
-    try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
-    LIVE_MAP.dragging = {
-      x: ev.clientX, y: ev.clientY,
-      ox: LIVE_MAP.view.ox, oy: LIVE_MAP.view.oy,
-      moved: false,
-    };
-  });
-
-  canvas.addEventListener('pointermove', (ev) => {
-    const rect = canvas.getBoundingClientRect();
-    const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
-    const drag = LIVE_MAP.dragging;
-    if (drag) {
-      const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true;
-      if (drag.moved) {
-        LIVE_MAP.view.ox = drag.ox + dx;
-        LIVE_MAP.view.oy = drag.oy + dy;
-        clampLiveMapView();
-        hideLiveMapTip();
-        requestLiveMapDraw();
-      }
-      return;
-    }
-    const hit = findLiveMapAircraftAt(px, py);
-    const nextId = hit ? hit.id : null;
-    if (nextId !== LIVE_MAP.hoverId) {
-      LIVE_MAP.hoverId = nextId;
-      canvas.style.cursor = hit ? 'pointer' : 'grab';
-      requestLiveMapDraw();
-    }
-    showLiveMapTip(hit, px, py);
-  });
-
-  const finishPointer = (ev) => {
-    const drag = LIVE_MAP.dragging;
-    LIVE_MAP.dragging = null;
-    if (!drag) return;
-    try { canvas.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
-    if (!drag.moved) {
-      const rect = canvas.getBoundingClientRect();
-      const hit = findLiveMapAircraftAt(ev.clientX - rect.left, ev.clientY - rect.top);
-      if (hit) liveMapPick(hit.id, { center: false });
-      else if (LIVE_MAP.selectedId) {
-        LIVE_MAP.selectedId = null;
-        renderLiveMapSide();
-        requestLiveMapDraw();
-      }
-    }
-  };
-  canvas.addEventListener('pointerup', finishPointer);
-  canvas.addEventListener('pointercancel', () => { LIVE_MAP.dragging = null; });
-  canvas.addEventListener('pointerleave', () => {
-    if (LIVE_MAP.dragging) return;
-    LIVE_MAP.hoverId = null;
-    hideLiveMapTip();
-    requestLiveMapDraw();
-  });
-  canvas.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const factor = ev.deltaY < 0 ? 1.22 : 1 / 1.22;
-    liveMapZoom(factor, ev.clientX - rect.left, ev.clientY - rect.top);
-  }, { passive: false });
-
-  if ('ResizeObserver' in window) {
-    LIVE_MAP.resizeObserver = new ResizeObserver(() => {
-      LIVE_MAP.baseW = 0;
-      clampLiveMapView();
-      requestLiveMapDraw();
-    });
-    LIVE_MAP.resizeObserver.observe(stage);
-  }
-  ensureLiveMapLand();
+  ensureFlightMap();
   refreshLiveMapAfterFlights();
 }
 

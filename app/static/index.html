@@ -16,6 +16,7 @@
       } catch (e) { /* storage blocked: stay light */ }
     })();
   </script>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -173,8 +174,7 @@
           </div>
           <div class="map-layout">
             <div class="map-stage" id="map-stage">
-              <canvas id="live-map-canvas" aria-label="Live flight map"></canvas>
-              <div class="map-tip" id="map-tip" hidden></div>
+              <div id="live-map" class="flight-map" aria-label="Flight map"></div>
               <div class="map-status" id="map-status">Loading your flights&hellip;</div>
               <div class="map-legend">
                 <span><i class="map-dot src-ok"></i>On time</span>
@@ -188,7 +188,7 @@
               <div class="map-list" id="map-list"></div>
             </aside>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions come from ElevateX / Volanta when tracking one of your flights &middot; coastlines: Natural Earth (public domain)</div>
+          <div class="map-foot">Your Dispatch flights only &middot; live positions come from ElevateX / Volanta when tracking one of your flights &middot; map tiles: Protomaps / OpenStreetMap (same source as the ElevateX map)</div>
         </section>
       </div>
     </section>
@@ -925,6 +925,8 @@
   </div>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
   <script src="/static/app.js"></script>
 </body>
