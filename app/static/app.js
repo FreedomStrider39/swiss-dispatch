@@ -1438,6 +1438,10 @@ function fillManualFromImport(preview) {
 }
 
 function startEdit(flight) {
+  if (!isMyFlight(flight)) {
+    toast('Only the pilot flying this flight can amend it — others see a read-only preview.');
+    return;
+  }
   state.editingId = flight.id;
   state.selectedId = flight.id;
   fillForm(flight);
@@ -1555,6 +1559,10 @@ async function submitFlight(ev) {
 }
 
 async function removeFlight(flight) {
+  if (!isMyFlight(flight)) {
+    toast('Only the pilot flying this flight can cancel it — others see a read-only preview.');
+    return;
+  }
   const ok = window.confirm(
     `Cancel and remove flight plan ${flight.flight_number} ` +
     `(${flight.origin.icao} → ${flight.dest.icao})?\n` +
@@ -1817,49 +1825,36 @@ function isTodayFlight(f) {
 
 /* ---------- home page ---------- */
 
+// Home page: one compact airport-board line per flight — estimated time, flight, route,
+// destination, gate and status. Clicking it opens the full Flight details on the Flights tab.
 function renderTodayRow(f) {
   const orig = f.origin.iata || f.origin.icao;
   const destIata = f.dest.iata || f.dest.icao;
-  const block = Number(f.block_min || 0);
-  const blockText = block ? `${Math.floor(block / 60)}h ${String(block % 60).padStart(2, '0')}m` : '';
-  const tags = [];
-  if (f.coordinated) {
-    const shift = f.turn ? f.turn.shift_min : 0;
-    tags.push(
-      `<span class="today-tag ${toneForDelay(shift)}" title="Coordinated from filed ${esc(f.filed_etd_local)} LT">` +
-      `ETD +${f.turn ? f.turn.shift_min : '?'}'</span>`,
-    );
-  }
-  if (f.flight_level) tags.push(`<span class="today-tag mono">${esc(f.flight_level)}</span>`);
-  if (f.route) tags.push('<span class="today-tag">Route filed</span>');
-
+  const gates = f.gates || {};
+  const gateText = (gates.departure || gates.arrival)
+    ? `<span class="today-gate" title="Gates entered by the pilot: ${esc(f.origin.icao)} departure ${esc(gates.departure || '—')} → ${esc(f.dest.icao)} arrival ${esc(gates.arrival || '—')}"><i>Gate</i> ${esc(gates.departure || '—')} <em>→</em> ${esc(gates.arrival || '—')}</span>`
+    : '';
+  const destLabel = f.dest.city || f.dest.name || '';
+  const blockText = Number(f.block_min) ? fmtFlightMinutes(f.block_min) : '';
   return `
     <article class="today-row ${esc(f.status)}" data-open-flight="${f.id}" tabindex="0" role="button"
-             aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)}">
+             aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(STATUS_LABEL[f.status] || f.status)}">
       <div class="today-times">
-        <div class="today-time-pair">
-          <div>
-            <strong class="mono">${esc(f.etd_local)}</strong>
-            <small>${esc(orig)} LT</small>
-          </div>
-          <span class="today-arrow" aria-hidden="true">→</span>
-          <div>
-            <span class="mono">${esc(f.eta_local)}</span>
-            <small>${esc(destIata)} LT</small>
-          </div>
+        <strong class="mono today-etd" title="Estimated off-blocks ${esc(f.etd_local)} ${esc(orig)} LT">${esc(f.etd_local)}</strong>
+        <div class="today-time-sub">
+          <span class="mono today-eta" title="Estimated on-blocks ${esc(f.eta_local)} ${esc(destIata)} LT">${esc(f.eta_local)}</span>
+          <small class="today-zulu mono">${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}</small>
         </div>
-        <small class="today-zulu mono">${fmtZulu(f.etd_utc)} → ${fmtZulu(f.eta_utc)}</small>
+        <small class="today-block">${esc(orig)} → ${esc(destIata)}${blockText ? ` · ${esc(blockText)}` : ''}</small>
       </div>
       <div class="today-main">
         <div class="today-route">
           <span class="today-flt mono">${esc(f.flight_number)}</span>
           <span class="today-route-code">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-          <span class="today-ac">${esc(f.aircraft.reg)} · ${esc(f.aircraft.type_icao)}${f.pilot?.name ? ` · ${esc(f.pilot.name)}` : ''}</span>
         </div>
         <div class="today-sub">
-          <span>${esc(f.origin.icao)} → ${esc(f.dest.icao)}</span>
-          ${blockText ? `<span>${blockText} block</span>` : ''}
-          ${tags.join('')}
+          ${destLabel ? `<span class="today-dest">${esc(destLabel)}</span>` : ''}
+          <span class="today-ac">${esc(f.aircraft.reg)}${f.aircraft.type_icao ? ` · ${esc(f.aircraft.type_icao)}` : ''}</span>
         </div>
       </div>
       <div class="today-side">
@@ -1867,7 +1862,7 @@ function renderTodayRow(f) {
           <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
           ${timingChip(f)}
         </div>
-        <span class="today-open" aria-hidden="true">Open →</span>
+        ${gateText}
       </div>
     </article>`;
 }
@@ -2300,8 +2295,9 @@ function renderRow(f) {
       </div>
       <div class="leg-action">
         <button type="button" class="btn small ghost leg-follow${selected ? ' is-following' : ''}" data-watch="${f.id}">${selected ? 'Following' : 'Follow'}</button>
+        ${isMyFlight(f) ? `
         <button type="button" class="btn small ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>
-        <button type="button" class="btn small ghost danger leg-cancel" data-delete="${f.id}" title="Cancel flight plan ${esc(f.flight_number)}" aria-label="Cancel flight plan ${esc(f.flight_number)}">✕</button>
+        <button type="button" class="btn small ghost danger leg-cancel" data-delete="${f.id}" title="Cancel flight plan ${esc(f.flight_number)}" aria-label="Cancel flight plan ${esc(f.flight_number)}">✕</button>` : ''}
       </div>
     </article>`;
 }
@@ -3172,6 +3168,10 @@ function closeReleaseModal() {
 function showReviewModal(flightId, mode) {
   const f = findFlight(flightId);
   if (!f) return;
+  if (mode === 'release' && !isMyFlight(f)) {
+    toast('Only the pilot flying this flight can sign its release.');
+    return;
+  }
   if (mode === 'release' && f.status === 'completed') {
     toast('This flight is already completed — a release can no longer be signed.');
     return;
@@ -4096,6 +4096,10 @@ async function submitReleaseForm(ev) {
 async function voidRelease(flightId) {
   const f = findFlight(flightId);
   if (!f) return;
+  if (!isMyFlight(f)) {
+    toast('Only the pilot flying this flight can void its release.');
+    return;
+  }
   const ok = window.confirm(
     `Void the flight release for ${f.flight_number}? It will need to be reviewed and signed again.`,
   );
@@ -4116,12 +4120,14 @@ function renderGatesSection(f) {
   const arr = g.arrival || '';
   const orig = f.origin.iata || f.origin.icao;
   const dest = f.dest.iata || f.dest.icao;
+  const editable = isMyFlight(f);
   return `
     <section class="fcard gates-box" data-card="gates">
       <header class="fcard-head">
         <h4>Gates</h4>
         <span class="fcard-meta gate-summary">${esc(orig)} <b>${esc(dep || '—')}</b> <i>→</i> ${esc(dest)} <b>${esc(arr || '—')}</b></span>
       </header>
+      ${editable ? `
       <div class="gates-body">
         <form class="gates-form" id="gates-form" data-flight-id="${f.id}" autocomplete="off">
           <label class="gate-field"><span>Departure gate / stand · ${esc(orig)}</span>
@@ -4135,7 +4141,12 @@ function renderGatesSection(f) {
           </div>
         </form>
         <div id="gates-status" class="release-status small" aria-live="polite"></div>
-      </div>
+      </div>` : `
+      <div class="gates-body gates-readonly">
+        <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || '—')}</strong></div>
+        <div class="gate-ro"><span>Arrival gate / stand · ${esc(dest)}</span><strong class="mono">${esc(arr || '—')}</strong></div>
+        <div class="muted small gates-ro-note">Gates are entered by the pilot flying this flight — read-only preview.</div>
+      </div>`}
     </section>`;
 }
 
@@ -4144,6 +4155,11 @@ async function saveFlightGates(ev) {
   const form = ev.target?.elements ? ev.target : $('#gates-form');
   if (!form?.elements) return;
   const fid = Number(form.dataset.flightId || state.selectedId);
+  const gateFlight = findFlight(fid);
+  if (gateFlight && !isMyFlight(gateFlight)) {
+    toast('Only the pilot flying this flight can edit its gates.');
+    return;
+  }
   const dep = String(form.elements.dep_gate.value || '').trim();
   const arr = String(form.elements.arr_gate.value || '').trim();
   const status = $('#gates-status');
@@ -4341,6 +4357,11 @@ async function submitGroundTime(ev) {
   ev.preventDefault();
   const form = ev.target;
   const fid = Number(form.dataset.flightId || state.selectedId);
+  const gtFlight = findFlight(fid);
+  if (gtFlight && !isMyFlight(gtFlight)) {
+    toast('Only the pilot flying this flight can change its ground time.');
+    return;
+  }
   const raw = Number(form.elements.turn_value.value);
   const unit = String(form.elements.turn_unit.value || 'minutes');
   const factor = unit === 'days' ? 1440 : (unit === 'hours' ? 60 : 1);
@@ -4634,12 +4655,13 @@ function renderWatch() {
             <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
             <span>${esc(acType)}</span>
             <span>· Pilot ${esc(flightPilotName(f))}</span>
+            ${mine ? '' : '<span class="badge dim watch-preview" title="This flight belongs to another pilot. Only the pilot flying it can amend, cancel, sign the release, edit gates or change the ground time — everyone else sees this read-only preview.">READ-ONLY PREVIEW</span>'}
           </div>
         </div>
-        <div class="watch-btns">
+        ${mine ? `<div class="watch-btns">
           <button type="button" class="btn tiny ghost" data-edit-watch="${f.id}">Amend</button>
           <button type="button" class="btn tiny ghost danger" data-delete-watch="${f.id}">Cancel</button>
-        </div>
+        </div>` : ''}
       </header>
 
       <div class="watch-cd timing-${watchTimingClass}">

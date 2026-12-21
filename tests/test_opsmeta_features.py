@@ -182,6 +182,48 @@ def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
         assert client.patch(f"/api/flights/{a['id']}", json={"turn_min": -5}).status_code == 400
 
 
+def test_only_the_pilot_flying_a_flight_can_change_it(monkeypatch):
+    import app.main as main_module
+
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        f = file_flight(client, flight_number="LX1022")
+        fid = f["id"]
+        with session() as conn:
+            conn.execute("UPDATE flight SET owner_id = ?, owner_name = ? WHERE id = ?",
+                         ("owner-uid", "Owner Pilot", fid))
+            conn.execute("UPDATE flight SET dep_gate = 'A48' WHERE id = ?", (fid,))
+            conn.commit()
+
+        # Another signed-in pilot sees a read-only preview: every change is refused (403).
+        monkeypatch.setattr(main_module.cloud_service, "current_user",
+                            lambda conn: {"id": "other-uid", "display_name": "Other Pilot"})
+        other_patch = client.patch(f"/api/flights/{fid}", json={"dep_gate": "B12"})
+        assert other_patch.status_code == 403
+        assert "read-only preview" in other_patch.json()["detail"]
+        assert client.patch(f"/api/flights/{fid}", json={"turn_min": 90}).status_code == 403
+        assert client.delete(f"/api/flights/{fid}").status_code == 403
+        assert client.post(f"/api/flights/{fid}/release",
+                           json={"signature": "Other Pilot", "signature_image": SIG_PNG}).status_code == 403
+        assert client.delete(f"/api/flights/{fid}/release").status_code == 403
+        assert client.post(f"/api/flights/{fid}/ofp-plan").status_code == 403
+        # Nothing changed.
+        still = next(x for x in client.get("/api/flights?track=false").json()["flights"] if x["id"] == fid)
+        assert still["gates"]["departure"] == "A48" and still["turn_min"] is None
+        assert still["released"] is False
+
+        # The owner can still do all of it.
+        monkeypatch.setattr(main_module.cloud_service, "current_user",
+                            lambda conn: {"id": "owner-uid", "display_name": "Owner Pilot"})
+        assert client.patch(f"/api/flights/{fid}", json={"dep_gate": "B12"}).status_code == 200
+        assert client.patch(f"/api/flights/{fid}", json={"turn_min": 75}).status_code == 200
+        signed = client.post(f"/api/flights/{fid}/release",
+                             json={"signature": "Owner Pilot", "signature_image": SIG_PNG})
+        assert signed.status_code == 200, signed.text
+        assert signed.json()["flight"]["released"] is True
+        assert client.delete(f"/api/flights/{fid}/release").status_code == 200
+
+
 def test_ofp_plan_is_stored_fetched_and_preserved_on_edit(monkeypatch):
     payload = _fake_ofp_payload()
     async def fake_fetch(pilot, static_id=None):

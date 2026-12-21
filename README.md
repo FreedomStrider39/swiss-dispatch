@@ -30,7 +30,12 @@ Route). It has four tabs:
 - **Home** â€” full-screen borderless 4K SWISS hero photo fading into the page, current
   location from your latest flight, UTC + home-base local clocks, a weather tab with a
   condition icon, temperature and fading details (visibility, wind, QNH, dew point, clouds)
-  and a clean Today's flights list that reveals as you scroll.
+  and a clean Today's flights list that reveals as you scroll. Each Today's-flights row is a
+  simplified **airport-board strip**: estimated off-blocks time (big) with the estimated
+  on-blocks time and Zulu window beside it, route / block time, flight number + route, destination
+  city + aircraft registration/type, the status + timing chips and the gate tag when gates are
+  set. Pilot name, FL, remarks, coordinations and tracking details are not shown on Home — click
+  the row to open the full Flight details on the Flights tab.
 - **Flight Plan** â€” SimBrief import (preferred) plus the manual filing / amendment form.
 - **Flights** - all filed flights grouped by aircraft, plus the Flight details panel for the selected flight.
 - **Fleet** â€” fleet overview with each airframe's photo, position, status, next flight, one-click
@@ -549,6 +554,17 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   flights / Live for others). The ElevateX / Volanta hint line at the top is gone — the tracker
   name, status and observation time sit in the Live tracking card, and the banner above Flight
   details only appears when the tracker reports an error.
+- **Only the pilot flying a flight can change it — others get a read-only preview**: when a
+  pilot is signed in on the shared fleet, a flight owned by another pilot shows a
+  `READ-ONLY PREVIEW` badge, has no Amend / Cancel buttons (neither on the slip nor in Flight
+  details), no My flight tab (so no release, turnaround services, ground time or OFP actions)
+  and the Gates card shows the gates as static fields without inputs or *Save gates*. The API
+  enforces the same rule: `PATCH /api/flights/{id}` (times/aircraft/route/gates/`turn_min`),
+  `DELETE /api/flights/{id}`, `POST`/`DELETE /api/flights/{id}/release` and
+  `POST /api/flights/{id}/ofp-plan` return **HTTP 403** *"Only the pilot flying this flight can
+  change it — other pilots see a read-only preview."* for anyone but the owner. Filing a new
+  flight, following flights, viewing everything public and the Dispatcher Assistant are not
+  affected; in single-pilot local mode (no signed-in user) every flight is editable.
 - **Configurable turnarounds**: besides the per-aircraft base minimum gap (Fleet → airframe →
   *Minimum gap*, 10–240 min), a flight can carry its own **ground time after this flight** for the
   next leg of the same aircraft from its destination. In **My flight → Turnaround after this

@@ -258,6 +258,30 @@ def _cloud_post(conn, deleted_flight_ids: list[str] | None = None) -> str | None
         return str(exc)
 
 
+def _assert_flight_owner(conn, flight_id: int) -> None:
+    """Only the pilot flying a flight may change it; other pilots get a read-only preview.
+
+    Active whenever a pilot is signed in (shared fleet): amending/cancelling, gates, release
+    signing/voiding, the ground-time override and the OFP plan refresh are owner-only. In
+    single-pilot local mode (no signed-in user) everything stays editable as before.
+    """
+    user = cloud_service.current_user(conn)
+    if not user:
+        return
+    existing = row(conn, "SELECT owner_id FROM flight WHERE id = ?", (flight_id,))
+    if not existing:
+        return  # unknown flight: let the service raise its usual 404
+    owner = str(existing.get("owner_id") or "")
+    if owner and owner != str(user.get("id") or ""):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Only the pilot flying this flight can change it — other pilots see a "
+                "read-only preview."
+            ),
+        )
+
+
 # ---------------------------------------------------------------------------
 # Pilot accounts (Supabase Auth)
 # ---------------------------------------------------------------------------
@@ -827,6 +851,7 @@ def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) ->
     try:
         with session() as conn:
             _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
             result = flights_service.update_flight(
                 conn, flight_id, payload.model_dump(exclude_unset=True), clock
             )
@@ -843,6 +868,7 @@ async def refresh_flight_ofp_plan(flight_id: int, at: str | None = None) -> dict
     try:
         with session() as conn:
             _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
             result = await flights_service.refresh_ofp_plan(conn, flight_id, clock)
             result["cloud_error"] = _cloud_post(conn)
             return result
@@ -858,6 +884,7 @@ def remove_flight(flight_id: int, at: str | None = None) -> dict:
     try:
         with session() as conn:
             _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
             existing = row(conn, "SELECT cloud_id FROM flight WHERE id = ?", (flight_id,))
             cloud_id = (existing or {}).get("cloud_id")
             result = flights_service.delete_flight(conn, flight_id, clock)
@@ -888,6 +915,7 @@ def release_flight(flight_id: int, payload: ReleaseIn, at: str | None = None) ->
     try:
         with session() as conn:
             _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
             result = flights_service.sign_release(
                 conn, flight_id, payload.signature, clock,
                 expected_pilot=_release_pic_name(conn),
@@ -906,6 +934,7 @@ def void_flight_release(flight_id: int, at: str | None = None) -> dict:
     try:
         with session() as conn:
             _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
             result = flights_service.void_release(conn, flight_id, clock)
             result["cloud_error"] = _cloud_post(conn)
             return result
