@@ -465,7 +465,7 @@ function setTab(tab, { push = true } = {}) {
   if (push) {
     try { history.replaceState(null, '', `#${tab}`); } catch { /* ignore */ }
   }
-  if (tab === 'home') { renderHome(); loadLiveMap(); }
+  if (tab === 'home') { renderHome(); refreshLiveMapAfterFlights(); }
   if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
   if (tab === 'rotation') { renderChain(); renderWatch(); }
   if (tab === 'myflight') renderMyFlightPage();
@@ -7981,14 +7981,12 @@ function bindEvents() {
   });
 }
 
-/* ---------- Home live map: all ElevateX + Volanta traffic with routes ---------- */
+/* ---------- Home flight map: our filed SWISS flights with routes and live positions ---------- */
 
 const LIVE_MAP = {
-  data: null,
-  fetchedAt: 0,
-  loading: false,
-  error: null,
-  source: 'all',
+  flights: [],
+  builtAt: 0,
+  statusFilter: 'all', // all | live | upcoming | completed
   showRoutes: true,
   selectedId: null,
   hoverId: null,
@@ -7997,10 +7995,6 @@ const LIVE_MAP = {
   height: 0,
   land: null,
   landPath: null,
-  routePath: null,
-  routeKey: '',
-  baseW: 0,
-  baseH: 0,
   query: '',
   dragging: null,
   drawQueued: false,
@@ -8008,7 +8002,7 @@ const LIVE_MAP = {
   resizeObserver: null,
 };
 
-const LIVE_MAP_REFRESH_MS = 20000;
+const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', delayed: '#e39a1f', late: '#e5484d' };
 
 function liveMapPalette() {
   return {
@@ -8017,9 +8011,9 @@ function liveMapPalette() {
     landStroke: '#274653',
     grid: 'rgba(130,175,205,0.08)',
     gridStrong: 'rgba(130,175,205,0.16)',
-    elevatex: '#ff5d5d',
-    volanta: '#4fb0ff',
-    own: '#ffffff',
+    ok: LIVE_MAP_TIMING_COLORS.on_time,
+    delayed: LIVE_MAP_TIMING_COLORS.delayed,
+    late: LIVE_MAP_TIMING_COLORS.late,
     select: '#ffd166',
   };
 }
@@ -8033,39 +8027,40 @@ function liveMapDistanceNm(lat1, lon1, lat2, lon2) {
   return 2 * radiusNm * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-// Spherical interpolation between two airports (great-circle arc on the map).
-function liveMapGreatCircle(lat1, lon1, lat2, lon2, steps = 48) {
+function liveMapSlerp(lat1, lon1, lat2, lon2, f) {
   const toRad = Math.PI / 180;
   const p1 = lat1 * toRad, l1 = lon1 * toRad, p2 = lat2 * toRad, l2 = lon2 * toRad;
   const d = 2 * Math.asin(Math.min(1, Math.sqrt(
     Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2,
   )));
-  if (!(d > 1e-6)) return [[lat1, lon1], [lat2, lon2]];
+  if (!(d > 1e-6)) return [lat1, lon1];
+  const A = Math.sin((1 - f) * d) / Math.sin(d);
+  const B = Math.sin(f * d) / Math.sin(d);
+  const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+  const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+  const z = A * Math.sin(p1) + B * Math.sin(p2);
+  return [Math.atan2(z, Math.sqrt(x * x + y * y)) / toRad, Math.atan2(y, x) / toRad];
+}
+
+function liveMapArcPoint(lat1, lon1, lat2, lon2, f) {
+  return liveMapSlerp(lat1, lon1, lat2, lon2, Math.max(0, Math.min(1, f)));
+}
+
+function liveMapGreatCircle(lat1, lon1, lat2, lon2, steps = 64) {
   const pts = [];
   for (let i = 0; i <= steps; i += 1) {
-    const f = i / steps;
-    const A = Math.sin((1 - f) * d) / Math.sin(d);
-    const B = Math.sin(f * d) / Math.sin(d);
-    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
-    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
-    const z = A * Math.sin(p1) + B * Math.sin(p2);
-    const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / toRad;
-    const lon = Math.atan2(y, x) / toRad;
-    pts.push([lat, lon]);
+    pts.push(liveMapSlerp(lat1, lon1, lat2, lon2, i / steps));
   }
   return pts;
 }
 
-function liveMapAppendArc(path, lat1, lon1, lat2, lon2, W, H, steps = 26) {
-  const pts = liveMapGreatCircle(lat1, lon1, lat2, lon2, steps);
-  let prevLon = null;
-  for (const [lat, lon] of pts) {
-    const x = ((lon + 180) / 360) * W;
-    const y = ((90 - lat) / 180) * H;
-    if (prevLon === null || Math.abs(lon - prevLon) > 180) path.moveTo(x, y);
-    else path.lineTo(x, y);
-    prevLon = lon;
-  }
+function liveMapBearing(lat1, lon1, lat2, lon2) {
+  const toRad = Math.PI / 180;
+  const p1 = lat1 * toRad, p2 = lat2 * toRad;
+  const dl = (lon2 - lon1) * toRad;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / toRad + 360) % 360;
 }
 
 function buildLiveMapLandPath(W, H) {
@@ -8092,31 +8087,10 @@ function buildLiveMapLandPath(W, H) {
   return path;
 }
 
-function buildLiveMapRoutesPath(W, H) {
-  const path = new Path2D();
-  const aircraft = LIVE_MAP.data?.aircraft || [];
-  for (const a of aircraft) {
-    if (a.on_ground) continue;
-    if (LIVE_MAP.source !== 'all' && a.source !== LIVE_MAP.source) continue;
-    const o = a.origin, d = a.dest;
-    if (!o || !d || o.lat == null || o.lon == null || d.lat == null || d.lon == null) continue;
-    liveMapAppendArc(path, o.lat, o.lon, d.lat, d.lon, W, H, 24);
-  }
-  return path;
-}
-
 function ensureLiveMapPaths(W, H) {
-  const key = `${W}x${H}:${LIVE_MAP.source}`;
   if (LIVE_MAP.baseW !== W || LIVE_MAP.baseH !== H || !LIVE_MAP.landPath) {
     LIVE_MAP.baseW = W; LIVE_MAP.baseH = H;
     LIVE_MAP.landPath = buildLiveMapLandPath(W, H);
-    LIVE_MAP.routePath = LIVE_MAP.showRoutes ? buildLiveMapRoutesPath(W, H) : null;
-    LIVE_MAP.routeKey = key;
-    return;
-  }
-  if (LIVE_MAP.showRoutes && (!LIVE_MAP.routePath || LIVE_MAP.routeKey !== key)) {
-    LIVE_MAP.routePath = buildLiveMapRoutesPath(W, H);
-    LIVE_MAP.routeKey = key;
   }
 }
 
@@ -8137,19 +8111,84 @@ function ensureLiveMapLand() {
   return LIVE_MAP.landPromise;
 }
 
-function liveMapOwnRegs() {
-  const regs = new Set();
-  (state.flights || []).forEach((f) => {
-    if (f.status === 'cancelled') return;
-    if (f.aircraft?.reg) regs.add(String(f.aircraft.reg).toUpperCase());
-  });
-  return regs;
+function liveMapRecordFromFlight(f, now = Date.now()) {
+  const o = f.origin || {}, d = f.dest || {};
+  const pos = f.track?.position || {};
+  const oLat = Number.isFinite(Number(o.lat)) ? Number(o.lat) : null;
+  const oLon = Number.isFinite(Number(o.lon)) ? Number(o.lon) : null;
+  const dLat = Number.isFinite(Number(d.lat)) ? Number(d.lat) : null;
+  const dLon = Number.isFinite(Number(d.lon)) ? Number(d.lon) : null;
+  if (oLat == null || oLon == null) return null;
+  const totalNm = dLat != null && dLon != null ? liveMapDistanceNm(oLat, oLon, dLat, dLon) : 0;
+  const pLat = Number(pos.lat), pLon = Number(pos.lon);
+  const hasPos = Number.isFinite(pLat) && Number.isFinite(pLon);
+  let lat = oLat, lon = oLon, frac = 0, heading = 0, airborne = false;
+
+  if (f.status === 'completed') {
+    if (dLat != null && dLon != null) { lat = dLat; lon = dLon; }
+    frac = 1;
+    const a = liveMapArcPoint(oLat, oLon, dLat ?? oLat, dLon ?? oLon, 0.97);
+    const b = liveMapArcPoint(oLat, oLon, dLat ?? oLat, dLon ?? oLon, 1);
+    heading = liveMapBearing(a[0], a[1], b[0], b[1]);
+  } else if (f.status === 'live' && hasPos) {
+    lat = pLat; lon = pLon;
+    frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
+    const posHeading = Number(pos.hdg);
+    if (Number.isFinite(posHeading)) heading = posHeading;
+    else if (dLat != null && dLon != null) {
+      const next = liveMapArcPoint(lat, lon, dLat, dLon, 0.02);
+      heading = liveMapBearing(lat, lon, next[0], next[1]);
+    }
+    airborne = !(pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1');
+  } else if (f.status === 'live') {
+    const startMs = Date.parse(f.track?.off_utc || f.track?.out_utc || f.etd_utc) || now;
+    const endMs = Date.parse(f.eta_utc) || startMs;
+    frac = endMs > startMs ? Math.max(0, Math.min(1, (now - startMs) / (endMs - startMs))) : 0;
+    if (dLat != null && dLon != null) {
+      [lat, lon] = liveMapArcPoint(oLat, oLon, dLat, dLon, frac);
+      const next = liveMapArcPoint(oLat, oLon, dLat, dLon, Math.min(1, frac + 0.01));
+      heading = liveMapBearing(lat, lon, next[0], next[1]);
+    }
+    airborne = true;
+  } else {
+    if (dLat != null && dLon != null) {
+      const next = liveMapArcPoint(oLat, oLon, dLat, dLon, 0.01);
+      heading = liveMapBearing(oLat, oLon, next[0], next[1]);
+    }
+  }
+
+  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  return {
+    id: `f:${f.id}`,
+    flightId: f.id,
+    ref: f,
+    flight: f.flight_number,
+    callsign: f.callsign,
+    reg: f.aircraft?.reg || '',
+    type: f.aircraft?.type_icao || '',
+    status: f.status,
+    timing: timingCode,
+    color: LIVE_MAP_TIMING_COLORS[timingCode] || LIVE_MAP_TIMING_COLORS.on_time,
+    lat: Math.round(lat * 100000) / 100000,
+    lon: Math.round(lon * 100000) / 100000,
+    heading: Number.isFinite(heading) ? Math.round(heading * 10) / 10 : 0,
+    frac: Math.round(frac * 1000) / 1000,
+    totalNm,
+    airborne,
+    origin: { icao: o.icao || null, iata: o.iata || null, name: o.name || null, city: o.city || null, lat: oLat, lon: oLon },
+    dest: dLat != null && dLon != null
+      ? { icao: d.icao || null, iata: d.iata || null, name: d.name || null, city: d.city || null, lat: dLat, lon: dLon }
+      : null,
+    alt_ft: Number.isFinite(Number(pos.alt_ft)) ? Number(pos.alt_ft) : null,
+    gs_kt: Number.isFinite(Number(pos.gs_kt)) ? Number(pos.gs_kt) : null,
+    vertical_fpm: Number.isFinite(Number(pos.vs_fpm)) ? Number(pos.vs_fpm) : null,
+  };
 }
 
 function liveMapFiltered() {
-  const aircraft = LIVE_MAP.data?.aircraft || [];
-  if (LIVE_MAP.source === 'all') return aircraft;
-  return aircraft.filter((a) => a.source === LIVE_MAP.source);
+  const f = LIVE_MAP.statusFilter;
+  if (f === 'all') return LIVE_MAP.flights;
+  return LIVE_MAP.flights.filter((a) => a.status === f);
 }
 
 function liveMapProject(lat, lon, W, H, v) {
@@ -8208,7 +8247,6 @@ function drawLiveMap() {
   const v = LIVE_MAP.view;
   const cx = W / 2 + v.ox, cy = H / 2 + v.oy;
 
-  // World layer: graticule, land and all airborne route arcs (drawn with the pan/zoom transform).
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(v.scale, v.scale);
@@ -8235,97 +8273,99 @@ function drawLiveMap() {
     ctx.lineWidth = 0.8 / v.scale;
     ctx.stroke(LIVE_MAP.landPath);
   }
-  if (LIVE_MAP.showRoutes && LIVE_MAP.routePath) {
-    ctx.strokeStyle = 'rgba(125,175,215,0.17)';
-    ctx.lineWidth = 0.9 / v.scale;
-    ctx.stroke(LIVE_MAP.routePath);
-  }
   ctx.restore();
 
-  const aircraft = liveMapFiltered();
-  const own = liveMapOwnRegs();
-  const selected = LIVE_MAP.selectedId
-    ? aircraft.find((a) => a.id === LIVE_MAP.selectedId)
-    : null;
-  const hovered = LIVE_MAP.hoverId
-    ? aircraft.find((a) => a.id === LIVE_MAP.hoverId)
-    : null;
+  const flights = liveMapFiltered();
+  const selected = LIVE_MAP.selectedId ? flights.find((a) => a.id === LIVE_MAP.selectedId) : null;
+  const hovered = LIVE_MAP.hoverId ? flights.find((a) => a.id === LIVE_MAP.hoverId) : null;
 
-  // Aircraft dots: ground aircraft first (dim/small), then airborne.
-  for (const pass of [true, false]) {
-    for (const a of aircraft) {
-      if (Boolean(a.on_ground) !== pass) continue;
+  // Route arcs for our flights (faint, timing-coloured). The selected route is drawn on top.
+  if (LIVE_MAP.showRoutes) {
+    for (const a of flights) {
       if (selected && a.id === selected.id) continue;
-      if (hovered && a.id === hovered.id) continue;
-      const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
-      if (x < -8 || x > W + 8 || y < -8 || y > H + 8) continue;
-      const color = a.source === 'elevatex' ? P.elevatex : P.volanta;
-      const isOwn = a.reg && own.has(String(a.reg).toUpperCase());
-      ctx.globalAlpha = pass ? 0.34 : 0.95;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, pass ? 1.25 : 1.9, 0, Math.PI * 2);
-      ctx.fill();
-      if (isOwn) {
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(x, y, pass ? 3.6 : 4.4, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+      if (!a.dest) continue;
+      drawLiveMapArc(ctx, a, W, H, v, {
+        stroke: a.color, alpha: 0.4, width: 1.2, dash: a.status === 'completed' ? [5, 5] : [],
+      });
     }
   }
-  ctx.globalAlpha = 1;
 
-  if (selected) drawLiveMapSelectedRoute(ctx, selected, P, W, H, v);
+  // Aircraft icons for every flight.
+  for (const a of flights) {
+    if (selected && a.id === selected.id) continue;
+    if (hovered && a.id === hovered.id) continue;
+    const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
+    if (x < -14 || x > W + 14 || y < -14 || y > H + 14) continue;
+    drawLiveMapPlane(ctx, x, y, a, v, {
+      size: a.status === 'live' ? 8 : 6.5,
+      alpha: a.status === 'completed' ? 0.72 : 1,
+      halo: false,
+    });
+  }
+
+  if (selected) {
+    drawLiveMapArc(ctx, selected, W, H, v, { stroke: selected.color, alpha: 0.85, width: 1.6, dash: [5, 4] });
+    if (selected.dest && selected.frac > 0) {
+      drawLiveMapArc(ctx, selected, W, H, v, { stroke: '#f5f9fc', alpha: 1, width: 2.4, maxFrac: selected.frac });
+    }
+    drawLiveMapRouteMarkers(ctx, selected, W, H, v);
+  }
+
   if (hovered && (!selected || hovered.id !== selected.id)) {
     const [x, y] = liveMapProject(hovered.lat, hovered.lon, W, H, v);
-    ctx.fillStyle = hovered.source === 'elevatex' ? P.elevatex : P.volanta;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.arc(x, y, 4.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    drawLiveMapPlane(ctx, x, y, hovered, v, { size: 8.5, alpha: 1, halo: true });
   }
-  if (selected) drawLiveMapSelectedAircraft(ctx, selected, P, W, H, v);
+  if (selected) {
+    const [x, y] = liveMapProject(selected.lat, selected.lon, W, H, v);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, 14, 0, Math.PI * 2);
+    ctx.strokeStyle = selected.color;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+    drawLiveMapPlane(ctx, x, y, selected, v, { size: 10, alpha: 1, halo: false, outline: true });
+  }
 }
 
-function drawLiveMapSelectedRoute(ctx, a, P, W, H, v) {
+function liveMapArcScreenPoints(a, W, H, v) {
+  if (!a.dest) return [];
   const o = a.origin, d = a.dest;
-  if (!o || !d || o.lat == null || o.lon == null || d.lat == null || d.lon == null) return;
-  const pts = liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 64);
-  const color = a.source === 'elevatex' ? P.elevatex : P.volanta;
-  const total = liveMapDistanceNm(o.lat, o.lon, d.lat, d.lon);
-  const flown = liveMapDistanceNm(o.lat, o.lon, a.lat, a.lon);
-  const frac = total > 0 ? Math.max(0, Math.min(1, flown / total)) : 0;
-  const screen = pts.map(([lat, lon]) => {
+  return liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 64).map(([lat, lon]) => {
     const [x, y] = liveMapProject(lat, lon, W, H, v);
     return { lat, lon, x, y };
   });
+}
 
-  const strokeSegment = (from, to, style, width, dash) => {
-    ctx.save();
-    ctx.strokeStyle = style;
-    ctx.lineWidth = width;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.setLineDash(dash || []);
-    ctx.beginPath();
-    let prevLon = null;
-    for (let i = from; i <= to; i += 1) {
-      const pt = screen[i];
-      if (!pt) continue;
-      if (prevLon === null || Math.abs(pt.lon - prevLon) > 180) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-      prevLon = pt.lon;
-    }
-    ctx.stroke();
-    ctx.restore();
-  };
-  strokeSegment(0, screen.length - 1, color, 1.4, [4, 4]);
-  const reach = Math.max(1, Math.round(frac * (screen.length - 1)));
-  if (reach > 0) strokeSegment(0, reach, '#f5f9fc', 2.2, []);
+function drawLiveMapArc(ctx, a, W, H, v, opts) {
+  const pts = liveMapArcScreenPoints(a, W, H, v);
+  if (pts.length < 2) return;
+  const last = opts.maxFrac != null
+    ? Math.max(1, Math.round(opts.maxFrac * (pts.length - 1)))
+    : pts.length - 1;
+  ctx.save();
+  ctx.strokeStyle = opts.stroke;
+  ctx.globalAlpha = opts.alpha;
+  ctx.lineWidth = opts.width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash(opts.dash || []);
+  ctx.beginPath();
+  let prevLon = null;
+  for (let i = 0; i <= last; i += 1) {
+    const pt = pts[i];
+    if (prevLon === null || Math.abs(pt.lon - prevLon) > 180) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
+    prevLon = pt.lon;
+  }
+  ctx.stroke();
+  ctx.restore();
+}
 
-  // Origin / destination airport markers and labels.
+function drawLiveMapRouteMarkers(ctx, a, W, H, v) {
+  if (!a.dest) return;
+  const o = a.origin, d = a.dest;
   const [ox, oy] = liveMapProject(o.lat, o.lon, W, H, v);
   const [dx, dy] = liveMapProject(d.lat, d.lon, W, H, v);
   for (const [x, y, code, above] of [
@@ -8334,7 +8374,7 @@ function drawLiveMapSelectedRoute(ctx, a, P, W, H, v) {
   ]) {
     ctx.save();
     ctx.fillStyle = '#07111a';
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = a.color;
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     if (code) {
@@ -8355,27 +8395,29 @@ function drawLiveMapSelectedRoute(ctx, a, P, W, H, v) {
   }
 }
 
-function drawLiveMapSelectedAircraft(ctx, a, P, W, H, v) {
-  const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
-  const color = a.source === 'elevatex' ? P.elevatex : P.volanta;
+function drawLiveMapPlane(ctx, x, y, a, v, { size = 8, alpha = 1, halo = false, outline = false }) {
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(x, y, 12, 0, Math.PI * 2);
-  ctx.strokeStyle = color;
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = alpha;
+  if (halo) {
+    ctx.beginPath();
+    ctx.arc(x, y, size + 4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(6,15,23,0.72)';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
   ctx.translate(x, y);
   ctx.rotate((Number(a.heading) || 0) * Math.PI / 180);
-  ctx.fillStyle = color;
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 1.5;
+  const s = size / 8;
+  ctx.fillStyle = a.color;
+  ctx.strokeStyle = outline ? '#ffffff' : 'rgba(4,9,14,0.85)';
+  ctx.lineWidth = outline ? 1.6 : 1.1;
   ctx.beginPath();
-  ctx.moveTo(0, -8);
-  ctx.lineTo(5.6, 6);
-  ctx.lineTo(0, 3);
-  ctx.lineTo(-5.6, 6);
+  ctx.moveTo(0, -8 * s);
+  ctx.lineTo(5.6 * s, 6 * s);
+  ctx.lineTo(0, 3 * s);
+  ctx.lineTo(-5.6 * s, 6 * s);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
@@ -8384,27 +8426,32 @@ function drawLiveMapSelectedAircraft(ctx, a, P, W, H, v) {
 
 function liveMapAltitudeText(a) {
   const alt = Number(a.alt_ft);
-  if (!Number.isFinite(alt)) return '\u2014';
-  if (!a.on_ground && alt >= 10000) return `FL${Math.round(alt / 100)}`;
+  if (a.alt_ft == null || !Number.isFinite(alt)) return '\u2014';
+  if (a.status === 'live' && alt >= 10000) return `FL${Math.round(alt / 100)}`;
   return `${Math.round(alt).toLocaleString('en-US')} ft`;
 }
 
-function liveMapRowHtml(a, own) {
+function liveMapRowHtml(a) {
+  const f = a.ref;
   const o = a.origin, d = a.dest;
   const orig = o?.iata || o?.icao || '';
   const dest = d?.iata || d?.icao || '';
   const route = orig && dest ? `${orig} &rarr; ${dest}` : (orig || dest || 'route n/a');
-  const title = a.flight || a.callsign || a.reg || 'Unknown';
-  const sub = a.callsign && a.flight && a.callsign !== a.flight ? a.callsign : (a.reg || '');
-  const isOwn = a.reg && own.has(String(a.reg).toUpperCase());
+  const tz = f.origin?.tz || 'UTC';
+  const dep = f.etd_utc ? showTime(f.etd_utc, tz) : '';
+  const subParts = [a.reg, a.type].filter(Boolean).join(' \u00b7 ');
+  const statusTxt = a.status === 'live' ? 'ACTIVE' : a.status === 'completed' ? 'DONE' : 'SCHED';
+  const delay = Number(f.timing?.delay_min || 0);
+  const suffix = a.timing === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
   return `
-    <button type="button" class="map-row${a.id === LIVE_MAP.selectedId ? ' active' : ''}${isOwn ? ' own' : ''}" data-map-pick="${esc(a.id)}">
-      <i class="map-dot src-${a.source === 'elevatex' ? 'elevatex' : 'volanta'}"></i>
+    <button type="button" class="map-row${a.id === LIVE_MAP.selectedId ? ' active' : ''}" data-map-pick="${esc(a.id)}"
+            title="${esc(f.flight_number)} ${esc(route)} \u00b7 ${esc(f.timing?.label || a.timing)}">
+      <i class="map-dot" style="background:${a.color}"></i>
       <span class="map-row-main">
-        <b>${esc(title)}${sub ? ` <small>${esc(sub)}</small>` : ''}</b>
-        <span>${route}</span>
+        <b>${esc(a.flight)}${subParts ? ` <small>${esc(subParts)}</small>` : ''}</b>
+        <span>${route}${dep ? ` &middot; ${esc(dep)}` : ''}</span>
       </span>
-      <span class="map-row-meta mono">${a.on_ground ? 'GND' : esc(liveMapAltitudeText(a))}</span>
+      <span class="map-row-meta mono" title="${esc(f.timing?.label || '')}${suffix}">${statusTxt}</span>
     </button>`;
 }
 
@@ -8412,92 +8459,80 @@ function renderLiveMapList() {
   const host = $('#map-list');
   if (!host) return;
   const all = liveMapFiltered();
-  if (!LIVE_MAP.data) {
-    host.innerHTML = `<div class="map-list-empty">${LIVE_MAP.error ? `Live traffic unavailable: ${esc(LIVE_MAP.error)}` : 'Loading live traffic\u2026'}</div>`;
+  if (!(state.flights || []).length && !LIVE_MAP.builtAt) {
+    host.innerHTML = '<div class="map-list-empty">Loading your flights\u2026</div>';
     return;
   }
   const q = LIVE_MAP.query.trim().toLowerCase();
   let list = all;
   if (q) {
     list = all.filter((a) => [
-      a.callsign, a.flight, a.reg, a.type,
+      a.flight, a.callsign, a.reg, a.type,
       a.origin?.icao, a.origin?.iata, a.origin?.name, a.origin?.city,
       a.dest?.icao, a.dest?.iata, a.dest?.name, a.dest?.city,
+      a.ref?.gates?.departure, a.ref?.gates?.arrival,
     ].some((value) => String(value || '').toLowerCase().includes(q)));
   }
-  list = [...list].sort((a, b) => (Number(a.on_ground) - Number(b.on_ground))
-    || String(a.flight || a.callsign || a.reg || '').localeCompare(String(b.flight || b.callsign || b.reg || '')));
-  const total = list.length;
-  const limit = q ? 40 : 18;
-  const shown = list.slice(0, limit);
-  const own = liveMapOwnRegs();
+  const rank = { live: 0, upcoming: 1, completed: 2 };
+  list = [...list].sort((x, y) => (rank[x.status] ?? 1) - (rank[y.status] ?? 1)
+    || Date.parse(x.ref?.etd_utc || 0) - Date.parse(y.ref?.etd_utc || 0));
   const head = q
-    ? `${total.toLocaleString('en-US')} match${total === 1 ? '' : 'es'}`
-    : `${all.length.toLocaleString('en-US')} aircraft &middot; showing ${shown.length}`;
+    ? `${list.length.toLocaleString('en-US')} match${list.length === 1 ? '' : 'es'}`
+    : `${all.length} flight${all.length === 1 ? '' : 's'}${LIVE_MAP.statusFilter === 'all' ? '' : ' shown'}`;
   host.innerHTML = `
     <div class="map-list-head">${head}</div>
-    ${shown.map((a) => liveMapRowHtml(a, own)).join('')}
-    ${total > shown.length ? `<div class="map-list-more">${q ? `Showing first ${shown.length} of ${total.toLocaleString('en-US')}.` : 'Use the search box to find a callsign, flight, registration or airport.'}</div>` : ''}
-    ${!total ? `<div class="map-list-empty">No aircraft match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.</div>` : ''}`;
+    ${list.map(liveMapRowHtml).join('')}
+    ${!list.length ? `<div class="map-list-empty">${q ? `No flights match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.` : 'No flights filed yet. Import or file a flight plan on the Flight Plan tab.'}</div>` : ''}`;
 }
 
 function renderLiveMapSelected() {
   const host = $('#map-selected');
   if (!host) return;
-  const aircraft = LIVE_MAP.data?.aircraft || [];
-  const a = LIVE_MAP.selectedId ? aircraft.find((x) => x.id === LIVE_MAP.selectedId) : null;
+  const a = LIVE_MAP.selectedId ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId) : null;
   if (!a) {
-    const d = LIVE_MAP.data;
-    const counts = d?.counts || {};
+    const liveCount = LIVE_MAP.flights.filter((x) => x.status === 'live').length;
+    const upcomingCount = LIVE_MAP.flights.filter((x) => x.status === 'upcoming').length;
     host.innerHTML = `
       <div class="map-hint">
-        <strong>Click an aircraft on the map</strong>
-        <span>or pick one from the list to see its route, altitude, speed and progress.</span>
-        ${d ? `<div class="map-hint-counts"><span><i class="map-dot src-elevatex"></i>${(counts.elevatex || 0).toLocaleString('en-US')} ElevateX</span><span><i class="map-dot src-volanta"></i>${(counts.volanta || 0).toLocaleString('en-US')} Volanta</span></div>` : ''}
+        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : 'No flights on the map yet'}</strong>
+        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : 'File or import a flight plan and its route will appear here.'}</span>
+        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#e5484d"></i>${liveCount} active</span><span><i class="map-dot" style="background:#e39a1f"></i>${upcomingCount} scheduled</span><span><i class="map-dot" style="background:#6fb43c"></i>${LIVE_MAP.flights.length} total</span></div>` : ''}
       </div>`;
     return;
   }
+  const f = a.ref;
   const o = a.origin, d = a.dest;
-  const own = liveMapOwnRegs();
-  const isOwn = a.reg && own.has(String(a.reg).toUpperCase());
-  const sourceLabel = a.source === 'elevatex' ? 'ElevateX' : 'Volanta';
-  const srcClass = a.source === 'elevatex' ? 'elevatex' : 'volanta';
   const origC = o?.iata || o?.icao || '\u2014';
   const destC = d?.iata || d?.icao || '\u2014';
   const routeOrigin = o?.name || o?.city || o?.icao || '\u2014';
   const routeDest = d?.name || d?.city || d?.icao || '\u2014';
+  const oTz = f.origin?.tz || 'UTC', dTz = f.dest?.tz || 'UTC';
+  const statusLabel = STATUS_LABEL[f.status] || String(f.status);
   let progressHtml = '';
-  if (o && d && o.lat != null && o.lon != null && d.lat != null && d.lon != null) {
-    const total = liveMapDistanceNm(o.lat, o.lon, d.lat, d.lon);
-    const flown = a.on_ground && liveMapDistanceNm(a.lat, a.lon, d.lat, d.lon) < 15
-      ? total : liveMapDistanceNm(o.lat, o.lon, a.lat, a.lon);
-    const pct = total > 0 ? Math.max(0, Math.min(100, (flown / total) * 100)) : 0;
-    const remain = Math.max(0, total - flown);
+  if (a.totalNm > 0) {
+    const pct = Math.max(0, Math.min(100, a.frac * 100));
+    const remain = Math.max(0, a.totalNm * (1 - a.frac));
     progressHtml = `
       <div class="map-progress">
-        <div class="map-progress-bar"><span style="width:${pct.toFixed(1)}%"></span></div>
+        <div class="map-progress-bar" style="--map-progress:${a.color}"><span style="width:${pct.toFixed(1)}%"></span></div>
         <div class="map-progress-meta">
           <span>${Math.round(pct)}% flown</span>
-          <span>${Math.round(total).toLocaleString('en-US')} nm</span>
+          <span>${Math.round(a.totalNm).toLocaleString('en-US')} nm</span>
           <span>${Math.round(remain).toLocaleString('en-US')} nm to go</span>
         </div>
       </div>`;
   }
-  const title = a.flight || a.callsign || a.reg || 'Unknown';
-  const subParts = [];
-  if (a.callsign && a.callsign !== title) subParts.push(a.callsign);
-  if (a.reg) subParts.push(a.reg);
-  if (a.type) subParts.push(a.type);
-  const metaParts = [a.simulator, a.pilot ? `pilot ${a.pilot}` : ''].filter(Boolean);
-  const updated = a.updated_at ? fmtZulu(a.updated_at) : '';
+  const gates = f.gates || {};
+  const gateHtml = (gates.departure || gates.arrival)
+    ? `<div class="map-sel-meta">Gate ${esc(gates.departure || '\u2014')} &rarr; ${esc(gates.arrival || '\u2014')}</div>` : '';
+  const subParts = [a.callsign && a.callsign !== a.flight ? a.callsign : '', a.reg, a.type].filter(Boolean);
   host.innerHTML = `
     <div class="map-sel">
       <div class="map-sel-top">
-        <span class="map-src-badge src-${srcClass}"><i class="map-dot src-${srcClass}"></i>${esc(sourceLabel)}</span>
-        <span class="map-sel-state ${a.on_ground ? 'ground' : 'air'}">${a.on_ground ? 'ON GROUND' : 'AIRBORNE'}</span>
-        ${isOwn ? '<span class="map-sel-own">YOUR AIRCRAFT</span>' : ''}
+        <span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>
+        ${timingChip(f)}
       </div>
-      <div class="map-sel-title"><b>${esc(title)}</b>${subParts.length ? `<span class="mono">${esc(subParts.join(' \u00b7 '))}</span>` : ''}</div>
+      <div class="map-sel-title"><b>${esc(a.flight)}</b>${subParts.length ? `<span class="mono">${esc(subParts.join(' \u00b7 '))}</span>` : ''}</div>
       <div class="map-sel-route">
         <strong class="mono">${esc(origC)}</strong>
         <i>&rarr;</i>
@@ -8506,12 +8541,19 @@ function renderLiveMapSelected() {
       <div class="map-sel-names">${esc(routeOrigin)} &rarr; ${esc(routeDest)}</div>
       ${progressHtml}
       <div class="map-stats">
-        <div><span>ALT</span><b class="mono">${esc(liveMapAltitudeText(a))}</b></div>
-        <div><span>GS</span><b class="mono">${Number.isFinite(Number(a.gs_kt)) ? `${Math.round(a.gs_kt)} kt` : '\u2014'}</b></div>
-        <div><span>HDG</span><b class="mono">${Number.isFinite(Number(a.heading)) ? `${Math.round(a.heading)}\u00b0` : '\u2014'}</b></div>
+        <div><span>EST. OFF-BLOCKS</span><b class="mono">${esc(showTime(f.etd_utc, oTz))}</b></div>
+        <div><span>EST. ON-BLOCKS</span><b class="mono">${esc(showTime(f.eta_utc, dTz))}</b></div>
+        <div><span>AIR TIME</span><b class="mono">${esc(fmtFlightMinutes(airTimeMin(f)))}</b></div>
       </div>
-      ${a.route ? `<div class="map-sel-atc mono" title="${esc(a.route)}">${esc(a.route)}</div>` : ''}
-      ${(metaParts.length || updated) ? `<div class="map-sel-meta">${esc(metaParts.join(' \u00b7 '))}${metaParts.length && updated ? ' \u00b7 ' : ''}${updated ? `updated ${esc(updated)}` : ''}</div>` : ''}
+      <div class="map-stats">
+        <div><span>ALT</span><b class="mono">${esc(liveMapAltitudeText(a))}</b></div>
+        <div><span>GS</span><b class="mono">${a.gs_kt != null ? `${Math.round(a.gs_kt)} kt` : '&mdash;'}</b></div>
+        <div><span>HDG</span><b class="mono">${Number.isFinite(Number(a.heading)) ? `${Math.round(a.heading)}\u00b0` : '&mdash;'}</b></div>
+      </div>
+      ${gateHtml}
+      <div class="map-sel-actions">
+        <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight &rarr;</button>
+      </div>
     </div>`;
 }
 
@@ -8521,28 +8563,22 @@ function renderLiveMapSide() {
 }
 
 function updateLiveMapChrome() {
-  const d = LIVE_MAP.data;
   const countEl = $('#map-count');
   if (countEl) {
-    countEl.textContent = d
-      ? `${(d.counts?.total || 0).toLocaleString('en-US')} aircraft \u00b7 ${(d.counts?.airborne || 0).toLocaleString('en-US')} airborne`
+    const liveCount = LIVE_MAP.flights.filter((a) => a.status === 'live').length;
+    countEl.textContent = LIVE_MAP.builtAt
+      ? `${LIVE_MAP.flights.length} flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 ${liveCount} active`
       : '';
   }
   const statusEl = $('#map-status');
   if (statusEl) {
-    if (!d) {
-      statusEl.textContent = LIVE_MAP.error ? `Live traffic unavailable: ${LIVE_MAP.error}` : 'Loading live traffic\u2026';
-    } else {
-      const t = d.updated_at ? fmtZulu(d.updated_at) : '';
-      const srcs = d.sources || {};
-      const issues = Object.entries(srcs)
-        .filter(([, info]) => info && info.ok === false)
-        .map(([key, info]) => `${key === 'elevatex' ? 'ElevateX' : 'Volanta'}${info.stale ? ' (last snapshot)' : ' offline'}`);
-      statusEl.textContent = `Updated ${t} \u00b7 ${(d.counts?.elevatex || 0).toLocaleString('en-US')} ElevateX \u00b7 ${(d.counts?.volanta || 0).toLocaleString('en-US')} Volanta${issues.length ? ` \u00b7 ${issues.join(', ')}` : ''}${LIVE_MAP.error ? ` \u00b7 ${LIVE_MAP.error}` : ''}`;
-    }
-    statusEl.classList.toggle('is-error', !d && Boolean(LIVE_MAP.error));
+    const t = LIVE_MAP.builtAt ? fmtZulu(new Date(LIVE_MAP.builtAt).toISOString()) : '';
+    statusEl.textContent = LIVE_MAP.builtAt
+      ? `Updated ${t} \u00b7 ${LIVE_MAP.flights.length} filed flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 live positions from ElevateX / Volanta`
+      : 'Loading your flights\u2026';
+    statusEl.classList.remove('is-error');
   }
-  $$('[data-map-source]').forEach((btn) => btn.classList.toggle('active', btn.dataset.mapSource === LIVE_MAP.source));
+  $$('[data-map-source]').forEach((btn) => btn.classList.toggle('active', btn.dataset.mapSource === LIVE_MAP.statusFilter));
   const routesBtn = $('#map-routes-toggle');
   if (routesBtn) {
     routesBtn.classList.toggle('active', LIVE_MAP.showRoutes);
@@ -8551,46 +8587,26 @@ function updateLiveMapChrome() {
 }
 
 function refreshLiveMapAfterFlights() {
-  if (!LIVE_MAP.data) return;
+  const now = Date.now();
+  LIVE_MAP.flights = (state.flights || [])
+    .filter((f) => f && f.status !== 'cancelled')
+    .map((f) => liveMapRecordFromFlight(f, now))
+    .filter(Boolean);
+  LIVE_MAP.builtAt = now;
+  if (LIVE_MAP.selectedId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.selectedId)) {
+    LIVE_MAP.selectedId = null;
+  }
+  if (LIVE_MAP.hoverId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.hoverId)) {
+    LIVE_MAP.hoverId = null;
+  }
+  ensureLiveMapLand().then(() => requestLiveMapDraw());
   renderLiveMapSide();
+  updateLiveMapChrome();
   requestLiveMapDraw();
 }
 
-async function loadLiveMap({ force = false } = {}) {
-  if (LIVE_MAP.loading) return;
-  if (!force && LIVE_MAP.data && Date.now() - LIVE_MAP.fetchedAt < LIVE_MAP_REFRESH_MS - 1000) return;
-  LIVE_MAP.loading = true;
-  updateLiveMapChrome();
-  if (!LIVE_MAP.data) renderLiveMapList();
-  try {
-    const data = await api(`/api/live-map${force ? '?refresh=true' : ''}`);
-    LIVE_MAP.data = data;
-    LIVE_MAP.fetchedAt = Date.now();
-    LIVE_MAP.error = null;
-    if (LIVE_MAP.selectedId && !(data.aircraft || []).some((a) => a.id === LIVE_MAP.selectedId)) {
-      LIVE_MAP.selectedId = null;
-    }
-    if (LIVE_MAP.hoverId && !(data.aircraft || []).some((a) => a.id === LIVE_MAP.hoverId)) {
-      LIVE_MAP.hoverId = null;
-    }
-    LIVE_MAP.routePath = null;
-    LIVE_MAP.routeKey = '';
-    ensureLiveMapLand().then(() => requestLiveMapDraw());
-    renderLiveMapSide();
-    updateLiveMapChrome();
-    requestLiveMapDraw();
-  } catch (e) {
-    LIVE_MAP.error = e.message || String(e);
-    updateLiveMapChrome();
-    renderLiveMapList();
-  } finally {
-    LIVE_MAP.loading = false;
-  }
-}
-
 function liveMapPick(id, { center = false } = {}) {
-  const aircraft = LIVE_MAP.data?.aircraft || [];
-  const a = aircraft.find((x) => x.id === id);
+  const a = LIVE_MAP.flights.find((x) => x.id === id);
   if (!a) return;
   LIVE_MAP.selectedId = a.id;
   renderLiveMapSide();
@@ -8603,7 +8619,7 @@ function liveMapCenterOn(a) {
   const W = LIVE_MAP.width, H = LIVE_MAP.height, v = LIVE_MAP.view;
   const nx = (a.lon + 180) / 360;
   const ny = (90 - a.lat) / 180;
-  v.scale = Math.max(v.scale, 2.4);
+  v.scale = Math.max(v.scale, 2.2);
   v.ox = -(nx * W - W / 2) * v.scale;
   v.oy = -(ny * H - H / 2) * v.scale;
   clampLiveMapView();
@@ -8636,7 +8652,7 @@ function findLiveMapAircraftAt(px, py) {
   if (!W || !H) return null;
   const v = LIVE_MAP.view;
   let best = null;
-  let bestDist = 11;
+  let bestDist = 12;
   for (const a of liveMapFiltered()) {
     const [x, y] = liveMapProject(a.lat, a.lon, W, H, v);
     const dist = Math.hypot(x - px, y - py);
@@ -8655,14 +8671,14 @@ function showLiveMapTip(a, px, py) {
   const o = a.origin, d = a.dest;
   const orig = o?.iata || o?.icao || '';
   const dest = d?.iata || d?.icao || '';
-  const title = a.flight || a.callsign || a.reg || 'Unknown';
+  const time = showTime(a.ref.etd_utc, a.ref.origin?.tz || 'UTC');
   tip.innerHTML = `
-    <b>${esc(title)}</b>${a.reg ? ` <span class="mono">${esc(a.reg)}</span>` : ''}
-    <span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : 'Route n/a'}</span>
-    <small>${a.on_ground ? 'On ground' : `${esc(liveMapAltitudeText(a))} \u00b7 ${Number.isFinite(Number(a.gs_kt)) ? `${Math.round(a.gs_kt)} kt` : ''}`}</small>`;
+    <b>${esc(a.flight)}</b>${a.reg ? ` <span class="mono">${esc(a.reg)}</span>` : ''}
+    <span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : '&mdash;'}${time ? ` &middot; ${esc(time)}` : ''}</span>
+    <small>${esc(STATUS_LABEL[a.status] || a.status)} &middot; ${esc(a.ref.timing?.label || '')}${a.alt_ft != null ? ` &middot; ${esc(liveMapAltitudeText(a))}` : ''}</small>`;
   tip.hidden = false;
   const W = LIVE_MAP.width || 600;
-  const left = Math.min(Math.max(8, px + 14), Math.max(8, W - 200));
+  const left = Math.min(Math.max(8, px + 14), Math.max(8, W - 210));
   const top = Math.max(8, py - 58);
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
@@ -8684,9 +8700,7 @@ function initLiveMap() {
   root.addEventListener('click', (ev) => {
     const srcBtn = ev.target.closest('[data-map-source]');
     if (srcBtn) {
-      LIVE_MAP.source = srcBtn.dataset.mapSource;
-      LIVE_MAP.routePath = null;
-      LIVE_MAP.routeKey = '';
+      LIVE_MAP.statusFilter = srcBtn.dataset.mapSource;
       renderLiveMapSide();
       updateLiveMapChrome();
       requestLiveMapDraw();
@@ -8694,8 +8708,6 @@ function initLiveMap() {
     }
     if (ev.target.closest('#map-routes-toggle')) {
       LIVE_MAP.showRoutes = !LIVE_MAP.showRoutes;
-      LIVE_MAP.routePath = null;
-      LIVE_MAP.routeKey = '';
       updateLiveMapChrome();
       requestLiveMapDraw();
       return;
@@ -8711,6 +8723,11 @@ function initLiveMap() {
     const pick = ev.target.closest('[data-map-pick]');
     if (pick) {
       liveMapPick(pick.dataset.mapPick, { center: true });
+      return;
+    }
+    const openBtn = ev.target.closest('[data-map-open-flight]');
+    if (openBtn) {
+      openFlightInRotation(openBtn.dataset.mapOpenFlight);
     }
   });
 
@@ -8796,9 +8813,7 @@ function initLiveMap() {
     LIVE_MAP.resizeObserver.observe(stage);
   }
   ensureLiveMapLand();
-  renderLiveMapSide();
-  updateLiveMapChrome();
-  requestLiveMapDraw();
+  refreshLiveMapAfterFlights();
 }
 
 async function init() {
@@ -8824,7 +8839,6 @@ async function init() {
   setInterval(updateClocks, 1000);
   setInterval(tickCountdowns, 1000);
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
-  setInterval(() => { if (state.activeTab === 'home' && !uiSuspended()) loadLiveMap(); }, LIVE_MAP_REFRESH_MS);
   setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
   setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 5000);

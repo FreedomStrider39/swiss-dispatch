@@ -479,19 +479,20 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   labels can never overlap mid-transition; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and
   My schedule rows (cancelled flights show a static red CANCELLED pill).
-- **Home - Live map (bottom of Home)**: every aircraft currently reported by the **ElevateX**
-  and **Volanta** public live feeds on one self-contained world map (bundled Natural Earth
-  coastlines, no external map tiles or libraries). Aircraft are colour-coded by source
-  (ElevateX red, Volanta blue; your own registrations get a white ring) and faint great-circle
-  route arcs are drawn for all airborne aircraft with a route (`Routes` toggle). Click an
-  aircraft or pick one from the searchable list to select it: the map draws its origin ->
-  destination route with the flown part highlighted, and the side card shows the airports,
-  distance / % flown / distance to go, altitude (FL / ft), ground speed, heading, ATC route
-  string, simulator and pilot. Drag to pan, wheel or +/- to zoom (up to 10x), `Reset` returns
-  to the world view; `All / ElevateX / Volanta` filter both the map and the list. Data comes
-  from `GET /api/live-map` (server-side merged and cached for 15 s, refreshed by the page
-  every 20 s; a failing source keeps its last good snapshot and shows a warning in the status
-  line). Clicking a list row centres the map on that aircraft.
+- **Home - Flight map (bottom of Home)**: a clean, ElevateX-style dark world map that shows
+  **only your filed SWISS flights** from Dispatch - not real-world traffic. Each flight has its
+  great-circle route arc coloured by timing (green on time, orange delayed, red late), with a
+  small plane icon on top: scheduled flights sit at their origin, completed flights at their
+  destination (dashed route), and active flights follow the tracker position when available
+  (otherwise they are interpolated along the route by elapsed time). The `Active / Scheduled /
+  Completed` filter applies to both map and list; `Routes` toggles the route arcs. Click a
+  flight (or search by flight, route, registration, type or gate) to highlight its route - the
+  flown part in white, origin/destination markers and labels - and show a side card with status
+  / timing chips, airports, % flown, distance and remaining nm, Est. off-blocks / Est. on-blocks
+  / Air time, live ALT / GS / HDG when tracked, gates and an *Open flight* shortcut. The list
+  updates whenever the flights refresh (10 s while live, 60 s idle). Drag to pan, wheel or +/- to
+  zoom (up to 10x), Reset returns to the world view; coastlines are bundled Natural Earth data
+  (no external map tiles or libraries).
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on
@@ -964,7 +965,6 @@ app/
     times.py           Milestones, countdown, local â†” UTC helpers
     simbrief.py        Prefill/OFP URLs + latest-OFP import parser
     assistant.py       Dispatcher Assistant context + NVIDIA NIM client
-    live_map.py        Merged ElevateX + Volanta live traffic for the Home map (cached)
     metar.py           METAR fetch, normalised weather summary + 5-minute cache
     airframes.py       Airframe DB search, online enrichment, registration & profile merge
   static/              Vanilla JS UI: Home, Flights (read-only tracker), My flight, My schedule,
@@ -1053,11 +1053,6 @@ the default date for a new filing is the home base's local date.
 - `POST /api/assistant/chat` - `{messages: [{role, content}]}` â†’ NVIDIA NIM reply
   `{reply, model, usage, actions, changed}` with live Dispatch context; can execute flight,
   settings and aircraft tools; requires the NVIDIA API key
-- `GET /api/live-map?refresh=` - all live aircraft from the ElevateX and Volanta public feeds
-  (`{updated_at, cached, counts, sources, aircraft}`; each aircraft has position, altitude,
-  speed, heading, source, simulator, pilot, origin/destination airport briefs and ATC route;
-  merged result cached for 15 s, `refresh=true` forces a new fetch; failed sources keep their
-  last good snapshot with `ok: false`)
 - `GET /api/metar?station=LSZH&force=` - cached METAR for any station (default home base) with raw text plus a
   normalised `weather` block (condition/icon label, temperature, dew point, humidity, wind,
   visibility, QNH, clouds, flight category)

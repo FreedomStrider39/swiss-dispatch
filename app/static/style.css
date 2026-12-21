@@ -5584,3 +5584,11 @@ details[open] > summary .drop-chev {
 .map-foot { margin-top: 8px; font-size: 10px; color: var(--muted-2); }
 @media (max-width: 1050px) { .map-layout { grid-template-columns: minmax(0, 1fr); } .map-side { max-height: none; } .map-list { max-height: 260px; } }
 @media (max-width: 680px) { .map-stage { height: 360px; } .map-controls { justify-content: flex-start; } .map-legend { display: none; } }
+
+/* ================= v0.5.1: flight map tweaks (our flights only) ================= */
+.map-dot.src-ok { background: #6fb43c; }
+.map-dot.src-delayed { background: #e39a1f; }
+.map-dot.src-late { background: #e5484d; }
+.map-progress-bar span { background: var(--map-progress, var(--red)); }
+.map-sel-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
+.map-sel-top .chip, .map-sel-top .timing-chip { font-size: 8.5px; padding: 2px 8px; }

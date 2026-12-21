@@ -20,7 +20,6 @@ from .services import airframes as airframes_service
 from .services import assistant as assistant_service
 from .services import cloud as cloud_service
 from .services import flights as flights_service
-from .services import live_map as live_map_service
 from .services import metar as metar_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
@@ -802,16 +801,6 @@ async def get_metar(station: str | None = None, force: bool = False) -> dict:
     with session() as conn:
         home = row(conn, "SELECT icao FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
     return await metar_service.fetch_metar(station or home.get("icao") or config.HOME_AIRPORT, force)
-
-
-@app.get("/api/live-map")
-async def get_live_map(refresh: bool = False) -> dict:
-    """All live aircraft from the ElevateX and Volanta public feeds, with routes."""
-    with session() as conn:
-        try:
-            return await live_map_service.get_live_map(conn, refresh=refresh)
-        except Exception as exc:  # noqa: BLE001 - surface a clean API error
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/simbrief/latest")
