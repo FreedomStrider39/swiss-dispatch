@@ -1942,6 +1942,13 @@ def update_flight(
 ) -> dict:
     now = now or now_utc()
     base = _base_flight(conn, flight_id)
+    # Past (completed) flights are read-only for amendments; only ops settings such as gates and
+    # the ground-time after this flight remain editable (they never change the flown route).
+    ops_only_patch = bool(patch) and all(
+        k in ("dep_gate", "arr_gate", "turn_min") for k in patch
+    )
+    if _flight_status(now, base) == "completed" and not ops_only_patch:
+        raise ValueError("Completed flights cannot be amended.")
     fields = _resolve_filing(conn, patch, base)
     if "turn_min" in patch:
         raw_turn = patch.get("turn_min")

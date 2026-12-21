@@ -587,7 +587,7 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **My flight page (top-level, owner only)**: your current or next flight with a picker for your
   other flights (`Live` first, then upcoming, completed, cancelled) and **Amend** /
   **Cancel flight** (or **Restore flight**) buttons. Two columns:
-  - **Operations** - countdown, Timeline, **Gates** (editable inputs + **Save gates**), ground
+  - **Operations** - **Pre-flight order** guide (6 numbered steps with pop-up tooltips on\n    hover/tap: OFP -> sign release -> gates -> turnaround & services -> ground time -> follow\n    live), countdown, Timeline, **Gates** (editable inputs + **Save gates**), ground
     time after this flight, **Flight release**, Turnaround after this flight, **Turnaround
     before departure**, **Turnaround services** (rule-based services + equipment and handling
     notes at the destination, configuration-change services), **Open OFP** / **Generate on
@@ -609,7 +609,7 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **GSX stays internal**: the GSX status card is no longer shown in the UI. GSX is still polled
   every 5 s and combined with ElevateX to derive the ground phase (pushback / taxi / at stand)
   and to complete landed flights at the stand.
-- **Only the pilot flying a flight can change it - others get a read-only preview**: the
+- **Past (completed) flights cannot be amended**: once a flight is completed it is kept as\n  flown - the Amend buttons are hidden on My flight / My schedule (VIEW ONLY badge), and\n  `PATCH /api/flights/{id}` returns **400** *Completed flights cannot be amended.* for\n  any operational change. Only ops settings (gates and the ground-time after this flight)\n  remain editable.\n- **Only the pilot flying a flight can change it - others get a read-only preview**: the
   **Flights** page is a read-only tracker for everyone. When a pilot is signed in on the shared
   fleet, a flight owned by another pilot carries a `READ-ONLY` tag in its details header (no
   MY FLIGHT shortcut), gates are static fields, and My flight / My schedule only list your own

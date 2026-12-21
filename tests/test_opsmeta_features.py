@@ -453,6 +453,38 @@ def test_timing_reports_early_when_actuals_beat_the_schedule():
         assert fl["timing"]["basis"] == "actual_in"
 
 
+def test_completed_flights_cannot_be_amended_but_ops_settings_still_can():
+    import datetime as _dt
+
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        f = file_flight(client, flight_number="LX1022", block_min=70)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="in_block",
+                out_utc="2027-06-15T04:28:00Z", off_utc="2027-06-15T04:38:00Z",
+                on_utc="2027-06-15T05:28:00Z", in_utc="2027-06-15T05:32:00Z",
+                source="elevatex",
+            ), now=_dt.datetime(2027, 6, 15, 5, 35, tzinfo=_dt.UTC))
+            conn.commit()
+        later = "2027-06-15T05:36:00Z"
+        # Amending a past (completed) flight is refused.
+        for patch in (
+            {"flight_number": "LX1029"},
+            {"etd_local": "07:00"},
+            {"notes": "Too late"},
+            {"cancelled": True},
+        ):
+            r = client.patch(f"/api/flights/{f['id']}?at={later}", json=patch)
+            assert r.status_code == 400, (patch, r.text)
+            assert "Completed flights cannot be amended" in r.json()["detail"]
+        # Ops settings (gates, ground time after the flight) remain allowed.
+        assert client.patch(f"/api/flights/{f['id']}?at={later}", json={"dep_gate": "A48"}).status_code == 200
+        r = client.patch(f"/api/flights/{f['id']}?at={later}", json={"turn_min": 90})
+        assert r.status_code == 200 and r.json()["flight"]["turn_min"] == 90
+
+
 def test_flight_track_history_endpoint_returns_altitude_snapshots():
     import datetime as _dt
 

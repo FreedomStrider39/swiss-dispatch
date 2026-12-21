@@ -1586,7 +1586,11 @@ function fillManualFromImport(preview) {
 
 function startEdit(flight) {
   if (!isMyFlight(flight)) {
-    toast('Only the pilot flying this flight can amend it — others see a read-only preview.');
+    toast('Only the pilot flying this flight can amend it - others see a read-only preview.');
+    return;
+  }
+  if (flight.status === 'completed') {
+    toast('Completed flights cannot be amended - they are kept as flown.');
     return;
   }
   state.editingId = flight.id;
@@ -5145,6 +5149,78 @@ function pickMyFlight() {
   return completed[0] || mine[0];
 }
 
+// Step-by-step pre-flight guide with pop-up tooltips (hover / focus / tap).
+function preflightGuideSteps(f) {
+  const gates = f.gates || {};
+  const hasOfp = Boolean(f.ofp_url || f.ofp_plan);
+  const released = Boolean(f.released);
+  const depGate = gates.departure || '';
+  const arrGate = gates.arrival || '';
+  const gatesReady = Boolean(depGate && arrGate);
+  const gatesPartial = Boolean(depGate || arrGate);
+  const completed = f.status === 'completed';
+  const liveOrDone = f.status === 'live' || completed;
+  return [
+    {
+      title: 'Review the SimBrief OFP',
+      hint: hasOfp ? 'OFP ready - open it and check route, times, fuel and weather.' : 'Open or generate the OFP on SimBrief first.',
+      done: hasOfp,
+      tip: 'Step 1 of 6 - Start with the SimBrief OFP and briefing (Open OFP, or Generate on SimBrief if it is missing). Check route, times, fuel and weather before anything else.',
+    },
+    {
+      title: 'Sign the flight release',
+      hint: released ? `Signed by ${f.released_by || 'PIC'}` : 'Review the OFP, draw or paste your signature, then type your name.',
+      done: released,
+      tip: 'Step 2 of 6 - Review then sign the flight release as Pilot-in-Command: draw or paste your signature first, then type your name exactly as on your profile. Do this before boarding closes / off-blocks (the release is due at the OFP review milestone, normally 60 min before ETD). Amending flight details afterwards voids the release.',
+    },
+    {
+      title: 'Set the gates',
+      hint: gatesReady ? `Gate ${depGate} -> ${arrGate}` : (gatesPartial ? 'One gate saved - add the other if known.' : 'Enter the departure and arrival gate / stand.'),
+      done: gatesReady,
+      tip: 'Step 3 of 6 - Enter your departure gate / stand and, if known, the arrival gate / stand. Saving gates is an ops setting and never voids the signed release.',
+    },
+    {
+      title: 'Check turnaround & services',
+      hint: 'Inbound aircraft, minimum gap, handling services and equipment.',
+      done: Boolean(f.turn) || completed,
+      tip: 'Step 4 of 6 - Check the turnaround: when the inbound aircraft lands, the minimum gap and earliest legal off-blocks, then review the rule-based turnaround services and equipment for this flight / destination.',
+    },
+    {
+      title: 'Set ground time after this flight',
+      hint: f.turn_min ? `${f.turn_min} min custom ground time` : 'Optional: override the gap before the next leg of this aircraft.',
+      done: Boolean(f.turn_min) || completed,
+      optional: !f.turn_min,
+      tip: 'Step 5 of 6 - Optional: override the ground time after this flight (for the next leg of the same aircraft) in minutes, hours or days. Leave it on Use rule to let Dispatch calculate it.',
+    },
+    {
+      title: 'Fly & follow live',
+      hint: completed ? 'Flight completed - kept as flown and no longer amendable.' : (liveOrDone ? 'Live tracking, wind-aware ETA and top of descent are active.' : 'After off-blocks follow live tracking, ETA forecast and TOD.'),
+      done: liveOrDone,
+      tip: 'Step 6 of 6 - Fly and follow live: tracker position, altitude trail, wind-aware ETA and top of descent. The flight completes automatically at on-blocks (or when GSX reports the aircraft at stand). Completed flights can no longer be amended.',
+    },
+  ];
+}
+
+function renderPreflightGuide(f) {
+  const steps = preflightGuideSteps(f);
+  const rows = steps.map((s) => `
+      <li class="pf-step tip${s.done ? ' done' : ''}" tabindex="0" data-tip="${esc(s.tip)}">
+        <span class="pf-dot" aria-hidden="true">${s.done ? '&#10003;' : (s.optional ? '&middot;' : '')}</span>
+        <span class="pf-body">
+          <span class="pf-title">${esc(s.title)}${s.optional && !s.done ? ' <em class="pf-opt">optional</em>' : ''}</span>
+          <span class="pf-hint">${esc(s.hint)}</span>
+        </span>
+      </li>`).join('');
+  return `
+    <section class="fcard pf-card" data-card="preflight">
+      <header class="fcard-head">
+        <h4>Pre-flight order <span class="fsec-airport">how to start this flight</span></h4>
+        <span class="fcard-meta">hover / tap a step for details</span>
+      </header>
+      <ol class="pf-steps">${rows}</ol>
+    </section>`;
+}
+
 function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
@@ -5186,6 +5262,7 @@ function renderMyFlightPage() {
       </div>` : '';
   const isCancelled = f.status === 'cancelled';
   const opsCol = `
+      ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
       ${renderGatesSection(f, true)}
       ${renderGroundTimeCard(f)}
@@ -5238,7 +5315,7 @@ function renderMyFlightPage() {
           </div>
         </div>
         <div class="watch-btns">
-          <button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button>
+          ${f.status !== 'completed' ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button>` : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>'}
           ${f.cancelled
             ? `<button type="button" class="btn small ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore flight</button>`
             : (f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>` : '')}
@@ -5325,7 +5402,7 @@ function renderMySchedulePage() {
         </div>
         <div class="ms-actions">
           <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
-          <button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>
+          ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
           ${isCancelled
             ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`
             : (f.status !== 'completed' ? `<button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel</button>` : '')}
@@ -7725,6 +7802,15 @@ function bindEvents() {
       state.detailOpen[target.dataset.sec] = target.open;
     }
   }, true);
+
+  // Pop-up tooltips: tap / click a .tip element to pin its tooltip open (hover/focus already show it).
+  document.addEventListener('click', (ev) => {
+    const tip = ev.target.closest('.tip');
+    document.querySelectorAll('.tip.tip-open').forEach((el) => {
+      if (el !== tip) el.classList.remove('tip-open');
+    });
+    if (tip && tip.dataset.tip) tip.classList.toggle('tip-open');
+  });
 
   // My flight / My schedule pages: actions outside the Flights details panel.
   document.addEventListener('click', (ev) => {
