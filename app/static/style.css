@@ -1252,7 +1252,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .watch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .watch-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .watch-ident { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
-.watch-title .flt { font-size: 22px; font-weight: 800; line-height: 1.05; color: var(--red); }
+.watch-title .flt { font-size: 22px; font-weight: 800; line-height: 1.05; color: var(--ink); }
 .watch-title .route { font-size: 17px; font-weight: 700; }
 .watch-sub {
   display: flex;
@@ -1326,10 +1326,10 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .watch-cd.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
 .watch-cd.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
 .watch-cd.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
-.cd-hero.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
-.cd-hero.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; }
-.cd-hero.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
-.cd-hero.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
+.cd-hero.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; --cd-end: #345c00; }
+.cd-hero.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; --cd-end: #1b4f82; }
+.cd-hero.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; --cd-end: var(--amber-ink); }
+.cd-hero.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; --cd-end: #800000; }
 /* No aircraft photo: fall back to the timing-coloured fill so the white text stays readable. */
 .cd-hero:not(.has-photo) .watch-cd.timing-on-time {
   background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
@@ -1359,7 +1359,12 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .cd-hero.cd-wide.has-photo::before {
   inset: 0 0 0 auto;
   width: 45%;
-  background: linear-gradient(90deg, rgba(8, 10, 15, 0.32) 0%, rgba(8, 10, 15, 0.12) 45%, rgba(8, 10, 15, 0.16) 100%);
+  background: linear-gradient(90deg,
+    var(--cd-end, #345c00) 0%,
+    color-mix(in srgb, var(--cd-end, #345c00) 55%, transparent) 2.5%,
+    color-mix(in srgb, var(--cd-end, #345c00) 18%, transparent) 5.5%,
+    rgba(8, 10, 15, 0) 9%,
+    rgba(8, 10, 15, 0) 100%);
 }
 .cd-hero.cd-wide .watch-cd {
   width: 55%;
@@ -2816,7 +2821,7 @@ details[open] > summary .drop-chev {
 .today-gate em { font-style: normal; color: var(--muted); padding: 0 1px; }
 .today-main { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .today-route { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.today-flt { font-size: 16px; font-weight: 800; letter-spacing: 0.01em; color: var(--red-dark); }
+.today-flt { font-size: 16px; font-weight: 800; letter-spacing: 0.01em; color: var(--ink); }
 .today-route-code { font-size: 17px; font-weight: 600; letter-spacing: 0.04em; color: var(--ink); }
 .today-route-code i { padding: 0 3px; font-style: normal; color: var(--red); }
 .today-ac { font-size: 11.5px; color: var(--muted); }
@@ -2905,7 +2910,7 @@ details[open] > summary .drop-chev {
   background: linear-gradient(90deg, var(--strip-soft), var(--surface) 65%);
   border-bottom: 1px solid var(--line);
 }
-.sb-head .flt { font-size: 17px; color: var(--red-dark); }
+.sb-head .flt { font-size: 17px; color: var(--ink); }
 .sb-head .route { font-size: 15px; }
 .sb-gen { margin-left: auto; }
 .sb-grid {
@@ -5482,6 +5487,50 @@ details[open] > summary .drop-chev {
 .mf-pick:hover { border-color: var(--line-2); }
 .mf-pick.active { border-color: var(--ink-2); box-shadow: inset 0 -2px 0 var(--red); background: var(--bg); }
 .mf-pick.cancelled b, .mf-pick.cancelled span { color: var(--red-dark); }
+.mf-turnaround-card { padding: 0; gap: 0; }
+.mf-turnaround-card > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 11px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.mf-turnaround-card > summary::-webkit-details-marker { display: none; }
+.mf-turnaround-card > summary:focus-visible { outline: 2px solid var(--red-line); outline-offset: 2px; border-radius: 10px; }
+.mf-turnaround-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.mf-turnaround-title::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--red);
+}
+.mf-turnaround-route { font-size: 11.5px; font-weight: 700; color: var(--ink-2); }
+.mf-turnaround-meta { flex: 1 1 160px; min-width: 0; }
+.mf-turnaround-summary .drop-chev { margin-left: auto; }
+.mf-turnaround-card[open] > summary { border-bottom: 1px solid var(--line); }
+.mf-turnaround-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+.mf-turnaround-body > .fcard {
+  border: 0;
+  border-top: 1px dashed var(--line);
+  border-radius: 0;
+  padding: 12px 0 0;
+  background: transparent;
+}
+.mf-turnaround-body > .fcard:first-child { border-top: 0; padding-top: 0; }
 .mf-route-wrap { padding-top: 0; }
 .mf-route-card { gap: 10px; }
 .mf-route-wrap .mf-route-map { width: 100%; height: 440px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #060f17; cursor: grab; }
@@ -5592,7 +5641,7 @@ details[open] > summary .drop-chev {
 .ms-time small { font-size: 9.5px; color: var(--muted); margin-top: 2px; }
 .ms-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ms-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
-.ms-flt { font-size: 15px; font-weight: 800; color: var(--red-dark); }
+.ms-flt { font-size: 15px; font-weight: 800; color: var(--ink); }
 .ms-route { font-size: 14px; font-weight: 700; color: var(--ink); }
 .ms-route i { font-style: normal; color: var(--red); padding: 0 2px; }
 .ms-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; }

@@ -637,6 +637,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     list) and **ILS / LOC frequencies** (runway ILS/LOC frequencies in MHz taken from the
     SimBrief OFP takeoff/landing runway tables). Weather is no longer duplicated inside the
     airport cards.
+  - All turnaround content (before departure, after this flight / ground time and turnaround
+    services) is grouped into one collapsible **Turnaround** dropdown at the bottom of the
+    Briefing column; the transition between the timing-coloured half of the wide countdown
+    card and the aircraft photo is faded. Flight numbers use the normal white (dark theme) /
+    ink text colour instead of red (cancelled flights stay red).
   - Destination **Turnaround after this flight** includes the home-base/outstation badge,
     turnaround time, outstation note, next sector, service tags (APU, catering, cleaning,
     lavatory, water, fuel, baggage) and the ground-time override; **Turnaround services**

@@ -2950,6 +2950,35 @@ function renderTurnaroundServicesCard(f) {
     </section>`;
 }
 
+// My flight: one collapsible Turnaround dropdown in the Briefing (right) column holding
+// everything about the turnaround before departure, after this flight and the services.
+function renderTurnaroundDropdown(f) {
+  const before = renderTurnSection(f);
+  const after = renderGroundTimeCard(f);
+  const services = renderTurnaroundServicesCard(f);
+  const parts = [before, after, services].filter(Boolean);
+  if (!parts.length) return '';
+  const orig = f.origin.iata || f.origin.icao;
+  const dest = f.dest.iata || f.dest.icao;
+  const own = Number(f.turn_min || 0);
+  const ruleMin = f.arrival_briefing?.turnaround?.min_turn;
+  const meta = own > 0
+    ? `${fmtGroundDuration(own)} ground time`
+    : (ruleMin != null ? `${ruleMin} min minimum` : 'standard turnaround');
+  return `
+    <details class="fcard mf-turnaround-card fdrop" data-card="turnaround-main" data-sec="turnaround-main"${detailOpenAttr('turnaround-main', false)}>
+      <summary class="mf-turnaround-summary">
+        <span class="mf-turnaround-title">Turnaround</span>
+        <span class="mf-turnaround-route mono">${esc(orig)} → ${esc(dest)}</span>
+        <span class="mf-turnaround-meta muted small">${esc(meta)} · before departure + after this flight + services</span>
+        ${dropChev()}
+      </summary>
+      <div class="mf-turnaround-body">
+        ${parts.join('')}
+      </div>
+    </details>`;
+}
+
 async function loadStationMetar(icao) {
   const code = String(icao || '').trim().toUpperCase();
   if (!code) return;
@@ -5659,10 +5688,7 @@ function renderMyFlightPage() {
       ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
       ${renderGatesSection(f, true)}
-      ${renderGroundTimeCard(f)}
       ${renderReleaseCard(f)}
-      ${renderTurnSection(f)}
-      ${renderTurnaroundServicesCard(f)}
       <div class="watch-links">${renderOfpLinks(f)}</div>
       ${renderEvents(f)}`;
   const sideCol = `
@@ -5670,7 +5696,8 @@ function renderMyFlightPage() {
       ${renderTracker(f)}
       ${myFlightWeatherCard(f, orig, destIata)}
       ${renderArrivalBriefing(f)}
-      ${renderDepartureBriefing(f)}`;
+      ${renderDepartureBriefing(f)}
+      ${renderTurnaroundDropdown(f)}`;
   host.innerHTML = `
     ${head}
     <article class="watch-card mf-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
@@ -5704,11 +5731,11 @@ function renderMyFlightPage() {
       ${renderCountdownCard(f, { wide: true })}
       <div class="mf-grid">
         <div class="mf-col mf-col-main">
-          <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, turnaround, ground time</small></h2>
+          <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, timeline</small></h2>
           ${opsCol}
         </div>
         <aside class="mf-col mf-col-side">
-          <h2 class="mf-col-title"><span>Briefing</span><small>Live, forecast, weather, airports</small></h2>
+          <h2 class="mf-col-title"><span>Briefing</span><small>Live, forecast, weather, airports, turnaround</small></h2>
           ${sideCol}
         </aside>
       </div>
