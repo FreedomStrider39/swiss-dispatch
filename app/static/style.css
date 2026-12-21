@@ -6163,6 +6163,23 @@ details[open] > summary .drop-chev {
 .gate-gsx-note b { color: var(--red); font-size: 12px; }
 .gate-gsx-note span { color: var(--muted-2); font-weight: 500; }
 
+/* NVIDIA NIM forecast review strip inside the Flight forecast card. */
+.fc-ai-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 9px 0 2px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(79, 176, 255, 0.25);
+  background: rgba(79, 176, 255, 0.07);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.fc-ai-review .fc-ai-text { color: var(--muted); flex: 1 1 180px; }
+.fc-ai-review em { font-style: normal; color: var(--ink); font-weight: 700; }
+
 /* Mobile companion pairing block in Settings. */
 .mobile-pair-grid {
   display: grid;

@@ -22,6 +22,7 @@ from .services import cloud as cloud_service
 from .services import flights as flights_service
 from .services import metar as metar_service
 from .services import mobile as mobile_service
+from .services import nim_forecast as nim_forecast_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
@@ -870,6 +871,22 @@ def get_one_flight(flight_id: int, at: str | None = None) -> dict:
     try:
         with session() as conn:
             return flights_service.flight_payload(conn, flight_id, clock)
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.post("/api/flights/{flight_id}/forecast-nim")
+async def get_forecast_nim(flight_id: int, at: str | None = None) -> dict:
+    """Ask NVIDIA NIM to review the deterministic ETA/TOD forecast (bounded advisory)."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            flight = flights_service.flight_payload(conn, flight_id, clock)
+            try:
+                review = await nim_forecast_service.review_flight(conn, flight, clock)
+            except nim_forecast_service.NimForecastError as exc:
+                return {"ok": False, "detail": str(exc)}
+            return {"ok": True, "review": review}
     except LookupError as exc:
         raise _http(exc) from exc
 

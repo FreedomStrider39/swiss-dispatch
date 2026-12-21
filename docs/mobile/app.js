@@ -554,6 +554,21 @@
     }
     return `<div class="countdown-label">Landing in</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · ${esc(fc.etaSource === 'live' ? 'live forecast' : (fc.etaSource === 'actual' ? 'actual' : 'SimBrief plan'))}</div>`;
   }
+  function aiReviewHtml(f) {
+    const fc = f.forecast || {};
+    const r = fc.aiReview;
+    if (!r || !r.summary) return '';
+    const adj = [];
+    if (Number.isFinite(Number(fc.aiEtaAdjustmentMin)) && Math.abs(Number(fc.aiEtaAdjustmentMin)) >= 0.05) {
+      const v = Number(fc.aiEtaAdjustmentMin);
+      adj.push(`ETA ${v > 0 ? '+' : ''}${v.toFixed(1)} min`);
+    }
+    if (Number.isFinite(Number(fc.aiTodAdjustmentMin)) && Math.abs(Number(fc.aiTodAdjustmentMin)) >= 0.05) {
+      const v = Number(fc.aiTodAdjustmentMin);
+      adj.push(`TOD ${v > 0 ? '+' : ''}${v.toFixed(1)} min`);
+    }
+    return `<div class="notice ai-review"><b>NIM forecast review${r.confidence ? ` · ${esc(r.confidence)} confidence` : ''}</b>${adj.length ? ` <span class="mono">${esc(adj.join(' · '))}</span>` : ''}<br>${esc(r.summary)}</div>`;
+  }
   function todCard(f) {
     const fc = f.forecast || {};
     const t = f.track || {};
@@ -803,6 +818,7 @@
         </div>` : ''}
         <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
       </article>
+      ${aiReviewHtml(f)}
       ${todCard(f)}
       ${nextUpCardHtml(f)}
       ${renderMiniControls(f)}

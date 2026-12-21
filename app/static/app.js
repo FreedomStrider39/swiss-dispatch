@@ -187,6 +187,9 @@ const state = {
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
   myFlightId: null,     // selected flight on the My flight page
+  nimReviews: {},       // flight id -> latest NVIDIA NIM forecast review
+  nimFetchAt: {},       // flight id -> last review request timestamp
+  nimPending: {},       // flight id -> request in flight
   metarData: {},        // icao -> full /api/metar?station= payload
   metarPending: {},     // icao -> true while the station weather is being fetched
   releaseId: null,
@@ -2292,6 +2295,31 @@ function pickDefaultFlight(flights) {
   return null;
 }
 
+function maybeLoadNimReview() {
+  const live = (state.flights || []).find((f) => f.status === 'live' && f.ofp_plan && !f.cancelled);
+  if (!live) return;
+  const now = Date.now();
+  if (state.nimPending && state.nimPending[live.id]) return;
+  if (now - Number((state.nimFetchAt || {})[live.id] || 0) < 4 * 60000) return;
+  state.nimFetchAt = state.nimFetchAt || {};
+  state.nimPending = state.nimPending || {};
+  state.nimFetchAt[live.id] = now;
+  state.nimPending[live.id] = true;
+  api(`/api/flights/${live.id}/forecast-nim`, { method: 'POST' })
+    .then((res) => {
+      if (res && res.ok && res.review) {
+        state.nimReviews = state.nimReviews || {};
+        state.nimReviews[live.id] = res.review;
+        if (state.activeTab === 'myflight') renderMyFlightPage();
+        else if (state.activeTab === 'rotation') renderWatch();
+        else if (state.activeTab === 'home') renderHome();
+        else if (state.activeTab === 'myschedule') renderMySchedulePage();
+      }
+    })
+    .catch(() => {})
+    .finally(() => { state.nimPending[live.id] = false; });
+}
+
 async function loadFlights({ force = false } = {}) {
   const qs = new URLSearchParams();
   if (force) qs.set('force_track', 'true');
@@ -2321,6 +2349,7 @@ async function loadFlights({ force = false } = {}) {
     renderMySchedulePage();
     renderFleet();
     refreshLiveMapAfterFlights();
+    maybeLoadNimReview();
     updateAircraftAvailability();
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
       const schedAc = findFleetAircraft(state.scheduleReg);
@@ -3395,6 +3424,35 @@ function _windAdjustedSeconds(fixes, startNm, endNm, opts) {
   return totalSec;
 }
 
+function _applyNimReviewToForecast(f, fc, nowMs) {
+  const review = f && state.nimReviews ? state.nimReviews[f.id] : null;
+  if (!review) return fc;
+  const out = { ...fc, aiReview: review, aiAssisted: false };
+  if (out.completed || out.etaSource !== 'live') return out;
+  const conf = String(review.confidence || 'low').toLowerCase();
+  const factor = conf === 'high' ? 1 : (conf === 'medium' ? 0.75 : 0);
+  let eta = Number(review.eta_adjustment_min) || 0;
+  let tod = Number(review.tod_adjustment_min) || 0;
+  eta = Math.max(-6, Math.min(6, eta)) * factor;
+  tod = Math.max(-4, Math.min(4, tod)) * factor;
+  if (Math.abs(eta) < 0.25) eta = 0;
+  if (Math.abs(tod) < 0.25) tod = 0;
+  if (eta && Number.isFinite(out.etaMs)) {
+    out.etaMs = Math.max(nowMs + 30000, out.etaMs + eta * 60000);
+    out.eteMin = Math.max(0, (out.etaMs - nowMs) / 60000);
+    if (Number.isFinite(out.taxiInMin)) out.landingMs = out.etaMs - out.taxiInMin * 60000;
+    out.aiEtaAdjustmentMin = Math.round(eta * 100) / 100;
+    out.aiAssisted = true;
+  }
+  if (tod && Number.isFinite(out.todMs) && !out.todPassed) {
+    out.todMs = Math.max(nowMs + 30000, out.todMs + tod * 60000);
+    out.todInMin = Math.max(0, (out.todMs - nowMs) / 60000);
+    out.aiTodAdjustmentMin = Math.round(tod * 100) / 100;
+    out.aiAssisted = true;
+  }
+  return out;
+}
+
 function flightForecast(f, nowMs = Date.now()) {
   const t = (f && f.track) || {};
   const pos = t.position || {};
@@ -3622,7 +3680,7 @@ function flightForecast(f, nowMs = Date.now()) {
     ? { dir: Number.isFinite(pwd) ? Math.round(pwd) : null, kt: Number.isFinite(pws) ? Math.round(pws) : null }
     : null;
   const nextFix = fixes.find((x) => Number(x.d) > alongNm) || last;
-  return {
+  const result = {
     ...out,
     etaMs,
     todMs, todSource, todPassed, todInMin, todDistNm,
@@ -3639,6 +3697,7 @@ function flightForecast(f, nowMs = Date.now()) {
     stage: String(nextFix.st || ''),
     simWind,
   };
+  return _applyNimReviewToForecast(f, result, nowMs);
 }
 
 // Forecast time in the selected mode (Zulu → "0941Z", LT → "04:41 LT").
@@ -3655,6 +3714,17 @@ function _forecastRel(ms, nowMs) {
   const m = Math.floor((abs % 3600000) / 60000);
   const txt = `${h}h ${String(m).padStart(2, '0')}m`;
   return diff >= 0 ? `in ${txt}` : `${txt} ago`;
+}
+
+function _nimAdjText(fc) {
+  const parts = [];
+  if (Number.isFinite(fc.aiEtaAdjustmentMin) && Math.abs(fc.aiEtaAdjustmentMin) >= 0.05) {
+    parts.push(`ETA ${fc.aiEtaAdjustmentMin > 0 ? '+' : ''}${fc.aiEtaAdjustmentMin.toFixed(1)} min`);
+  }
+  if (Number.isFinite(fc.aiTodAdjustmentMin) && Math.abs(fc.aiTodAdjustmentMin) >= 0.05) {
+    parts.push(`TOD ${fc.aiTodAdjustmentMin > 0 ? '+' : ''}${fc.aiTodAdjustmentMin.toFixed(1)} min`);
+  }
+  return parts.join(' · ');
 }
 
 function renderForecastCard(f) {
@@ -3721,6 +3791,11 @@ function renderForecastCard(f) {
           ${todBlock}
         </div>
       </div>
+      ${fc.aiReview ? `<div class="fc-ai-review">
+        <span class="badge ${fc.aiReview.confidence === 'high' ? 'green' : 'blue'}">NIM ${esc(fc.aiReview.confidence || 'review')}</span>
+        <span class="fc-ai-text">${esc(fc.aiReview.summary || 'Forecast reviewed by NVIDIA NIM.')}</span>
+        ${fc.aiAssisted ? `<em class="mono">${esc(_nimAdjText(fc))}</em>` : ''}
+      </div>` : ''}
       <div class="fc-notes">
         ${windBits.length ? `<span class="fc-wind mono">${esc(windBits.join(' · '))}</span>` : ''}
         ${fc.hasPlan && Number.isFinite(fc.remainingNm)

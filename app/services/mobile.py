@@ -1521,8 +1521,16 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if not _news or time.monotonic() - _news_at > NEWS_REFRESH_SECONDS:
             await _refresh_news(client)
         items = flights_service.list_flights(conn, now)
+        from . import nim_forecast as nim_forecast_service
+        for item in items:
+            if item.get("status") == "live" and item.get("ofp_plan"):
+                try:
+                    nim_forecast_service.ensure_review(conn, item, now)
+                except Exception:  # noqa: BLE001 - AI review is best effort
+                    pass
         snapshot = build_snapshot(conn, items, gsx_data, now)
         apply_timing_marks(conn, snapshot)
+        nim_forecast_service.apply_cached_to_snapshot(snapshot)
         profile_full = _profile_info(conn)
         profile_hash = snapshot.get("profile_hash") or ""
         desktop_uid = snapshot.get("desktop_user_id")

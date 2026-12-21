@@ -66,6 +66,12 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   TAS performance ratio and constant-Mach temperature correction, and rebuilds ETA and TOD
   leg-by-leg instead of scaling the whole cruise by one speed ratio. Faster/slower-than-plan
   is shown from the resulting remaining-time ratio.
+- **NVIDIA NIM forecast reviewer** - the configured NVIDIA NIM model reviews the deterministic
+  ETA/TOD together with remaining leg winds, live wind/OAT/GS and departure/destination
+  METAR. It can only apply a bounded advisory refinement (ETA max ±6 min, TOD max ±4 min,
+  scaled by confidence; low confidence = no change) and shows a short reason + confidence in
+  the forecast card (desktop) and Home card (mobile). Results are cached per flight/route
+  bucket and all failures fall back silently to the deterministic forecast.
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
@@ -200,7 +206,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.6 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.13.0 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
