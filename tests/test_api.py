@@ -1631,15 +1631,16 @@ def test_import_simbrief_into_scheduled_flight(monkeypatch):
         res = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
         assert res.status_code == 200, res.text
         updated = res.json()["flight"]
+        # Importing the OFP updates the route only; everything else stays as filed.
         assert updated["route"] == "DEGES1S DEGES Z2 GVA"
-        assert updated["alternate"] == "LSGG"
-        assert updated["flight_level"] == "FL350"
-        assert updated["cost_index"] == "25"
-        assert updated["pax"] == 148
-        assert updated["block_min"] == 70
-        assert updated["simbrief_params"]["callsign"] == "SWR1022"
-        assert updated["simbrief_params"]["fin"] == "205"
-        assert updated["simbrief_params"]["destrwy"] == "25R"
+        assert updated["alternate"] is None
+        assert updated["flight_level"] is None
+        assert updated["cost_index"] is None
+        assert updated["pax"] is None
+        assert updated["block_min"] == flight["block_min"]
+        assert updated["etd_utc"] == flight["etd_utc"]
+        assert updated["simbrief_params"] == {}
+        assert "ofp_plan" not in updated or updated["ofp_plan"] is None
         assert calls[0] == ("123456", f"DISPATCH_{flight['id']}")
         assert calls[1] == ("123456", None)
 

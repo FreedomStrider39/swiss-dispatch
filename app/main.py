@@ -883,7 +883,7 @@ def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) ->
 
 @app.post("/api/flights/{flight_id}/import-simbrief")
 async def import_flight_simbrief(flight_id: int, at: str | None = None) -> dict:
-    """Import the latest SimBrief OFP into an already scheduled flight."""
+    """Import the latest SimBrief OFP route into an already scheduled flight."""
     clock = _clock(at)
     try:
         with session() as conn:

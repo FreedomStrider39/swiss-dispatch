@@ -5174,7 +5174,7 @@ function renderOfpLinks(f) {
     links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
   }
   if (f.status !== 'completed' && f.status !== 'cancelled') {
-    links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP into this scheduled flight — updates route, times, block, pax and OFP plan">Import SimBrief OFP</button>`);
+    links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight — updates only the route">Import SimBrief OFP</button>`);
   }
   return links.join('');
 }
@@ -5194,9 +5194,9 @@ async function importSimbriefIntoFlight(fid) {
     const res = await api(`/api/flights/${fid}/import-simbrief`, { method: 'POST' });
     await loadFlights();
     if (res.release_voided) {
-      toast(`${flight.flight_number} release voided ? SimBrief OFP changed flight details, review and sign again`);
+      toast(`${flight.flight_number} release voided — the SimBrief OFP route changed, review and sign again`);
     }
-    toast(`SimBrief OFP imported into ${flight.flight_number} ? route, times, block and OFP plan updated`, 'ok');
+    toast(`SimBrief OFP route imported into ${flight.flight_number}`, 'ok');
   } catch (e) {
     toast(e.message);
   }
@@ -5607,7 +5607,7 @@ function renderMySchedulePage() {
         </div>
         <div class="ms-actions">
           <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
-          ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP into this scheduled flight">Import OFP</button>` : ''}
+          ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight">Import OFP</button>` : ''}
           ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
           ${isCancelled
             ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`

@@ -2271,11 +2271,10 @@ def list_flights(
 async def import_simbrief(
     conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
 ) -> dict:
-    """Import the latest SimBrief OFP into an already scheduled flight.
+    """Import the latest SimBrief OFP route into an already scheduled flight.
 
-    Updates the flight's route, alternate, level, cost index, passengers, block time,
-    scheduled times and SimBrief params/OFP plan from the SimBrief OFP (the flight's own
-    static_id first, otherwise the latest OFP when it matches this route and flight number).
+    Only the flight's route is updated from the SimBrief OFP (the flight's own static_id
+    first, otherwise the latest OFP when it matches this route and flight number).
     """
     from . import simbrief as simbrief_service
 
@@ -2336,23 +2335,12 @@ async def import_simbrief(
             f"({base_origin} -> {base_dest})."
         )
     filing = preview.get("filing") or {}
-    existing_params = opsmeta.parse_params(base.get("simbrief_params_json"))
-    new_params = dict(existing_params)
-    for key, value in (preview.get("simbrief_params") or {}).items():
-        if key in opsmeta.SPECIAL_KEYS or value in (None, ""):
-            continue
-        new_params[key] = value
-    plan = preview.get("ofp_plan")
-    if plan:
-        new_params[opsmeta.PLAN_KEY] = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
-    patch: dict = {"simbrief_params": new_params, "alternate": filing.get("alternate")}
-    for key in ("route", "flight_level", "cost_index", "pax", "block_min", "date", "etd_local"):
-        value = filing.get(key)
-        if value not in (None, ""):
-            patch[key] = value
-    result = update_flight(conn, flight_id, patch, now)
-    result["ofp_plan"] = plan
-    return result
+    route = filing.get("route")
+    if not route:
+        raise ValueError("The SimBrief OFP has no route to import.")
+    # Importing the OFP only updates the flight's route; times, block, pax, level, alternate
+    # and the other SimBrief parameters keep the values filed in Dispatch.
+    return update_flight(conn, flight_id, {"route": route}, now)
 
 
 async def refresh_ofp_plan(

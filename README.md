@@ -269,11 +269,11 @@ airframe. The form fields are locked/auto-filled, and the prefill link enforces 
 **Import SimBrief OFP for a scheduled flight**: every scheduled (not completed/cancelled) flight
 shows **Import OFP** on My schedule and **Import SimBrief OFP** on My flight details. It pulls
 the latest SimBrief OFP for that flight (`DISPATCH_{id}` first, otherwise the latest OFP when
-the route and flight number match), updates route, alternate, flight level, cost index,
-passengers, block time, scheduled times, SimBrief params and the OFP navlog used for the live
-ETA/TOD forecast (`POST /api/flights/{id}/import-simbrief`), and voids a signed release if
-operational fields changed. A different route is rejected. Completed flights cannot be
-imported/amended.
+the route and flight number match) and updates **only the flight's route**
+(`POST /api/flights/{id}/import-simbrief`); alternate, flight level, cost index, passengers,
+block time, scheduled times and SimBrief params keep the values filed in Dispatch. A route
+change voids a signed release. A SimBrief OFP for a different route is rejected. Completed
+flights cannot be imported/amended.
 
 **Aircraft-location rule**: a flight must depart from where its aircraft is - the destination of
 its last non-cancelled flight in filed order, or the home base `LSZH` for an airframe that has
