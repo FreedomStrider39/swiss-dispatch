@@ -1265,33 +1265,76 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .watch-sub .badge { font-size: 9.5px; padding: 3px 7px; }
 .watch-btns { display: flex; gap: 6px; flex: none; }
 
+/* Countdown hero: the aircraft photo sits behind the card; the timing colour is the border
+   only and the card itself is transparent. */
+.cd-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 12px;
+  min-width: 0;
+}
+.cd-hero.has-photo { background: #0b0e14; }
+.cd-hero-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 60%;
+  filter: saturate(0.95);
+}
+.cd-hero.has-photo::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(100deg, rgba(8, 10, 15, 0.86) 0%, rgba(8, 10, 15, 0.64) 50%, rgba(8, 10, 15, 0.34) 100%);
+  pointer-events: none;
+}
+.cd-hero-credit {
+  position: absolute;
+  right: 9px;
+  bottom: 6px;
+  z-index: 4;
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.6);
+  text-decoration: none;
+}
+.cd-hero-credit:hover { color: #fff; }
+.cd-hero.has-photo .watch-cd { padding-bottom: 21px; }
 .watch-cd {
-  /* Countdown card follows schedule timing: green on time, orange delayed, red late. */
+  /* Timing colour is the border only (green on time, orange delayed, red late). */
+  --cd-color: #6fb43c;
   --cd-accent: #e4efd2;
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 4px 12px;
   padding: 14px 16px 13px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
+  border: 2px solid var(--cd-color);
+  border-radius: 12px;
+  background: transparent;
   color: #fff;
-  box-shadow: 0 14px 26px -16px rgba(52, 92, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
-.watch-cd.timing-on-time {
-  --cd-accent: #e4efd2;
+.watch-cd.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
+.watch-cd.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
+.watch-cd.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
+/* No aircraft photo: fall back to the timing-coloured fill so the white text stays readable. */
+.cd-hero:not(.has-photo) .watch-cd.timing-on-time {
   background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
-  box-shadow: 0 14px 26px -16px rgba(52, 92, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-.watch-cd.timing-delayed {
-  --cd-accent: #ffe9bf;
+.cd-hero:not(.has-photo) .watch-cd.timing-delayed {
   background: linear-gradient(135deg, #c97e00 0%, #a86000 55%, var(--amber-ink) 100%);
-  box-shadow: 0 14px 26px -16px rgba(217, 119, 6, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-.watch-cd.timing-late {
-  --cd-accent: #f7d2cc;
+.cd-hero:not(.has-photo) .watch-cd.timing-late {
   background: linear-gradient(135deg, #cc0000 0%, #a60000 55%, #800000 100%);
-  box-shadow: 0 14px 26px -16px rgba(204, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 .cd-main { min-width: 0; }
 .cd-label {
@@ -5376,28 +5419,6 @@ details[open] > summary .drop-chev {
 .ms-panel .empty.small { padding: 14px 12px; font-size: 12px; }
 
 /* ================= v0.4.1: aircraft card, dual weather, compact arrival ================= */
-.ac-photo-card {
-  position: relative;
-  padding: 0;
-  overflow: hidden;
-  border-radius: 12px;
-  background: var(--panel-2);
-}
-.ac-photo-card img { display: block; width: 100%; height: 220px; object-fit: cover; transition: transform 0.6s ease; }
-.ac-photo-card:hover img { transform: scale(1.03); }
-.ac-photo-card .ac-open {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.ac-photo-card .ac-open:focus-visible { outline: 2px solid var(--red); outline-offset: -3px; }
-.ac-photo-card .airframe-photo-credit { z-index: 2; }
-@media (max-width: 620px) { .ac-photo-card img { height: 170px; } }
-
 .wx-stage { display: grid; min-width: 0; }
 .wx-pane {
   grid-area: 1 / 1;

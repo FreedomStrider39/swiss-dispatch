@@ -4706,7 +4706,7 @@ function renderCountdownCard(f) {
   const airNote = Number(f.block_min) && air !== Number(f.block_min)
     ? `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`
     : `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`;
-  return `
+  const card = `
       <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
         <div class="cd-main">
           <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'EST. OFF-BLOCKS IN'}</span>
@@ -4736,6 +4736,32 @@ function renderCountdownCard(f) {
           </div>
         </div>
       </div>`;
+  const photo = aircraftPhotoInfo(f);
+  if (!photo.src) return `<div class="cd-hero">${card}</div>`;
+  return `
+    <div class="cd-hero has-photo">
+      <img class="cd-hero-bg" src="${esc(photo.src)}" alt="${esc(photo.alt)}" loading="lazy" referrerpolicy="no-referrer"
+           onerror="this.closest('.cd-hero')?.classList.remove('has-photo'); this.remove();" />
+      ${photo.creditHtml}
+      ${card}
+    </div>`;
+}
+
+// Aircraft photo behind the countdown card (from the fleet airframe profile).
+function aircraftPhotoInfo(f) {
+  const reg = f.aircraft?.reg || '';
+  const fleetAc = (typeof findFleetAircraft === 'function' && findFleetAircraft(reg)) || null;
+  const ac = { ...(f.aircraft || {}), ...(fleetAc || {}) };
+  const src = ac.photo_url || ac.photo_thumb_url || '';
+  if (!src) return { src: '', alt: '', creditHtml: '' };
+  const typeName = ac.type_name || f.aircraft?.type_name || ac.type_icao || f.aircraft?.type_icao || '';
+  const creditText = ac.photo_credit ? `Photo: ${ac.photo_credit}` : '';
+  const creditHtml = creditText
+    ? (ac.photo_page_url
+      ? `<a class="cd-hero-credit" href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">${esc(creditText)}</a>`
+      : `<span class="cd-hero-credit">${esc(creditText)}</span>`)
+    : '';
+  return { src, alt: `${reg} ${typeName}`.trim(), creditHtml };
 }
 
 /* ---------- timeline: whole flight, coloured by delay, offsets in minutes ---------- */
@@ -4963,30 +4989,6 @@ function renderRegistrationCard(f) {
         <span class="fcard-meta">${others.length} other${others.length === 1 ? '' : 's'} · ${esc(showTime(new Date(now).toISOString(), 'UTC'))}</span>
       </header>
       <div class="reg-rows">${others.map(rowHtml).join('')}</div>
-    </section>`;
-}
-
-// Flights details section: the operating aircraft's photo used full-bleed as the card
-// background (click opens the airframe profile; the photo credit stays visible).
-function renderAircraftCard(f) {
-  const reg = f.aircraft?.reg;
-  if (!reg) return '';
-  const fleetAc = (typeof findFleetAircraft === 'function' && findFleetAircraft(reg)) || null;
-  const ac = { ...(f.aircraft || {}), ...(fleetAc || {}) };
-  const src = ac.photo_url || ac.photo_thumb_url || '';
-  if (!src) return '';
-  const typeName = ac.type_name || f.aircraft?.type_name || ac.type_icao || f.aircraft?.type_icao || '';
-  const creditText = ac.photo_credit ? `Photo: ${ac.photo_credit}` : '';
-  const credit = creditText
-    ? (ac.photo_page_url
-      ? `<a class="airframe-photo-credit" href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">${esc(creditText)}</a>`
-      : `<span class="airframe-photo-credit">${esc(creditText)}</span>`)
-    : '';
-  return `
-    <section class="fcard ac-card ac-photo-card" data-card="aircraft">
-      <img src="${esc(src)}" alt="${esc(reg)} ${esc(typeName)}" loading="lazy" referrerpolicy="no-referrer" />
-      <button type="button" class="ac-open" data-aircraft-profile="${esc(reg)}" aria-label="Open the airframe profile for ${esc(reg)}" title="${esc(reg)} · ${esc(typeName)} — open airframe profile"></button>
-      ${credit}
     </section>`;
 }
 
@@ -5361,13 +5363,11 @@ function renderWatch() {
   // coloured whole-flight timeline and the other flights on this registration.
   const forecastCard = renderForecastCard(f);
   const trackingCard = renderTracker(f);
-  const aircraftCard = renderAircraftCard(f);
   const timelineCard = renderTimelineCard(f, forecast);
   const regCard = renderRegistrationCard(f);
   const livePanel = `
       ${forecastCard}
       ${trackingCard}
-      ${aircraftCard}
       ${timelineCard}
       ${regCard}
       ${(!forecastCard && !trackingCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
@@ -7634,11 +7634,6 @@ function bindEvents() {
     const watchTab = ev.target.closest('[data-watch-tab]');
     if (watchTab) {
       setWatchTab(watchTab.dataset.watchTab, { manual: true, fade: true });
-      return;
-    }
-    const acProfile = ev.target.closest('[data-aircraft-profile]');
-    if (acProfile) {
-      openAirframeProfile(acProfile.dataset.aircraftProfile);
       return;
     }
     const regRow = ev.target.closest('[data-open-reg-flight]');

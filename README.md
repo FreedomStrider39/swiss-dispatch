@@ -495,7 +495,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   (`ON STAND -> PUSHBACK -> TAXI -> TAKEOFF -> AIRBORNE -> LANDING -> TAXI -> AT STAND`; once
   completed `STATUS` reads `PROGRESS DONE`). The three time columns are **Est. off-blocks**
   (ETD), **Est. on-blocks** (ETA, with the live wind-aware ETA line when airborne) and
-  **Air time**. The phase is derived every second from ElevateX actuals/status combined with
+  **Air time**. The operating aircraft's photo sits behind the card, the card background is
+  transparent and the timing colour (green on time, orange delayed, red late) is its border
+  only. The phase is derived every second from ElevateX actuals/status combined with
   GSX on the ground: pushback only while GSX's pushback is active; taxi-out only once off-blocks
   (AOBT/taxi) is reported and GSX does not say the aircraft is still on stand (so spawning in on
   stand never reads TAXI); take-off for the first 4 minutes after ATOT, airborne after that;
@@ -521,9 +523,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   - **Live** - *Flight forecast* (wind-aware ETA + top of descent, below), *Live tracking*
     (AOBT / ATOT / ALDT / AIBT in LT or Zulu, tracker status and last observation, and the live
     indications from ElevateX: **ALT ft, GS kt, VS fpm, HDG deg, WIND dir/kt, OAT deg C, XPDR**,
-    plus lat/lon and ON GROUND/AIRBORNE), the **Aircraft** card (a full-width photo of the
-    operating aircraft as the card background; clicking it opens the full airframe profile
-    card) and the *Timeline*.
+    plus lat/lon and ON GROUND/AIRBORNE) and the *Timeline*. The **countdown card** has the
+    operating aircraft's photo as its background (a soft dark scrim keeps the text readable):
+    the card background is transparent and the timing colour is its border only.
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
