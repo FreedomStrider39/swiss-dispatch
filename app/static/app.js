@@ -115,15 +115,32 @@ function statusTimingPill(f) {
   const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
   const timingLabel = `${timing.label || code.toUpperCase()}${suffix}`;
   if (status === 'cancelled') {
-    return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face is-on">CANCELLED</span></span>`;
+    return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
   }
-  return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" title="Timing: ${esc(timingLabel)} · Status: ${esc(statusLabel)}" aria-label="Timing ${esc(timingLabel)}, status ${esc(statusLabel)}"><span class="st-face st-timing is-on">${esc(timingLabel)}</span><span class="st-face st-status">${esc(statusLabel)}</span></span>`;
+  // One face only: the label is swapped while the pill is fully faded out, so timing and status
+  // can never overlap mid-transition.
+  return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" data-timing="${esc(timingLabel)}" data-status="${esc(statusLabel)}" title="Timing: ${esc(timingLabel)} · Status: ${esc(statusLabel)}" aria-label="Timing ${esc(timingLabel)}, status ${esc(statusLabel)}"><span class="st-face">${esc(timingLabel)}</span></span>`;
 }
 
-// Every few seconds every cycling pill fades from timing to status and later back again.
+// Every few seconds every cycling pill fades the current label out, swaps it (timing <-> status)
+// while hidden and fades the new one in. Only one face exists, so labels never overlap.
 function cycleStatusPills() {
   if (uiSuspended()) return;
-  $$('.st-pill[data-st-cycle]').forEach((el) => el.classList.toggle('show-status'));
+  const pills = $$('.st-pill[data-st-cycle]');
+  if (!pills.length) return;
+  const target = !pills[0].classList.contains('show-status');
+  pills.forEach((el) => el.classList.add('is-swapping'));
+  setTimeout(() => {
+    pills.forEach((el) => {
+      if (!el.isConnected) return;
+      const face = el.querySelector('.st-face');
+      if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
+      el.classList.toggle('show-status', target);
+    });
+    requestAnimationFrame(() => {
+      pills.forEach((el) => { if (el.isConnected) el.classList.remove('is-swapping'); });
+    });
+  }, 230);
 }
 setInterval(cycleStatusPills, 4000);
 

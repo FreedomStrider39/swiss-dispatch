@@ -474,8 +474,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   route on Home rows, Flights slips, flight details and My schedule. The timing/status badge
   is an **oval pill that cross-fades**
   every 4 s from the timing label (ON TIME / DELAYED / LATE, green/orange/red) to the flight
-  status (SCHEDULED / ACTIVE / COMPLETED, neutral or active colours) and back again; the faces
-  fade sequentially (out, then in) so the two labels never overlap mid-transition; it has the
+  status (SCHEDULED / ACTIVE / COMPLETED, neutral or active colours) and back again; the pill
+  fades its label out, swaps the single label while hidden and fades it back in, so the two
+  labels can never overlap mid-transition; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and
   My schedule rows (cancelled flights show a static red CANCELLED pill).
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status

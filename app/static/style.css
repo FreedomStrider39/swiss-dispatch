@@ -5468,16 +5468,11 @@ details[open] > summary .drop-chev {
   transition: color 0.55s ease, background 0.55s ease, border-color 0.55s ease;
 }
 .st-face {
-  grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  opacity: 0;
-  transform: translateY(3px);
-  /* Sequential fade: the outgoing face is gone before the incoming one appears, so the two
-     labels never overlap mid-transition. */
-  transition: opacity 0.26s ease, transform 0.26s ease;
-  transition-delay: 0s;
+  opacity: 1;
+  transition: opacity 0.2s ease;
   pointer-events: none;
 }
 .st-face::before {
@@ -5488,11 +5483,8 @@ details[open] > summary .drop-chev {
   border-radius: 50%;
   background: currentColor;
 }
-.st-pill .st-timing { opacity: 1; transform: none; transition-delay: 0.26s; }
-.st-pill .st-status { transition-delay: 0s; }
-.st-pill.show-status .st-timing { opacity: 0; transform: translateY(-3px); transition-delay: 0s; }
-.st-pill.show-status .st-status { opacity: 1; transform: none; transition-delay: 0.26s; }
-.st-pill .st-face.is-on { opacity: 1; transform: none; transition-delay: 0s; }
+/* JS fades the single face out (.is-swapping), swaps the label while hidden, then fades it in. */
+.st-pill.is-swapping .st-face { opacity: 0; }
 .st-pill.st-timing-on-time { --st-bg: var(--green-soft); --st-border: var(--green-line); --st-color: var(--green-ink); }
 .st-pill.st-timing-delayed { --st-bg: var(--amber-soft); --st-border: var(--amber-line); --st-color: var(--amber-ink); }
 .st-pill.st-timing-late { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
