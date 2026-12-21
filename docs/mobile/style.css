@@ -107,12 +107,12 @@ input:focus { border-color: var(--red); }
 .section-title { display: flex; align-items: center; gap: 8px; margin: 16px 2px 8px; font-size: 11px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .section-title .count { padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: 10px; }
 .flight-row { position: relative; display: flex; flex-direction: column; gap: 7px; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 13px; padding: 12px; margin-bottom: 8px; color: var(--ink); cursor: pointer; }
-.flight-row.timing-on_time { border-left-color: var(--green); }
-.flight-row.timing-early { border-left-color: var(--blue); }
-.flight-row.timing-delayed { border-left-color: var(--orange); }
-.flight-row.timing-late, .flight-row.cancelled { border-left-color: var(--late); }
-.flight-row.active-now { border-left-color: var(--green); }
-.flight-row.selected { background: #18202c; border-color: rgba(230, 0, 5, 0.5); }
+.flight-row.timing-on_time { --tc: var(--green); border-left-color: var(--tc); }
+.flight-row.timing-early { --tc: var(--blue); border-left-color: var(--tc); }
+.flight-row.timing-delayed { --tc: var(--orange); border-left-color: var(--tc); }
+.flight-row.timing-late, .flight-row.cancelled { --tc: var(--late); border-left-color: var(--tc); }
+.flight-row.active-now { border-left-color: var(--tc, var(--green)); }
+.flight-row.selected { background: #18202c; border-color: var(--tc, var(--line)); box-shadow: 0 0 0 1px var(--tc, var(--line)); }
 .fr-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .fr-top b { font-family: Consolas, monospace; font-size: 15px; }
 .fr-route { font-family: Consolas, monospace; font-size: 17px; font-weight: 800; }
@@ -227,6 +227,49 @@ input:focus { border-color: var(--red); }
 .news-feature h3 { font-size: 19px; }
 
 .install-card { border-left: 3px solid var(--blue); }
+
+/* ---------- v0.12.4: profile chip + card, real route visual, notifications, news header ---------- */
+.profile-chip { display: inline-flex; align-items: center; gap: 7px; padding: 3px 4px 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; max-width: 168px; }
+.profile-chip:active { transform: scale(.98); }
+.profile-chip-name { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile-avatar { flex: 0 0 auto; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: var(--red-dark); color: #fff; font-size: 10px; font-weight: 800; letter-spacing: .02em; }
+.profile-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.top-actions { gap: 6px; }
+
+.sheet { position: fixed; inset: 0; z-index: 400; display: flex; align-items: flex-end; justify-content: center; background: rgba(3, 6, 10, .72); backdrop-filter: blur(5px); padding: 14px 12px calc(14px + env(safe-area-inset-bottom)); }
+.sheet-card { position: relative; width: 100%; max-width: 420px; max-height: 88vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; padding: 16px; box-shadow: 0 26px 60px rgba(0, 0, 0, .65); }
+.sheet-close { position: absolute; top: 11px; right: 11px; z-index: 2; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 20px; line-height: 1; cursor: pointer; }
+.pilot-card { position: relative; overflow: hidden; border-radius: 18px; padding: 18px 16px 15px; background: linear-gradient(135deg, #171d27 0%, #2a1115 100%); border: 1px solid rgba(230, 0, 5, .35); }
+.pilot-card::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: linear-gradient(90deg, var(--red), #8f0003); }
+.pc-top { display: flex; align-items: center; gap: 13px; margin-bottom: 14px; }
+.pc-photo { flex: 0 0 auto; width: 76px; height: 76px; border-radius: 16px; overflow: hidden; display: grid; place-items: center; background: var(--red-dark); border: 2px solid rgba(255, 255, 255, .18); color: #fff; font-size: 25px; font-weight: 800; }
+.pc-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pc-top-text { min-width: 0; }
+.pc-top-text .eyebrow { margin-bottom: 3px; }
+.pc-name { font-size: 21px; font-weight: 800; line-height: 1.12; margin: 0 0 3px; word-break: break-word; }
+.pc-role { color: var(--muted); font-size: 11px; }
+.pc-rows { display: flex; flex-direction: column; gap: 0; border-top: 1px solid var(--line); }
+.pc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.pc-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.pc-row span { font-size: 9.5px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); flex: 0 0 auto; }
+.pc-row b { font-size: 12.5px; text-align: right; word-break: break-word; }
+.pc-badge { display: inline-flex; align-items: center; gap: 5px; margin-top: 13px; padding: 4px 8px; border-radius: 999px; background: rgba(111, 180, 60, .12); border: 1px solid rgba(111, 180, 60, .35); color: #bfe3a2; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+.pc-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+.news-head { margin-bottom: 10px; }
+.news-head h2 { font-size: 28px; }
+.news-head .news-sf { display: none; }
+
+.route-visual { position: relative; height: 62px; margin: 10px 0 2px; border-radius: 10px; background: rgba(255, 255, 255, .025); }
+.route-visual svg.rv-svg { display: block; width: 100%; height: 62px; overflow: visible; }
+.route-visual .rv-end { top: auto; bottom: 4px; font-size: 9.5px; letter-spacing: .04em; }
+.route-visual .rv-end.start { left: 10px; }
+.route-visual .rv-end.end { right: 10px; }
+.rv-progress-meta { display: flex; justify-content: space-between; margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+
+.pref-group-title { margin: 13px 2px 2px; font-size: 9.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.pref-group-title:first-of-type { margin-top: 2px; }
+.toggle-row small { line-height: 1.35; }
 
 /* ---------- v0.12.2: cleaner layout, top alerts button, live map tab ---------- */
 .top-actions { display: flex; align-items: center; gap: 7px; }

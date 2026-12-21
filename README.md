@@ -128,25 +128,37 @@ minimal impact on sim FPS. When minimized it pauses its timers/polling; live pol
 Live features:
 - **Loading splash** — red SWISS loading screen with the white SWISS wordmark/cross, orbiting
   plane and “Starting SWISS Dispatch…” message, matching the desktop launch splash.
+- **Top bar pilot profile** — compact name (`Etienne V.`) + profile photo opens the pilot
+  identity card (photo, name, email, SimBrief Pilot ID, date of birth), synced from the
+  desktop profile. The old Live/now status pill is gone.
 - **Home tab** — SWISS welcome hero with the desktop welcome photo, live flight card with
-  countdown, visual route progress, ETA/TOD forecast, altitude/ground speed/remaining
-  distance, gates, GSX phase and gate, next-up card and simulator controls.
+  countdown, **route strip drawn from the real SimBrief OFP curve** (departure always left,
+  arrival right, red flown portion and plane on the line), ETA/TOD forecast, altitude/ground
+  speed/remaining distance, gates, GSX phase and gate, next-up card and simulator controls.
+  Duplicate ACTIVE/NOW chips removed so each flight shows one status + timing chip.
 - **Schedule** — a clean **Scheduled** view (Active now + Upcoming grouped by day) and a
   separate **Completed flights** category (completed and cancelled flights). A flight that
   has been flown disappears from Scheduled and moves to Completed flights automatically.
+  Flight card outlines/left bars follow the timing colour (green on time, blue early, orange
+  delayed, red late/cancelled), including when selected.
 - **Flights** — every flight known to Dispatch, with search and status filters.
 - **Live map** — dark interactive map with active flights only: real SimBrief OFP routes,
   SWISS-red planes placed along the route with tangent heading, grey/red airport markers,
   flight chips, zoom/Fit controls and a selected-flight summary card. Tiles by Esri Dark
   Gray Canvas; map updates with the live relay poll.
-- **News** — the latest airline and aviation headlines from **Simple Flying**, fetched by the
-  desktop app from its RSS feed and shown as a clean card feed (lead image, category, time,
-  summary, link to the full article).
+- **News** — a clean **Simple Flying** page (just the Simple Flying heading, no SF badge or
+  Aviation News eyebrow) with the latest airline and aviation headlines fetched by the
+  desktop app from its RSS feed: lead image, category, time, summary and article link.
 - **Install on your phone** — add-to-home-screen prompt on Android Chrome and clear Safari
   instructions for iPhone/iPad, plus installable full-screen PWA mode.
-- **Alerts & wake-up alarm** — departure reminders (60/30/10 min before ETD), **10 NM before
-  TOD**, **TOD reached** wake-up alert, and a test notification button. Each alert type has
-  its own toggle.
+- **Alerts & wake-up alarm** — grouped notification toggles:
+  - *Departure & take-off:* departure reminders (60/30/10 min before ETD), boarding started
+    & pushback, take-off/airborne.
+  - *Descent & landing:* 10 NM before TOD, TOD reached wake-up alarm, approach in ~20 min,
+    touchdown and on-blocks.
+  - *Operations:* gate assigned/changed, delays of 15+ minutes.
+  - Each alert has a readable message with flight, route, ETD/ETA, gate and next action;
+    per-type toggles sync to the phone's push subscription.
 - **MSFS remote control** — **Pause MSFS** / **Resume MSFS** from the phone, including a
   one-tap “Pause MSFS at TOD” action on the Live tab. Uses the bundled SimConnect helper;
   MSFS and Dispatch must be running on the PC.
@@ -176,7 +188,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.3 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.4 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

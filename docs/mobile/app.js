@@ -13,8 +13,28 @@
     prefs: 'lx_mobile_prefs_v1',
     device: 'lx_mobile_device_v1',
   };
-  const DEFAULT_PREFS = { departure: true, tod10: true, tod: true };
-  const PREF_LABEL = { departure: 'Departure reminders', tod10: '10 NM before TOD', tod: 'TOD reached wake-up alarm' };
+  const DEFAULT_PREFS = {
+    departure: true, boarding: true, takeoff: true,
+    tod10: true, tod: true, approach: true, landing: true,
+    gate: true, delay: true,
+  };
+  const PREF_GROUPS = [
+    ['Departure & take-off', [
+      ['departure', 'Departure reminders', '60, 30 and 10 minutes before ETD'],
+      ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
+      ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
+    ]],
+    ['Descent & landing', [
+      ['tod10', '10 NM before TOD', 'Heads-up 10 NM before top of descent'],
+      ['tod', 'TOD reached wake-up alarm', 'Alarm when top of descent is reached'],
+      ['approach', 'Approach soon', 'About 20 minutes before landing'],
+      ['landing', 'Landing & on blocks', 'Touchdown, then arrival at the gate'],
+    ]],
+    ['Operations', [
+      ['gate', 'Gate assigned or changed', 'When GSX or Dispatch sets a new departure/arrival gate'],
+      ['delay', 'Delays & schedule changes', 'When your ETD slips by 15 minutes or more'],
+    ]],
+  ];
 
   const state = {
     session: null,
@@ -25,6 +45,8 @@
     selectedId: null,
     flightFilter: 'all',
     installPrompt: null,
+    profileDetail: null,
+    profileHash: '',
     map: null,
     mapRoutes: null,
     mapMarkers: null,
@@ -228,6 +250,7 @@
       state.syncAt = Date.now();
       state.syncError = '';
       state.firstStateLoaded = true;
+      await fetchProfileDetail().catch(() => {});
       updateChrome();
       const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
       if (!typingSearch) render();
@@ -252,6 +275,100 @@
 
   // ---------- data selectors ----------
   function ownUid() { return state.session && state.session.user ? state.session.user.id : null; }
+
+  // ---------- pilot profile (top-bar chip + identity card) ----------
+  function profileInfo() {
+    const p = (state.snap && state.snap.profile) || {};
+    const d = state.profileDetail || {};
+    const email = d.email || p.email || (state.session && state.session.user && state.session.user.email) || '';
+    const full = d.full_name || p.full_name || d.name || p.name || (state.snap && state.snap.pilot_name) || (email ? email.split('@')[0] : 'Pilot');
+    const name = (state.snap && state.snap.pilot_name) || d.name || p.name || full;
+    return {
+      name,
+      full_name: full,
+      email,
+      simbrief_user: d.simbrief_user || p.simbrief_user || '',
+      date_of_birth: d.date_of_birth || p.date_of_birth || '',
+      photo: d.photo || p.photo || '',
+      hash: (state.snap && state.snap.profile_hash) || '',
+    };
+  }
+  function shortPilotName(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'Pilot';
+    if (parts.length === 1) return parts[0];
+    const last = parts[parts.length - 1];
+    return `${parts[0]} ${last[0].toUpperCase()}.`;
+  }
+  function initialsFor(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'P';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  function safePhoto(value) {
+    const s = String(value || '').trim();
+    return /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(s) ? s : '';
+  }
+  function updateTopProfile() {
+    const prof = profileInfo();
+    const shortEl = $('#profile-short');
+    const avEl = $('#profile-avatar');
+    if (shortEl) shortEl.textContent = shortPilotName(prof.full_name || prof.name);
+    if (avEl) {
+      const photo = safePhoto(prof.photo);
+      if (photo) avEl.innerHTML = `<img src="${photo}" alt="" />`;
+      else avEl.textContent = initialsFor(prof.full_name || prof.name);
+    }
+  }
+  function renderProfileModal() {
+    const prof = profileInfo();
+    const photo = safePhoto(prof.photo);
+    const rows = [];
+    if (prof.email) rows.push(['Email', prof.email]);
+    if (prof.simbrief_user) rows.push(['SimBrief Pilot ID', prof.simbrief_user]);
+    if (prof.date_of_birth) rows.push(['Date of birth', prof.date_of_birth]);
+    const host = $('#profile-content');
+    if (!host) return;
+    host.innerHTML = `
+      <div class="pilot-card">
+        <div class="pc-top">
+          <div class="pc-photo">${photo ? `<img src="${photo}" alt="Pilot photo" />` : esc(initialsFor(prof.full_name))}</div>
+          <div class="pc-top-text">
+            <span class="eyebrow">SWISS VIRTUAL · PILOT IDENTITY CARD</span>
+            <h2 class="pc-name" id="profile-card-name">${esc(prof.full_name || prof.name)}</h2>
+            <div class="pc-role">SWISS Dispatch pilot · mobile companion</div>
+          </div>
+        </div>
+        <div class="pc-rows">
+          ${rows.length ? rows.map(([k, v]) => `<div class="pc-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') : '<div class="pc-row"><span>Profile</span><b>Local pilot</b></div>'}
+        </div>
+        <div class="pc-badge">Paired with Dispatch desktop</div>
+      </div>`;
+  }
+  function openProfileModal() {
+    renderProfileModal();
+    $('#profile-modal')?.classList.remove('hidden');
+  }
+  function closeProfileModal() {
+    $('#profile-modal')?.classList.add('hidden');
+  }
+  async function fetchProfileDetail(force = false) {
+    if (!state.pair) return;
+    const hash = (state.snap && state.snap.profile_hash) || '';
+    if (!force && state.profileDetail && state.profileHash === hash) return;
+    try {
+      const kind = `mobile_profile_${state.pair}`;
+      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,detail&order=id.desc&limit=1`);
+      if (Array.isArray(rows) && rows.length) {
+        try {
+          const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
+          if (detail && typeof detail === 'object') state.profileDetail = detail;
+        } catch { /* ignore malformed profile */ }
+      }
+      state.profileHash = hash;
+    } catch { /* profile photo is best effort */ }
+  }
   function ownFlights() {
     const fs = (state.snap && state.snap.flights) || [];
     const uid = ownUid();
@@ -286,8 +403,9 @@
     if (!state.pair) { showScreen('pair'); return; }
     showScreen('app');
     $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === state.tab));
-    const pilot = (state.snap && state.snap.pilot_name) || (state.session.user && (state.session.user.email || '').split('@')[0]) || 'SWISS Virtual';
-    $('#top-pilot').textContent = pilot;
+    const brandSub = $('#top-pilot');
+    if (brandSub) brandSub.textContent = 'SWISS Dispatch';
+    updateTopProfile();
     const view = $('#view');
     if (!state.snap && !state.firstStateLoaded) {
       view.innerHTML = `<div class="card empty-card">Loading live data from the desktop…</div>`;
@@ -455,17 +573,71 @@
   }
   function routeVisualHtml(f, progress) {
     const pct = Math.max(0, Math.min(100, progress));
-    const x2 = 12 + 326 * (pct / 100);
-    const left = 4 + 92 * (pct / 100);
-    const planePath = 'M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v5.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z';
+    let curve = (Array.isArray(f.curve) && f.curve.length > 1)
+      ? f.curve.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])])
+      : [];
+    if (curve.length < 2) {
+      const o = f.origin || {}, d = f.dest || {};
+      if ([o.lat, o.lon, d.lat, d.lon].every((v) => Number.isFinite(Number(v)))) curve = [[Number(o.lat), Number(o.lon)], [Number(d.lat), Number(d.lon)]];
+    }
+    if (curve.length < 2) {
+      return `<div class="route-visual" aria-hidden="true">
+        <svg class="rv-svg" viewBox="0 0 350 62"><line x1="18" y1="28" x2="332" y2="28" stroke="rgba(255,255,255,0.22)" stroke-width="2" stroke-linecap="round" /></svg>
+        <span class="rv-end start">${esc(iata(f.origin))}</span><span class="rv-end end">${esc(iata(f.dest))}</span>
+      </div>`;
+    }
+    // Project the real SimBrief OFP route (lat/lon) into the mini route strip, keeping its shape.
+    const lats = curve.map((p) => p[0]), lons = curve.map((p) => p[1]);
+    const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+    const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+    const meanLat = (minLat + maxLat) / 2;
+    const cosLat = Math.max(0.2, Math.cos((meanLat * Math.PI) / 180));
+    const xSpan = Math.max(0.001, (maxLon - minLon) * cosLat);
+    const ySpan = Math.max(0.001, maxLat - minLat);
+    const boxW = 304, boxH = 30, cx = 175, cy = 29;
+    // Fill the strip left-to-right (origin near ZRH side, destination near GVA side) while
+    // keeping the real lateral bends of the SimBrief route visible.
+    const xScale = boxW / xSpan;
+    const yScale = boxH / ySpan;
+    const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2;
+    const projected = curve.map(([lat, lon]) => [
+      cx + (lon - midLon) * cosLat * xScale,
+      cy - (lat - midLat) * yScale,
+    ]);
+    // Always orient the strip departure (left) -> arrival (right), even for westbound flights.
+    if (projected.length > 1 && projected[0][0] > projected[projected.length - 1][0]) {
+      for (const p of projected) p[0] = 2 * cx - p[0];
+    }
+    const ptsStr = projected.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    // Cumulative length along the projected polyline (for distance-based plane placement).
+    const lens = [0];
+    for (let i = 1; i < projected.length; i += 1) {
+      lens.push(lens[i - 1] + Math.hypot(projected[i][0] - projected[i - 1][0], projected[i][1] - projected[i - 1][1]));
+    }
+    const totalLen = lens[lens.length - 1] || 1;
+    const targetLen = (pct / 100) * totalLen;
+    let seg = 1;
+    while (seg < projected.length - 1 && lens[seg] < targetLen) seg += 1;
+    const segLen = Math.max(1e-6, lens[seg] - lens[seg - 1]);
+    const segT = Math.max(0, Math.min(1, (targetLen - lens[seg - 1]) / segLen));
+    const pa = projected[seg - 1], pb = projected[seg];
+    const planeX = pa[0] + (pb[0] - pa[0]) * segT;
+    const planeY = pa[1] + (pb[1] - pa[1]) * segT;
+    const angle = Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) * 180 / Math.PI + 90;
+    const flown = [];
+    for (let i = 0; i < seg; i += 1) flown.push(projected[i]);
+    flown.push([planeX, planeY]);
+    const flownStr = flown.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
     return `<div class="route-visual" aria-hidden="true">
-      <svg viewBox="0 0 350 24" preserveAspectRatio="none">
-        <line x1="12" y1="14" x2="338" y2="14" stroke="rgba(255,255,255,0.16)" stroke-width="2" stroke-linecap="round" />
-        <line x1="12" y1="14" x2="${x2.toFixed(1)}" y2="14" stroke="#e60005" stroke-width="2" stroke-linecap="round" />
+      <svg class="rv-svg" viewBox="0 0 350 62" preserveAspectRatio="xMidYMid meet">
+        <polyline points="${ptsStr}" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        ${flown.length > 1 ? `<polyline points="${flownStr}" fill="none" stroke="#e60005" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+        <g transform="translate(${planeX.toFixed(1)} ${planeY.toFixed(1)}) rotate(${angle.toFixed(1)}) scale(0.78) translate(-12 -12)">
+          <path d="${PLANE_PATH}" fill="#e60005" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round" />
+        </g>
       </svg>
       <span class="rv-end start">${esc(iata(f.origin))}</span>
       <span class="rv-end end">${esc(iata(f.dest))}</span>
-      <span class="rv-plane" style="left:${left.toFixed(2)}%"><svg viewBox="0 0 24 24"><path d="${planePath}" fill="#e60005" stroke="#ffffff" stroke-width="0.8" /></svg></span>
     </div>`;
   }
   function nextUpCardHtml(current) {
@@ -513,7 +685,6 @@
           <div class="chip-row">
             <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
             ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
-            ${f.status === 'live' ? '<span class="chip live">ACTIVE NOW</span>' : ''}
           </div>
           <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
         </div>
@@ -686,16 +857,7 @@
   function renderNewsTab() {
     const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
     const src = (state.snap && state.snap.news_source) || { name: 'Simple Flying', url: 'https://simpleflying.com/' };
-    const updated = state.snap && state.snap.news_updated_at;
-    const header = `
-      <div class="news-hero">
-        <div>
-          <span class="eyebrow">AVIATION NEWS</span>
-          <h2>Simple <b>Flying</b></h2>
-          <div class="muted small" style="margin-top:3px">Latest airline &amp; aviation headlines${updated ? ` · updated ${esc(timeAgo(updated))}` : ''}</div>
-        </div>
-        <div class="news-logo" aria-hidden="true">SF</div>
-      </div>`;
+    const header = `<div class="page-head news-head"><div><h2>Simple <b>Flying</b></h2></div></div>`;
     if (!items.length) {
       return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the Simple Flying RSS feed and publishes it here automatically while it is running and online.</span></div>`;
     }
@@ -743,12 +905,15 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Alerts &amp; wake-up alarm</h3><span class="chip upcoming">${enabledCount}/3 on</span></div>
-        ${Object.entries(PREF_LABEL).map(([key, label]) => `
-          <div class="toggle-row">
-            <div><b>${esc(label)}</b><small>${key === 'departure' ? '60, 30 and 10 minutes before ETD' : (key === 'tod10' ? 'Heads-up 10 NM before top of descent' : 'Wake-up alarm when TOD is reached')}</small></div>
-            <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] ? 'checked' : ''} /><i></i></label>
-          </div>`).join('')}
+        <div class="card-head"><h3>Flight alerts</h3><span class="chip upcoming">${enabledCount}/${Object.keys(DEFAULT_PREFS).length} on</span></div>
+        ${PREF_GROUPS.map(([group, items]) => `
+          <div class="pref-group-title">${esc(group)}</div>
+          ${items.map(([key, label, desc]) => `
+            <div class="toggle-row">
+              <div><b>${esc(label)}</b><small>${esc(desc)}</small></div>
+              <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
+            </div>`).join('')}
+        `).join('')}
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
       </div>
 
@@ -868,7 +1033,7 @@
   }
 
   // ---------- Live map ----------
-  const PLANE_PATH = 'M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v6.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z';
+  const PLANE_PATH = 'M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v5.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z';
   function curvePointAt(curve, frac) {
     if (!Array.isArray(curve) || curve.length < 2) return null;
     const f = Math.max(0, Math.min(1, Number(frac) || 0));
@@ -1289,6 +1454,14 @@
       state.tab = state.tab === 'alerts' ? 'home' : 'alerts';
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    $('#profile-btn')?.addEventListener('click', openProfileModal);
+    $('#profile-close')?.addEventListener('click', closeProfileModal);
+    $('#profile-modal')?.addEventListener('click', (ev) => {
+      if (ev.target === ev.currentTarget) closeProfileModal();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') closeProfileModal();
     });
 
     // Notification click from service worker

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html as html_lib
 import json
 import math
@@ -45,6 +46,8 @@ TOKEN_KEY = "mobile_pair_token"
 VAPID_PRIVATE_KEY = "mobile_vapid_private_pem"
 VAPID_PUBLIC_KEY = "mobile_vapid_public_key"
 STATE_ROW_KEY = "mobile_state_row_id"
+PROFILE_ROW_KEY = "mobile_profile_row_id"
+PROFILE_HASH_KEY = "mobile_profile_hash"
 NOTIFIED_KEY = "mobile_notified"
 WORKER_SECONDS = 4.0
 SUBS_REFRESH_SECONDS = 15.0
@@ -113,6 +116,8 @@ def reset_pair_token(conn) -> str:
     token = secrets.token_urlsafe(12)
     set_setting(conn, TOKEN_KEY, token)
     set_setting(conn, STATE_ROW_KEY, "")
+    set_setting(conn, PROFILE_ROW_KEY, "")
+    set_setting(conn, PROFILE_HASH_KEY, "")
     _subs.clear()
     _subs_at = 0.0
     return token
@@ -657,11 +662,29 @@ def _pilot_name(conn) -> str:
     )
 
 
+def _profile_info(conn) -> dict:
+    """Pilot profile card data (same details as the desktop pilot card)."""
+    full_name = _setting(conn, "profile_full_name") or _setting(conn, "cloud_display_name") or _pilot_name(conn)
+    return {
+        "name": _pilot_name(conn),
+        "full_name": full_name,
+        "email": _setting(conn, "cloud_email"),
+        "simbrief_user": _setting(conn, "simbrief_user") or config.SIMBRIEF_USER,
+        "date_of_birth": _setting(conn, "profile_dob"),
+        "photo": _setting(conn, "profile_photo"),
+    }
+
+
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
     token = get_pair_token(conn)
     gsx = gsx or {}
+    profile = _profile_info(conn)
+    profile_public = {k: v for k, v in profile.items() if k != "photo"}
+    profile_hash = hashlib.sha1(
+        json.dumps(profile, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
     return _clean({
         "v": 1,
         "updated_at": iso(now),
@@ -669,6 +692,8 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> 
         "pair_token_hint": token[:4],
         "desktop_user_id": _own_uid(conn),
         "pilot_name": _pilot_name(conn),
+        "profile": profile_public,
+        "profile_hash": profile_hash,
         "vapid_public_key": public_b64,
         "flights": [mobile_flight(f, now_ms) for f in items],
         "gsx": {
@@ -735,6 +760,47 @@ async def _publish_state(client: httpx.AsyncClient, token: str, snapshot: dict) 
         if new_id is not None:
             with session() as conn:
                 set_setting(conn, STATE_ROW_KEY, str(new_id))
+
+
+async def _publish_profile(
+    client: httpx.AsyncClient,
+    token: str,
+    profile: dict,
+    profile_hash: str,
+) -> None:
+    """Keep the (potentially large) pilot photo in its own row, updated only on change."""
+    with session() as conn:
+        old_hash = _setting(conn, PROFILE_HASH_KEY)
+        raw_id = _setting(conn, PROFILE_ROW_KEY)
+        if old_hash == profile_hash and raw_id:
+            return
+    detail = json.dumps(profile, separators=(",", ":"), ensure_ascii=False)
+    row_id = int(raw_id) if raw_id.isdigit() else None
+    kind = f"mobile_profile_{token}"
+    headers = {**_headers(), "Prefer": "return=representation"}
+    now_iso = iso(now_utc())
+    if row_id is not None:
+        res = await client.patch(
+            _rest(f"flight_events?id=eq.{row_id}"),
+            headers=headers,
+            json={"detail": detail, "at_utc": now_iso},
+        )
+        res.raise_for_status()
+        if res.json():
+            with session() as conn:
+                set_setting(conn, PROFILE_HASH_KEY, profile_hash)
+            return
+    res = await client.post(
+        _rest("flight_events"),
+        headers=headers,
+        json={"kind": kind, "detail": detail, "at_utc": now_iso},
+    )
+    res.raise_for_status()
+    created = res.json()
+    if isinstance(created, list) and created and created[0].get("id") is not None:
+        with session() as conn:
+            set_setting(conn, PROFILE_ROW_KEY, str(created[0]["id"]))
+            set_setting(conn, PROFILE_HASH_KEY, profile_hash)
 
 
 async def _fetch_subscriptions(client: httpx.AsyncClient, token: str) -> list[dict]:
@@ -914,20 +980,95 @@ def _hhmm_z(value: Any) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%MZ")
 
 
-def _event_for_flight(f: dict, now_ms: float, notified: dict) -> tuple[str, dict] | None:
+def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None = None) -> tuple[str, dict] | None:
     """Return (dedupe-key, notification-payload) for the next alert due, if any."""
     fid = f.get("id")
     flt = f.get("flight_number") or "Flight"
     origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
     dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
+    orig_icao = str((f.get("origin") or {}).get("icao") or "").upper()
+    dest_icao = str((f.get("dest") or {}).get("icao") or "").upper()
     status = f.get("status")
     track = f.get("track") or {}
     fc = f.get("forecast") or {}
-    if status in ("cancelled", "completed"):
+    gates = f.get("gates") or {}
+    dep_gate = gates.get("departure") or ""
+    arr_gate = gates.get("arrival") or ""
+    if status == "cancelled":
         return None
     off_utc = track.get("off_utc")
+    on_utc = track.get("on_utc")
+    in_utc = track.get("in_utc")
+    track_status = str(track.get("status") or "").lower()
+    eta_ms = _num(fc.get("etaMs"))
+    eta_z = _hhmm_z(f.get("eta_utc"))
+    eta_txt = eta_z if eta_z != "N/A" else _hhmm_z(eta_ms)
 
-    # 1) Departure reminders: largest applicable threshold (60 / 30 / 10 min).
+    # 0) Touchdown / on-blocks, including once the flight has moved to Completed.
+    if on_utc or track_status in ("landed", "in_block"):
+        key = f"{fid}:landed:{on_utc or f.get('eta_utc') or ''}"
+        if not notified.get(key):
+            return key, {
+                "kind": "landing",
+                "title": f"Landed at {dest}",
+                "body": f"{flt} {origin} -> {dest} touched down at {_hhmm_z(on_utc) if on_utc else eta_txt} - taxi to gate {arr_gate or 'N/A'}.",
+                "tag": f"{fid}:landed",
+                "url": f"./?flight={fid}",
+                "flight_id": fid,
+            }
+    if in_utc:
+        key = f"{fid}:arrived:{in_utc}"
+        if not notified.get(key):
+            return key, {
+                "kind": "landing",
+                "title": f"On blocks - {dest}",
+                "body": f"{flt} {origin} -> {dest} - flight complete at gate {arr_gate or 'N/A'}. Block time {f.get('block_min') or 'N/A'} min.",
+                "tag": f"{fid}:arrived",
+                "url": f"./?flight={fid}",
+                "flight_id": fid,
+            }
+    if status == "completed":
+        return None
+
+    # 1) Gate assigned / changed (from GSX or manual entry).
+    if status in ("upcoming", "live"):
+        for side, gate, ap in (("departure", dep_gate, origin), ("arrival", arr_gate, dest)):
+            if not gate:
+                continue
+            seen_key = f"{fid}:gate_seen:{side}"
+            prev = notified.get(seen_key)
+            ev_key = f"{fid}:gate:{side}:{gate}"
+            if str(prev or "").upper() != str(gate).upper() and not notified.get(ev_key):
+                label = "Departure" if side == "departure" else "Arrival"
+                what = "changed to" if prev else "assigned"
+                return ev_key, {
+                    "kind": "gate",
+                    "title": f"{label} gate {what} {gate}",
+                    "body": f"{flt} {origin} -> {dest} - {side} gate at {ap} is {gate}.",
+                    "tag": f"{fid}:gate:{side}",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                    "_seen_key": seen_key,
+                    "_seen_val": gate,
+                }
+
+    # 2) Delay / schedule change (15 minutes or more).
+    timing = f.get("timing") or {}
+    delay_min = _num(timing.get("delay_min"))
+    if status in ("upcoming", "live") and math.isfinite(delay_min) and delay_min >= 15:
+        delay = int(round(delay_min))
+        key = f"{fid}:delay:{f.get('etd_utc')}:{delay}"
+        if not notified.get(key):
+            return key, {
+                "kind": "delay",
+                "title": f"Flight delayed +{delay} min",
+                "body": f"{flt} {origin} -> {dest} - new ETD {eta_txt if eta_txt != 'N/A' else _hhmm_z(f.get('etd_utc'))} - Gate {dep_gate or 'N/A'}.",
+                "tag": f"{fid}:delay",
+                "url": f"./?flight={fid}",
+                "flight_id": fid,
+            }
+
+    # 3) Departure reminders: 60 / 30 / 10 minutes before ETD.
     if status in ("upcoming", "live") and not off_utc:
         etd_ms = _ms(f.get("etd_utc"))
         if math.isfinite(etd_ms):
@@ -936,7 +1077,6 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict) -> tuple[str, dict
             if threshold is not None:
                 key = f"{fid}:dep{threshold}:{iso(parse_iso(f.get('etd_utc')))}"
                 if not notified.get(key):
-                    dep_gate = (f.get("gates") or {}).get("departure")
                     when = _hhmm_z(f.get("etd_utc"))
                     gate_txt = f" - Gate {dep_gate}" if dep_gate else ""
                     return key, {
@@ -947,7 +1087,52 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict) -> tuple[str, dict
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
                     }
-    # 2) TOD alerts only once airborne during a live flight.
+
+    # 4) GSX boarding / pushback (ground operations at the origin).
+    if status in ("upcoming", "live") and not off_utc and gsx and gsx.get("available"):
+        phase = str(gsx.get("phase") or "").strip().lower()
+        gsx_ap = str((gsx.get("airport") or {}).get("icao") or "").upper() if isinstance(gsx.get("airport"), dict) else ""
+        if not gsx_ap or not orig_icao or gsx_ap == orig_icao:
+            anchor = f.get("etd_utc") or ""
+            if "boarding" in phase:
+                key = f"{fid}:boarding:{anchor}"
+                if not notified.get(key):
+                    return key, {
+                        "kind": "boarding",
+                        "title": "Boarding started",
+                        "body": f"{flt} {origin} -> {dest} - boarding at gate {dep_gate or 'N/A'}. ETD {_hhmm_z(f.get('etd_utc'))}.",
+                        "tag": f"{fid}:boarding",
+                        "url": f"./?flight={fid}",
+                        "flight_id": fid,
+                    }
+            if "pushback" in phase or "push-back" in phase:
+                key = f"{fid}:pushback:{anchor}"
+                if not notified.get(key):
+                    return key, {
+                        "kind": "boarding",
+                        "title": "Pushback started",
+                        "body": f"{flt} {origin} -> {dest} - doors closed and pushback underway from gate {dep_gate or 'N/A'}. Next: take-off.",
+                        "tag": f"{fid}:pushback",
+                        "url": f"./?flight={fid}",
+                        "flight_id": fid,
+                    }
+
+    # 5) Take-off / airborne.
+    if status == "live" and off_utc:
+        key = f"{fid}:takeoff:{off_utc}"
+        if not notified.get(key):
+            tod_z = _hhmm_z(fc.get("todMs"))
+            tod_txt = f" - TOD {tod_z}" if tod_z != "N/A" else ""
+            return key, {
+                "kind": "takeoff",
+                "title": "Airborne - wheels up",
+                "body": f"{flt} {origin} -> {dest} - ETA {eta_txt}{tod_txt}. Live tracking is active.",
+                "tag": f"{fid}:takeoff",
+                "url": f"./?flight={fid}",
+                "flight_id": fid,
+            }
+
+    # 6) TOD alerts only once airborne during a live flight.
     if status == "live" and fc.get("airborne") and not fc.get("completed"):
         tod_ms = _num(fc.get("todMs"))
         dist = _num(fc.get("distToTodNm"))
@@ -978,6 +1163,21 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict) -> tuple[str, dict
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
                 }
+
+    # 7) Approach soon (about 20 minutes before landing).
+    if status == "live" and fc.get("airborne") and not fc.get("completed") and math.isfinite(eta_ms):
+        mins_to_land = (eta_ms - now_ms) / 60000.0
+        if 0 < mins_to_land <= 22:
+            key = f"{fid}:approach:{off_utc or f.get('etd_utc') or ''}"
+            if not notified.get(key):
+                return key, {
+                    "kind": "approach",
+                    "title": f"Approach soon - {dest}",
+                    "body": f"{flt} landing at {dest} in about {max(1, round(mins_to_land))} min - ETA {eta_txt} - Arrival gate {arr_gate or 'N/A'}.",
+                    "tag": f"{fid}:approach",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                }
     return None
 
 
@@ -986,6 +1186,7 @@ def due_notifications(
     snapshot_flights: list[dict],
     now_ms: float,
     desktop_user_id: str | None,
+    gsx: dict | None = None,
 ) -> tuple[list[tuple[str, dict]], dict]:
     notified = _setting_json(conn, NOTIFIED_KEY, {})
     if not isinstance(notified, dict):
@@ -995,7 +1196,7 @@ def due_notifications(
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
         if desktop_user_id and pilot and pilot != desktop_user_id:
             continue
-        event = _event_for_flight(f, now_ms, notified)
+        event = _event_for_flight(f, now_ms, notified, gsx)
         if event:
             due.append(event)
     # Keep the dedupe map bounded (recent events only).
@@ -1078,11 +1279,16 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             await _refresh_news(client)
         items = flights_service.list_flights(conn, now)
         snapshot = build_snapshot(conn, items, gsx_data, now)
+        profile_full = _profile_info(conn)
+        profile_hash = snapshot.get("profile_hash") or ""
         desktop_uid = snapshot.get("desktop_user_id")
         # Local notification rules use the same snapshot fields the phone sees.
-        due, notified = due_notifications(conn, snapshot.get("flights") or [], now.timestamp() * 1000.0, desktop_uid)
+        due, notified = due_notifications(
+            conn, snapshot.get("flights") or [], now.timestamp() * 1000.0, desktop_uid, gsx_data
+        )
         notified_before = dict(notified)
 
+    await _publish_profile(client, token, profile_full, profile_hash)
     await _publish_state(client, token, snapshot)
 
     # Subscriptions are refreshed periodically (and once at worker start).
@@ -1132,9 +1338,12 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     # Notification rules -> Web Push to every subscribed device that wants this kind.
     notified_changed = False
     for key, payload in due:
-        sent = await _broadcast(client, _subs, payload, private_pem)
+        send_payload = {k: v for k, v in payload.items() if not k.startswith("_")}
+        sent = await _broadcast(client, _subs, send_payload, private_pem)
         if sent > 0:
             notified[key] = iso(now_utc())
+            if payload.get("_seen_key"):
+                notified[payload["_seen_key"]] = payload.get("_seen_val")
             notified_changed = True
             _runtime["last_event"] = f"{payload.get('title')} -> {sent} device(s)"
     if notified_changed or notified != notified_before:

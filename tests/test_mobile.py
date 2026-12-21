@@ -67,6 +67,7 @@ def test_mobile_pairing_info_endpoint():
 
 def test_mobile_forecast_tod_and_notifications():
     f = _flight()
+    seen = {"7:gate_seen:departure": "A48", "7:takeoff:2026-12-21T10:00:00Z": "sent"}
     # 850 s after take-off: ~94 nm along the 100 nm TOD -> under 10 NM to TOD.
     now_before_tod = _ts("2026-12-21T10:00:00Z") + 850_000.0
     fc = mobile.flight_forecast(f, now_before_tod)
@@ -78,19 +79,19 @@ def test_mobile_forecast_tod_and_notifications():
     assert snap["forecast"]["todMs"] is not None
     assert 0.3 < snap["progress"] < 0.5
 
-    event = mobile._event_for_flight(snap, now_before_tod, {})
+    event = mobile._event_for_flight(snap, now_before_tod, dict(seen))
     assert event is not None
     key, payload = event
     assert payload["kind"] == "tod10" and payload["title"] == "10 NM from TOD"
     assert payload["body"].startswith("LX123 ZRH -> GVA")
     # Already notified -> no duplicate.
-    assert mobile._event_for_flight(snap, now_before_tod, {key: "sent"}) is None
+    assert mobile._event_for_flight(snap, now_before_tod, {**seen, key: "sent"}) is None
 
     # 10 minutes later: TOD passed -> descent alert.
     now_after_tod = _ts("2026-12-21T10:00:00Z") + 920_000.0
     snap2 = mobile.mobile_flight(f, now_after_tod)
     assert snap2["forecast"]["todPassed"] is True
-    event2 = mobile._event_for_flight(snap2, now_after_tod, {key: "sent"})
+    event2 = mobile._event_for_flight(snap2, now_after_tod, {**seen, key: "sent"})
     assert event2 is not None
     _, payload2 = event2
     assert payload2["kind"] == "tod" and payload2["title"].startswith("TOD reached")
@@ -101,6 +102,7 @@ def test_mobile_forecast_tod_and_notifications():
 
 
 def test_mobile_departure_reminders_thresholds():
+    seen = {"7:gate_seen:departure": "A48"}
     upcoming = _flight(
         status="upcoming",
         track={"status": "scheduled", "position": {}},
@@ -109,21 +111,21 @@ def test_mobile_departure_reminders_thresholds():
     now = _ts("2026-12-21T10:00:00Z")
     # 25 minutes before ETD -> the 30-minute reminder (not 60).
     snap = mobile.mobile_flight(upcoming, now - 25 * 60_000)
-    event = mobile._event_for_flight(snap, now - 25 * 60_000, {})
+    event = mobile._event_for_flight(snap, now - 25 * 60_000, dict(seen))
     assert event is not None
     key, payload = event
     assert payload["kind"] == "departure" and payload["tag"].endswith(":dep30")
     assert payload["title"] == "Departure in 25 min"
     assert "Gate A48" in payload["body"]
     # Already sent -> silent.
-    assert mobile._event_for_flight(snap, now - 25 * 60_000, {key: "sent"}) is None
+    assert mobile._event_for_flight(snap, now - 25 * 60_000, {**seen, key: "sent"}) is None
     # 5 minutes before ETD -> 10-minute reminder.
     snap2 = mobile.mobile_flight(upcoming, now - 5 * 60_000)
-    _, payload2 = mobile._event_for_flight(snap2, now - 5 * 60_000, {key: "sent"})
+    _, payload2 = mobile._event_for_flight(snap2, now - 5 * 60_000, {**seen, key: "sent"})
     assert payload2["tag"].endswith(":dep10")
     # After ETD -> no negative-countdown departure alert.
     snap3 = mobile.mobile_flight(upcoming, now + 2 * 60_000)
-    assert mobile._event_for_flight(snap3, now + 2 * 60_000, {}) is None
+    assert mobile._event_for_flight(snap3, now + 2 * 60_000, dict(seen)) is None
 
 
 def test_mobile_snapshot_shape_and_push_prefs_filter():
@@ -172,3 +174,49 @@ def test_mobile_parse_simple_flying_feed():
     assert item["categories"] == ["Routes"]
     assert item["source"] == "Simple Flying"
     assert mobile.parse_simple_flying_feed("not xml") == []
+
+
+def test_mobile_extra_notification_kinds():
+    base_seen = {"7:gate_seen:departure": "A48"}
+    now = _ts("2026-12-21T10:15:00Z")
+    f = _flight()
+    # Gate assigned (no seen entry yet).
+    snap = mobile.mobile_flight(f, now)
+    ev = mobile._event_for_flight(snap, now, {})
+    assert ev is not None
+    key, payload = ev
+    assert payload["kind"] == "gate" and "Departure gate assigned A48" == payload["title"]
+    # Gate changed -> new event; same gate after seen -> no gate event.
+    snap_changed = {**snap, "gates": {"departure": "B12", "arrival": None}}
+    ev2 = mobile._event_for_flight(snap_changed, now, {"7:gate_seen:departure": "A48"})
+    assert ev2 is not None and "changed to B12" in ev2[1]["title"]
+
+    # Delay >= 15 min.
+    delayed = {**snap, "timing": {"code": "delayed", "label": "DELAYED", "delay_min": 25}}
+    ev3 = mobile._event_for_flight(delayed, now, dict(base_seen))
+    assert ev3 is not None and ev3[1]["kind"] == "delay" and ev3[1]["title"] == "Flight delayed +25 min"
+
+    # GSX boarding / pushback before off-blocks.
+    pre = mobile.mobile_flight(_flight(status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None), now)
+    ev4 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Boarding", "airport": {"icao": "LSZH"}})
+    assert ev4 is not None and ev4[1]["kind"] == "boarding" and ev4[1]["title"] == "Boarding started"
+    ev5 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Pushback", "airport": {"icao": "LSZH"}})
+    assert ev5 is not None and ev5[1]["title"] == "Pushback started"
+
+    # Takeoff.
+    ev6 = mobile._event_for_flight(snap, now, dict(base_seen))
+    assert ev6 is not None and ev6[1]["kind"] == "takeoff" and ev6[1]["title"].startswith("Airborne")
+
+    # Approach soon (about 20 min to landing) and TOD seen.
+    snap_app = {**snap, "forecast": {**snap["forecast"], "todPassed": True}}
+    now_app = now + 10 * 60_000
+    seen = {**base_seen, f"7:takeoff:{snap['track']['off_utc']}": "sent", "7:tod:2026-12-21T10:00:00Z": "sent"}
+    ev7 = mobile._event_for_flight(snap_app, now_app, seen)
+    assert ev7 is not None and ev7[1]["kind"] == "approach" and "Approach soon" in ev7[1]["title"]
+
+    # Landed and on blocks (completed flight still gets arrival alerts).
+    landed = {**snap, "status": "completed", "track": {**snap["track"], "on_utc": "2026-12-21T10:38:00Z", "in_utc": "2026-12-21T10:43:00Z", "status": "in_block"}}
+    ev8 = mobile._event_for_flight(landed, now, {})
+    assert ev8 is not None and ev8[1]["kind"] == "landing" and ev8[1]["title"] == "Landed at GVA"
+    ev9 = mobile._event_for_flight(landed, now, {ev8[0]: "sent"})
+    assert ev9 is not None and ev9[1]["kind"] == "landing" and ev9[1]["title"].startswith("On blocks")
