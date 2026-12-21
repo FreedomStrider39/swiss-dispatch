@@ -136,6 +136,7 @@ const state = {
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
   watchTab: 'live',     // Flights tracker detail tab: live | weather | departure | arrival
+  weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   myFlightId: null,     // selected flight on the My flight page
   metarData: {},        // icao -> full /api/metar?station= payload
   metarPending: {},     // icao -> true while the station weather is being fetched
@@ -413,6 +414,7 @@ function setTab(tab, { push = true } = {}) {
   if (!TAB_IDS.includes(tab)) tab = 'home';
   const changed = state.activeTab !== tab;
   state.activeTab = tab;
+  if (tab !== 'rotation') { stopWatchCycle(); stopWeatherCycle(); }
   $$('.tab-panel').forEach((el) => el.classList.toggle('active', el.id === `tab-${tab}`));
   $$('.nav-tab').forEach((btn) => {
     const on = btn.dataset.tab === tab;
@@ -2131,6 +2133,7 @@ function selectFlight(id) {
   state.selectedId = Number(id);
   state.detailTab = '';
   state.watchTab = 'live';
+  state.weatherSide = 'arrival';
   renderChain();
   renderWatch();
   if (window.matchMedia('(max-width: 1000px)').matches) {
@@ -2597,7 +2600,7 @@ function renderTurnSection(f) {
     </section>`;
 }
 
-function renderArrivalBriefing(f) {
+function renderArrivalBriefing(f, { showOps = true } = {}) {
   const briefing = f.arrival_briefing;
   if (!briefing) return '';
   const ap = briefing.airport || {};
@@ -2648,8 +2651,8 @@ function renderArrivalBriefing(f) {
     <section class="fcard ops-box" data-ops-icao="${esc(icao)}" data-card="arrival">
       <header class="fcard-head">
         <h4>Arrival briefing <span class="fsec-airport">${esc(ap.iata || f.dest?.iata || icao)}</span></h4>
-        ${roleBadge}
-        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}${turn.min_turn != null ? ` · ${esc(turn.min_turn)} min turn` : ''}</span>
+        ${showOps ? roleBadge : ''}
+        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}${showOps && turn.min_turn != null ? ` · ${esc(turn.min_turn)} min turn` : ''}</span>
       </header>
       <div class="ops-airport">
         <strong>${esc(ap.name || f.dest?.name || icao)}</strong>
@@ -2661,20 +2664,20 @@ function renderArrivalBriefing(f) {
           ${ap.type_label ? `<span>${esc(ap.type_label)}</span>` : ''}
         </div>
       </div>
-      ${nextLine}
-      <div class="ops-facts">
-        <div class="ops-fact">
+      ${showOps || (basis && !basis.estimated) ? nextLine : ''}
+      <div class="ops-facts${showOps ? '' : ' single'}">
+        ${showOps ? `<div class="ops-fact">
           <span class="label">Turnaround there</span>
           <strong class="mono">${turn.min_turn != null ? `${esc(turn.min_turn)} min` : '—'}</strong>
           <small>${esc(turnDetail)}</small>
-        </div>
+        </div>` : ''}
         <div class="ops-fact">
           <span class="label">Weather · ${esc(icao)} METAR</span>
           <span class="ops-metar mono">${esc(cached || 'Loading METAR…')}</span>
         </div>
       </div>
-      ${roleNote}
-      ${planTags}
+      ${showOps ? roleNote : ''}
+      ${showOps ? planTags : ''}
       <div class="ops-runways">
         <span class="label">Runways</span>
         <div class="ops-runway-list">${runways || '<span class="muted small">No open runway data on file.</span>'}</div>
@@ -4622,6 +4625,7 @@ function scheduleWatchCycle() {
 function setWatchTab(key, { manual = true, fade = true } = {}) {
   if (!WATCH_TABS.includes(key)) key = 'live';
   state.watchTab = key;
+  if (key === 'weather') scheduleWeatherCycle(); else stopWeatherCycle();
   const body = $('#watch-body');
   if (!body) return;
   $$('[data-watch-tab]', body).forEach((btn) => {
@@ -4639,6 +4643,38 @@ function setWatchTab(key, { manual = true, fade = true } = {}) {
     }
   });
   if (manual) scheduleWatchCycle();
+}
+
+/* ---------- Weather tab: arrival & departure METAR boards, cross-fading every 12 s ---------- */
+
+const WEATHER_SIDE_MS = 12000;
+let weatherCycleTimer = null;
+
+function stopWeatherCycle() {
+  if (weatherCycleTimer) { clearInterval(weatherCycleTimer); weatherCycleTimer = null; }
+}
+function scheduleWeatherCycle() {
+  stopWeatherCycle();
+  weatherCycleTimer = setInterval(() => {
+    if (uiSuspended() || state.activeTab !== 'rotation' || state.watchTab !== 'weather') return;
+    if (!document.querySelector('#watch-body .wx-card')) return;
+    setWeatherSide(state.weatherSide === 'arrival' ? 'departure' : 'arrival', { manual: false });
+  }, WEATHER_SIDE_MS);
+}
+function setWeatherSide(side, { manual = true } = {}) {
+  if (!['arrival', 'departure'].includes(side)) side = 'arrival';
+  state.weatherSide = side;
+  const card = $('#watch-body .wx-card');
+  if (!card) return;
+  $$('[data-wx-side]', card).forEach((btn) => {
+    const on = btn.dataset.wxSide === side;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $$('[data-wx-pane]', card).forEach((pane) => {
+    pane.classList.toggle('is-active', pane.dataset.wxPane === side);
+  });
+  if (manual) scheduleWeatherCycle();
 }
 
 /* ---------- countdown card (shared by Flights details and My flight) ---------- */
@@ -4933,6 +4969,38 @@ function renderRegistrationCard(f) {
         <span class="fcard-meta">${others.length} other${others.length === 1 ? '' : 's'} · ${esc(showTime(new Date(now).toISOString(), 'UTC'))}</span>
       </header>
       <div class="reg-rows">${others.map(rowHtml).join('')}</div>
+    </section>`;
+}
+
+// New Flights details section: the operating aircraft's photo and its airframe specs.
+function renderAircraftCard(f) {
+  const reg = f.aircraft?.reg;
+  if (!reg) return '';
+  const fleetAc = (typeof findFleetAircraft === 'function' && findFleetAircraft(reg)) || null;
+  const ac = { ...(f.aircraft || {}), ...(fleetAc || {}) };
+  const typeName = ac.type_name || f.aircraft?.type_name || ac.type_icao || f.aircraft?.type_icao || '';
+  const tiles = [
+    specTile('Type', typeName),
+    specTile('Manufacturer', ac.manufacturer),
+    specTile('Model / variant', ac.model, 'wide'),
+    specTile('ICAO type', ac.type_icao || f.aircraft?.type_icao, 'mono'),
+    specTile('Engines', ac.engines, 'wide'),
+    specTile('Built', ac.built),
+    specTile('Age', ac.age_years != null ? `${ac.age_years} yrs` : ''),
+    specTile('MSN', ac.msn, 'mono'),
+    specTile('Operator', ac.operator || flightAirlineLabel(f), 'wide'),
+  ].join('');
+  return `
+    <section class="fcard ac-card" data-card="aircraft">
+      <header class="fcard-head">
+        <h4>Aircraft <span class="fsec-airport mono">${esc(reg)}</span></h4>
+        ${ac.type_icao || f.aircraft?.type_icao ? `<span class="badge dim mono">${esc(ac.type_icao || f.aircraft.type_icao)}</span>` : ''}
+        <button type="button" class="btn tiny ghost" data-aircraft-profile="${esc(reg)}" title="Open the full airframe profile card">Airframe profile ↗</button>
+      </header>
+      <div class="ac-profile">
+        <div class="ac-photo">${airframePhotoHtml(ac)}</div>
+        <div class="ac-specs">${tiles}</div>
+      </div>
     </section>`;
 }
 
@@ -5287,6 +5355,7 @@ function renderWatch() {
       '<div class="empty">No flight plan on file.<br>' +
       '<span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>';
     stopWatchCycle();
+    stopWeatherCycle();
     return;
   }
 
@@ -5306,24 +5375,40 @@ function renderWatch() {
   // coloured whole-flight timeline and the other flights on this registration.
   const forecastCard = renderForecastCard(f);
   const trackingCard = renderTracker(f);
+  const aircraftCard = renderAircraftCard(f);
   const timelineCard = renderTimelineCard(f, forecast);
   const regCard = renderRegistrationCard(f);
   const livePanel = `
       ${forecastCard}
       ${trackingCard}
+      ${aircraftCard}
       ${timelineCard}
       ${regCard}
       ${(!forecastCard && !trackingCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
 
-  // Weather tab — the full-size METAR board for the arrival airport (the departure weather
-  // lives in the Departure tab / Departure briefing).
+  // Weather tab — full-size METAR boards for the arrival and departure airports, cross-fading
+  // in and out every 12 s (manual buttons restart the cycle).
+  const ws = state.weatherSide === 'departure' ? 'departure' : 'arrival';
   const weatherPanel = `
       <section class="fcard wx-card" data-card="weather">
         <header class="fcard-head">
-          <h4>Weather · arrival <span class="fsec-airport">${esc(destIata)}</span></h4>
-          <span class="fcard-meta">${esc(destIcao)}${f.dest?.name ? ` · ${esc(f.dest.name)}` : ''}</span>
+          <h4>Weather</h4>
+          <div class="wx-switch" role="tablist" aria-label="Airport weather">
+            <button type="button" class="wx-switch-btn${ws === 'arrival' ? ' active' : ''}" data-wx-side="arrival" role="tab" aria-selected="${ws === 'arrival' ? 'true' : 'false'}">Arrival <b class="mono">${esc(destIata)}</b></button>
+            <button type="button" class="wx-switch-btn${ws === 'departure' ? ' active' : ''}" data-wx-side="departure" role="tab" aria-selected="${ws === 'departure' ? 'true' : 'false'}">Departure <b class="mono">${esc(orig)}</b></button>
+          </div>
+          <span class="fcard-meta">fades every 12 s</span>
         </header>
-        ${weatherSlotHtml(destIcao, f.dest?.city || f.dest?.name || '')}
+        <div class="wx-stage">
+          <div class="wx-pane${ws === 'arrival' ? ' is-active' : ''}" data-wx-pane="arrival">
+            <div class="wx-pane-title"><span>Arrival</span> <b class="mono">${esc(destIcao)}</b>${f.dest?.name ? ` · ${esc(f.dest.name)}` : ''}</div>
+            ${weatherSlotHtml(destIcao, f.dest?.city || f.dest?.name || '')}
+          </div>
+          <div class="wx-pane${ws === 'departure' ? ' is-active' : ''}" data-wx-pane="departure">
+            <div class="wx-pane-title"><span>Departure</span> <b class="mono">${esc(depIcao)}</b>${f.origin?.name ? ` · ${esc(f.origin.name)}` : ''}</div>
+            ${weatherSlotHtml(depIcao, f.origin?.city || f.origin?.name || '')}
+          </div>
+        </div>
       </section>`;
 
   // Departure tab — gates (read-only preview for everyone here), departure airport briefing and
@@ -5333,8 +5418,9 @@ function renderWatch() {
       ${renderDepartureBriefing(f)}
       ${regCard}`;
 
-  // Arrival tab — destination briefing (airport, runways, next sector, turnaround there).
-  const arrivalPanel = renderArrivalBriefing(f)
+  // Arrival tab — public destination briefing: airport, next sector, weather and runways.
+  // Ground equipment / turnaround planning stays on My flight only.
+  const arrivalPanel = renderArrivalBriefing(f, { showOps: false })
     || '<div class="wd-empty">No arrival briefing data for this flight.</div>';
 
   const wt = WATCH_TABS.includes(state.watchTab) ? state.watchTab : 'live';
@@ -5384,6 +5470,7 @@ function renderWatch() {
   ensureOfpPlan(f);
   tickCountdowns();
   scheduleWatchCycle();
+  if (wt === 'weather') scheduleWeatherCycle(); else stopWeatherCycle();
 }
 
 function tickCountdowns() {
@@ -7566,6 +7653,16 @@ function bindEvents() {
     const watchTab = ev.target.closest('[data-watch-tab]');
     if (watchTab) {
       setWatchTab(watchTab.dataset.watchTab, { manual: true, fade: true });
+      return;
+    }
+    const wxSide = ev.target.closest('[data-wx-side]');
+    if (wxSide) {
+      setWeatherSide(wxSide.dataset.wxSide, { manual: true });
+      return;
+    }
+    const acProfile = ev.target.closest('[data-aircraft-profile]');
+    if (acProfile) {
+      openAirframeProfile(acProfile.dataset.aircraftProfile);
       return;
     }
     const regRow = ev.target.closest('[data-open-reg-flight]');

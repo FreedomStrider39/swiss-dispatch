@@ -521,15 +521,21 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   - **Live** - *Flight forecast* (wind-aware ETA + top of descent, below), *Live tracking*
     (AOBT / ATOT / ALDT / AIBT in LT or Zulu, tracker status and last observation, and the live
     indications from ElevateX: **ALT ft, GS kt, VS fpm, HDG deg, WIND dir/kt, OAT deg C, XPDR**,
-    plus lat/lon and ON GROUND/AIRBORNE) and the *Timeline*.
-  - **Weather** - a full-size METAR board for the **arrival airport** (icon, temperature,
-    condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed time).
+    plus lat/lon and ON GROUND/AIRBORNE), the **Aircraft** card (a photo of the operating
+    aircraft with its airframe specs - type, manufacturer, model, engines, built, age, MSN,
+    operator - and an *Airframe profile* button opening the full profile card) and the *Timeline*.
+  - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
+    temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
+    time). The two boards cross-fade in and out every 12 s; the *Arrival* / *Departure* buttons
+    switch immediately and restart the cycle.
   - **Departure** - read-only **Gates** (the pilot's departure/arrival stands), the
     **Departure briefing** (airport name/city/timezone/elevation/type, local time, departure
     METAR, open runways) and **Flights on <reg>** - the other flights of that registration,
     including their gates.
-  - **Arrival** - the destination **Arrival briefing**: airport, next sector, turnaround there,
-    METAR, runways and handling notes. Turnaround services and the release live on My flight.
+  - **Arrival** - the public destination **Arrival briefing**: airport, next sector, METAR and
+    runways. Ground equipment / turnaround planning tags (APU, catering, cleaning, fuel, ...)
+    are not shown here; the full briefing with turnaround there, handling notes, services and
+    the release lives on **My flight**.
 - **My flight page (top-level, owner only)**: your current or next flight with a picker for your
   other flights (`Live` first, then upcoming, completed, cancelled) and **Amend** /
   **Cancel flight** (or **Restore flight**) buttons. Two columns:
