@@ -535,6 +535,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     and animation, not a local approximation.
   - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
     labels; toggle off to return to the black Protomaps map.
+  - **Waypoints** - optional mode that draws every displayed flight's route and all its
+    waypoints (named waypoint markers, key labels at world zoom and all labels when zoomed
+    in) so you can see where all routes are flying; default off keeps unselected flights
+    route-free.
   The `All / Active / Scheduled` filter applies to both map and list; search by
   flight, route, registration, type or gate. Click a flight (or pick one from the list) to
   highlight its route and show a side card with status / timing chips, airports, % flown,
@@ -614,7 +618,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **My flight page (top-level, owner only)**: only the active flight or the next upcoming flight
   (soonest filed ETD) - there is no all-flights picker; completed flights disappear and the
   next upcoming flight takes over automatically. **Amend** / **Cancel flight** (or **Restore
-  flight**) buttons sit in the header. Two columns:
+  flight**) buttons sit in the header, followed by the **Full route** text strip showing the
+  whole filed route string. While GSX is live on the ground the status chip and countdown
+  phase show GSX's actual phase word (BOARDING, DEBOARDING, CATERING, REFUELING, ...) instead
+  of SCHEDULED / ON STAND. Two columns:
   - **Operations** - **Pre-flight order** guide (6 numbered steps with pop-up tooltips on\n    hover/tap: OFP -> sign release -> gates -> turnaround & services -> ground time -> follow\n    live), countdown, Timeline, **Gates** (editable inputs + **Save gates**), ground
     time after this flight, **Flight release**, Turnaround after this flight, **Turnaround
     before departure**, **Turnaround services** (rule-based services + equipment and handling

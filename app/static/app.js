@@ -4679,6 +4679,21 @@ function gsxPhaseKind() {
   return '';
 }
 
+// GSX's live ground phase word for the current flight (e.g. BOARDING while boarding).
+// Only applies to the active/next flight shown on My flight, never to unrelated flights.
+function gsxGroundPhaseLabelFor(f) {
+  if (!f || f.status === 'completed' || f.status === 'cancelled') return '';
+  const g = state.gsx;
+  if (!g || !g.available || !g.running) return '';
+  const phase = String(g.phase || '').trim();
+  if (!phase) return '';
+  if (gsxPhaseKind() !== 'stand') return '';
+  const mine = pickMyFlight();
+  const current = f.status === 'live' || (mine && Number(mine.id) === Number(f.id));
+  if (!current) return '';
+  return phase.toUpperCase();
+}
+
 /* ---------- GSX live ground services for the turnaround cards ---------- */
 
 const GSX_SERVICE_NAMES = {
@@ -5105,6 +5120,7 @@ function renderCountdownCard(f) {
   });
   const isDone = f.status === 'completed';
   const isCancelled = f.status === 'cancelled';
+  const groundPhase = gsxGroundPhaseLabelFor(f);
   const liveEtaActive = !isDone && !isCancelled && forecast.etaSource === 'live' && Number.isFinite(forecast.etaMs);
   const etdIso = f.etd_utc;
   const etaIso = f.eta_utc;
@@ -5128,7 +5144,7 @@ function renderCountdownCard(f) {
         </div>
         <div class="cd-next">
           <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : 'STATUS'}</span>
-          <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : isCancelled ? 'CANCELLED' : esc(phaseLabel(initialPhase))}</span>
+          <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : isCancelled ? 'CANCELLED' : esc(groundPhase || phaseLabel(initialPhase))}</span>
         </div>
         <div class="cd-times">
           <div>
@@ -5599,6 +5615,15 @@ function myFlightWeatherCard(f, orig, destIata) {
       </section>`;
 }
 
+function renderFullRouteStrip(f) {
+  const route = String(f.route || '').trim();
+  return `
+    <div class="mf-route-strip" title="Full filed route">
+      <span class="mf-route-strip-label">Full route</span>
+      <span class="mf-route-strip-text mono">${route ? esc(route) : '<span class="muted">No route filed</span>'}</span>
+    </div>`;
+}
+
 function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
@@ -5628,6 +5653,7 @@ function renderMyFlightPage() {
   const forecast = flightForecast(f, Date.now());
   const t = f.track || {};
   const isCancelled = f.status === 'cancelled';
+  const groundPhase = gsxGroundPhaseLabelFor(f);
   const opsCol = `
       ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
@@ -5655,7 +5681,7 @@ function renderMyFlightPage() {
           <div class="watch-ident">
             <span class="flt">${esc(f.flight_number)}</span>
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-            <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
+            <span class="chip ${groundPhase ? 'live gsx-phase-chip' : esc(f.status)}">${groundPhase ? esc(groundPhase) : (STATUS_LABEL[f.status] || esc(f.status))}</span>
             ${!isCancelled ? timingChip(f) : ''}
             ${f.released ? '<span class="badge green">RELEASED</span>' : ''}
             ${f.coordinated ? `<span class="muted small">filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</span>` : ''}
@@ -5673,6 +5699,7 @@ function renderMyFlightPage() {
             : (f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>` : '')}
         </div>
       </header>
+      ${renderFullRouteStrip(f)}
       ${renderCountdownCard(f)}
       <div class="mf-grid">
         <div class="mf-col mf-col-main">
@@ -5942,8 +5969,9 @@ function renderWatch() {
     return;
   }
 
-  badge.className = `chip ${esc(f.status)}`;
-  badge.textContent = STATUS_LABEL[f.status] || f.status;
+  const watchGroundPhase = gsxGroundPhaseLabelFor(f);
+  badge.className = watchGroundPhase ? 'chip live gsx-phase-chip' : `chip ${esc(f.status)}`;
+  badge.textContent = watchGroundPhase || STATUS_LABEL[f.status] || f.status;
   if (timingEl) timingEl.innerHTML = f.status === 'cancelled' ? '<span class="badge red">CANCELLED</span>' : timingChip(f);
 
   const orig = f.origin.iata || f.origin.icao;
@@ -6109,7 +6137,9 @@ function tickCountdowns() {
       gsxKind: gsxPhaseKind(),
     });
     const phaseEl = card.querySelector('[data-phase-label]');
-    if (phaseEl) phaseEl.textContent = completed ? 'DONE' : cancelled ? 'CANCELLED' : phaseLabel(phase);
+    const cardFlight = findFlight(Number(card.dataset.flightId));
+    const livePhase = cardFlight ? gsxGroundPhaseLabelFor(cardFlight) : '';
+    if (phaseEl) phaseEl.textContent = completed ? 'DONE' : cancelled ? 'CANCELLED' : (livePhase || phaseLabel(phase));
     const phaseCaption = card.querySelector('[data-phase-caption]');
     if (phaseCaption) phaseCaption.textContent = completed ? 'PROGRESS' : 'STATUS';
     // Wind-aware forecast card + the live ETA line in the countdown card tick every second.
@@ -8563,6 +8593,8 @@ const LIVE_MAP = {
   showWeather: false,
   showWind: false,
   showSatellite: false,
+  showWaypoints: false,
+  routesLayer: null,
   markersLayer: null,
   selectedLayer: null,
 };
@@ -8748,10 +8780,12 @@ function ensureFlightMap() {
     { pane: 'satLabels', maxZoom: 19, maxNativeZoom: 18 },
   );
   LIVE_MAP.map = map;
+  LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
   map.on('zoomend', () => {
     if (LIVE_MAP.selectedId) drawFlightMapSelection();
+    else redrawFlightMapWaypoints();
   });
   map.on('click', () => {
     if (!LIVE_MAP.selectedId) return;
@@ -8913,6 +8947,12 @@ async function toggleFlightMapLayer(layer) {
     }
     showWindyFrame();
     LIVE_MAP.showWind = true;
+    updateLiveMapChrome();
+    return;
+  }
+  if (layer === 'waypoints') {
+    LIVE_MAP.showWaypoints = !LIVE_MAP.showWaypoints;
+    redrawFlightMapWaypoints();
     updateLiveMapChrome();
   }
 }
@@ -9129,7 +9169,26 @@ async function ensureFlightMapTrail(flightId, { force = false } = {}) {
   if (LIVE_MAP.selectedId === `f:${key}`) drawFlightMapSelection();
 }
 
+function redrawFlightMapWaypoints() {
+  const map = LIVE_MAP.map;
+  const layer = LIVE_MAP.routesLayer;
+  if (!map || !layer) return;
+  layer.clearLayers();
+  if (!LIVE_MAP.showWaypoints) return;
+  for (const a of liveMapFiltered()) {
+    if (a.id === LIVE_MAP.selectedId) continue; // selected flight has its own full route layer
+    const pts = flightMapRoutePoints(a);
+    if (pts.length < 2) continue;
+    addFlightMapRoute(layer, pts, {
+      color: a.color || '#4fb0ff', weight: 1.8, opacity: 0.72,
+      lineCap: 'round', lineJoin: 'round', interactive: false,
+    });
+    addFlightMapWaypoints(layer, pts, { labelled: true, map });
+  }
+}
+
 function drawFlightMapSelection() {
+  redrawFlightMapWaypoints();
   const map = LIVE_MAP.map;
   if (!map || !LIVE_MAP.selectedLayer) return;
   const layer = LIVE_MAP.selectedLayer;
@@ -9402,6 +9461,7 @@ function updateLiveMapChrome() {
     if (LIVE_MAP.showSatellite) activeLayers.push('Satellite');
     if (LIVE_MAP.showWeather) activeLayers.push('Radar');
     if (LIVE_MAP.showWind) activeLayers.push('Windy.com wind');
+    if (LIVE_MAP.showWaypoints) activeLayers.push('Waypoints');
     statusEl.textContent = LIVE_MAP.builtAt
       ? `Updated ${t} \u00b7 ${LIVE_MAP.flights.length} filed flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 live positions from ElevateX / Volanta${activeLayers.length ? ` \u00b7 ${activeLayers.join(' + ')}` : ''}`
       : 'Loading your flights\u2026';
@@ -9412,6 +9472,7 @@ function updateLiveMapChrome() {
     weather: LIVE_MAP.showWeather,
     wind: LIVE_MAP.showWind,
     satellite: LIVE_MAP.showSatellite,
+    waypoints: LIVE_MAP.showWaypoints,
   };
   $$('[data-map-layer]').forEach((btn) => {
     const on = Boolean(layerState[btn.dataset.mapLayer]);
