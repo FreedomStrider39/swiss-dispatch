@@ -535,32 +535,22 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   (`All / Active / Scheduled`), the layer toggles below and the zoom buttons (`-`, `+`,
   `Reset`), so the map header stays clean. Map layer toggles:
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
-  - **Wind** - opens the real **Windy.com interactive animated wind map** embedded full-size
-    over the map stage (official `embed.windy.com` surface wind layer, centred on the current
-    map position). Our flight overlays are hidden while Windy is showing; toggle **Wind** off
-    (via the gear menu) to return to the SWISS flight map. Uses Windy.com's own forecast data
-    and animation, not a local approximation.
   - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
     labels; toggle off to return to the black Protomaps map.
-  - **Waypoints** - optional mode that draws every displayed flight's route and all its
-    waypoints (named waypoint markers, key labels at world zoom and all labels when zoomed
-    in) so you can see where all routes are flying; default off keeps unselected flights
-    route-free.
   The Home map shows **active flights only** (scheduled/upcoming and completed flights are
   hidden); each active flight has a simple white great-circle curve from departure to arrival
   (IFE-style), and its SWISS red (#E60005) plane icon follows that curve exactly (projected to
   the nearest point on the line, heading tangent to it) with a thin white outline. Departure
-  and arrival airports are marked with a grey dot containing a smaller red dot. The
-  `All / Active` filter applies to both map and list; search by
-  flight, route, registration, type or gate. Click a flight (or pick one from the list) to
-  highlight its route and show a side card with status / timing chips, airports, % flown,
+  and arrival airports are marked with a grey dot containing a smaller red dot. The map side
+  bar is a plain active-flight list (no search box, hint card or active-flight counter). Click
+  a flight on the map or list to highlight it and see its status / timing chips, airports, % flown,
   distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
   when tracked, gates and an *Open flight* shortcut. Picking a flight from the list fits its
   whole route on the map. The list updates whenever the flights refresh (10 s while live, 60 s
   idle). The map is locked to the world bounds and cannot be zoomed out further than the map
   area (min zoom follows the container size). Drag to pan, wheel or +/- to zoom, Reset fits
   all your flights. The in-map legend pill is gone (the gear menu holds the controls). Base map
-  attribution: Protomaps / OpenStreetMap; active layers add RainViewer / Windy.com / Esri credits.
+  attribution: Protomaps / OpenStreetMap; active layers add RainViewer / Esri credits.
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on
@@ -645,8 +635,8 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     All turnaround content lives in the collapsible **Turnaround** dropdown in the Briefing
     column: **Turnaround before departure**, **Turnaround after this flight** (ground time,
     outstation/next sector) and a nested **Services** dropdown for the current departure
-    turnaround listing only the **required handling** items plus GSX live states (oval
-    service tags, no APU tag).
+    turnaround listing only the **required service names as bullet points** (no equipment
+    badges, tags or detail paragraphs).
   - **Briefing** - Flight forecast, Live tracking, one **Weather** card whose Arrival and
     Departure airport boards cross-fade every 12 s, then the **Arrival** and **Departure**
     airport cards. Each airport card shows the airport info and that flight's arrival or
@@ -660,11 +650,7 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     card and the aircraft photo is faded. Flight numbers use the normal white (dark theme) /
     ink text colour instead of red (cancelled flights stay red).
   - The destination **Turnaround after this flight** card includes the home-base/outstation
-    badge, turnaround time, outstation note, next sector and the ground-time override; the
-    nested **Services** dropdown (under Turnaround) carries the required handling list and the
-    GSX live service states (Catering, Refueling, Cleaning, Lavatory, Water, Boarding,
-    Deboarding, GPU, De-icing, Pushback, Jetway, Stairs) with a "Ground services from GSX"
-    line, updated every 3 s.
+    badge, turnaround time, outstation note, next sector and the ground-time override.
   Below the two columns, the **Route map** card shows the flight's real SimBrief OFP route
   on the same dark Leaflet + Protomaps map as the Home page: the route line and every waypoint
   are drawn in blue, fitted to the whole route. A **Labels on / Labels off** button toggles
@@ -673,6 +659,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   stored SimBrief OFP navlog route (never a simple origin-destination arc) and shows a clear
   message until that route is available; the navlog is refreshed automatically when missing
   or missing frequencies, and when **Import SimBrief OFP** updates the route.
+  Unavailable flight-data values are shown as **N/A** instead of dashes. The Gates inputs keep
+  what you type while live polling/GSX refreshes continue in the background. The aircraft card
+  is now **Upcoming flights on <reg>** (past/completed flights are not listed).
   Other pilots never see this page's flights or the release; in single-pilot local mode every
   flight is yours.
 - **My schedule page (top-level, owner only)**: your flights in agenda order - **Active now**,

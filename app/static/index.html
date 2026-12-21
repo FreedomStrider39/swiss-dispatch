@@ -153,7 +153,7 @@
           <div class="today-head map-head">
             <div>
               <span class="today-eyebrow">SWISS Dispatch &middot; Flight map</span>
-              <h2 id="live-map-title">Our flights map <span class="map-count" id="map-count"></span></h2>
+              <h2 id="live-map-title">Our flights map</h2>
               <p class="map-sub" id="map-sub">Only your filed SWISS flights - each with its route and live position. Not real-world traffic. Click a flight (or pick one from the list) to see its route, times and progress.</p>
             </div>
           </div>
@@ -175,14 +175,7 @@
                   <span class="map-menu-label">Layers</span>
                   <div class="map-menu-row" role="group" aria-label="Map layers">
                     <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
-                    <button type="button" class="map-btn" id="map-wind-toggle" data-map-layer="wind" aria-pressed="false" title="Interactive wind map from Windy.com">Wind</button>
                     <button type="button" class="map-btn" id="map-satellite-toggle" data-map-layer="satellite" aria-pressed="false" title="Satellite imagery base map (Esri World Imagery)">Satellite</button>
-                  </div>
-                </div>
-                <div class="map-menu-section">
-                  <span class="map-menu-label">Waypoints</span>
-                  <div class="map-menu-row" role="group" aria-label="Waypoints">
-                    <button type="button" class="map-btn" id="map-waypoints-toggle" data-map-layer="waypoints" aria-pressed="false" title="Show every displayed flight's route and all waypoints on the map">Waypoints</button>
                   </div>
                 </div>
                 <div class="map-menu-section" data-map-zoom-section>
@@ -196,13 +189,11 @@
               </div>
               <div class="map-status" id="map-status">Loading your flights&hellip;</div>
             </div>
-            <aside class="map-side" aria-label="Live traffic details">
-              <input type="search" id="map-search" class="map-search" placeholder="Search flight, route, registration or type" autocomplete="off" spellcheck="false" />
-              <div class="map-selected" id="map-selected"></div>
+            <aside class="map-side" aria-label="Active flights">
               <div class="map-list" id="map-list"></div>
             </aside>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Windy.com wind, Esri satellite</div>
+          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Esri satellite</div>
         </section>
       </div>
     </section>
