@@ -729,6 +729,24 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .sum.live b { color: var(--red); }
 .sum.warn { color: var(--red-dark); border-color: var(--red-line); background: var(--red-soft); }
 .sum.warn b { color: var(--red-dark); }
+/* Filter chips: the summary counts (All / Active / Scheduled / Completed) are buttons. */
+.sum-btn {
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.sum-btn:hover { border-color: var(--line-2); color: var(--ink); background: var(--bg); }
+.sum-btn:focus-visible { outline: 2px solid var(--red-line); outline-offset: 2px; }
+.sum-btn.active {
+  color: var(--ink);
+  border-color: var(--ink-2);
+  background: var(--bg);
+  box-shadow: inset 0 -2px 0 var(--red);
+}
+.sum-btn.sum-total { font-weight: 500; }
+.sum-btn.live.active { box-shadow: inset 0 -2px 0 var(--red); }
 
 /* ---------- shared empty / fatal ---------- */
 
@@ -1344,6 +1362,26 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   line-height: 1.15;
   white-space: nowrap;
 }
+.cd-live-eta {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+}
+.cd-live-eta::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: #b9f36a;
+  vertical-align: 1px;
+  animation: cd-live-pulse 1.8s ease-in-out infinite;
+}
+.cd-live-eta[hidden] { display: none; }
+@keyframes cd-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 /* Actual-phase rail: On stand > Pushback > Taxi > Takeoff > Airborne > Landing > Taxi > At stand */
 .cd-phases {
   grid-column: 1 / -1;
@@ -2074,11 +2112,62 @@ details[open] > summary .drop-chev {
 }
 .tk-cell small { font-size: 9.5px; line-height: 1.2; color: var(--muted); }
 .tk-cell.tk-unknown strong { color: var(--muted-2); font-weight: 600; }
+.tk-cell strong small { font-size: 9px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+.tk-grid-ind { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .tk-pos {
   font-size: 10.5px;
   letter-spacing: 0.02em;
   color: var(--ink-2);
 }
+.tk-geo { color: var(--muted); }
+
+/* ---------- flight forecast (wind-aware ETA + top of descent) ---------- */
+.fc-card { gap: 10px; }
+.fc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.fc-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.fc-cell strong {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+.fc-cell.fc-eta { border-left: 3px solid var(--blue); }
+.fc-cell.fc-tod { border-left: 3px solid var(--warm-grey); }
+.fc-cell small { font-size: 10px; line-height: 1.4; color: var(--muted); }
+.fc-cell strong.fc-passed { font-size: 15px; letter-spacing: 0.08em; color: var(--muted); padding: 4px 0 3px; }
+.fc-notes { display: flex; flex-direction: column; gap: 3px; }
+.fc-wind { font-size: 10.5px; letter-spacing: 0.02em; color: var(--ink-2); }
+.fc-rem { font-size: 10.5px; letter-spacing: 0.02em; color: var(--ink-2); }
+.fc-expl { font-size: 10px; line-height: 1.4; color: var(--muted); }
+
+/* ---------- My flight: ground-time configuration ---------- */
+.watch-mine { font-size: 9px; padding: 3px 7px; }
+.gt-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px auto;
+  gap: 8px 8px;
+  align-items: end;
+}
+.gt-form .gates-actions { grid-column: auto; flex-wrap: nowrap; }
+.gt-form .gates-actions .btn { flex: 0 0 auto; margin-left: 0; min-width: 0; }
+.gt-value input { width: 100%; padding: 7px 9px; font-family: var(--mono); font-size: 12.5px; font-weight: 700; }
+.gt-unit select { width: 100%; padding: 7px 6px; font-size: 12px; }
+.gt-hint { line-height: 1.45; }
+.gt-hint b { color: var(--ink-2); font-weight: 700; }
 
 /* ---------- footer ---------- */
 

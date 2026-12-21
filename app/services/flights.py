@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from .. import config
 from ..db import row, rows
 from . import chain
+from . import opsmeta
 from . import settings as runtime_settings
 from .simbrief import (
     SIMBRIEF_EXTRA_KEYS,
@@ -95,6 +96,20 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for key, value in raw.items():
         name = str(key).strip().lower()
+        if name == opsmeta.PLAN_KEY:
+            # Dispatch-only OFP navlog snapshot (JSON string), kept as sent by the import.
+            if isinstance(value, str) and value.strip() and len(value) <= 400_000:
+                cleaned[opsmeta.PLAN_KEY] = value.strip()
+            continue
+        if name == opsmeta.TURN_KEY:
+            # Dispatch-only per-flight turnaround override (minutes).
+            try:
+                minutes = int(str(value).strip())
+            except (TypeError, ValueError):
+                continue
+            if 1 <= minutes <= opsmeta.MAX_TURN_MIN:
+                cleaned[opsmeta.TURN_KEY] = str(minutes)
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -932,6 +947,7 @@ def _arrival_briefing(
             "min_turn": turn["min_turn"],
             "base_turn_min": turn["base_turn_min"],
             "outstation_extra_min": turn["outstation_extra_min"],
+            "custom_min": turn.get("custom_turn_min"),
             "category": cat,
             "category_label": turn["category_label"],
             "role": role,
@@ -1339,6 +1355,13 @@ def _resolve_filing(
             simbrief_params = {}
     else:
         simbrief_params = {}
+    if base is not None:
+        # The edit form only carries the SimBrief form fields: keep the Dispatch-only
+        # keys (OFP wind/TOD plan, turnaround override) unless the patch changes them.
+        base_params = opsmeta.parse_params(base.get("simbrief_params_json"))
+        for special in opsmeta.SPECIAL_KEYS:
+            if special not in simbrief_params and special in base_params:
+                simbrief_params[special] = base_params[special]
 
     return {
         "aircraft": aircraft,
@@ -1521,6 +1544,18 @@ def flight_payload(
 
     dest_airport = row(conn, "SELECT * FROM airport WHERE id = ?", (pf["dest_id"],)) or {}
     dest_turn = chain.turnaround_for(conn, aircraft_ctx, pf["dest_id"])
+    # A per-flight ground-time override replaces the rule-based turnaround at the destination.
+    turn_override = opsmeta.turn_override_from_params(
+        opsmeta.parse_params(pf.get("simbrief_params_json"))
+    )
+    if turn_override:
+        dest_turn = {
+            **dest_turn,
+            "min_turn": turn_override,
+            "base_turn_min": turn_override,
+            "outstation_extra_min": 0,
+            "custom_turn_min": turn_override,
+        }
     dest_runways = rows(
         conn,
         """SELECT le_ident, he_ident, length_ft, width_ft, surface, lighted, closed,
@@ -1570,6 +1605,8 @@ def flight_payload(
         )
     except (TypeError, ValueError):
         simbrief_params = {}
+    ofp_plan = opsmeta.plan_from_params(simbrief_params)
+    turn_min = opsmeta.turn_override_from_params(simbrief_params)
 
     def _param_int(key: str, default: int) -> int:
         try:
@@ -1648,6 +1685,10 @@ def flight_payload(
         "cost_index": pf["cost_index"],
         "pax": pf["pax"],
         "simbrief_params": simbrief_params,
+        # Compact SimBrief navlog (winds, TOD, times) for the live ETA/TOD forecast, and the
+        # per-flight minimum turnaround override (minutes) after this flight.
+        "ofp_plan": ofp_plan,
+        "turn_min": turn_min,
         "created_at": pf["created_at"],
         "updated_at": pf["updated_at"],
         "airline": {"icao": pf["al_icao"], "iata": pf["al_iata"], "name": pf["al_name"]},
@@ -1778,6 +1819,19 @@ def update_flight(
     now = now or now_utc()
     base = _base_flight(conn, flight_id)
     fields = _resolve_filing(conn, patch, base)
+    if "turn_min" in patch:
+        raw_turn = patch.get("turn_min")
+        minutes = None
+        if raw_turn not in (None, ""):
+            try:
+                minutes = int(raw_turn)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Ground time must be a whole number of minutes.") from exc
+            if not 1 <= minutes <= opsmeta.MAX_TURN_MIN:
+                raise ValueError(
+                    "Ground time must be between 1 minute and 7 days (10080 minutes)."
+                )
+        fields["simbrief_params"] = opsmeta.params_with_turn(fields["simbrief_params"], minutes)
     _enforce_live_floor(conn, fields, now, base)
     old_aircraft_id = base["aircraft_id"]
     new_aircraft_id = fields["aircraft"]["id"]
@@ -1803,9 +1857,15 @@ def update_flight(
         if fields["simbrief_params"]
         else "{}"
     )
-    # A patch that only touches the gates is a stand assignment: it can never void the
-    # signed release, regardless of any normalisation differences elsewhere.
-    gates_only_patch = bool(patch) and all(k in ("dep_gate", "arr_gate") for k in patch)
+    # A patch that only touches the gates (stand assignment) or the ground-time override
+    # is an ops setting: it can never void the signed release.
+    gates_only_patch = bool(patch) and all(k in ("dep_gate", "arr_gate", "turn_min") for k in patch)
+    # Dispatch-only keys inside simbrief_params (OFP plan, turnaround override) are not
+    # SimBrief OFP figures either, so they do not count as a release-material change.
+    def _release_params(raw_json) -> dict:
+        data = opsmeta.parse_params(raw_json)
+        return {k: v for k, v in data.items() if k not in opsmeta.SPECIAL_KEYS}
+
     # The flight release is tied to the flight as released. Amending any
     # operational detail (times, aircraft, route, OFP figures) voids it; the
     # PIC must review and sign again.
@@ -1821,7 +1881,7 @@ def update_flight(
         or (base.get("flight_level") or "") != (fields["flight_level"] or "")
         or (base.get("cost_index") or "") != (fields["cost_index"] or "")
         or base.get("pax") != fields["pax"]
-        or old_sb != new_sb
+        or _release_params(old_sb) != _release_params(new_sb)
     )
     release_voided = bool(base.get("released_at_utc") and release_material_change)
     released_at = None if release_voided else base.get("released_at_utc")
@@ -2044,3 +2104,60 @@ def list_flights(
     else:
         ids = rows(conn, "SELECT id FROM flight ORDER BY filed_etd_utc, id")
     return [flight_payload(conn, item["id"], now) for item in ids]
+
+
+async def refresh_ofp_plan(
+    conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
+) -> dict:
+    """Fetch this flight's SimBrief OFP navlog and store it for the ETA/TOD forecast.
+
+    Flights imported before the navlog snapshot existed have no ``_ofp_plan`` yet; the owner's
+    app calls this once (POST /api/flights/{id}/ofp-plan) to fill it in.
+    """
+    from . import simbrief as simbrief_service
+
+    now = now or now_utc()
+    try:
+        base = _base_flight(conn, flight_id)
+    except LookupError:
+        raise
+    pilot = runtime_settings.simbrief_user(conn)
+    if not pilot:
+        raise ValueError("Set your SimBrief Pilot ID in Settings to load the OFP wind/TOD plan.")
+    static_id = static_id_for(flight_id)
+    payload = None
+    try:
+        payload = await simbrief_service._fetch_ofp_json(pilot, static_id=static_id)
+    except simbrief_service.SimBriefError:
+        payload = None
+    if payload is None:
+        latest = await simbrief_service._fetch_ofp_json(pilot, None)
+        origin = str((latest.get("origin") or {}).get("icao_code") or "").upper()
+        dest = str((latest.get("destination") or {}).get("icao_code") or "").upper()
+        general = latest.get("general") or {}
+        number, _airline = simbrief_service._flight_number(
+            general, latest.get("aircraft") or {}, latest.get("atc") or {}
+        )
+        origin_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["origin_id"],)) or {}
+        dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
+        same_route = (
+            origin == str(origin_row.get("icao") or "").upper()
+            and dest == str(dest_row.get("icao") or "").upper()
+            and (not number or str(number).upper() == str(base.get("flight_number") or "").upper())
+        )
+        if not same_route:
+            raise ValueError(
+                "SimBrief has no OFP for this flight — generate it from the SimBrief link first."
+            )
+        payload = latest
+    plan = simbrief_service.extract_ofp_plan(payload)
+    if not plan:
+        raise ValueError("The SimBrief OFP has no navlog to build the wind/TOD forecast from.")
+    params = opsmeta.parse_params(base.get("simbrief_params_json"))
+    params = opsmeta.params_with_plan(params, plan)
+    conn.execute(
+        "UPDATE flight SET simbrief_params_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(params, sort_keys=True), iso(now), flight_id),
+    )
+    conn.commit()
+    return {"flight": flight_payload(conn, flight_id, now), "ofp_plan": plan}

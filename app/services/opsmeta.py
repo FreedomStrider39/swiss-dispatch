@@ -1,0 +1,81 @@
+"""Dispatch-only keys carried inside ``flight.simbrief_params_json``.
+
+The SimBrief form-parameter JSON is synced through Supabase unchanged, so two small
+Dispatch-only keys ride along without a schema change:
+
+``_ofp_plan``  compact navlog snapshot of the SimBrief OFP (live ETA / top-of-descent forecast)
+``_turn_min``  per-flight minimum turnaround override (minutes) after this flight
+
+Neither key is ever sent to SimBrief's prefill form (``build_prefill_url`` only reads the
+allow-listed form keys), and neither counts as a release-material change.
+"""
+from __future__ import annotations
+
+import json
+
+PLAN_KEY = "_ofp_plan"
+TURN_KEY = "_turn_min"
+SPECIAL_KEYS = (PLAN_KEY, TURN_KEY)
+MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
+
+
+def parse_params(raw) -> dict:
+    """Accept a params dict, a JSON string or None and always return a dict."""
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def plan_from_params(params) -> dict | None:
+    """The stored OFP plan (compact fixes list) or None."""
+    data = parse_params(params)
+    raw = data.get(PLAN_KEY)
+    plan = raw
+    if isinstance(raw, str):
+        try:
+            plan = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(plan, dict) and isinstance(plan.get("fixes"), list) and len(plan["fixes"]) >= 2:
+        return plan
+    return None
+
+
+def turn_override_from_params(params) -> int | None:
+    """Per-flight minimum turnaround override in minutes (1 .. 7 days) or None."""
+    data = parse_params(params)
+    raw = data.get(TURN_KEY)
+    if raw in (None, ""):
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if 1 <= value <= MAX_TURN_MIN else None
+
+
+def params_with_plan(params, plan: dict | None) -> dict:
+    out = parse_params(params)
+    if plan:
+        out[PLAN_KEY] = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
+    else:
+        out.pop(PLAN_KEY, None)
+    return out
+
+
+def params_with_turn(params, minutes: int | None) -> dict:
+    out = parse_params(params)
+    if minutes is None:
+        out.pop(TURN_KEY, None)
+        return out
+    value = int(minutes)
+    if not 1 <= value <= MAX_TURN_MIN:
+        raise ValueError("Ground time must be between 1 minute and 7 days (10080 minutes).")
+    out[TURN_KEY] = str(value)
+    return out

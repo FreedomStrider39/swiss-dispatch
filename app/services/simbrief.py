@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ..db import rows
+from . import opsmeta
 from .times import iso, parse_iso
 
 PREFILL_BASE = "https://dispatch.simbrief.com/options/custom"
@@ -439,6 +441,70 @@ async def download_briefing_pdf(url: str) -> bytes:
     return response.content
 
 
+def extract_ofp_plan(payload: dict) -> dict | None:
+    """Compact OFP navlog snapshot for the wind-aware ETA / top-of-descent forecast.
+
+    Each fix keeps its coordinates, cumulative route distance (nm) and flight time (seconds
+    from take-off), planned ground speed, wind, altitude and stage. ``tod`` is the index of
+    the top-of-descent fix (or None). Stored in ``flight.simbrief_params_json["_ofp_plan"]``.
+    """
+    if not isinstance(payload, dict):
+        return None
+    times = _dict(payload.get("times"))
+    nav = payload.get("navlog")
+    raw_fixes = nav.get("fix") if isinstance(nav, dict) else None
+    if not isinstance(raw_fixes, list) or len(raw_fixes) < 2:
+        return None
+    fixes: list[dict] = []
+    cum_nm = 0.0
+    tod_index: int | None = None
+    for raw in raw_fixes:
+        if not isinstance(raw, dict):
+            continue
+        ident = (_text(raw.get("ident")) or _text(raw.get("name"))).upper()
+        lat = _as_float(raw.get("pos_lat"))
+        lon = _as_float(raw.get("pos_long"))
+        leg_nm = _as_float(raw.get("distance")) or 0.0
+        cum_nm += max(0.0, leg_nm)
+        stage = _text(raw.get("stage")).upper()
+        is_tod = ident == "TOD"
+        if is_tod and tod_index is None:
+            tod_index = len(fixes)
+        fixes.append({
+            "id": ident[:16],
+            "lat": round(lat, 5) if lat is not None else None,
+            "lon": round(lon, 5) if lon is not None else None,
+            "d": round(cum_nm, 1),
+            "t": _as_int(raw.get("time_total")) or 0,
+            "gs": _as_int(raw.get("groundspeed")),
+            "wd": _as_int(raw.get("wind_dir")),
+            "ws": _as_int(raw.get("wind_spd")),
+            "alt": _as_int(raw.get("altitude_feet")),
+            "oat": _as_int(raw.get("oat")),
+            "st": "TOD" if is_tod else stage[:3],
+            "via": _text(raw.get("via_airway"))[:12],
+        })
+    if len(fixes) < 2:
+        return None
+    est_off = _as_int(times.get("est_off"))
+    est_on = _as_int(times.get("est_on"))
+    est_in = _as_int(times.get("est_in"))
+    taxi_in_s = max(0, est_in - est_on) if est_in and est_on else None
+    taxi_out_s = max(0, est_off - _as_int(times.get("est_out"))) if est_off and _as_int(times.get("est_out")) else None
+    return {
+        "src": "simbrief",
+        "off_utc": iso(datetime.fromtimestamp(est_off, UTC)) if est_off else None,
+        "on_utc": iso(datetime.fromtimestamp(est_on, UTC)) if est_on else None,
+        "in_utc": iso(datetime.fromtimestamp(est_in, UTC)) if est_in else None,
+        # The last navlog fix (destination airport) is touchdown; SimBrief's on-blocks ETA is
+        # est_in = est_on + taxi-in. ``taxi_in_s`` bridges the two for the live on-blocks ETA.
+        "taxi_in_s": taxi_in_s,
+        "taxi_out_s": taxi_out_s,
+        "tod": tod_index,
+        "fixes": fixes,
+    }
+
+
 def parse_latest_ofp(
     payload: dict,
     *,
@@ -578,6 +644,11 @@ def parse_latest_ofp(
     units = _text(params.get("units")).lower()
     if units in ("kgs", "lbs"):
         extras["pounds"] = "1" if units == "lbs" else "0"
+    # Navlog snapshot (fixes, winds, TOD) travels with the flight for the live ETA/TOD
+    # forecast; it is a Dispatch-only key inside simbrief_params.
+    ofp_plan = extract_ofp_plan(payload)
+    if ofp_plan:
+        extras[opsmeta.PLAN_KEY] = json.dumps(ofp_plan, separators=(",", ":"), ensure_ascii=True)
 
     issues: list[str] = []
     warnings: list[str] = []
@@ -661,6 +732,7 @@ def parse_latest_ofp(
         "cost_index": cost_index,
         "pax": pax,
         "generated_at": generated_at,
+        "ofp_plan": ofp_plan,
         "can_file": bool(origin_known and dest_known),
         "issues": issues,
         "warnings": warnings,

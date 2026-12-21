@@ -186,6 +186,15 @@ def _label(flight: dict) -> str:
     return flight.get("flight_number") or flight.get("callsign") or f"#{flight['id']}"
 
 
+def turn_override_min(flight: dict | None) -> int | None:
+    """Per-flight minimum turnaround override (minutes) set after this flight, if any."""
+    from . import opsmeta
+
+    if not flight:
+        return None
+    return opsmeta.turn_override_from_params(opsmeta.parse_params(flight.get("simbrief_params_json")))
+
+
 def in_block(conn: sqlite3.Connection, flight: dict) -> tuple[datetime, str]:
     """Best in-block estimate for a filed flight.
 
@@ -239,10 +248,15 @@ def coordinate_chain(
             # (normally the destination of the previous flight).
             turn = turnaround_for(conn, aircraft, flight["origin_id"])
             min_turn = int(turn["min_turn"])
+            override = turn_override_min(previous)
+            if override:
+                min_turn = override
             earliest = ready + timedelta(minutes=min_turn)
             if etd < earliest:
                 shift = max(0, minutes_between(filed, earliest))
-                if turn["outstation_extra_min"]:
+                if override:
+                    where = f" after {_label(previous)} (custom ground time)"
+                elif turn["outstation_extra_min"]:
                     where = (
                         f" at {turn['airport_icao']} outstation: "
                         f"{turn['base_turn_min']}' {turn['category']} + "
@@ -321,7 +335,8 @@ def turn_for(
         return None
     previous = flights[index - 1]
     turn = turnaround_for(conn, aircraft, flight["origin_id"])
-    min_turn = int(turn["min_turn"])
+    override = turn_override_min(previous)
+    min_turn = override or int(turn["min_turn"])
     ready, basis = in_block(conn, previous)
     earliest = ready + timedelta(minutes=min_turn)
     etd = parse_iso(flight["etd_utc"])
@@ -336,6 +351,7 @@ def turn_for(
         "min_turn": min_turn,
         "base_turn_min": turn["base_turn_min"],
         "outstation_extra_min": turn["outstation_extra_min"],
+        "custom_min_turn": override,
         "turn_airport": turn["airport_icao"],
         "home_base": turn["home_base"],
         "home_bases": turn.get("home_bases") or [turn["home_base"]],

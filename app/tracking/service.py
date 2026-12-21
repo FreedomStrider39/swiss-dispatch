@@ -16,6 +16,23 @@ TIME_FIELDS = (
     ("on_utc", "actual_on_utc"),
     ("in_utc", "actual_in_utc"),
 )
+# Position / live-indication snapshot stored as JSON in flight.position_json.
+POSITION_FIELDS = (
+    ("lat", "lat"),
+    ("lon", "lon"),
+    ("alt_ft", "alt_ft"),
+    ("ground_speed_kt", "gs_kt"),
+    ("heading_deg", "hdg"),
+    ("vertical_speed_fpm", "vs_fpm"),
+    ("wind_dir_deg", "wind_dir"),
+    ("wind_speed_kt", "wind_kt"),
+    ("temperature_c", "oat_c"),
+    ("transponder", "xpdr"),
+    ("est_on_utc", "est_on_utc"),
+    ("est_in_utc", "est_in_utc"),
+    ("on_ground", "on_ground"),
+    ("delay_min", "delay_min"),
+)
 
 
 # Actuals far away from a planned flight's window never belong to it. This
@@ -142,8 +159,8 @@ def apply_state(
         updates["track_status"] = state.status
 
     position = {}
-    for key in ("lat", "lon", "alt_ft", "on_ground", "delay_min"):
-        value = getattr(state, key)
+    for attr, key in POSITION_FIELDS:
+        value = getattr(state, attr)
         if value is not None:
             position[key] = int(value) if key == "on_ground" else value
     position_json = json.dumps(position, sort_keys=True) if position else None

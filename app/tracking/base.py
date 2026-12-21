@@ -24,6 +24,16 @@ class TrackState:
     lat: float | None = None
     lon: float | None = None
     alt_ft: int | None = None
+    ground_speed_kt: float | None = None
+    heading_deg: float | None = None
+    vertical_speed_fpm: float | None = None
+    wind_dir_deg: float | None = None
+    wind_speed_kt: float | None = None
+    temperature_c: float | None = None
+    transponder: str | None = None
+    # Tracker's own ETA estimates (ElevateX eldt/eibt), when the feed provides them.
+    est_on_utc: str | None = None
+    est_in_utc: str | None = None
     on_ground: bool | None = None
     delay_min: int | None = None
     observed_at: str | None = None

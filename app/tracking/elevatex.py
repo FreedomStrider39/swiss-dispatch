@@ -30,6 +30,17 @@ from .base import Tracker, TrackerError, TrackState
 # are ignored.
 GROUND_STATUSES = ("scheduled", "taxi", "landed", "in_block")
 M_TO_FT = 3.28084
+MPS_TO_KT = 1.943844
+MPS_TO_FPM = 196.8504
+
+
+def _round(value, digits: int = 1) -> float | None:
+    if value is None:
+        return None
+    try:
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_time(value) -> str | None:
@@ -137,6 +148,20 @@ def normalize_payload(
                 alt_ft = int(round(float(position["altitude"]) * M_TO_FT))
             except (TypeError, ValueError):
                 alt_ft = None
+        # Live flight indications (all optional; units converted from the feed's SI values).
+        gs_raw = _round(position.get("groundSpeed"))
+        vs_raw = _round(position.get("verticalSpeed"))
+        wind_raw = _round(position.get("windSpeed"))
+        ground_speed_kt = round(gs_raw * MPS_TO_KT) if gs_raw is not None else None
+        vertical_speed_fpm = round(vs_raw * MPS_TO_FPM) if vs_raw is not None else None
+        wind_speed_kt = round(wind_raw * MPS_TO_KT) if wind_raw is not None else None
+        heading_deg = _round(position.get("heading"))
+        wind_dir_deg = _round(position.get("windDirection"))
+        temperature_c = _round(position.get("temperature"))
+        xpdr = position.get("xpdr")
+        transponder = str(int(xpdr)).zfill(4) if isinstance(xpdr, (int, float)) and xpdr else (
+            str(xpdr).strip() if xpdr not in (None, "") else None
+        )
 
         eobt = _parse_time(item.get("eobt") or item.get("ctot"))
         delay_min = None
@@ -163,6 +188,15 @@ def normalize_payload(
                 lat=lat,
                 lon=lon,
                 alt_ft=alt_ft,
+                ground_speed_kt=ground_speed_kt,
+                heading_deg=heading_deg,
+                vertical_speed_fpm=vertical_speed_fpm,
+                wind_dir_deg=wind_dir_deg,
+                wind_speed_kt=wind_speed_kt,
+                temperature_c=temperature_c,
+                transponder=transponder,
+                est_on_utc=_parse_time(item.get("eldt")),
+                est_in_utc=_parse_time(item.get("eibt")),
                 on_ground=status in GROUND_STATUSES,
                 delay_min=delay_min,
                 observed_at=observed,

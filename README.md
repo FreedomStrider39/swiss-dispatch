@@ -447,24 +447,58 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   shows the percentage done, whether it is position-tracked, and the time to on-blocks.
 - **Timeline & countdown**: the timeline runs the whole flight, not just up to departure:
   OFP review & release, GSX boarding, Boarding, Doors closed, Pushback, then **Take-off**,
-  **Landing** and **On blocks**. The post-departure times use the tracker's actual ATOT / ALDT /
-  AIBT (marked `ATOT` / `ALDT` / `AIBT`) as soon as they are known, otherwise taxi-out / taxi-in
-  estimates around the planned ETD / ETA (e.g. `+14'`, `+37'`, `+46'` from ETD). Milestones are
-  never struck out just because their clock time passed: OFP is done when the release is signed,
-  the ground ones only once the aircraft actually moved (AOBT/ATOT), Take-off when airborne,
-  Landing when ALDT/landed and On blocks when completed. The earliest open milestone is
-  highlighted and shows `· due` when overdue. The countdown card does **not** show the next
-  milestone: its right side shows the **actual phase** of the flight (`STATUS`), with the whole
-  phase rail underneath — **On stand → Pushback → Taxi → Takeoff → Airborne → Landing → Taxi →
-  At stand** — done steps filled white, the current one highlighted. The phase is derived live
-  every second from the tracker actuals/status and GSX: `ON STAND` before pushback, `PUSHBACK`
-  while GSX's departure/pushback service is active, `TAXI` once off-blocks (AOBT) / tracker
-  status taxi is reported (or GSX says taxiing), `TAKEOFF` for the first 4 minutes after ATOT,
-  `AIRBORNE` after that, `LANDING` after touchdown (ALDT, until GSX reports taxiing / on stand,
-  or for the first 2 minutes without GSX), `TAXI` while taxiing in, and `AT STAND` once GSX
-  reports the aircraft parked/serviced or on-blocks (AIBT). Once the flight is **completed** the
-  card stops counting altogether: it reads `STATUS` · **COMPLETED** on the left and `PROGRESS` ·
-  **DONE** on the right (no ticking `+hh:mm:ss`), and every phase-rail step is filled.
+  **Top of descent** (wind-aware forecast), **Landing** and **On blocks**. The post-departure
+  times use the tracker's actual ATOT / ALDT / AIBT (marked `ATOT` / `ALDT` / `AIBT`) as soon as
+  they are known, otherwise the forecast / taxi-out-in estimates around the planned ETD / ETA
+  (e.g. `+14'`, `+37'`, `+46'` from ETD). Milestones are never struck out just because their
+  clock time passed: OFP is done when the release is signed, the ground ones only once the
+  aircraft actually moved (AOBT/ATOT), Take-off when airborne, Top of descent once airborne and
+  the forecast TOD time has passed, Landing when ALDT/landed and On blocks when completed. The
+  earliest open milestone is highlighted and shows `· due` when overdue. The countdown card does
+  **not** show the next milestone: its right side shows the **actual phase** of the flight
+  (`STATUS`), with the whole phase rail underneath — **On stand → Pushback → Taxi → Takeoff →
+  Airborne → Landing → Taxi → At stand** — done steps filled white, the current one highlighted.
+  The phase is derived live every second from the tracker actuals/status and GSX:
+  - `ON STAND` before pushback (and whenever the tracker says `taxi` / records off-blocks while
+    GSX still reports the aircraft parked/boarding/serviced — GSX itself reports *taxiing on
+    ground* at spawn-in before it has initialised, and an early tracker `taxi` flag is not
+    trusted either, so spawning in on stand never reads as TAXI);
+  - `PUSHBACK` while GSX's departure/pushback service is active;
+  - `TAXI` once off-blocks (AOBT) / tracker status `taxi` is reported **and** GSX does not say
+    the aircraft is still on stand (or GSX says taxiing without contradicting the tracker);
+  - `TAKEOFF` for the first 4 minutes after ATOT, `AIRBORNE` after that;
+  - `LANDING` after touchdown (ALDT, until GSX reports taxiing / on stand, or for the first 2
+    minutes without GSX), `TAXI` while taxiing in (GSX taxiing after landing, or 2 minutes after
+    ALDT), and `AT STAND` once GSX reports the aircraft parked/serviced or on-blocks (AIBT).
+  Once the flight is **completed** the card stops counting altogether: it reads `STATUS` ·
+  **COMPLETED** on the left and `PROGRESS` · **DONE** on the right (no ticking `+hh:mm:ss`), and
+  every phase-rail step is filled. While airborne the On-blocks column also shows a small
+  **`live ETA HH:MMZ`** line from the wind-aware forecast (below).
+- **Wind-aware ETA & top-of-descent forecast**: for wake-up planning on long flights the Live tab
+  carries a **Flight forecast** card and the countdown card's On-blocks column shows `live ETA`.
+  - The SimBrief OFP navlog (fixes with lat/lon, cumulative distance & flight time, planned
+    ground speed, wind, altitude, stage and the TOD fix) is stored compactly in
+    `flight.simbrief_params_json["_ofp_plan"]` on import (and fetched on demand for older
+    flights via `POST /api/flights/{id}/ofp-plan`, which the owner's app calls automatically
+    when a flight has an OFP link but no navlog snapshot yet).
+  - The live aircraft position (ElevateX) is projected onto the route to get the distance
+    already flown; the remaining **plan** time is scaled by *live ground speed / planned ground
+    speed* on the current segment (actual winds & conditions) — cruise is scaled fully, the
+    descent/approach only lightly. The navlog's last fix is touchdown; SimBrief's on-blocks ETA
+    adds the planned taxi-in (`est_in - est_on`), so the card shows **estimated on-blocks**
+    (`touchdown HH:MMZ + Nm taxi-in`) and **top of descent** (`TOD HH:MMZ · in Xh Ym · NN nm
+    ahead · touchdown time local`). Before take-off it shows the SimBrief plan ETA & planned
+    TOD; past the TOD fix it reads `PASSED`; once landed/completed it disappears.
+  - Cross-checks are shown in the header (`SimBrief HH:MMZ · ElevateX HH:MMZ` from the tracker's
+    own `eibt` estimate) and the wind line shows live wind/OAT/GS from ElevateX next to the
+    planned GS (`Wind 276° / 107 kt · OAT −52 °C · GS 407 kt · plan 437 kt`), plus the speed
+    ratio (`faster/slower than plan ×0.93`), remaining nautical miles and air time left.
+  - Without a navlog snapshot the card falls back to the ElevateX `eibt` estimate (or SimBrief
+    ETA) and a rule-of-thumb TOD from altitude & live ground speed (`(alt − airport elev)/1000 ×
+    3 + 8 nm`). The forecast ticks every second (ETA/TOD countdowns) and refreshes with each
+    tracker poll. Static-flight example: `flightForecast(f)` in `app/static/app.js` returns
+    `{etaMs, landingMs, etaSource, todMs, todSource, todPassed, todInMin, todDistNm, remainingNm,
+    eteMin, gsRatio, simWind, …}`.
 - **Clean flight slips**: a slip is just the times (ETD / ETA / Zulu / block), flight number +
   route + aircraft + airline, the flight status chip (SCHEDULED / ACTIVE / COMPLETED), the timing
   chip (ON TIME / DELAYED / LATE), the gate tag when gates are set, the progression bar and
@@ -473,27 +507,54 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   lives in Flight details → Release: it is the signature state and stays until the release
   is voided or a release-material detail is amended — the flight's own status is the separate
   SCHEDULED / ACTIVE / COMPLETED chip, and there is no second "arrived" wording for it.
+- **Flights page (All flights)**: the summary counts are also the **status filters** — click
+  **All flights / Active / Scheduled / Completed** to filter the list (together with the
+  Registration selector; an empty filter offers *Show all flights*). The list is ordered
+  **Active first** (the oldest live flight on top — the flight that has been running longest),
+  then **Scheduled** (soonest departure first), then **Completed** pushed to the bottom (most
+  recent first). Each slip keeps the clean strip described above.
 - **Flight details layout**: selecting a flight shows its identity (flight number, route, aircraft,
-  pilot, Amend / Cancel), the countdown card (countdown, actual flight phase in `STATUS` with the
-  On stand → … → At stand rail, off-blocks / on-blocks / block time) and then **four tabs**
-  instead of a long stack of dropdowns:
-  - **Live** — *Live tracking* (AOBT / ATOT / ALDT / AIBT as local + Zulu cells, tracker status and
-    last observation, position / altitude / ground state) and *GSX ground status* (phase badge,
-    GSX's own status sentence or the running service's progress, service chips, handling / fuel
-    operator). Both are always visible, no dropdown to open.
-  - **Flight** — *Gates* (the two gate inputs + Save gates), *Timeline* (all 8 milestones), *Flight
-    plan* (altitude, cost index, passengers, alternate, route, remarks), the **Open OFP** /
-    **Generate on SimBrief** buttons and the collapsible flight plan log.
-  - **Arrival** — *Turnaround before departure* at the origin (previous landing, minimum gap,
-    earliest off-blocks, spare time, any Dispatch shift) and the *Arrival briefing* at the
-    destination (airport, next sector, turnaround there, METAR, runways, turnaround services,
-    handling notes).
-  - **Release** — *Flight release*: the signed release sheet (signature, PIC name, signed time,
-    View release / Void) or the *Review & sign release* button; the tab shows a red dot while the
-    release is due.
-  The selected tab is remembered across live re-renders. The ElevateX / Volanta hint line at the
-  top is gone — the tracker name, status and observation time sit in the Live tracking card, and
-  the banner above Flight details only appears when the tracker reports an error.
+  pilot, Amend / Cancel, and a blue **MY FLIGHT** tag when the flight is yours), the countdown
+  card (countdown, actual flight phase in `STATUS` with the On stand → … → At stand rail,
+  off-blocks / on-blocks with the live ETA line / block time) and then tabs:
+  - **My flight** — *only for the pilot who owns the flight* (matched on the signed-in account
+    id = flight owner; in single-pilot local mode every flight is yours). It carries the private
+    working detail: *Turnaround before departure* at the origin (previous landing, minimum gap,
+    earliest off-blocks, spare time, any Dispatch shift), *Turnaround after this flight* (the
+    configurable ground time, below), *Turnaround services* (rule-based services + equipment and
+    the handling notes at the destination), *Flight release* (the signed sheet or the *Review &
+    sign release* button — the tab shows a red dot while the release is due), the **Open OFP** /
+    **Generate on SimBrief** buttons and the flight plan log. Other pilots never see this tab,
+    the release or the MY FLIGHT tag.
+  - **Live** (public) — *Flight forecast* (wind-aware ETA + top of descent, above), *Live
+    tracking* (AOBT / ATOT / ALDT / AIBT as local + Zulu cells, tracker status and last
+    observation, and the live indications from ElevateX: **ALT ft, GS kt, VS fpm, HDG°,
+    WIND dir/kt, OAT °C, XPDR**, plus lat/lon and ON GROUND/AIRBORNE) and *GSX ground status*
+    (phase badge, GSX's own status sentence or the running service's progress with the real
+    `done/total pax` count, service chips, handling / fuel operator).
+  - **Flight** (public) — *Gates* (the two gate inputs + Save gates), *Timeline* (with
+    Take-off, Top of descent, Landing, On blocks) and the *Flight plan* summary (altitude, cost
+    index, passengers, alternate, route, remarks).
+  - **Arrival** (public) — the destination *Arrival briefing*: airport, next sector, turnaround
+    there, METAR, runways and the handling plan tags. Turnaround services, handling notes,
+    turnaround-before-departure and the release live in **My flight** only, which keeps the
+    public view compact.
+  The selected tab is remembered across live re-renders (falling back to My flight for your own
+  flights / Live for others). The ElevateX / Volanta hint line at the top is gone — the tracker
+  name, status and observation time sit in the Live tracking card, and the banner above Flight
+  details only appears when the tracker reports an error.
+- **Configurable turnarounds**: besides the per-aircraft base minimum gap (Fleet → airframe →
+  *Minimum gap*, 10–240 min), a flight can carry its own **ground time after this flight** for the
+  next leg of the same aircraft from its destination. In **My flight → Turnaround after this
+  flight** enter a value and unit — **minutes, hours or days** (1 minute up to 7 days / 10080
+  min; e.g. `90 minutes`, `3 hours`, `2 days`) — and *Save ground time*; *Use rule* clears it.
+  The override replaces the airport/aircraft rule (base + outstation buffer) for the chain: the
+  next flight's coordinated ETD becomes `this flight's in-block estimate + ground time`, the
+  turnaround cards show a `CUSTOM` badge with the duration, and the chain note mentions the
+  custom ground time. It is stored as `_turn_min` in `simbrief_params_json`, synced through the
+  usual `simbrief_params_json` column (no schema change), never sent to SimBrief's prefill form
+  and never voids a signed release (PATCH `{"turn_min": 90}` / `{"turn_min": null}`; out of range
+  → HTTP 400).
 
 ## Flight following (Volanta or ElevateX)
 
@@ -534,7 +595,12 @@ feed behind <https://map.elevatex.app>:
 `GET https://api.elevatex.app/live/elvtx-traffic.json` (no key needed; an optional bearer token
 is supported for protected endpoints). It normalizes actual off-blocks, take-off, landing and
 in-block times (AOBT/ATOT/ALDT/AIBT), a status and a position snapshot, then writes them to the
-flight and recalculates its aircraft's downstream turnarounds.
+flight and recalculates its aircraft's downstream turnarounds. The live indications from the feed
+are stored alongside the position (`track.position`): **ALT** (`alt_ft`), **GS** (`gs_kt`, from
+`groundSpeed` m/s), **HDG** (`hdg`), **VS** (`vs_fpm`, from `verticalSpeed` m/s), **WIND**
+(`wind_dir` / `wind_kt`, from `windSpeed` m/s), **OAT** (`oat_c`), **XPDR** (`xpdr`), plus the
+feed's own estimates **`est_on_utc`** (`eldt`) and **`est_in_utc`** (`eibt`) — shown in the Live
+tracking card and used by the flight forecast as a cross-check (ElevateX ETA).
 
 - Set **ElevateX user ID or username** in Settings so only *your* flight is applied; the feed is
   also matched by registration and flight number / callsign.
@@ -617,8 +683,9 @@ Pilot-in-Command reviews and signs before departure — normally around report t
 milestone (default **−60 min** before ETD, configurable via `ofp_offset_min`), and always before
 boarding closes and off-blocks. Dispatch mirrors that:
 
-- **Flight release** is its own **Release** tab in Flight details (the tab shows a red dot while
-  the release is due). The `OFP review & release` timeline milestone stays **due** until the
+- **Flight release** lives in the owner-only **My flight** tab of Flight details (the tab shows
+  a red dot while the release is due; other pilots never see it). The `OFP review & release`
+  timeline milestone stays **due** until the
   release is actually signed (it is not marked done just because the clock passed it).
 - **Review & sign**: the modal shows the dispatch release sheet (flight, aircraft, route, times,
   altitude, cost index, pax, alternate, route, remarks) with the full SimBrief OFP / briefing PDF
@@ -833,7 +900,9 @@ app/
     gsx.py             GSX Pro ground status (Remote API WebSocket + Couatl log fallback)
     service.py         Apply states, snapshots, chain recalculation
   services/
-    flights.py         Manual filing CRUD, validation, payload, block-time estimate, gates
+    flights.py         Manual filing CRUD, validation, payload, block-time estimate, gates,
+                       SimBrief OFP plan refresh, per-flight ground-time override
+    opsmeta.py         Dispatch-only keys inside simbrief_params_json (_ofp_plan, _turn_min)
     chain.py           Turnaround coordination and turn context
     settings.py        Runtime settings (DB overrides env)
     times.py           Milestones, countdown, local â†” UTC helpers
@@ -891,6 +960,12 @@ local date.
   `{aircraft, flight_number, origin, dest, date, etd_local, block_min?, notes?, alternate?, route?, flight_level?, cost_index?, pax?, simbrief_params?}` â†’
   `{flight, shifts}` (`simbrief_params` holds any extra SimBrief New Flight form parameters)
 - `GET /api/flights/{id}`
+- `POST /api/flights/{id}/ofp-plan` - fetch this flight's SimBrief OFP navlog (static_id, else a
+  matching latest OFP) and store the compact wind/TOD plan (`ofp_plan` in the payload); 400 when
+  no SimBrief Pilot ID is set or no OFP matches
+- `PATCH /api/flights/{id}` also accepts `turn_min` (minutes, 1..10080 = 7 days; `null` clears) —
+  per-flight ground time after this flight, overriding the airport/aircraft turnaround for the
+  next leg (400 out of range); changing it alone never voids the release
 - `PATCH /api/flights/{id}` also accepts `dep_gate` / `arr_gate` (empty string clears; manual
   gates are logged as a `gate` event; changing gates alone does not void the release)
 - `PATCH /api/flights/{id}` â€” amend any subset of the filing fields, coordinate old/new aircraft

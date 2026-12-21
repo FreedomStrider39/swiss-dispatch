@@ -104,6 +104,8 @@ class FlightPatch(BaseModel):
     simbrief_params: dict | None = None
     dep_gate: str | None = None
     arr_gate: str | None = None
+    # Per-flight minimum turnaround override in minutes (1 .. 10080 = 7 days); null clears it.
+    turn_min: int | None = None
 
 
 class SettingsPatch(BaseModel):
@@ -832,6 +834,22 @@ def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) ->
             return result
     except (LookupError, ValueError) as exc:
         raise _http(exc) from exc
+
+
+@app.post("/api/flights/{flight_id}/ofp-plan")
+async def refresh_flight_ofp_plan(flight_id: int, at: str | None = None) -> dict:
+    """Fetch the SimBrief OFP navlog for this flight (wind/TOD/ETA forecast)."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            result = await flights_service.refresh_ofp_plan(conn, flight_id, clock)
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
+    except simbrief_service.SimBriefError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.delete("/api/flights/{flight_id}")
