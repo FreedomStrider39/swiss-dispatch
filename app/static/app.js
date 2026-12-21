@@ -7987,7 +7987,6 @@ const LIVE_MAP = {
   flights: [],
   builtAt: 0,
   statusFilter: 'all', // all | live | upcoming | completed
-  showRoutes: true,
   selectedId: null,
   query: '',
   fitted: false,
@@ -8002,7 +8001,6 @@ const LIVE_MAP = {
   showWeather: false,
   showWind: false,
   showSatellite: false,
-  routesLayer: null,
   markersLayer: null,
   selectedLayer: null,
 };
@@ -8188,7 +8186,6 @@ function ensureFlightMap() {
     { pane: 'satLabels', maxZoom: 19, maxNativeZoom: 18 },
   );
   LIVE_MAP.map = map;
-  LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
   map.on('zoomend', () => {
@@ -8318,12 +8315,6 @@ function applyFlightMapBase() {
 async function toggleFlightMapLayer(layer) {
   const map = LIVE_MAP.map;
   if (!map) return;
-  if (layer === 'routes') {
-    LIVE_MAP.showRoutes = !LIVE_MAP.showRoutes;
-    updateLiveMapChrome();
-    redrawFlightMap();
-    return;
-  }
   if (layer === 'satellite') {
     LIVE_MAP.showSatellite = !LIVE_MAP.showSatellite;
     applyFlightMapBase();
@@ -8648,22 +8639,7 @@ function redrawFlightMap() {
   const map = ensureFlightMap();
   if (!map) return;
   const flights = liveMapFiltered();
-  LIVE_MAP.routesLayer.clearLayers();
   LIVE_MAP.markersLayer.clearLayers();
-  for (const a of flights) {
-    if (a.id === LIVE_MAP.selectedId) continue;
-    if (!LIVE_MAP.showRoutes) continue;
-    const pts = flightMapRoutePoints(a);
-    if (pts.length < 2) continue;
-    addFlightMapRoute(LIVE_MAP.routesLayer, pts, {
-      color: '#ffffff',
-      weight: 1.7,
-      opacity: 0.88,
-      dashArray: '0.1 6',
-      lineCap: 'round',
-    });
-    addFlightMapWaypoints(LIVE_MAP.routesLayer, pts, { labelled: false });
-  }
   for (const a of flights) {
     const live = a.status === 'live';
     const size = live ? 27 : 23;
@@ -8871,7 +8847,6 @@ function updateLiveMapChrome() {
   }
   $$('[data-map-source]').forEach((btn) => btn.classList.toggle('active', btn.dataset.mapSource === LIVE_MAP.statusFilter));
   const layerState = {
-    routes: LIVE_MAP.showRoutes,
     weather: LIVE_MAP.showWeather,
     wind: LIVE_MAP.showWind,
     satellite: LIVE_MAP.showSatellite,

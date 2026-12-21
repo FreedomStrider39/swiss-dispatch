@@ -484,25 +484,20 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
   bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed SWISS
   Dispatch flights** - not real-world traffic. Aircraft are **white airliner silhouettes with
-  a red stripe on the tail/rudder** (no outline), rotated to their heading. Route lines are
-  **white dotted lines** drawn through the **whole SimBrief OFP navlog with its waypoints**
-  (falling back to a great-circle arc when a flight has no OFP plan); waypoint dots are shown
-  along every planned route. Scheduled flights sit at their origin; active flights follow the
-  tracker position when available (otherwise interpolated along the route by elapsed time)
-  with the dotted route running ahead and behind them. **Completed (and cancelled) flights are
-  not shown on the map at all** - the map only holds active and scheduled flights, so the
-  Completed filter is gone. **Clicking a flight** shows the **whole planned SimBrief route
-  through its waypoints** with waypoint triangles, names and airway/procedure labels (e.g.
-  `DEGE5L`, `NATC`, `PARCH3`), with everything the aircraft has **not flown yet in very dark
-  grey**, and - for flights the user actually flew (tracker snapshots from `track_snapshot`) -
-  the **flown trail coloured by altitude** like a flight tracker on top (red/amber low,
-  yellow, green, blue, purple high). Flight info in the side panel is white text. All map
-  controls live behind a small **gear button in the top-left corner of the map**: the popover
-  holds the flight filter (`All / Active / Scheduled`), the layer toggles below and the zoom
-  buttons (`-`, `+`, `Reset`), so the map header stays clean. Map layer toggles:
-  - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every planned
-    flight (the selected flight is drawn as the altitude trail + very dark grey unflown route
-    with waypoint triangles and labels instead).
+  a red stripe on the tail/rudder** (no outline), rotated to their heading. Unselected flights
+  show no route lines (the Routes layer was removed); scheduled flights sit at their origin and
+  active flights follow the tracker position when available (otherwise interpolated along the
+  route by elapsed time). **Completed (and cancelled) flights are not shown on the map at all**
+  - the map only holds active and scheduled flights, so the Completed filter is gone.
+  **Clicking a flight** shows the **whole planned SimBrief route through its waypoints** with
+  waypoint triangles, names and airway/procedure labels (e.g. `DEGE5L`, `NATC`, `PARCH3`),
+  with everything the aircraft has **not flown yet in very dark grey**, and - for flights the
+  user actually flew (tracker snapshots from `track_snapshot`) - the **flown trail coloured by
+  altitude** like a flight tracker on top (red/amber low, yellow, green, blue, purple high).
+  Flight info in the side panel is white text. All map controls live behind a small **gear
+  button in the top-left corner of the map**: the popover holds the flight filter
+  (`All / Active / Scheduled`), the layer toggles below and the zoom buttons (`-`, `+`,
+  `Reset`), so the map header stays clean. Map layer toggles:
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
   - **Wind** - opens the real **Windy.com interactive animated wind map** embedded full-size
     over the map stage (official `embed.windy.com` surface wind layer, centred on the current
