@@ -428,6 +428,31 @@ def test_air_time_and_departure_briefing_payload():
             assert db["runways"][0]["le_ident"]
 
 
+def test_timing_reports_early_when_actuals_beat_the_schedule():
+    import datetime as _dt
+
+    with TestClient(app) as client:
+        f = file_flight(client, flight_number="LX1022", block_min=70)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="in_block",
+                out_utc="2027-06-15T04:28:00Z", off_utc="2027-06-15T04:38:00Z",
+                on_utc="2027-06-15T05:28:00Z", in_utc="2027-06-15T05:32:00Z",
+                source="elevatex",
+            ), now=_dt.datetime(2027, 6, 15, 5, 35, tzinfo=_dt.UTC))
+            assert event is not None
+            conn.commit()
+        flights = client.get("/api/flights?at=2027-06-15T05:35:00Z&track=false").json()["flights"]
+        fl = next(x for x in flights if x["id"] == f["id"])
+        assert fl["track"]["in_utc"] == "2027-06-15T05:32:00Z"
+        assert fl["timing"]["code"] == "early"
+        assert fl["timing"]["label"] == "EARLY"
+        assert fl["timing"]["delay_min"] == 0
+        assert fl["timing"]["early_min"] == 8
+        assert fl["timing"]["basis"] == "actual_in"
+
+
 def test_flight_track_history_endpoint_returns_altitude_snapshots():
     import datetime as _dt
 

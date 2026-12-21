@@ -1410,10 +1410,12 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
     basis = "turnaround"
     block = int(record.get("block_min") or 0)
     scheduled_arrival = filed + timedelta(minutes=block)
+    # Signed difference for the most advanced actual/projection: negative means running early.
+    actual_diff = None
+    actual_basis = None
     if record.get("actual_in_utc"):
-        arrival_delay = minutes_between(scheduled_arrival, parse_iso(record["actual_in_utc"]))
-        if arrival_delay > delay:
-            delay, basis = arrival_delay, "actual_in"
+        actual_diff = minutes_between(scheduled_arrival, parse_iso(record["actual_in_utc"]))
+        actual_basis = "actual_in"
     elif record.get("actual_on_utc"):
         projected = parse_iso(record["actual_on_utc"])
         if conn is not None:
@@ -1422,9 +1424,8 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
                     conn, record.get("dest_id"), "max_taxi_in", 10
                 )
             )
-        arrival_delay = minutes_between(scheduled_arrival, projected)
-        if arrival_delay > delay:
-            delay, basis = arrival_delay, "actual_on"
+        actual_diff = minutes_between(scheduled_arrival, projected)
+        actual_basis = "actual_on"
     elif record.get("actual_off_utc"):
         scheduled_takeoff = filed
         if conn is not None:
@@ -1433,24 +1434,33 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
                     conn, record.get("origin_id"), "max_taxi_out", 20
                 )
             )
-        dep_delay = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
-        if dep_delay > delay:
-            delay, basis = dep_delay, "actual_off"
+        actual_diff = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
+        actual_basis = "actual_off"
     elif record.get("actual_out_utc"):
-        dep_delay = minutes_between(filed, parse_iso(record["actual_out_utc"]))
-        if dep_delay > delay:
-            delay, basis = dep_delay, "actual_out"
+        actual_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
+        actual_basis = "actual_out"
+    if actual_diff is not None and actual_diff > delay:
+        delay, basis = actual_diff, actual_basis
     delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
+    early_min = 0
     if track_status in ("cancelled", "diverted"):
         code, label = "late", "LATE"
-    elif delay <= TIMING_ON_TIME_MAX_MIN:
-        code, label = "on_time", "ON TIME"
-    elif delay <= TIMING_DELAYED_MAX_MIN:
-        code, label = "delayed", "DELAYED"
-    else:
+    elif delay > TIMING_DELAYED_MAX_MIN:
         code, label = "late", "LATE"
-    return {"code": code, "label": label, "delay_min": delay, "basis": basis}
+    elif delay > TIMING_ON_TIME_MAX_MIN:
+        code, label = "delayed", "DELAYED"
+    elif actual_diff is not None and actual_diff <= -1:
+        # Running early (actual/projected earlier than schedule) and not delayed elsewhere.
+        code, label = "early", "EARLY"
+        early_min = -int(actual_diff)
+        basis = actual_basis or basis
+    else:
+        code, label = "on_time", "ON TIME"
+    return {
+        "code": code, "label": label, "delay_min": delay,
+        "early_min": early_min, "basis": basis,
+    }
 
 
 def _flight_status(now: datetime, record: dict) -> str:

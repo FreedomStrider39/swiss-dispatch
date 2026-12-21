@@ -5681,3 +5681,30 @@ details[open] > summary .drop-chev {
 .fmap-wp-icon { background: transparent; border: 0; }
 .fmap-via-icon { background: transparent; border: 0; pointer-events: none; }
 .fmap-via-icon span { display: inline-block; padding: 1px 4px; border-radius: 4px; background: rgba(12, 16, 20, 0.68); color: #c8d2da; font-family: var(--mono); font-size: 9px; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }
+
+/* ================= v0.7.3: map gear menu + animated wind ================= */
+.map-head { align-items: flex-start; }
+.map-gear-btn { position: absolute; top: 12px; left: 12px; z-index: 960; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 9px; background: rgba(20, 22, 26, 0.88); color: #ffffff; cursor: pointer; transition: background 0.15s, border-color 0.15s; }
+.map-gear-btn:hover, .map-gear-btn.active { background: rgba(40, 44, 50, 0.96); border-color: var(--red); }
+.map-menu { position: absolute; top: 56px; left: 12px; z-index: 970; display: flex; flex-direction: column; gap: 11px; min-width: 214px; max-width: min(310px, calc(100% - 24px)); padding: 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); box-shadow: 0 18px 38px -18px rgba(0, 0, 0, 0.65); }
+.map-menu[hidden] { display: none; }
+.map-menu-section { display: flex; flex-direction: column; gap: 6px; }
+.map-menu-label { font-size: 9px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.map-menu-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.map-menu .map-btn { padding: 5px 9px; font-size: 10.5px; background: var(--panel-2); }
+.map-menu .map-btn.active { background: var(--red-soft); }
+.map-legend { top: 12px; right: 12px; }
+
+/* ================= v0.7.3: EARLY timing colour (blue) ================= */
+.timing-chip.early { color: var(--blue); background: var(--blue-soft); border-color: var(--blue-line, rgba(44, 97, 135, 0.35)); }
+.leg.timing-early {
+  --tone: var(--blue);
+  --tone-line: var(--blue-line, #b9d1e2);
+  --tone-soft: var(--blue-soft, rgba(44, 97, 135, 0.08));
+  --tone-ring: rgba(44, 97, 135, 0.2);
+}
+.watch-cd.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; }
+.cd-hero:not(.has-photo) .watch-cd.timing-early {
+  background: linear-gradient(135deg, #2f81c9 0%, #2368a8 55%, #1b4f82 100%);
+}
+.st-pill.st-timing-early { --st-bg: var(--blue-soft); --st-border: var(--blue-line, rgba(44, 97, 135, 0.35)); --st-color: var(--blue); }

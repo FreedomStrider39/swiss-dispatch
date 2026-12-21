@@ -72,7 +72,7 @@ const TRACKER_HINTS = {
 const OUTSTATION_EXTRA = { light: 10, medium: 10, heavy: 15 };
 
 function timingTone(code) {
-  return code === 'delayed' ? 'orange' : code === 'late' ? 'red' : 'green';
+  return code === 'delayed' ? 'orange' : code === 'late' ? 'red' : code === 'early' ? 'blue' : 'green';
 }
 
 function timingCodeForDelay(minutes) {
@@ -89,10 +89,10 @@ function toneForDelay(minutes) {
 function timingChip(f) {
   const timing = f?.timing;
   if (!timing) return '';
-  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const cls = code === 'on_time' ? 'on-time' : code;
   const delay = Number(timing.delay_min || 0);
-  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
   const basisText = {
     turnaround: 'previous flight / turnaround',
     actual_in: 'actual arrival',
@@ -109,10 +109,10 @@ function statusTimingPill(f) {
   const status = f?.status || 'upcoming';
   const statusLabel = STATUS_LABEL[status] || String(status).toUpperCase();
   const timing = f?.timing || {};
-  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const timingCls = code === 'on_time' ? 'on-time' : code;
   const delay = Number(timing.delay_min || 0);
-  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
   const timingLabel = `${timing.label || code.toUpperCase()}${suffix}`;
   if (status === 'cancelled') {
     return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
@@ -2471,7 +2471,7 @@ function renderRow(f) {
   const selected = f.id === state.selectedId;
   const orig = f.origin.iata || f.origin.icao;
   const destIata = f.dest.iata || f.dest.icao;
-  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code)
+  const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code)
     ? f.timing.code
     : 'on_time';
   const timingClass = timingCode.replace('_', '-');
@@ -4717,7 +4717,7 @@ function renderCountdownCard(f) {
   const destIata = f.dest.iata || f.dest.icao;
   const oTz = f.origin.tz || 'UTC';
   const dTz = f.dest.tz || 'UTC';
-  const watchTimingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  const watchTimingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   const watchTimingClass = watchTimingCode.replace('_', '-');
   const nowMs = Date.now();
   const forecast = flightForecast(f, nowMs);
@@ -8001,6 +8001,7 @@ const LIVE_MAP = {
   weatherFetchedAt: 0,
   windLayer: null,
   windData: null,
+  windGrid: null,
   windFetchedAt: 0,
   showWeather: false,
   showWind: false,
@@ -8013,7 +8014,7 @@ const LIVE_MAP = {
 // Same vector tile source and black flavour as the ElevateX public map (map.elevatex.app).
 const FLIGHT_MAP_TILE_URL = 'https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=c912aee6cdb088e7';
 const FLIGHT_MAP_ATTRIBUTION = '&copy; <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
-const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', delayed: '#e39a1f', late: '#e5484d' };
+const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', early: '#4fb0ff', delayed: '#e39a1f', late: '#e5484d' };
 const FLIGHT_MAP_ALT_STOPS = [
   [0, '#e5484d'], [5000, '#f5a623'], [10000, '#f7e26b'], [18000, '#6fe08a'],
   [26000, '#4fb0ff'], [34000, '#7c6cff'], [42000, '#c26bff'],
@@ -8110,7 +8111,7 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     }
   }
 
-  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
     id: `f:${f.id}`,
     flightId: f.id,
@@ -8163,9 +8164,6 @@ function ensureFlightMap() {
     preferCanvas: true,
   });
   if (map.attributionControl) map.attributionControl.setPrefix(false);
-  map.createPane('windPane');
-  map.getPane('windPane').style.zIndex = 380;
-  map.getPane('windPane').style.pointerEvents = 'none';
   map.createPane('satLabels');
   map.getPane('satLabels').style.zIndex = 350;
   map.getPane('satLabels').style.pointerEvents = 'none';
@@ -8215,65 +8213,153 @@ function ensureFlightMap() {
   return map;
 }
 
+const WIND_GRID = { latMin: -60, latMax: 72, latStep: 12, nLat: 12, lonMin: -180, lonStep: 12, nLon: 30 };
+
+function windColor(speed) {
+  const s = Number(speed) || 0;
+  if (s < 5) return '#9ec7dd';
+  if (s < 15) return '#70d2ff';
+  if (s < 25) return '#7ff0a1';
+  if (s < 40) return '#ffd166';
+  return '#ff8466';
+}
+
+// Bilinear interpolation of the Open-Meteo wind grid (u eastward / v northward, knots).
+function sampleWindGrid(lat, lon) {
+  const g = LIVE_MAP.windGrid;
+  if (!g) return null;
+  const fy = (lat - WIND_GRID.latMin) / WIND_GRID.latStep;
+  if (fy < 0 || fy > WIND_GRID.nLat - 1) return null;
+  const ilat = Math.min(WIND_GRID.nLat - 2, Math.floor(fy));
+  const ty = fy - ilat;
+  const lonN = (((lon - WIND_GRID.lonMin) % 360) + 360) % 360;
+  const fx = lonN / WIND_GRID.lonStep;
+  const ilon = Math.floor(fx) % WIND_GRID.nLon;
+  const ilon2 = (ilon + 1) % WIND_GRID.nLon;
+  const tx = fx - Math.floor(fx);
+  const c00 = g[ilat][ilon], c01 = g[ilat][ilon2];
+  const c10 = g[ilat + 1][ilon], c11 = g[ilat + 1][ilon2];
+  if (!c00 || !c01 || !c10 || !c11) return null;
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const u = lerp(lerp(c00.u, c01.u, tx), lerp(c10.u, c11.u, tx), ty);
+  const v = lerp(lerp(c00.v, c01.v, tx), lerp(c10.v, c11.v, tx), ty);
+  return { u, v, speed: Math.hypot(u, v) };
+}
+
+// Windy-style animated wind particles drawn on a canvas over the map, fading into trails.
 function createFlightMapWindLayer() {
   const WindLayer = L.Layer.extend({
     onAdd(map) {
       this._map = map;
-      this._canvas = L.DomUtil.create('canvas', 'fmap-wind-layer');
-      const pane = map.getPane('windPane') || map.getPane('overlayPane');
-      pane.appendChild(this._canvas);
-      map.on('moveend zoomend resize', this._draw, this);
-      this._draw();
+      const canvas = L.DomUtil.create('canvas', 'fmap-wind-layer');
+      map.getPane('overlayPane').appendChild(canvas);
+      this._canvas = canvas;
+      this._ctx = canvas.getContext('2d');
+      this._particles = [];
+      this._running = true;
+      this._last = performance.now();
+      this._onMove = () => this._clear();
+      this._onReset = () => { this._resize(); this._seed(); };
+      map.on('move', this._onMove, this);
+      map.on('moveend zoomend resize', this._onReset, this);
+      this._resize();
+      this._seed();
+      this._raf = requestAnimationFrame((now) => this._frame(now));
     },
     onRemove(map) {
-      map.off('moveend zoomend resize', this._draw, this);
+      this._running = false;
+      if (this._raf) cancelAnimationFrame(this._raf);
+      map.off('move', this._onMove, this);
+      map.off('moveend zoomend resize', this._onReset, this);
       if (this._canvas) this._canvas.remove();
       this._canvas = null;
+      this._ctx = null;
       this._map = null;
     },
-    _draw() {
-      const map = this._map;
-      const canvas = this._canvas;
+    _resize() {
+      const map = this._map, canvas = this._canvas;
       if (!map || !canvas) return;
       const size = map.getSize();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(1, Math.round(size.x * dpr)), h = Math.max(1, Math.round(size.y * dpr));
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      this._w = size.x;
+      this._h = size.y;
+      this._dpr = dpr;
+      const pw = Math.max(1, Math.round(size.x * dpr)), ph = Math.max(1, Math.round(size.y * dpr));
+      if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
       canvas.style.width = `${size.x}px`;
       canvas.style.height = `${size.y}px`;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, size.x, size.y);
-      for (const p of LIVE_MAP.windData || []) {
-        const pos = map.latLngToContainerPoint([p.lat, p.lon]);
-        if (pos.x < -26 || pos.x > size.x + 26 || pos.y < -26 || pos.y > size.y + 26) continue;
-        const speed = p.speed;
-        const color = speed < 5 ? '#93b6cc' : speed < 15 ? '#63cfff' : speed < 25 ? '#6fe08a' : speed < 40 ? '#ffd166' : '#ff7f5c';
-        const len = 7 + Math.min(17, speed * 0.42);
-        const rad = (p.dir + 180) * Math.PI / 180; // meteorological direction: arrow points downwind
-        const dx = Math.sin(rad), dy = -Math.cos(rad);
-        const x1 = pos.x - dx * len / 2, y1 = pos.y - dy * len / 2;
-        const x2 = pos.x + dx * len / 2, y2 = pos.y + dy * len / 2;
-        ctx.save();
-        ctx.globalAlpha = 0.88;
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-        ctx.lineWidth = 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-        const head = 4.2;
-        ctx.beginPath();
-        ctx.moveTo(x2, y2);
-        ctx.lineTo(x2 - dx * head + dy * head * 0.6, y2 - dy * head - dx * head * 0.6);
-        ctx.lineTo(x2 - dx * head - dy * head * 0.6, y2 - dy * head + dx * head * 0.6);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
+      this._syncPosition();
+    },
+    _syncPosition() {
+      const map = this._map, canvas = this._canvas;
+      if (!map || !canvas) return;
+      L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+    },
+    _clear() {
+      const ctx = this._ctx, canvas = this._canvas;
+      if (!ctx || !canvas) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    },
+    _seed() {
+      this._particles = [];
+      const count = Math.min(950, Math.max(260, Math.round((this._w || 800) * (this._h || 480) / 620)));
+      for (let i = 0; i < count; i += 1) this._particles.push(this._spawn({}));
+    },
+    _spawn(p) {
+      p.x = Math.random() * (this._w || 800);
+      p.y = Math.random() * (this._h || 480);
+      p.age = 0;
+      p.maxAge = 2.2 + Math.random() * 3.8;
+      return p;
+    },
+    _frame(now) {
+      if (!this._running) return;
+      this._raf = requestAnimationFrame((t) => this._frame(t));
+      const map = this._map, canvas = this._canvas, ctx = this._ctx;
+      if (!map || !canvas || !ctx || document.hidden || state.activeTab !== 'home') {
+        this._last = now;
+        return;
       }
+      const dt = Math.min(0.05, Math.max(0.001, (now - this._last) / 1000));
+      this._last = now;
+      this._syncPosition();
+      const dpr = this._dpr || 1, W = this._w, H = this._h;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.fillStyle = 'rgba(0,0,0,0.93)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.lineCap = 'round';
+      for (const p of this._particles) {
+        p.age += dt;
+        if (p.age > p.maxAge) { this._spawn(p); continue; }
+        const ll = map.containerPointToLatLng([p.x, p.y]);
+        const w = sampleWindGrid(ll.lat, ll.lng);
+        if (!w || w.speed < 0.8) { this._spawn(p); continue; }
+        const cosLat = Math.max(0.15, Math.cos(ll.lat * Math.PI / 180));
+        const p1 = map.latLngToContainerPoint([
+          ll.lat + w.v * 0.08,
+          ll.lng + (w.u * 0.08) / cosLat,
+        ]);
+        let dx = p1.x - p.x, dy = p1.y - p.y;
+        const mag = Math.hypot(dx, dy);
+        if (mag < 1e-4) { this._spawn(p); continue; }
+        dx /= mag; dy /= mag;
+        const len = 9 + Math.min(52, w.speed * 1.5);
+        const nx = p.x + dx * len * dt;
+        const ny = p.y + dy * len * dt;
+        ctx.strokeStyle = windColor(w.speed);
+        ctx.globalAlpha = 0.82;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(nx, ny);
+        ctx.stroke();
+        p.x = nx; p.y = ny;
+        if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) this._spawn(p);
+      }
+      ctx.globalAlpha = 1;
     },
   });
   return new WindLayer();
@@ -8303,15 +8389,15 @@ async function ensureWeatherLayer() {
 }
 
 async function ensureWindData() {
-  if (LIVE_MAP.windData && Date.now() - LIVE_MAP.windFetchedAt < 15 * 60000) {
-    return LIVE_MAP.windData;
+  if (LIVE_MAP.windGrid && Date.now() - LIVE_MAP.windFetchedAt < 15 * 60000) {
+    return LIVE_MAP.windGrid;
   }
   const coords = [];
-  for (let lat = -60; lat <= 75; lat += 15) {
-    for (let lon = -180; lon < 180; lon += 15) coords.push([lat, lon]);
+  for (let lat = WIND_GRID.latMin; lat <= WIND_GRID.latMax; lat += WIND_GRID.latStep) {
+    for (let lon = WIND_GRID.lonMin; lon < 180; lon += WIND_GRID.lonStep) coords.push([lat, lon]);
   }
   const batches = [];
-  for (let i = 0; i < coords.length; i += 80) batches.push(coords.slice(i, i + 80));
+  for (let i = 0; i < coords.length; i += 90) batches.push(coords.slice(i, i + 90));
   const results = await Promise.all(batches.map(async (batch) => {
     const params = new URLSearchParams({
       latitude: batch.map((c) => c[0]).join(','),
@@ -8323,22 +8409,30 @@ async function ensureWindData() {
     if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
     return res.json();
   }));
-  const points = [];
-  for (const arr of results) {
-    for (const item of (Array.isArray(arr) ? arr : [arr])) {
+  const grid = Array.from({ length: WIND_GRID.nLat }, () => Array(WIND_GRID.nLon).fill(null));
+  let count = 0;
+  results.forEach((arr, batchIndex) => {
+    const batch = batches[batchIndex] || [];
+    const items = Array.isArray(arr) ? arr : [arr];
+    items.forEach((item, idx) => {
+      const req = batch[idx] || [Number(item?.latitude), Number(item?.longitude)];
       const cur = item?.current || {};
       const speed = Number(cur.wind_speed_10m);
       const dir = Number(cur.wind_direction_10m);
-      const lat = Number(item?.latitude), lon = Number(item?.longitude);
-      if (Number.isFinite(speed) && Number.isFinite(dir) && Number.isFinite(lat) && Number.isFinite(lon)) {
-        points.push({ lat, lon, speed, dir });
-      }
-    }
-  }
-  if (!points.length) throw new Error('Open-Meteo returned no wind data');
-  LIVE_MAP.windData = points;
+      if (!Number.isFinite(speed) || !Number.isFinite(dir) || !req) return;
+      const ilat = Math.round((req[0] - WIND_GRID.latMin) / WIND_GRID.latStep);
+      const ilon = ((Math.round((req[1] - WIND_GRID.lonMin) / WIND_GRID.lonStep) % WIND_GRID.nLon) + WIND_GRID.nLon) % WIND_GRID.nLon;
+      if (!grid[ilat] || ilat < 0 || ilat >= WIND_GRID.nLat) return;
+      const rad = (dir + 180) * Math.PI / 180; // wind blows towards
+      grid[ilat][ilon] = { u: speed * Math.sin(rad), v: speed * Math.cos(rad), speed };
+      count += 1;
+    });
+  });
+  if (!count) throw new Error('Open-Meteo returned no wind data');
+  LIVE_MAP.windGrid = grid;
+  LIVE_MAP.windData = { count };
   LIVE_MAP.windFetchedAt = Date.now();
-  return points;
+  return grid;
 }
 
 function applyFlightMapBase() {
@@ -8357,7 +8451,7 @@ function applyFlightMapBase() {
     if (map.hasLayer(LIVE_MAP.weatherLayer)) map.removeLayer(LIVE_MAP.weatherLayer);
     LIVE_MAP.weatherLayer.addTo(map);
   }
-  if (LIVE_MAP.showWind && LIVE_MAP.windLayer) LIVE_MAP.windLayer._draw();
+  if (LIVE_MAP.showWind && LIVE_MAP.windLayer && LIVE_MAP.windLayer._resize) LIVE_MAP.windLayer._resize();
 }
 
 async function toggleFlightMapLayer(layer) {
@@ -8982,6 +9076,31 @@ function initLiveMap() {
   if (!root) return;
   if (root.dataset.mapInit === '1') return;
   root.dataset.mapInit = '1';
+
+  const gearBtn = $('#map-gear-btn');
+  const menu = $('#map-menu');
+  const closeMapMenu = () => {
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    gearBtn?.setAttribute('aria-expanded', 'false');
+    gearBtn?.classList.remove('active');
+  };
+  gearBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!menu) return;
+    const open = menu.hidden;
+    menu.hidden = !open;
+    gearBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    gearBtn.classList.toggle('active', open);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!menu || menu.hidden) return;
+    if (ev.target.closest('#map-menu') || ev.target.closest('#map-gear-btn')) return;
+    closeMapMenu();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeMapMenu();
+  });
 
   root.addEventListener('click', (ev) => {
     const srcBtn = ev.target.closest('[data-map-source]');

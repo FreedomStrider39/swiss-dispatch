@@ -371,7 +371,7 @@ coordinated off-blocks(i) = max(filed off-blocks(i), in-block(i-1) + minimum tur
   `recalc_note` naming the flight it is waiting for. If A arrives earlier again, B and C move
   back toward their filed times automatically.
 - **Timing codes** are colour-coded everywhere (Home, Flights, Fleet, Flight details):
-  green **ON TIME** 0â€“14 min delay, orange **DELAYED** 15â€“44 min, red **LATE** 45+ min.
+  blue **EARLY** when the actual/projected arrival (or departure) is earlier than schedule, green **ON TIME** 0â€“14 min delay, orange **DELAYED** 15â€“44 min, red **LATE** 45+ min.
   The delay used is the largest of the turnaround shift away from the filed ETD and any
   actual departure/arrival delay from the tracker; cancelled/diverted flights are always LATE.
   Projected actuals are converted to an in-block delay the same way the chain computes the next
@@ -496,14 +496,18 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   `DEGE5L`, `NATC`, `PARCH3`), with everything the aircraft has **not flown yet in very dark
   grey**, and - for flights the user actually flew (tracker snapshots from `track_snapshot`) -
   the **flown trail coloured by altitude** like a flight tracker on top (red/amber low,
-  yellow, green, blue, purple high). Flight info in the side panel is white text. Map layer
-  toggles:
+  yellow, green, blue, purple high). Flight info in the side panel is white text. All map
+  controls live behind a small **gear button in the top-left corner of the map**: the popover
+  holds the flight filter (`All / Active / Scheduled`), the layer toggles below and the zoom
+  buttons (`-`, `+`, `Reset`), so the map header stays clean. Map layer toggles:
   - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every planned
     flight (the selected flight is drawn as the altitude trail + very dark grey unflown route
     with waypoint triangles and labels instead).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
-  - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
-    strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).
+  - **Wind** - a real **animated wind map** (Windy style): hundreds of flowing particles
+    streaking downwind over the map, coloured by wind speed (calm blue-grey, cyan, green,
+    amber, orange for strong winds), driven by a bilinearly interpolated 12 degree global
+    grid of current surface wind from Open-Meteo (refreshed every 15 min).
   - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
     labels; toggle off to return to the black Protomaps map.
   The `All / Active / Scheduled` filter applies to both map and list; search by
