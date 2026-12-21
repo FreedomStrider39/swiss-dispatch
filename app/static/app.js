@@ -2860,12 +2860,19 @@ function turnaroundOpsData(f) {
   const optionalList = briefing.tasks_as_required || [];
   let needsHtml = '';
   let serviceCount = '';
+  const gsx = gsxGroundStatus();
   if (plan?.groups?.length) {
     needsHtml = plan.groups.map((group) => {
       const items = (group.items || []).map((item) => {
         const notReq = item.required === false;
+        const gids = gsxServiceIdsForPlanName(item.name);
+        const gs = gsx ? gids.map((id) => gsx.byId[id]).find(Boolean) : null;
+        const gsxTip = gs ? [gs.operator, gs.progress || gs.state_text].filter(Boolean).join(' · ') : '';
+        const gsxBadge = gs
+          ? `<span class="svc-gsx ${gsxStateBadgeClass(gs) === 'green' ? 'done' : 'on'}" title="${esc(gsxTip)}">GSX · ${esc(gs.state)}</span>`
+          : '';
         return `<li class="${notReq ? 'is-not-required' : ''}">
-          <span class="svc-name">${esc(item.name)}${notReq ? ' <em>· not required</em>' : ''}</span>
+          <span class="svc-name">${esc(item.name)}${notReq ? ' <em>· not required</em>' : ''}${gsxBadge}</span>
           ${item.equipment ? `<span class="svc-equip"><i>Equipment</i> ${esc(item.equipment)}</span>` : ''}
           ${item.detail ? `<small>${esc(item.detail)}</small>` : ''}
         </li>`;
@@ -3571,6 +3578,7 @@ async function loadGsxStatus() {
     if (sig !== state.gsxSig) {
       state.gsxSig = sig;
       refreshGsxSlot();
+      if (state.activeTab === 'myflight') renderMyFlightPage();
     }
   } catch {
     /* GSX status is best-effort */
@@ -4671,6 +4679,109 @@ function gsxPhaseKind() {
   return '';
 }
 
+/* ---------- GSX live ground services for the turnaround cards ---------- */
+
+const GSX_SERVICE_NAMES = {
+  Boarding: 'Boarding', Deboarding: 'Deboarding', Catering: 'Catering', Refueling: 'Refueling',
+  Cleaning: 'Cleaning', Lavatory: 'Lavatory', Water: 'Water', GPU: 'GPU', DeIce: 'De-icing',
+  Departure: 'Pushback', OperateJetways: 'Jetway', OperateStairs: 'Stairs',
+};
+
+// GSX is live on the ground (stand / pushback / taxi) -> use its service states in the
+// turnaround cards instead of only the static planning rules.
+function gsxGroundStatus() {
+  const g = state.gsx;
+  if (!g || !g.available || !g.running) return null;
+  const kind = gsxPhaseKind();
+  if (!['stand', 'pushback', 'taxi', 'blocks'].includes(kind)) return null;
+  const services = Array.isArray(g.services) ? g.services : [];
+  const byId = {};
+  services.forEach((s) => {
+    const id = String(s && s.id || '');
+    if (id) byId[id] = s;
+  });
+  return { g, services, byId };
+}
+
+function gsxServiceName(s) {
+  return GSX_SERVICE_NAMES[String(s && s.id || '')] || s.name || String(s && s.id || 'GSX');
+}
+
+function gsxStateBadgeClass(s) {
+  const state = String(s && s.state || '').toLowerCase();
+  if (state.includes('complete')) return 'green';
+  if (state === 'requested') return 'blue';
+  return 'orange';
+}
+
+function gsxServiceTagHtml(s) {
+  const name = gsxServiceName(s);
+  const sub = s.progress || s.state_text || '';
+  const tip = ['GSX', s.operator, s.state, sub].filter(Boolean).join(' · ');
+  return `<span class="badge ${gsxStateBadgeClass(s)} gsx-live-tag" title="${esc(tip)}">${esc(name)} · ${esc(s.state)}</span>`;
+}
+
+function gsxServiceIdsForPlanName(name) {
+  const n = String(name || '').toLowerCase();
+  const ids = [];
+  if (/cater/.test(n)) ids.push('Catering');
+  if (/refuel|fuel/.test(n)) ids.push('Refueling');
+  if (/de-?ic/.test(n)) ids.push('DeIce');
+  if (/lav/.test(n)) ids.push('Lavatory');
+  if (/water/.test(n)) ids.push('Water');
+  if (/clean|tidy/.test(n)) ids.push('Cleaning');
+  if (/deboard|board/.test(n)) ids.push('Deboarding', 'Boarding');
+  if (/push/.test(n)) ids.push('Departure');
+  if (/jetway/.test(n)) ids.push('OperateJetways');
+  if (/stair/.test(n)) ids.push('OperateStairs');
+  if (/gpu|power/.test(n)) ids.push('GPU');
+  return ids;
+}
+
+// Turnaround service tags: planned rule badges, with any service GSX is handling
+// (Catering, Refueling, Cleaning, Lavatory, Water, ...) replaced by its live GSX state.
+function turnaroundPlanTags(f) {
+  const plan = f.arrival_briefing?.turnaround_plan || null;
+  if (!plan) return { html: '', gsxNote: '' };
+  const gsx = gsxGroundStatus();
+  const byId = gsx?.byId || {};
+  const used = new Set();
+  const pick = (id, fallbackHtml) => {
+    const s = byId[id];
+    if (s) { used.add(id); return gsxServiceTagHtml(s); }
+    return fallbackHtml;
+  };
+  const plannedPower = `<span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>`;
+  const plannedBaggage = `<span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>`;
+  const tags = [
+    plannedPower,
+    pick('Catering', `<span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>`),
+    pick('Cleaning', `<span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>`),
+    pick('Lavatory', `<span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>`),
+    pick('Water', `<span class="badge dim" title="${esc(plan.potable_water.detail)}">${esc(plan.potable_water.badge)}</span>`),
+    pick('Refueling', `<span class="badge dim" title="${esc(plan.fuel.detail)}">${esc(plan.fuel.badge)}</span>`),
+    plannedBaggage,
+  ];
+  if (gsx) {
+    gsx.services.forEach((s) => {
+      const id = String(s && s.id || '');
+      if (id && !used.has(id)) { used.add(id); tags.push(gsxServiceTagHtml(s)); }
+    });
+  }
+  let gsxNote = '';
+  if (gsx) {
+    const ops = gsx.g.operators && typeof gsx.g.operators === 'object' ? gsx.g.operators : {};
+    const bits = [];
+    if (gsx.g.phase) bits.push(gsx.g.phase);
+    if (ops.handling) bits.push(`Handling ${ops.handling}`);
+    if (ops.fuel) bits.push(`Fuel ${ops.fuel}`);
+    if (!gsx.services.length) bits.push('no services in play');
+    gsxNote = `<div class="gt-gsx-note muted small">Ground services from GSX${bits.length ? ` · ${esc(bits.join(' · '))}` : ''}</div>`;
+  }
+  return { html: `<div class="ops-tags">${tags.join('')}</div>`, gsxNote };
+}
+
+
 // Actual phase of the flight. The tracker actuals (AOBT/ATOT/ALDT/AIBT) and live status
 // drive it; GSX's phase is what tells Pushback from plain Taxi, Taxi-in from Landing and
 // At stand once the aircraft is parked. Time-only windows cover Takeoff (the first minutes
@@ -4774,16 +4885,9 @@ function renderGroundTimeCard(f) {
           ? `<strong>${esc(basis.label)}</strong>`
           : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
       </div>` : '';
-  const planTags = plan ? `
-      <div class="ops-tags">
-        <span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>
-        <span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>
-        <span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>
-        <span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>
-        <span class="badge dim" title="${esc(plan.potable_water.detail)}">${esc(plan.potable_water.badge)}</span>
-        <span class="badge dim" title="${esc(plan.fuel.detail)}">${esc(plan.fuel.badge)}</span>
-        <span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>
-      </div>` : '';
+  const tagBlock = turnaroundPlanTags(f);
+  const planTags = tagBlock.html;
+  const gsxNote = tagBlock.gsxNote;
   return `
     <section class="fcard gt-card" data-card="ground-time">
       <header class="fcard-head">
@@ -4803,6 +4907,7 @@ function renderGroundTimeCard(f) {
       ${roleNote}
       ${nextLine}
       ${planTags}
+      ${gsxNote}
       <form class="gt-form" id="ground-time-form" data-flight-id="${f.id}" autocomplete="off">
         <label class="gate-field gt-value"><span>Ground time</span>
           <input name="turn_value" type="number" min="1" max="10080" step="1" value="${esc(String(val))}" />

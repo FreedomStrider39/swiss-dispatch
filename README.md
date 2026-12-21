@@ -631,7 +631,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     turnaround time, outstation note, next sector, service tags (APU, catering, cleaning,
     lavatory, water, fuel, baggage) and the ground-time override; **Turnaround services**
     keeps the standard/additional services and handling notes without repeating them in the
-    Arrival card.
+    Arrival card. While GSX is live on the ground, its actual service states replace the
+    planned badges/labels: Catering, Refueling, Cleaning, Lavatory, Water, Boarding,
+    Deboarding, GPU, De-icing, Pushback, Jetway and Stairs show GSX's Requested / In
+    progress / Completed state (plus a "Ground services from GSX" line with the GSX phase,
+    handling and fuel operators); the status updates every 5 s.
   Below the two columns, the **Route map** card shows the flight's real SimBrief OFP route
   on the same dark Leaflet + Protomaps map as the Home page: the route line and every waypoint
   (with its name and origin/destination labels) are drawn in blue, fitted to the whole route.
