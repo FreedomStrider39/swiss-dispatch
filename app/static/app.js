@@ -8224,9 +8224,9 @@ function addFlightMapBases() {
   for (const base of FLIGHT_MAP_BASES) {
     if (active.size && !active.has(base.icao)) continue;
     L.circleMarker([base.lat, base.lon], {
-      radius: 5.5,
+      radius: 4.2,
       color: '#ffffff',
-      weight: 1.6,
+      weight: 1.4,
       fillColor: '#e2001a',
       fillOpacity: 1,
       interactive: false,
@@ -8236,7 +8236,7 @@ function addFlightMapBases() {
         className: 'fmap-base-icon',
         html: `<span class="fmap-base-label">${base.iata}</span>`,
         iconSize: [34, 16],
-        iconAnchor: [17, 24],
+        iconAnchor: [17, 22],
       }),
       interactive: false,
       keyboard: false,
@@ -8540,9 +8540,9 @@ function addFlightMapWaypoints(layer, points, { labelled = false, map = null } =
     const isKey = idx === 0 || idx === fixPts.length - 1 || /TOC|TOD/i.test(wp.id) || idx % labelEvery === 0;
     const showLabel = labelled && (showAll || isKey);
     const cm = L.circleMarker([wp.lat, wp.lon], {
-      radius: showLabel ? 3 : (labelled ? 2.3 : 1.8),
+      radius: showLabel ? 2.1 : (labelled ? 1.6 : 1.25),
       color: 'rgba(6,12,18,0.85)',
-      weight: 1,
+      weight: 0.8,
       fillColor: '#ffffff',
       fillOpacity: 1,
       interactive: labelled,
@@ -8566,7 +8566,7 @@ function drawFlightMapSelection() {
   const pts = flightMapRoutePoints(a);
   if (pts.length > 1) {
     addFlightMapRoute(LIVE_MAP.selectedLayer, pts, {
-      color: '#ffffff', weight: 2.6, opacity: 0.95, dashArray: '1 8', lineCap: 'round',
+      color: '#ffffff', weight: 2, opacity: 0.95, dashArray: '0.1 7', lineCap: 'round',
     });
     addFlightMapWaypoints(LIVE_MAP.selectedLayer, pts, { labelled: true, map });
     const o = a.origin, d = a.dest;
@@ -8614,9 +8614,9 @@ function redrawFlightMap() {
     if (pts.length < 2) continue;
     addFlightMapRoute(LIVE_MAP.routesLayer, pts, {
       color: '#ffffff',
-      weight: 2,
+      weight: 1.7,
       opacity: a.status === 'completed' ? 0.62 : 0.88,
-      dashArray: '1 8',
+      dashArray: '0.1 6',
       lineCap: 'round',
     });
     addFlightMapWaypoints(LIVE_MAP.routesLayer, pts, { labelled: false });

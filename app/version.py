@@ -7,7 +7,7 @@ so the packaged exe knows where to fetch its updates.
 """
 from __future__ import annotations
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 
 try:  # generated for release builds only
     from ._build_info import BUILD_REPO, BUILD_VERSION  # type: ignore[attr-defined]
