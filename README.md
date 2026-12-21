@@ -479,27 +479,20 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   labels can never overlap mid-transition; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and
   My schedule rows (cancelled flights show a static red CANCELLED pill).
-- **Home - Flight map (bottom of Home)**: a dark **Leaflet + Protomaps vector map** styled
-  after the **ElevateX public map** (`map.elevatex.app`): the **same tile source and black
-  style** (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet
-  5.1, bundled under `app/static/vendor/`; the base map needs internet), **type-specific
-  white plane icons with a thin red SWISS outline** (the ElevateX SVG set recoloured:
-  a220/a320/a330/a340/a350/a380/b737/b747/b757/b767/b777/b787/generic, picked from the
-  aircraft type), a dark map top bar with plane count and live UTC clock, and an
-  **ElevateX-style flight panel** in SWISS colours (aircraft photo banner, big red IATA codes
-  with city names, white progress bar with a small plane, time remaining, and the
-  two-column stats grid: Registration, Aircraft, Altitude, Calibrated alt, Vertical speed,
-  Ground speed, Heading, Squawk, Wind, Crosswind, Headwind, Temperature, PIC, Simulator). A selected aircraft also gets the ElevateX-style info label next to it on the
-  map. It shows **only your filed SWISS Dispatch flights** - not real-world traffic. Route
-  lines are **white dotted lines** drawn through the **whole SimBrief OFP navlog with its
-  waypoints** (falling back to a great-circle arc when a flight has no OFP plan); waypoint
-  dots are shown along every route and labelled on the selected flight (key fixes at low
-  zoom, all fixes at zoom 4+). **Red dots with labels mark the home bases ZRH (LSZH) and
-  GVA (LSGG)**. Scheduled flights sit at their origin; active flights follow the tracker
-  position when available (otherwise interpolated along the route by elapsed time) with the
-  dotted route running ahead and behind them; **completed flights leave no aircraft on the
-  map** (only their dotted completed routes remain while Routes is on, or whenever the
-  Completed filter is selected). Map layer toggles:
+- **Home - Flight map (bottom of Home)**: a dark **Leaflet + Protomaps vector map** using the
+  **same tile source and black style as the ElevateX public map**
+  (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
+  bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed
+  SWISS Dispatch flights** - not real-world traffic. Route lines are **white dotted lines**
+  drawn through the **whole SimBrief OFP navlog with its waypoints** (falling back to a
+  great-circle arc when a flight has no OFP plan); waypoint dots are shown along every route
+  and labelled on the selected flight (key fixes at low zoom, all fixes at zoom 4+). Aircraft
+  are **white plane icons with a red outline**, rotated to their heading; **red dots with
+  labels mark the home bases ZRH (LSZH) and GVA (LSGG)**. Scheduled flights sit at their
+  origin; active flights follow the tracker position when available (otherwise interpolated
+  along the route by elapsed time) with the dotted route running ahead and behind them;
+  **completed flights leave no aircraft on the map** (only their dotted completed routes
+  remain while Routes is on, or whenever the Completed filter is selected). Map layer toggles:
   - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every flight
     (the selected flight's route is always drawn with its waypoint labels).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
