@@ -8642,21 +8642,14 @@ function drawFlightMapSelection() {
   const trailEntry = LIVE_MAP.trailCache[String(a.flightId)];
   const trailPts = (trailEntry?.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
 
-  // Completed flights: trace the curved great-circle line to the destination like a flight map.
-  if (a.status === 'completed' && o && d) {
-    addFlightMapRoute(layer, liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 96), {
-      color: '#ffffff', weight: 1.8, opacity: 0.55, lineCap: 'round', interactive: false,
+  // Whole planned SimBrief route: everything not flown yet stays very dark grey; the
+  // altitude-coloured trail is drawn on top for the part already flown.
+  const routePts = flightMapRoutePoints(a);
+  if (routePts.length > 1) {
+    addFlightMapRoute(layer, routePts, {
+      color: '#3b4147', weight: 1.8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
     });
-  } else {
-    // Whole planned SimBrief route: everything not flown yet stays very dark grey; the
-    // altitude-coloured trail is drawn on top for the part already flown.
-    const routePts = flightMapRoutePoints(a);
-    if (routePts.length > 1) {
-      addFlightMapRoute(layer, routePts, {
-        color: '#3b4147', weight: 1.8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
-      });
-      addSelectedFlightWaypoints(layer, routePts, map);
-    }
+    addSelectedFlightWaypoints(layer, routePts, map);
   }
 
   // Altitude-coloured flown trail from the tracker snapshots (low red/amber -> high purple).
@@ -8696,17 +8689,14 @@ function drawFlightMapSelection() {
     });
   }
 
-  // Landed aircraft disappear from the map; only the curved line and trail remain.
-  if (a.status !== 'completed') {
-    L.circleMarker([a.lat, a.lon], {
-      radius: 17, color: '#ffffff', weight: 1.5, opacity: 0.55, fill: false, interactive: false,
-    }).addTo(layer);
-    L.marker([a.lat, a.lon], {
-      icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
-      interactive: false,
-      zIndexOffset: 2000,
-    }).addTo(layer);
-  }
+  L.circleMarker([a.lat, a.lon], {
+    radius: 17, color: '#ffffff', weight: 1.5, opacity: 0.55, fill: false, interactive: false,
+  }).addTo(layer);
+  L.marker([a.lat, a.lon], {
+    icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
+    interactive: false,
+    zIndexOffset: 2000,
+  }).addTo(layer);
 }
 
 function redrawFlightMap() {
@@ -8717,18 +8707,7 @@ function redrawFlightMap() {
   LIVE_MAP.markersLayer.clearLayers();
   for (const a of flights) {
     if (a.id === LIVE_MAP.selectedId) continue;
-    const showThisRoute = a.status === 'completed'
-      ? (LIVE_MAP.showRoutes || LIVE_MAP.statusFilter === 'completed')
-      : LIVE_MAP.showRoutes;
-    if (!showThisRoute) continue;
-    if (a.status === 'completed') {
-      // Completed routes: curved flight-map style line to the destination.
-      if (!a.dest) continue;
-      addFlightMapRoute(LIVE_MAP.routesLayer, liveMapGreatCircle(a.origin.lat, a.origin.lon, a.dest.lat, a.dest.lon, 96), {
-        color: '#ffffff', weight: 1.6, opacity: 0.55, lineCap: 'round', interactive: false,
-      });
-      continue;
-    }
+    if (!LIVE_MAP.showRoutes) continue;
     const pts = flightMapRoutePoints(a);
     if (pts.length < 2) continue;
     addFlightMapRoute(LIVE_MAP.routesLayer, pts, {
@@ -8741,8 +8720,6 @@ function redrawFlightMap() {
     addFlightMapWaypoints(LIVE_MAP.routesLayer, pts, { labelled: false });
   }
   for (const a of flights) {
-    // Landed flights keep only their route; their aircraft leaves the map.
-    if (a.status === 'completed') continue;
     const live = a.status === 'live';
     const size = live ? 27 : 23;
     const marker = L.marker([a.lat, a.lon], {
@@ -8847,7 +8824,7 @@ function renderLiveMapList() {
   host.innerHTML = `
     <div class="map-list-head">${head}</div>
     ${list.map(liveMapRowHtml).join('')}
-    ${!list.length ? `<div class="map-list-empty">${q ? `No flights match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.` : 'No flights filed yet. Import or file a flight plan on the Flight Plan tab.'}</div>` : ''}`;
+    ${!list.length ? `<div class="map-list-empty">${q ? `No flights match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.` : ((state.flights || []).length ? 'No active or scheduled flights. Completed flights are not shown on the map.' : 'No flights filed yet. Import or file a flight plan on the Flight Plan tab.')}</div>` : ''}`;
 }
 
 function renderLiveMapSelected() {
@@ -8859,8 +8836,8 @@ function renderLiveMapSelected() {
     const upcomingCount = LIVE_MAP.flights.filter((x) => x.status === 'upcoming').length;
     host.innerHTML = `
       <div class="map-hint">
-        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : 'No flights on the map yet'}</strong>
-        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : 'File or import a flight plan and its route will appear here.'}</span>
+        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : ((state.flights || []).length ? 'No active or scheduled flights' : 'No flights on the map yet')}</strong>
+        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : ((state.flights || []).length ? 'Completed flights are not shown on the map - file an upcoming flight to see it here.' : 'File or import a flight plan and its route will appear here.')}</span>
         ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#e5484d"></i>${liveCount} active</span><span><i class="map-dot" style="background:#e39a1f"></i>${upcomingCount} scheduled</span><span><i class="map-dot" style="background:#6fb43c"></i>${LIVE_MAP.flights.length} total</span></div>` : ''}
       </div>`;
     return;
@@ -8964,7 +8941,7 @@ function updateLiveMapChrome() {
 function refreshLiveMapAfterFlights() {
   const now = Date.now();
   LIVE_MAP.flights = (state.flights || [])
-    .filter((f) => f && f.status !== 'cancelled')
+    .filter((f) => f && f.status !== 'cancelled' && f.status !== 'completed')
     .map((f) => liveMapRecordFromFlight(f, now))
     .filter(Boolean);
   LIVE_MAP.builtAt = now;

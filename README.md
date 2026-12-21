@@ -489,25 +489,24 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   (falling back to a great-circle arc when a flight has no OFP plan); waypoint dots are shown
   along every planned route. Scheduled flights sit at their origin; active flights follow the
   tracker position when available (otherwise interpolated along the route by elapsed time)
-  with the dotted route running ahead and behind them; **completed flights leave no aircraft
-  on the map** - their routes are traced as **curved flight-map style lines** to their
-  destinations (while Routes is on, or whenever the Completed filter is selected).
-  **Clicking a flight** shows the **whole planned SimBrief route through its waypoints** with
-  waypoint triangles, names and airway/procedure labels (e.g. `DEGE5L`, `NATC`, `PARCH3`),
-  with everything the aircraft has **not flown yet in very dark grey**, and - for flights the user
-  actually flew (tracker snapshots from `track_snapshot`) - the **flown trail coloured by
-  altitude** like a flight tracker on top (red/amber low, yellow, green, blue, purple high);
-  completed flights show the curved line plus their altitude trail. Flight info in the side
-  panel is white text. Map layer toggles:
+  with the dotted route running ahead and behind them. **Completed (and cancelled) flights are
+  not shown on the map at all** - the map only holds active and scheduled flights, so the
+  Completed filter is gone. **Clicking a flight** shows the **whole planned SimBrief route
+  through its waypoints** with waypoint triangles, names and airway/procedure labels (e.g.
+  `DEGE5L`, `NATC`, `PARCH3`), with everything the aircraft has **not flown yet in very dark
+  grey**, and - for flights the user actually flew (tracker snapshots from `track_snapshot`) -
+  the **flown trail coloured by altitude** like a flight tracker on top (red/amber low,
+  yellow, green, blue, purple high). Flight info in the side panel is white text. Map layer
+  toggles:
   - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every planned
-    flight and the curved lines of completed routes (the selected flight is drawn as the
-    altitude trail + very dark grey unflown route instead).
+    flight (the selected flight is drawn as the altitude trail + very dark grey unflown route
+    with waypoint triangles and labels instead).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
   - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
     strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).
   - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
     labels; toggle off to return to the black Protomaps map.
-  The `All / Active / Scheduled / Completed` filter applies to both map and list; search by
+  The `All / Active / Scheduled` filter applies to both map and list; search by
   flight, route, registration, type or gate. Click a flight (or pick one from the list) to
   highlight its route and show a side card with status / timing chips, airports, % flown,
   distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
