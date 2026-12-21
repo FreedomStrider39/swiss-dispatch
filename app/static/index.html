@@ -148,6 +148,47 @@
           <div id="home-summary" class="today-summary"></div>
           <div id="home-schedule-board" class="today-list"><div class="empty">Loading…</div></div>
         </section>
+
+        <section class="home-map" id="home-live-map" aria-labelledby="live-map-title">
+          <div class="today-head map-head">
+            <div>
+              <span class="today-eyebrow">Live traffic &middot; ElevateX + Volanta</span>
+              <h2 id="live-map-title">Live map <span class="map-count" id="map-count"></span></h2>
+              <p class="map-sub" id="map-sub">Every sim aircraft currently live on ElevateX and Volanta, with routes, altitude and speed. Click an aircraft (or pick one from the list) to see its route.</p>
+            </div>
+            <div class="map-controls">
+              <div class="map-filter" role="group" aria-label="Traffic source">
+                <button type="button" class="map-btn active" data-map-source="all">All</button>
+                <button type="button" class="map-btn" data-map-source="elevatex"><i class="map-dot src-elevatex"></i>ElevateX</button>
+                <button type="button" class="map-btn" data-map-source="volanta"><i class="map-dot src-volanta"></i>Volanta</button>
+              </div>
+              <button type="button" class="map-btn active" id="map-routes-toggle" aria-pressed="true" title="Show faint route arcs for every airborne aircraft">Routes</button>
+              <div class="map-zoom" role="group" aria-label="Map zoom">
+                <button type="button" class="map-btn" data-map-zoom="out" aria-label="Zoom out">&minus;</button>
+                <button type="button" class="map-btn" data-map-zoom="in" aria-label="Zoom in">+</button>
+                <button type="button" class="map-btn" data-map-zoom="reset" title="Reset the map view">Reset</button>
+              </div>
+            </div>
+          </div>
+          <div class="map-layout">
+            <div class="map-stage" id="map-stage">
+              <canvas id="live-map-canvas" aria-label="Live flight map"></canvas>
+              <div class="map-tip" id="map-tip" hidden></div>
+              <div class="map-status" id="map-status">Loading live traffic&hellip;</div>
+              <div class="map-legend">
+                <span><i class="map-dot src-elevatex"></i>ElevateX</span>
+                <span><i class="map-dot src-volanta"></i>Volanta</span>
+                <span><i class="map-dot src-own"></i>Your aircraft</span>
+              </div>
+            </div>
+            <aside class="map-side" aria-label="Live traffic details">
+              <input type="search" id="map-search" class="map-search" placeholder="Search callsign, flight, reg or airport" autocomplete="off" spellcheck="false" />
+              <div class="map-selected" id="map-selected"></div>
+              <div class="map-list" id="map-list"></div>
+            </aside>
+          </div>
+          <div class="map-foot">Live data: ElevateX and Volanta public feeds &middot; coastlines: Natural Earth (public domain) &middot; refreshes every 20 s</div>
+        </section>
       </div>
     </section>
 
