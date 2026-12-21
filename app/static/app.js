@@ -3525,7 +3525,9 @@ function updateForecastTickers(card, f, now) {
   }
   const liveEta = card.querySelector('[data-eta-live]');
   if (liveEta) {
-    if (f.status !== 'completed' && f.status !== 'cancelled' && fc.etaSource === 'live' && Number.isFinite(fc.etaMs)) {
+    const changes = countdownTimeChanges(f, now);
+    if (f.status !== 'completed' && f.status !== 'cancelled' && fc.etaSource === 'live'
+      && Number.isFinite(fc.etaMs) && !Number.isFinite(changes.onMs)) {
       liveEta.textContent = `live ETA ${_fcTime(fc.etaMs, dTz)}`;
       liveEta.hidden = false;
     } else {
@@ -5131,6 +5133,51 @@ function setWeatherSide(side) {
 
 /* ---------- countdown card (shared by Flights details and My flight) ---------- */
 
+// When the actual off-blocks / in-blocks time (or the live forecast on-blocks) differs from
+// the estimated time by at least a minute, the card shows the estimate struck out in grey
+// with the new time next to it.
+function countdownTimeChanges(f, nowMs = Date.now()) {
+  const t = (f && f.track) || {};
+  const etaMs = Date.parse((f && f.eta_utc) || '');
+  const offBaseMs = Date.parse((f && f.etd_utc) || '');
+  const fc = flightForecast(f, nowMs);
+  let offMs = NaN;
+  if (t.out_utc) offMs = Date.parse(t.out_utc);
+  let onMs = NaN;
+  if (t.in_utc) onMs = Date.parse(t.in_utc);
+  else if (fc.completed && t.on_utc) onMs = Date.parse(t.on_utc);
+  else if (!fc.completed && Number.isFinite(fc.etaMs) && (fc.etaSource === 'live' || fc.etaSource === 'tracker')) {
+    onMs = fc.etaMs;
+  }
+  const differs = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
+  return {
+    offMs: differs(offMs, offBaseMs) ? offMs : NaN,
+    onMs: differs(onMs, etaMs) ? onMs : NaN,
+    etaMs: fc.etaMs,
+    etaSource: fc.etaSource,
+  };
+}
+
+function countdownTimeCellHtml(baseIso, newMs, tz, code) {
+  const baseBig = showTime(baseIso, tz);
+  const baseSub = isZuluMode()
+    ? `${fmtTime(baseIso, tz)} ${code} LT · ${dateInTz(baseIso, tz)}`
+    : `${fmtZulu(baseIso)} · ${dateInTz(baseIso, tz)}`;
+  if (!Number.isFinite(newMs)) {
+    return { row: `<strong class="mono">${esc(baseBig)}</strong>`, sub: baseSub };
+  }
+  const newIso = new Date(newMs).toISOString();
+  const newBig = showTime(newIso, tz);
+  const newSub = isZuluMode()
+    ? `${fmtTime(newIso, tz)} ${code} LT · ${dateInTz(newIso, tz)}`
+    : `${fmtZulu(newIso)} · ${dateInTz(newIso, tz)}`;
+  return {
+    row: `<span class="cd-old-time mono" title="Estimated ${esc(baseBig)}">${esc(baseBig)}</span><strong class="mono cd-new-time" title="Updated time">${esc(newBig)}</strong>`,
+    sub: newSub,
+  };
+}
+
+
 function renderCountdownCard(f, { wide = false } = {}) {
   const t = f.track || {};
   const orig = f.origin.iata || f.origin.icao;
@@ -5150,7 +5197,9 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const isDone = f.status === 'completed';
   const isCancelled = f.status === 'cancelled';
   const groundPhase = gsxGroundPhaseLabelFor(f);
-  const liveEtaActive = !isDone && !isCancelled && forecast.etaSource === 'live' && Number.isFinite(forecast.etaMs);
+  const timeChanges = countdownTimeChanges(f, nowMs);
+  const liveEtaActive = !isDone && !isCancelled && forecast.etaSource === 'live'
+    && Number.isFinite(forecast.etaMs) && !Number.isFinite(timeChanges.onMs);
   const etdIso = f.etd_utc;
   const etaIso = f.eta_utc;
   const bigEtd = showTime(etdIso, oTz);
@@ -5165,6 +5214,8 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const airNote = Number(f.block_min) && air !== Number(f.block_min)
     ? `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`
     : `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`;
+  const offCell = countdownTimeCellHtml(etdIso, timeChanges.offMs, oTz, orig);
+  const onCell = countdownTimeCellHtml(etaIso, timeChanges.onMs, dTz, destIata);
   const card = `
       <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
         <div class="cd-main">
@@ -5178,14 +5229,14 @@ function renderCountdownCard(f, { wide = false } = {}) {
         <div class="cd-times">
           <div>
             <span title="Estimated off-blocks (ETD) from the filed plan">Est. off-blocks · ${esc(orig)}</span>
-            <strong class="mono">${esc(bigEtd)}</strong>
-            <small class="mono">${esc(subEtd)}</small>
+            <div class="cd-time-row" data-cd-off-row>${offCell.row}</div>
+            <small class="mono" data-cd-off-sub>${esc(offCell.sub)}</small>
             ${f.coordinated ? `<em>filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</em>` : ''}
           </div>
           <div>
             <span title="Estimated on-blocks (ETA) from the filed plan">Est. on-blocks · ${esc(destIata)}</span>
-            <strong class="mono">${esc(bigEta)}</strong>
-            <small class="mono">${esc(subEta)}</small>
+            <div class="cd-time-row" data-cd-on-row>${onCell.row}</div>
+            <small class="mono" data-cd-on-sub>${esc(onCell.sub)}</small>
             <em class="cd-live-eta" data-eta-live${liveEtaActive ? '' : ' hidden'}>${liveEtaActive ? `live ETA ${esc(_fcTime(forecast.etaMs, dTz))}` : ''}</em>
           </div>
           <div>
@@ -6173,7 +6224,21 @@ function tickCountdowns() {
     // Wind-aware forecast card + the live ETA line in the countdown card tick every second.
     const fid = Number(card.dataset.flightId);
     const flight = (state.flights || []).find((x) => x.id === fid);
-    if (flight) updateForecastTickers(card, flight, now);
+    if (flight) {
+      const changes = countdownTimeChanges(flight, now);
+      const oTzF = flight.origin.tz || 'UTC';
+      const dTzF = flight.dest.tz || 'UTC';
+      const origF = flight.origin.iata || flight.origin.icao;
+      const destF = flight.dest.iata || flight.dest.icao;
+      const offCell = countdownTimeCellHtml(flight.etd_utc, changes.offMs, oTzF, origF);
+      const onCell = countdownTimeCellHtml(flight.eta_utc, changes.onMs, dTzF, destF);
+      const setHtml = (sel, html) => { const el = card.querySelector(sel); if (el && el.innerHTML !== html) el.innerHTML = html; };
+      setHtml('[data-cd-off-row]', offCell.row);
+      setHtml('[data-cd-off-sub]', esc(offCell.sub));
+      setHtml('[data-cd-on-row]', onCell.row);
+      setHtml('[data-cd-on-sub]', esc(onCell.sub));
+      updateForecastTickers(card, flight, now);
+    }
   });
   updateLegProgress();
 }

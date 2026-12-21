@@ -612,7 +612,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     and the timing colour is its border only. On the wide **My flight** card the layout is
     split instead: the left half uses the timing colour (green on time, blue early, orange
     delayed, red late) and holds all timing values, while the aircraft photo sits on the
-    right in its own aspect ratio (never stretched across the whole bar).
+    right in its own aspect ratio (never stretched across the whole bar), with a narrow
+    faded transition into the photo. When the actual off-blocks / in-blocks time (or the
+    live forecast on-blocks time) differs from the estimate by at least a minute, the
+    estimated time is struck through in grey and the new time is shown next to it.
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
