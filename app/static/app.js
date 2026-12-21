@@ -8197,6 +8197,9 @@ function ensureFlightMap() {
   LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
+  map.on('zoomend', () => {
+    if (LIVE_MAP.selectedId) drawFlightMapSelection();
+  });
   map.on('click', () => {
     if (!LIVE_MAP.selectedId) return;
     LIVE_MAP.selectedId = null;
@@ -8552,6 +8555,64 @@ function addFlightMapWaypoints(layer, points, { labelled = false, map = null } =
   });
 }
 
+// Waypoint triangles + names (and airway/procedure labels) along the selected route,
+// like a flight-tracker route display.
+function addSelectedFlightWaypoints(layer, pts, map) {
+  if (!map) return;
+  const fixes = pts.filter((p) => !p.airport && p.id);
+  if (!fixes.length) return;
+  const zoom = map.getZoom();
+  const showAll = zoom >= 4;
+  const labelEvery = Math.max(1, Math.ceil(fixes.length / 10));
+  fixes.forEach((wp, idx) => {
+    const isKey = idx === 0 || idx === fixes.length - 1 || /TOC|TOD/i.test(wp.id) || idx % labelEvery === 0;
+    const showLabel = showAll || isKey;
+    const marker = L.marker([wp.lat, wp.lon], {
+      icon: L.divIcon({
+        className: 'fmap-wp-icon',
+        html: '<svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true"><path d="M4 0.7 7.4 7.1H0.6Z" fill="#aeb8c0" stroke="#0b1117" stroke-width="0.8"/></svg>',
+        iconSize: [8, 8],
+        iconAnchor: [4, 4],
+      }),
+      interactive: true,
+      keyboard: false,
+      zIndexOffset: 300,
+    });
+    marker.bindTooltip(
+      `${esc(wp.id)}${wp.via ? ` \u00b7 ${esc(wp.via)}` : ''}`,
+      { permanent: showLabel, direction: 'top', offset: [0, -6], className: 'fmap-waypoint-tip', opacity: 1 },
+    );
+    marker.addTo(layer);
+  });
+  // Airway / procedure labels along consecutive fixes using the same via.
+  const groups = [];
+  let current = null;
+  for (const p of pts) {
+    if (!p.id || p.airport) continue;
+    const via = String(p.via || '').trim();
+    if (!via || via.toUpperCase() === 'DCT') { current = null; continue; }
+    if (!current || current.via !== via) { current = { via, pts: [p] }; groups.push(current); }
+    else current.pts.push(p);
+  }
+  for (const g of groups) {
+    if (g.pts.length < 2) continue;
+    if (zoom < 3 && g.pts.length < 4) continue;
+    const a = g.pts[0], b = g.pts[g.pts.length - 1];
+    const mid = [(a.lat + b.lat) / 2, (a.lon + b.lon) / 2];
+    L.marker(mid, {
+      icon: L.divIcon({
+        className: 'fmap-via-icon',
+        html: `<span>${esc(g.via)}</span>`,
+        iconSize: [44, 14],
+        iconAnchor: [22, 7],
+      }),
+      interactive: false,
+      keyboard: false,
+      zIndexOffset: 250,
+    }).addTo(layer);
+  }
+}
+
 async function ensureFlightMapTrail(flightId, { force = false } = {}) {
   if (!flightId) return;
   const key = String(flightId);
@@ -8586,6 +8647,16 @@ function drawFlightMapSelection() {
     addFlightMapRoute(layer, liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 96), {
       color: '#ffffff', weight: 1.8, opacity: 0.55, lineCap: 'round', interactive: false,
     });
+  } else {
+    // Whole planned SimBrief route: everything not flown yet stays very dark grey; the
+    // altitude-coloured trail is drawn on top for the part already flown.
+    const routePts = flightMapRoutePoints(a);
+    if (routePts.length > 1) {
+      addFlightMapRoute(layer, routePts, {
+        color: '#3b4147', weight: 1.8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
+      });
+      addSelectedFlightWaypoints(layer, routePts, map);
+    }
   }
 
   // Altitude-coloured flown trail from the tracker snapshots (low red/amber -> high purple).
@@ -8608,13 +8679,6 @@ function drawFlightMapSelection() {
         lineCap: 'round', lineJoin: 'round', interactive: false,
       }).addTo(layer);
     }
-  }
-
-  // Faint grey dotted straight line from the aircraft (user) to the destination.
-  if (d && a.status !== 'completed') {
-    L.polyline([[a.lat, a.lon], [d.lat, d.lon]], {
-      color: '#a9b4bc', weight: 1.5, opacity: 0.55, dashArray: '2 7', lineCap: 'round', interactive: false,
-    }).addTo(layer);
   }
 
   if (o) {

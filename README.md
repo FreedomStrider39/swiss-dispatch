@@ -492,14 +492,16 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   with the dotted route running ahead and behind them; **completed flights leave no aircraft
   on the map** - their routes are traced as **curved flight-map style lines** to their
   destinations (while Routes is on, or whenever the Completed filter is selected).
-  **Clicking a flight** shows a **faint grey dotted straight line from the aircraft (user) to
-  the destination** and, for flights the user actually flew (tracker snapshots from
-  `track_snapshot`), the **flown trail coloured by altitude** like a flight tracker (red/amber
-  low, yellow, green, blue, purple high); completed flights show the curved line plus their
-  altitude trail. Flight info in the side panel is white text. Map layer toggles:
+  **Clicking a flight** shows the **whole planned SimBrief route through its waypoints** with
+  waypoint triangles, names and airway/procedure labels (e.g. `DEGE5L`, `NATC`, `PARCH3`),
+  with everything the aircraft has **not flown yet in very dark grey**, and - for flights the user
+  actually flew (tracker snapshots from `track_snapshot`) - the **flown trail coloured by
+  altitude** like a flight tracker on top (red/amber low, yellow, green, blue, purple high);
+  completed flights show the curved line plus their altitude trail. Flight info in the side
+  panel is white text. Map layer toggles:
   - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every planned
     flight and the curved lines of completed routes (the selected flight is drawn as the
-    altitude trail + faint grey direct line instead).
+    altitude trail + very dark grey unflown route instead).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
   - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
     strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).
