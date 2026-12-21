@@ -110,6 +110,11 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
             if 1 <= minutes <= opsmeta.MAX_TURN_MIN:
                 cleaned[opsmeta.TURN_KEY] = str(minutes)
             continue
+        if name == opsmeta.CANCELLED_KEY:
+            # Dispatch-only soft-cancel flag.
+            if str(value).strip().lower() in ("1", "true", "yes", "on"):
+                cleaned[opsmeta.CANCELLED_KEY] = "1"
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -1097,7 +1102,7 @@ def aircraft_conflicts(
         conn,
         """SELECT f.id, f.flight_number, f.callsign, f.etd_utc, f.eta_utc,
                   f.actual_out_utc, f.actual_off_utc, f.actual_on_utc,
-                  f.actual_in_utc, f.owner_name,
+                  f.actual_in_utc, f.owner_name, f.simbrief_params_json,
                   o.iata AS origin_iata, o.icao AS origin_icao,
                   d.iata AS dest_iata, d.icao AS dest_icao
            FROM flight f
@@ -1110,6 +1115,9 @@ def aircraft_conflicts(
     conflicts: list[dict] = []
     for record in found:
         if exclude_flight_id is not None and int(record["id"]) == int(exclude_flight_id):
+            continue
+        # A cancelled flight stays on file but releases the aircraft: it never locks it.
+        if opsmeta.is_cancelled(record.get("simbrief_params_json")):
             continue
         f_start, f_end = _interval(record)
         if start < f_end and end > f_start:
@@ -1462,6 +1470,68 @@ def _flight_status(now: datetime, record: dict) -> str:
     return "completed"
 
 
+def _validate_aircraft_route(
+    conn: sqlite3.Connection,
+    fields: dict,
+    exclude_flight_id: int | None = None,
+    base: dict | None = None,
+) -> None:
+    """A flight departs from where its aircraft is.
+
+    The chain of an aircraft is its active (non-cancelled) flights in filed order: the first
+    flight departs from the home base (LSZH), every following flight departs from the previous
+    flight's destination. This blocks filing a flight from anywhere else than the aircraft's
+    current location and keeps the rotation contiguous.
+    """
+    aircraft_id = fields["aircraft"]["id"]
+    reg = fields["aircraft"]["reg"]
+    items = [f for f in chain.chain_flights(conn, aircraft_id) if f["id"] != exclude_flight_id]
+    home_bases = chain.home_bases_for(conn) or (chain.home_base_for(conn),)
+    home_rows = [row(conn, "SELECT id, icao, iata FROM airport WHERE icao = ?", (icao,)) for icao in home_bases]
+    home_rows = [h for h in home_rows if h]
+    if not home_rows:
+        return
+    home_ids = {h["id"] for h in home_rows}
+    home_label = " / ".join(
+        f"{h['icao']} ({h['iata']})" if h.get("iata") else h["icao"] for h in home_rows
+    )
+    entry = {
+        "id": (base or {}).get("id") or 10**9,
+        "flight_number": fields.get("flight_number"),
+        "filed_etd_utc": fields["filed_etd_utc"],
+        "origin_id": fields["origin_id"],
+        "dest_id": fields["dest_id"],
+    }
+    merged = sorted(items + [entry], key=lambda f: (f["filed_etd_utc"], f["id"]))
+    names = {r["id"]: r for r in rows(conn, "SELECT id, icao, iata FROM airport")}
+    prev = None
+    for index, f in enumerate(merged):
+        if index == 0:
+            ok = f["origin_id"] in home_ids
+            where_row = names.get(f["origin_id"], {})
+            where = where_row.get("icao") or "?"
+            where_iata = where_row.get("iata")
+            place = f"{where} ({where_iata})" if where_iata else where
+        else:
+            ok = f["origin_id"] == prev["dest_id"]
+            where_row = names.get(prev["dest_id"], {})
+            where = where_row.get("icao") or "the previous destination"
+            where_iata = where_row.get("iata")
+            place = f"{where} ({where_iata})" if where_iata else where
+        if not ok:
+            label = f.get("flight_number") or "This flight"
+            if index == 0:
+                raise ValueError(
+                    f"{reg} has not flown yet — its first flight must depart from a home base "
+                    f"({home_label}). {label} currently departs from {place}."
+                )
+            raise ValueError(
+                f"{reg} is at {place} after {prev.get('flight_number') or 'its previous flight'} "
+                f"— {label} must depart from {place}."
+            )
+        prev = f
+
+
 def _is_live_flight(record: dict, now: datetime) -> bool:
     """True while the tracker says this own flight is still active."""
     actual_in = record.get("actual_in_utc")
@@ -1488,9 +1558,11 @@ def live_floor(
     for record in rows(
         conn,
         "SELECT id, flight_number, callsign, etd_utc, track_status, "
-        "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc "
+        "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json "
         "FROM flight ORDER BY etd_utc, id",
     ):
+        if opsmeta.is_cancelled(record.get("simbrief_params_json")):
+            continue
         if not _is_live_flight(record, now):
             continue
         etd = parse_iso(record["etd_utc"])
@@ -1582,6 +1654,37 @@ def flight_payload(
         dest_airport, dest_runways, dest_turn,
         next_leg=next_leg_info, fallback_eta_utc=pf.get("eta_utc"),
     )
+    # Departure airport briefing for the Flight details "Departure" tab (public info).
+    origin_airport = row(conn, "SELECT * FROM airport WHERE id = ?", (pf["origin_id"],)) or {}
+    origin_runways = rows(
+        conn,
+        """SELECT le_ident, he_ident, length_ft, width_ft, surface, lighted, closed,
+                  le_heading_deg, he_heading_deg
+           FROM runway
+           WHERE airport_id = ? AND closed = 0
+           ORDER BY COALESCE(length_ft, 0) DESC, le_ident, he_ident""",
+        (pf["origin_id"],),
+    )
+    origin_type = str(origin_airport.get("airport_type") or "").strip().lower()
+    departure_briefing = {
+        "airport": {
+            "icao": origin_airport.get("icao") or pf.get("origin_icao"),
+            "iata": origin_airport.get("iata") or pf.get("origin_iata"),
+            "name": origin_airport.get("name") or pf.get("origin_name"),
+            "city": origin_airport.get("city") or pf.get("origin_city"),
+            "country": origin_airport.get("country"),
+            "tz": origin_airport.get("tz") or pf.get("origin_tz") or "UTC",
+            "elevation_ft": origin_airport.get("elevation_ft"),
+            "airport_type": origin_type or None,
+            "type_label": _AIRPORT_TYPE_LABELS.get(
+                origin_type, origin_type.replace("_", " ").title() if origin_type else "Airport"
+            ),
+            "scheduled_service": bool(origin_airport.get("scheduled_service")),
+            "is_home_base": str(origin_airport.get("icao") or "").upper() in chain.home_bases_for(conn, aircraft_ctx),
+        },
+        "runways": origin_runways,
+        "metar_station": origin_airport.get("icao") or pf.get("origin_icao"),
+    }
 
     position = json.loads(pf["position_json"]) if pf.get("position_json") else None
     origin_tz = pf["origin_tz"] or "UTC"
@@ -1607,6 +1710,7 @@ def flight_payload(
         simbrief_params = {}
     ofp_plan = opsmeta.plan_from_params(simbrief_params)
     turn_min = opsmeta.turn_override_from_params(simbrief_params)
+    cancelled = opsmeta.is_cancelled(simbrief_params)
 
     def _param_int(key: str, default: int) -> int:
         try:
@@ -1656,7 +1760,8 @@ def flight_payload(
         "id": pf["id"],
         "flight_number": pf["flight_number"],
         "callsign": pf["callsign"],
-        "status": _flight_status(now, pf),
+        "status": "cancelled" if cancelled else _flight_status(now, pf),
+        "cancelled": cancelled,
         "timing": _timing(pf, conn),
         "filed_etd_utc": pf["filed_etd_utc"],
         "etd_utc": pf["etd_utc"],
@@ -1665,6 +1770,13 @@ def flight_payload(
         "etd_local": parse_iso(pf["etd_utc"]).astimezone(ZoneInfo(origin_tz)).strftime("%H:%M"),
         "eta_local": parse_iso(pf["eta_utc"]).astimezone(ZoneInfo(dest_tz)).strftime("%H:%M"),
         "block_min": pf["block_min"],
+        # Air time = block time without the planned taxi-out / taxi-in (SimBrief enroute time);
+        # falls back to the full block time when no taxi figures are stored.
+        "air_time_min": max(
+            10,
+            int(pf["block_min"])
+            - (_param_int("taxiout", 0) + _param_int("taxiin", 0) if simbrief_params else 0),
+        ) if simbrief_params.get("taxiout") or simbrief_params.get("taxiin") else int(pf["block_min"]),
         "distance_nm": distance_nm,
         "fuel_burn_kg": fuel_burn_kg,
         "fuel_flow_kg_h": fuel_flow,
@@ -1724,6 +1836,7 @@ def flight_payload(
         "turn": turn,
         "gates": _gate_state(conn, pf),
         "arrival_briefing": arrival_briefing,
+        "departure_briefing": departure_briefing,
         "milestones": milestones,
         "countdown": countdown(pf["etd_utc"], pf["eta_utc"], milestones, now),
         "track": {
@@ -1754,6 +1867,7 @@ def create_flight(
     now = now or now_utc()
     fields = _resolve_filing(conn, data)
     _enforce_live_floor(conn, fields, now)
+    _validate_aircraft_route(conn, fields)
     filed = parse_iso(fields["filed_etd_utc"])
     eta = filed + timedelta(minutes=fields["block_min"])
     check_aircraft_lock(conn, fields["aircraft"], filed, eta)
@@ -1832,7 +1946,18 @@ def update_flight(
                     "Ground time must be between 1 minute and 7 days (10080 minutes)."
                 )
         fields["simbrief_params"] = opsmeta.params_with_turn(fields["simbrief_params"], minutes)
+    if "cancelled" in patch:
+        fields["simbrief_params"] = opsmeta.params_with_cancelled(
+            fields["simbrief_params"], bool(patch.get("cancelled"))
+        )
     _enforce_live_floor(conn, fields, now, base)
+    # Gates, ground time and the cancel flag are ops settings: they never change the route,
+    # so they are not re-validated against the aircraft chain (and never void the release).
+    gates_only_patch = bool(patch) and all(
+        k in ("dep_gate", "arr_gate", "turn_min", "cancelled") for k in patch
+    )
+    if not gates_only_patch:
+        _validate_aircraft_route(conn, fields, exclude_flight_id=flight_id, base=base)
     old_aircraft_id = base["aircraft_id"]
     new_aircraft_id = fields["aircraft"]["id"]
     identity_changed = (
@@ -1857,9 +1982,6 @@ def update_flight(
         if fields["simbrief_params"]
         else "{}"
     )
-    # A patch that only touches the gates (stand assignment) or the ground-time override
-    # is an ops setting: it can never void the signed release.
-    gates_only_patch = bool(patch) and all(k in ("dep_gate", "arr_gate", "turn_min") for k in patch)
     # Dispatch-only keys inside simbrief_params (OFP plan, turnaround override) are not
     # SimBrief OFP figures either, so they do not count as a release-material change.
     def _release_params(raw_json) -> dict:
@@ -2048,9 +2170,11 @@ def sign_release(
         raise ValueError(
             "Please draw or paste your signature first — the release cannot be signed without it."
         )
+    if opsmeta.is_cancelled(base.get("simbrief_params_json")):
+        raise ValueError("This flight was cancelled — restore it first to sign a release.")
     if _flight_status(now, base) == "completed":
         raise ValueError(
-            "This flight is already completed — a flight release can no longer be signed."
+            "This flight is already completed - a flight release can no longer be signed."
         )
     # Record the PIC's canonical pilot name, not the raw typing/casing.
     signed_name = expected or name

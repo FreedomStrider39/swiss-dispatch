@@ -15,7 +15,8 @@ import json
 
 PLAN_KEY = "_ofp_plan"
 TURN_KEY = "_turn_min"
-SPECIAL_KEYS = (PLAN_KEY, TURN_KEY)
+CANCELLED_KEY = "_cancelled"
+SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY)
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
 
 
@@ -66,6 +67,21 @@ def params_with_plan(params, plan: dict | None) -> dict:
         out[PLAN_KEY] = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
     else:
         out.pop(PLAN_KEY, None)
+    return out
+
+
+def is_cancelled(params) -> bool:
+    """A flight cancelled by its pilot stays on file (shown in red) but is out of the chain."""
+    data = parse_params(params)
+    return str(data.get(CANCELLED_KEY) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def params_with_cancelled(params, cancelled: bool) -> dict:
+    out = parse_params(params)
+    if cancelled:
+        out[CANCELLED_KEY] = "1"
+    else:
+        out.pop(CANCELLED_KEY, None)
     return out
 
 

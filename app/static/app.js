@@ -3,13 +3,52 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-const TAB_IDS = ['home', 'flightplan', 'rotation', 'fleet', 'assistant'];
+const TAB_IDS = ['home', 'rotation', 'myflight', 'myschedule', 'flightplan', 'fleet', 'assistant'];
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
   live: 'ACTIVE',
   completed: 'COMPLETED',
+  cancelled: 'CANCELLED',
 };
+
+/* ---------- time display mode: airport local time (LT) or Zulu/UTC ---------- */
+const TIME_MODE_KEY = 'dispatch_time_mode';
+let TIME_MODE = (() => { try { return localStorage.getItem(TIME_MODE_KEY) === 'Z' ? 'Z' : 'LT'; } catch (e) { return 'LT'; } })();
+
+function isZuluMode() { return TIME_MODE === 'Z'; }
+
+// One clock time in the selected mode: Zulu → "HH:MMZ", LT → "HH:MM" in the airport's zone.
+function showTime(iso, tz) {
+  if (!iso) return '—';
+  return isZuluMode() ? fmtZulu(iso) : fmtTime(iso, tz || 'UTC');
+}
+function timeModeSuffix() { return isZuluMode() ? 'Z' : 'LT'; }
+function applyTimeMode() {
+  const btn = $('#tz-toggle');
+  if (btn) {
+    btn.textContent = isZuluMode() ? 'Z' : 'LT';
+    btn.classList.toggle('is-zulu', isZuluMode());
+    btn.title = isZuluMode()
+      ? 'Times are shown in Zulu (UTC) — click to switch every time to airport local time (LT)'
+      : 'Times are shown in airport local time (LT) — click to switch every time to Zulu (UTC)';
+    btn.setAttribute('aria-pressed', isZuluMode() ? 'true' : 'false');
+  }
+}
+function toggleTimeMode() {
+  TIME_MODE = isZuluMode() ? 'LT' : 'Z';
+  try { localStorage.setItem(TIME_MODE_KEY, TIME_MODE); } catch (e) { /* storage blocked */ }
+  applyTimeMode();
+  renderAll();
+}
+function renderAll() {
+  try { renderChain(); } catch (e) {}
+  try { renderWatch(); } catch (e) {}
+  try { renderHome(); } catch (e) {}
+  try { renderMyFlightPage(); } catch (e) {}
+  try { renderMySchedulePage(); } catch (e) {}
+  try { renderFleet(); } catch (e) {}
+}
 
 const TRACK_STATUS_LABEL = {
   scheduled: 'scheduled',
@@ -94,8 +133,12 @@ const state = {
   chainFilter: '',
   chainStatus: 'all',   // Flights list filter: all | live | upcoming | completed
   detailOpen: {},
-  detailTab: '',        // Flight details tab; '' = auto (My flight for own flights, else Live)
+  detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
+  watchTab: 'live',     // Flights tracker detail tab: live | weather | departure | arrival
+  myFlightId: null,     // selected flight on the My flight page
+  metarData: {},        // icao -> full /api/metar?station= payload
+  metarPending: {},     // icao -> true while the station weather is being fetched
   releaseId: null,
   releasePdf: null,
   releaseMode: 'release',
@@ -382,6 +425,8 @@ function setTab(tab, { push = true } = {}) {
   if (tab === 'home') renderHome();
   if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
   if (tab === 'rotation') { renderChain(); renderWatch(); }
+  if (tab === 'myflight') renderMyFlightPage();
+  if (tab === 'myschedule') renderMySchedulePage();
   if (tab === 'fleet') renderFleet();
   if (tab === 'assistant') { loadAssistant(); renderAssistant(); }
   if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
@@ -968,7 +1013,7 @@ function updateEtdHint() {
       tag.classList.add('zulu');
       tag.title = `Origin local (LT, ${tz}) converts to ${fmtZulu(utcIso)} UTC / Zulu`;
     } else {
-      tag.textContent = airport ? airport.tz.split('/').pop().replace(/_/g, ' ') : 'origin LT';
+      tag.textContent = airport ? (airport.tz || 'UTC').split('/').pop().replace(/_/g, ' ') : 'origin LT';
       tag.classList.remove('zulu');
       tag.title = airport ? `Times are origin local (LT, ${tz})` : 'Times are origin local';
     }
@@ -1167,6 +1212,7 @@ function candidateFlightWindow() {
 function aircraftConflicts(reg, startMs, endMs, excludeId = null) {
   const flights = state.flights || [];
   return flights.filter((f) => {
+    if (f.status === 'cancelled' || f.cancelled) return false;   // cancelled flights do not lock the aircraft
     if (String(f.aircraft?.reg || '') !== String(reg)) return false;
     if (excludeId != null && Number(f.id) === Number(excludeId)) return false;
     const iv = flightLockInterval(f);
@@ -1182,6 +1228,58 @@ function utcSpanLabel(f) {
   const d2 = new Date(iv.end).toISOString().slice(0, 10);
   if (d1 === d2) return `${fmt(iv.start)}Z–${fmt(iv.end)}Z`;
   return `${fmt(iv.start)}Z–${fmt(iv.end)}Z`;
+}
+
+// Where is the aircraft now? Destination of its last active (non-cancelled) flight in filed
+// order, or the home base (LSZH) when it has never flown. A flight departs from there.
+function aircraftCurrentLocation(reg, excludeId = null) {
+  const home = state.meta?.home?.icao || 'LSZH';
+  if (!reg) return home;
+  const flights = (state.flights || [])
+    .filter((f) => f.aircraft?.reg === reg && f.id !== Number(excludeId) && f.status !== 'cancelled')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  if (!flights.length) return home;
+  const last = flights[flights.length - 1];
+  return last.dest?.icao || home;
+}
+
+// Lock the Depart picker to the aircraft's current location for new filings.
+function applyAircraftOrigin({ force = false } = {}) {
+  const search = $('#f-origin-search');
+  const setLock = (on, title) => {
+    if (!search) return;
+    search.readOnly = on;
+    search.classList.toggle('is-locked', on);
+    search.title = on ? title : '';
+  };
+  if (state.editingId) {
+    setLock(false, '');
+    return;
+  }
+  const select = $('#f-aircraft');
+  const reg = select?.value;
+  if (!reg) return;
+  const loc = aircraftCurrentLocation(reg);
+  const hidden = $('#f-origin');
+  if (!force && hidden && hidden.value === loc) { setLock(true, `${reg} is at ${loc} — departures start where the aircraft is`); return; }
+  const info = airportByIcao(loc) || airportByCode(loc) || { icao: loc, name: '' };
+  setAirportPicker('origin', loc, info, { desiredRunway: '' });
+  setLock(true, `${reg} is at ${loc} — a flight departs from where the aircraft is`);
+  updateEtdHint();
+  // Outstation airports are not in the initial metadata: fetch the full record once so the
+  // picker shows the name/city/timezone of the aircraft's current location.
+  if (!airportByIcao(loc)?.tz) {
+    ensureAirportDetails(loc).then((data) => {
+      if (state.editingId || select?.value !== reg) return;
+      const ap = data?.airport || airportByIcao(loc);
+      const els = pickerEls('origin');
+      if (ap && els && String(els.hidden?.value || '').toUpperCase() === loc) {
+        setAirportPicker('origin', loc, ap, { desiredRunway: '' });
+        setLock(true, `${reg} is at ${loc} — a flight departs from where the aircraft is`);
+        updateEtdHint();
+      }
+    }).catch(() => {});
+  }
 }
 
 function updateAircraftAvailability() {
@@ -1325,6 +1423,7 @@ function populateStatic() {
   setAirportPicker('dest', '', null, { desiredRunway: '' });
   setAirportPicker('alternate', '', null);
   updateTypeField();
+  applyAircraftOrigin({ force: true });
   updateEtdHint();
 }
 
@@ -1386,6 +1485,8 @@ function fillForm(flight) {
   f.route.value = flight.route || '';
   f.notes.value = flight.notes || '';
   setAirportPicker('origin', flight.origin.icao, flight.origin, { desiredRunway: sb.origrwy || '' });
+  const origSearch = $('#f-origin-search');
+  if (origSearch) { origSearch.readOnly = false; origSearch.classList.remove('is-locked'); origSearch.title = ''; }
   setAirportPicker('dest', flight.dest.icao, flight.dest, { desiredRunway: sb.destrwy || '' });
   if (flight.alternate) {
     setAirportPicker(
@@ -1409,6 +1510,8 @@ function fillManualFromImport(preview) {
   const sb = preview.simbrief_params || preview.filing?.simbrief_params || {};
   state.editingId = null;
   setSelectValue(f.aircraft, reg);
+  const originSearch = $('#f-origin-search');
+  if (originSearch) { originSearch.readOnly = false; originSearch.classList.remove('is-locked'); originSearch.title = ''; }
   f.flight_number.value = preview.filing?.flight_number || preview.flight_number || '';
   f.date.value = preview.date || state.meta?.today || '';
   f.etd_local.value = preview.etd_local || '';
@@ -1431,6 +1534,7 @@ function fillManualFromImport(preview) {
   }
   setSbParams(sb);
   updateTypeField();
+  applyAircraftOrigin({ force: true });
   updateEtdHint();
   updateFormMode();
   $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1812,6 +1916,19 @@ function locationSummary(flights) {
   };
 }
 
+// Home page list: only recent flights — a flight clears from Home 24 h after it ended, and
+// cancelled flights are not shown (they live in My schedule in red).
+function isHomeFlight(f) {
+  if (!f || f.status === 'cancelled') return false;
+  const now = Date.now();
+  const eta = Date.parse(f.eta_utc || '');
+  const track = f.track || {};
+  const ended = track.in_utc ? Date.parse(track.in_utc) : (track.on_utc ? Date.parse(track.on_utc) : eta);
+  if (Number.isFinite(ended) && now - ended > 24 * 3600000) return false;
+  if (f.status === 'live') return true;
+  return isTodayFlight(f);
+}
+
 function isTodayFlight(f) {
   const today = state.meta?.today;
   if (!today) return false;
@@ -1902,8 +2019,8 @@ function renderHome() {
   if (heroSub) heroSub.textContent = loc.sub;
 
   const todays = flights
-    .filter(isTodayFlight)
-    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+    .filter(isHomeFlight)
+    .sort((a, b) => Date.parse(b.etd_utc) - Date.parse(a.etd_utc)); // latest on top
   const todayLabel = $('#today-label');
   if (todayLabel) {
     todayLabel.textContent = meta.today ? `Today · ${formatDay(meta.today)}` : 'Today';
@@ -1992,8 +2109,13 @@ async function loadFlights({ force = false } = {}) {
     }
     renderFormFloor();
     renderChain();
-    renderWatch();
+    const activeEl = document.activeElement;
+    const typingInWatch = activeEl && activeEl.closest && activeEl.closest('#watch-body')
+      && ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName);
+    if (!typingInWatch) renderWatch();
     renderHome();
+    renderMyFlightPage();
+    renderMySchedulePage();
     renderFleet();
     updateAircraftAvailability();
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
@@ -2007,6 +2129,8 @@ async function loadFlights({ force = false } = {}) {
 
 function selectFlight(id) {
   state.selectedId = Number(id);
+  state.detailTab = '';
+  state.watchTab = 'live';
   renderChain();
   renderWatch();
   if (window.matchMedia('(max-width: 1000px)').matches) {
@@ -2037,7 +2161,7 @@ const CHAIN_STATUS_FILTERS = ['all', 'live', 'upcoming', 'completed'];
 // been running longest), then scheduled departures (soonest first) and completed flights
 // pushed to the bottom (most recent first).
 function sortChainFlights(list) {
-  const rankOf = (f) => ({ live: 0, upcoming: 1, completed: 2 }[f.status] ?? 1);
+  const rankOf = (f) => ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
   const etdOf = (f) => {
     const ms = Date.parse(f.filed_etd_utc || f.etd_utc || '');
     return Number.isFinite(ms) ? ms : 0;
@@ -2046,7 +2170,7 @@ function sortChainFlights(list) {
     const ra = rankOf(a), rb = rankOf(b);
     if (ra !== rb) return ra - rb;
     const ta = etdOf(a), tb = etdOf(b);
-    if (ta !== tb) return ra === 2 ? tb - ta : ta - tb;
+    if (ta !== tb) return ra >= 2 ? tb - ta : ta - tb;
     return Number(a.id) - Number(b.id);
   });
 }
@@ -2223,13 +2347,10 @@ function updateLegProgress() {
   const now = Date.now();
   $$('.leg-progress[data-progress]').forEach((el) => {
     let p;
-    if (el.dataset.state === 'done' || el.dataset.state === 'landed') {
-      p = 1;
-    } else if (el.dataset.state === 'pre') {
-      p = 0;
-    } else if (el.dataset.sync === 'pos') {
-      return;   // position-based: refreshed with the tracker poll, not by the clock
-    } else {
+    if (el.dataset.state === 'done' || el.dataset.state === 'landed') p = 1;
+    else if (el.dataset.state === 'pre') p = 0;
+    else if (el.dataset.sync === 'pos') return;   // position-based: refreshed with the tracker poll
+    else {
       const start = Number(el.dataset.start);
       const end = Number(el.dataset.end);
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
@@ -2239,6 +2360,71 @@ function updateLegProgress() {
   });
 }
 
+/* ---------- shared flight helpers: air time, timeline colours, timing gradient, weather ---------- */
+
+// Displayed "air time": block time without the planned taxi-out/taxi-in (SimBrief enroute time);
+// the server sends air_time_min, with block_min as the fallback.
+function airTimeMin(f) {
+  const air = Number(f?.air_time_min);
+  if (Number.isFinite(air) && air > 0) return air;
+  return Math.max(0, Number(f?.block_min) || 0);
+}
+
+function fmtOffsetMin(min) {
+  const m = Math.round(Number(min) || 0);
+  return `${m > 0 ? '+' : ''}${m} min`;
+}
+
+const TIMING_COLORS = { ok: '#477c00', early: '#477c00', delayed: '#c97e00', late: '#cc0000' };
+function timingBand(delayMin) {
+  if (delayMin >= 45) return 'late';
+  if (delayMin >= 15) return 'delayed';
+  return 'ok';
+}
+
+// Tracking-line colouring: the line is green while on time (or early), orange when the delay is
+// 15-44 min and red at 45+ min. The delay is interpolated from the actual/projected departure
+// delay to the current arrival delay, so the colour changes at the point in the flight where
+// the delay crossed a band (and changes back if the flight recovers time).
+function legTimingGradient(f) {
+  const timing = f.timing || {};
+  if (f.status === 'completed' || f.status === 'cancelled') return '';
+  const filedMs = Date.parse(f.filed_etd_utc || f.etd_utc);
+  if (!Number.isFinite(filedMs)) return '';
+  const t = f.track || {};
+  const outMs = t.out_utc ? Date.parse(t.out_utc) : NaN;
+  const blockMs = Math.max(1, Number(f.block_min) || 0) * 60000;
+  let dep = 0;
+  if (Number.isFinite(outMs)) dep = Math.max(0, Math.round((outMs - filedMs) / 60000));
+  else if (f.coordinated && f.turn) dep = Math.max(0, Number(f.turn.shift_min || 0));
+  let arr = Math.max(0, Number(timing.delay_min || 0));
+  const fc = flightForecast(f);
+  if (fc.airborne && Number.isFinite(fc.etaMs)) {
+    arr = Math.max(0, Math.round((fc.etaMs - (filedMs + blockMs)) / 60000));
+  }
+  if (dep === arr) {
+    const band = timingBand(dep);
+    return band === 'ok' ? '' : `linear-gradient(90deg, ${TIMING_COLORS[band]} 0% 100%)`;
+  }
+  // Points where the linearly interpolated delay crosses the 15 / 45 minute thresholds.
+  const pts = [0, 1];
+  for (const th of [15, 45]) {
+    if ((dep - th) * (arr - th) < 0) pts.push((th - dep) / (arr - dep));
+  }
+  pts.sort((a, b) => a - b);
+  const parts = [];
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const x0 = pts[i];
+    const x1 = pts[i + 1];
+    const mid = Math.max(0, dep + (arr - dep) * ((x0 + x1) / 2));
+    parts.push(`${TIMING_COLORS[timingBand(mid)]} ${(x0 * 100).toFixed(1)}% ${(x1 * 100).toFixed(1)}%`);
+  }
+  if (parts.every((part) => part.startsWith(TIMING_COLORS.ok))) return '';
+  return `linear-gradient(90deg, ${parts.join(', ')})`;
+}
+
+// Flights tracker slip: read-only, compact — times (in LT or Zulu), flight + route + aircraft,
+// status/timing/gate chips and the timing-coloured, position-synced tracking line.
 function renderRow(f) {
   const selected = f.id === state.selectedId;
   const orig = f.origin.iata || f.origin.icao;
@@ -2246,26 +2432,32 @@ function renderRow(f) {
   const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code)
     ? f.timing.code
     : 'on_time';
-  const timingClass = timingCode.replace('_', '-'); // on-time | delayed | late
-  const blockMin = Math.max(0, Math.round(Number(f.block_min) || 0));
-  const blockLabel = blockMin >= 60 ? fmtFlightMinutes(blockMin) : `${blockMin}m`;
+  const timingClass = timingCode.replace('_', '-');
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const airMin = Math.max(0, Math.round(airTimeMin(f)));
+  const airLabel = airMin >= 60 ? fmtFlightMinutes(airMin) : `${airMin}m`;
   const prog = legProgress(f);
+  const grad = legTimingGradient(f);
   const gates = f.gates || {};
   const gateText = (gates.departure || gates.arrival)
     ? `<span class="leg-gate" title="Gates (entered by the pilot): ${esc(orig)} departure ${esc(gates.departure || '—')} → ${esc(destIata)} arrival ${esc(gates.arrival || '—')}"><i>Gate</i> ${esc(gates.departure || '—')} <em>→</em> ${esc(gates.arrival || '—')}</span>`
     : '';
-
-  // Clean strip: times | flight + route + aircraft, status/timing (+ gates when set), progression | actions.
-  // Everything else (pilot, release, altitude, remarks, live tracking, GSX ...) is in Flight details on click.
+  const bigEtd = showTime(f.etd_utc, oTz);
+  const bigEta = showTime(f.eta_utc, dTz);
+  const smallAlt = isZuluMode()
+    ? `${fmtTime(f.etd_utc, oTz)} ${esc(orig)} → ${fmtTime(f.eta_utc, dTz)} ${esc(destIata)}`
+    : `${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}`;
+  const cancelled = f.status === 'cancelled';
   return `
     <article class="leg timing-${timingClass} ${esc(f.status)}${selected ? ' selected' : ''}" data-flight-id="${f.id}"
              data-timing="${timingCode}"
              aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(f.timing?.label || timingCode)}">
-      <div class="leg-time" title="ETD ${esc(f.etd_local)} ${esc(orig)} LT (${fmtZ(f.etd_utc)}) · ETA ${esc(f.eta_local)} ${esc(destIata)} LT (${fmtZ(f.eta_utc)})">
-        <strong>${esc(f.etd_local)}</strong>
-        <span class="arr-time">${esc(f.eta_local)}</span>
-        <small class="mono leg-zulu">${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}</small>
-        <small>${esc(blockLabel)} block</small>
+      <div class="leg-time" title="Est. off-blocks ${esc(showTime(f.etd_utc, oTz))} · Est. on-blocks ${esc(showTime(f.eta_utc, dTz))}">
+        <strong>${esc(bigEtd)}</strong>
+        <span class="arr-time">${esc(bigEta)}</span>
+        <small class="mono leg-zulu">${smallAlt}</small>
+        <small>${esc(airLabel)} air time</small>
       </div>
       <div class="leg-main">
         <div class="leg-head">
@@ -2278,26 +2470,20 @@ function renderRow(f) {
         </div>
         <div class="leg-sub">
           <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
-          ${timingChip(f)}
+          ${!cancelled ? timingChip(f) : ''}
           ${gateText}
-          ${f.coordinated ? `<span class="muted small leg-filed" title="Coordinated from filed ${esc(f.filed_etd_local)} LT (${fmtZulu(f.filed_etd_utc)})">filed ${esc(f.filed_etd_local)} LT</span>` : ''}
         </div>
+        ${cancelled ? '' : `
         <div class="leg-progress ${prog.state}" data-progress data-start="${prog.startMs}" data-end="${prog.endMs}"
-             data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)}" title="${esc(prog.title)}">
-          <span class="lp-labels"><span title="Estimated off-blocks (ETD)">Est. off-blocks ${esc(f.etd_local)}</span><span title="Estimated on-blocks (ETA)">Est. on-blocks ${esc(f.eta_local)}</span></span>
+             data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)};--lp-grad:${grad || 'none'}" title="${esc(prog.title)}">
+          <span class="lp-labels"><span title="Estimated off-blocks (ETD)">Est. off-blocks ${esc(bigEtd)}</span><span title="Estimated on-blocks (ETA)">Est. on-blocks ${esc(bigEta)}</span></span>
           <span class="lp-bar">
             <span class="lp-fill"></span>
             <span class="lp-dot lp-start"></span>
             <span class="lp-dot lp-end"></span>
             <span class="lp-plane">${LEG_PLANE_SVG}</span>
           </span>
-        </div>
-      </div>
-      <div class="leg-action">
-        <button type="button" class="btn small ghost leg-follow${selected ? ' is-following' : ''}" data-watch="${f.id}">${selected ? 'Following' : 'Follow'}</button>
-        ${isMyFlight(f) ? `
-        <button type="button" class="btn small ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>
-        <button type="button" class="btn small ghost danger leg-cancel" data-delete="${f.id}" title="Cancel flight plan ${esc(f.flight_number)}" aria-label="Cancel flight plan ${esc(f.flight_number)}">✕</button>` : ''}
+        </div>`}
       </div>
     </article>`;
 }
@@ -2586,25 +2772,24 @@ function renderTurnaroundServicesCard(f) {
 async function loadStationMetar(icao) {
   const code = String(icao || '').trim().toUpperCase();
   if (!code) return;
-  const box = document.querySelector(`.ops-box[data-ops-icao="${code}"]`);
-  if (!box) return;
-  const el = box.querySelector('.ops-metar');
+  const fill = (text, title) => {
+    document.querySelectorAll(`.ops-box[data-ops-icao="${code}"] .ops-metar, [data-ops-metar="${code}"]`).forEach((el) => {
+      el.textContent = text;
+      if (title) el.title = title;
+    });
+  };
   if (state.stationMetar[code]) {
-    if (el) el.textContent = state.stationMetar[code];
+    fill(state.stationMetar[code]);
     return;
   }
   try {
     const data = await api(`/api/metar?station=${encodeURIComponent(code)}`);
     const text = data.raw || data.error || 'METAR unavailable';
     state.stationMetar[code] = text;
-    const currentEl = document.querySelector(`.ops-box[data-ops-icao="${code}"] .ops-metar`);
-    if (currentEl) {
-      currentEl.textContent = text;
-      currentEl.title = data.error || data.raw || '';
-    }
+    if (!state.metarData[code] && data.weather && data.raw) state.metarData[code] = data;
+    fill(text, data.error || data.raw || '');
   } catch (e) {
-    const currentEl = document.querySelector(`.ops-box[data-ops-icao="${code}"] .ops-metar`);
-    if (currentEl) currentEl.textContent = `METAR unavailable: ${e.message}`;
+    fill(`METAR unavailable: ${e.message}`);
   }
 }
 
@@ -2678,11 +2863,13 @@ function renderTracker(f) {
 
   const cells = ['AOBT', 'ATOT', 'ALDT', 'AIBT'].map((code) => {
     const [raw, tz] = known[code];
+    const big = raw ? showTime(raw, tz) : '—';
+    const small = raw ? (isZuluMode() ? `${fmtTime(raw, tz)} ${tz === oTz ? 'origin' : 'dest'} LT` : fmtZulu(raw)) : '&nbsp;';
     return `
         <div class="tk-cell${raw ? '' : ' tk-unknown'}" title="${esc(TRACK_FIELD_TITLES[code] || code)}">
           <span class="tk-label">${code}</span>
-          <strong class="mono">${raw ? fmtTime(raw, tz) : '—'}</strong>
-          <small class="mono">${raw ? fmtZulu(raw) : '&nbsp;'}</small>
+          <strong class="mono">${esc(big)}</strong>
+          <small class="mono">${esc(small)}</small>
         </div>`;
   }).join('');
 
@@ -2941,6 +3128,13 @@ function flightForecast(f, nowMs = Date.now()) {
   };
 }
 
+// Forecast time in the selected mode (Zulu → "0941Z", LT → "04:41 LT").
+function _fcTime(ms, tz) {
+  if (!Number.isFinite(ms)) return '—';
+  const iso = new Date(ms).toISOString();
+  return isZuluMode() ? fmtZulu(iso) : `${fmtTime(iso, tz || 'UTC')} LT`;
+}
+
 function _forecastRel(ms, nowMs) {
   const diff = ms - nowMs;
   const abs = Math.abs(diff);
@@ -2957,7 +3151,7 @@ function renderForecastCard(f) {
   const dTz = f.dest.tz || 'UTC';
   const destIata = f.dest.iata || f.dest.icao || '';
   const etaOk = Number.isFinite(fc.etaMs);
-  const etaZ = etaOk ? fmtZulu(new Date(fc.etaMs).toISOString()) : '—';
+  const etaZ = etaOk ? _fcTime(fc.etaMs, dTz) : '—';
   const etaLocal = etaOk ? fmtTime(new Date(fc.etaMs).toISOString(), dTz) : '—';
   const sbEta = f.eta_utc ? fmtZulu(f.eta_utc) : null;
   const trkEta = Number.isFinite(fc.estInMs) ? fmtZulu(new Date(fc.estInMs).toISOString()) : null;
@@ -2968,8 +3162,9 @@ function renderForecastCard(f) {
   if (sbEta) metaBits.push(`SimBrief ${sbEta}`);
   if (trkEta) metaBits.push(`ElevateX ${trkEta}`);
   const todOk = Number.isFinite(fc.todMs) && !fc.todPassed;
-  const todTimeZ = todOk ? fmtZulu(new Date(fc.todMs).toISOString()) : '';
+  const todTimeZ = todOk ? _fcTime(fc.todMs, dTz) : '';
   const todLocal = todOk ? fmtTime(new Date(fc.todMs).toISOString(), dTz) : '';
+  const todAlt = todOk ? (isZuluMode() ? `${todLocal} ${destIata} LT` : fmtZulu(new Date(fc.todMs).toISOString())) : '';
   const windBits = [];
   if (Number.isFinite(fc.windDir) && Number.isFinite(fc.windKt)) {
     windBits.push(`Wind ${String(Math.round(fc.windDir)).padStart(3, '0')}° / ${Math.round(fc.windKt)} kt`);
@@ -2981,7 +3176,8 @@ function renderForecastCard(f) {
   if (Number.isFinite(fc.gsPlan) && fc.etaSource === 'live') windBits.push(`plan ${Math.round(fc.gsPlan)} kt`);
   const ratioOk = fc.hasPlan && Number.isFinite(fc.gsRatio) && Math.abs(fc.gsRatio - 1) >= 0.02 && fc.etaSource === 'live';
   const etaSub = [];
-  if (etaOk) etaSub.push(`<span data-fc-eta-local>${esc(etaLocal)} ${esc(destIata)} LT</span>`);
+  if (etaOk && isZuluMode()) etaSub.push(`<span data-fc-eta-local>${esc(etaLocal)} ${esc(destIata)} LT</span>`);
+  if (etaOk && !isZuluMode()) etaSub.push(`<span data-fc-eta-zulu class="mono">${esc(fmtZulu(new Date(fc.etaMs).toISOString()))}</span>`);
   etaSub.push(`<span data-fc-eta-in>${etaOk ? esc(_forecastRel(fc.etaMs, now)) : '—'}</span>`);
   if (fc.etaSource === 'live' && Number.isFinite(fc.landingMs)) {
     etaSub.push(`<span data-fc-landing>touchdown ${esc(fmtZulu(new Date(fc.landingMs).toISOString()))}${Number.isFinite(fc.taxiInMin) && fc.taxiInMin > 0 ? ` + ${Math.round(fc.taxiInMin)}m taxi-in` : ''}</span>`);
@@ -2992,7 +3188,7 @@ function renderForecastCard(f) {
     ? `<strong class="mono fc-passed">PASSED</strong><small>descent in progress — landing ETA on the left</small>`
     : (todOk
       ? `<strong class="mono" data-fc-tod-time>${esc(todTimeZ)}</strong>
-         <small><span data-fc-tod-in>${esc(_forecastRel(fc.todMs, now))}</span> · ${esc(todLocal)} ${esc(destIata)} LT${Number.isFinite(aheadNm) ? ` · ${aheadNm} nm ahead` : ''}</small>`
+         <small><span data-fc-tod-in>${esc(_forecastRel(fc.todMs, now))}</span> · ${esc(todAlt)}${Number.isFinite(aheadNm) ? ` · ${aheadNm} nm ahead` : ''}</small>`
       : `<strong class="mono">—</strong><small>no SimBrief navlog for this flight — import/open the OFP first</small>`);
   return `
     <section class="fcard fc-card" data-card="forecast">
@@ -3028,22 +3224,25 @@ function renderForecastCard(f) {
 function updateForecastTickers(card, f, now) {
   const fc = flightForecast(f, now);
   const set = (sel, text) => { const el = card.querySelector(sel); if (el) el.textContent = text; };
+  const dTz = f.dest.tz || 'UTC';
+  const destIata = f.dest.iata || f.dest.icao || '';
   if (Number.isFinite(fc.etaMs)) {
-    set('[data-fc-eta-time]', fmtZulu(new Date(fc.etaMs).toISOString()));
-    set('[data-fc-eta-local]', `${fmtTime(new Date(fc.etaMs).toISOString(), f.dest.tz || 'UTC')} ${f.dest.iata || f.dest.icao || ''} LT`);
+    set('[data-fc-eta-time]', _fcTime(fc.etaMs, dTz));
+    set('[data-fc-eta-local]', `${fmtTime(new Date(fc.etaMs).toISOString(), dTz)} ${destIata} LT`);
+    set('[data-fc-eta-zulu]', fmtZulu(new Date(fc.etaMs).toISOString()));
     set('[data-fc-eta-in]', _forecastRel(fc.etaMs, now));
     if (fc.etaSource === 'live' && Number.isFinite(fc.landingMs)) {
-      set('[data-fc-landing]', `touchdown ${fmtZulu(new Date(fc.landingMs).toISOString())}${Number.isFinite(fc.taxiInMin) && fc.taxiInMin > 0 ? ` + ${Math.round(fc.taxiInMin)}m taxi-in` : ''}`);
+      set('[data-fc-landing]', `touchdown ${isZuluMode() ? fmtZulu(new Date(fc.landingMs).toISOString()) : `${fmtTime(new Date(fc.landingMs).toISOString(), dTz)} LT`}${Number.isFinite(fc.taxiInMin) && fc.taxiInMin > 0 ? ` + ${Math.round(fc.taxiInMin)}m taxi-in` : ''}`);
     }
   }
   if (Number.isFinite(fc.todMs) && !fc.todPassed) {
-    set('[data-fc-tod-time]', fmtZulu(new Date(fc.todMs).toISOString()));
+    set('[data-fc-tod-time]', _fcTime(fc.todMs, dTz));
     set('[data-fc-tod-in]', _forecastRel(fc.todMs, now));
   }
   const liveEta = card.querySelector('[data-eta-live]');
   if (liveEta) {
-    if (f.status !== 'completed' && fc.etaSource === 'live' && Number.isFinite(fc.etaMs)) {
-      liveEta.textContent = `live ETA ${fmtZulu(new Date(fc.etaMs).toISOString())}`;
+    if (f.status !== 'completed' && f.status !== 'cancelled' && fc.etaSource === 'live' && Number.isFinite(fc.etaMs)) {
+      liveEta.textContent = `live ETA ${_fcTime(fc.etaMs, dTz)}`;
       liveEta.hidden = false;
     } else {
       liveEta.hidden = true;
@@ -4114,13 +4313,12 @@ async function voidRelease(flightId) {
   }
 }
 
-function renderGatesSection(f) {
+function renderGatesSection(f, editable = isMyFlight(f)) {
   const g = f.gates || {};
   const dep = g.departure || '';
   const arr = g.arrival || '';
   const orig = f.origin.iata || f.origin.icao;
   const dest = f.dest.iata || f.dest.icao;
-  const editable = isMyFlight(f);
   return `
     <section class="fcard gates-box" data-card="gates">
       <header class="fcard-head">
@@ -4145,7 +4343,7 @@ function renderGatesSection(f) {
       <div class="gates-body gates-readonly">
         <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || '—')}</strong></div>
         <div class="gate-ro"><span>Arrival gate / stand · ${esc(dest)}</span><strong class="mono">${esc(arr || '—')}</strong></div>
-        <div class="muted small gates-ro-note">Gates are entered by the pilot flying this flight — read-only preview.</div>
+        <div class="muted small gates-ro-note">Gates are entered by the pilot flying this flight — others see them here.</div>
       </div>`}
     </section>`;
 }
@@ -4404,128 +4602,242 @@ function setDetailTab(key) {
   });
 }
 
-function renderWatch() {
-  const f = selectedFlight();
-  const tracker = state.tracker || {};
-  const trackerName = tracker.name || 'elevatex';
-  const badge = $('#watch-badge');
-  const timingEl = $('#watch-timing');
-  const banner = $('#watch-banner');
+/* ---------- Flights tracker details: tabs (Live / Weather / Departure / Arrival) ---------- */
+
+const WATCH_TABS = ['live', 'weather', 'departure', 'arrival'];
+let watchCycleTimer = null;
+
+function stopWatchCycle() {
+  if (watchCycleTimer) { clearInterval(watchCycleTimer); watchCycleTimer = null; }
+}
+function scheduleWatchCycle() {
+  stopWatchCycle();
+  watchCycleTimer = setInterval(() => {
+    if (uiSuspended() || state.activeTab !== 'rotation') return;
+    if (!document.querySelector('#watch-body .watch-card')) return;
+    const idx2 = WATCH_TABS.indexOf(state.watchTab);
+    setWatchTab(WATCH_TABS[(idx2 + 1) % WATCH_TABS.length], { manual: false, fade: true });
+  }, 20000);
+}
+function setWatchTab(key, { manual = true, fade = true } = {}) {
+  if (!WATCH_TABS.includes(key)) key = 'live';
+  state.watchTab = key;
   const body = $('#watch-body');
-  if (!body || !banner || !badge) return;
+  if (!body) return;
+  $$('[data-watch-tab]', body).forEach((btn) => {
+    const on = btn.dataset.watchTab === key;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $$('[data-watch-panel]', body).forEach((panel) => {
+    const on = panel.dataset.watchPanel === key;
+    panel.hidden = !on;
+    if (on && fade) {
+      panel.classList.remove('wd-fade');
+      void panel.offsetWidth;
+      panel.classList.add('wd-fade');
+    }
+  });
+  if (manual) scheduleWatchCycle();
+}
 
-  // The banner only carries tracker problems; the tracker name/time live in the
-  // Live tracking card so the top of Flight details stays calm.
-  banner.innerHTML = tracker.error
-    ? `<span class="badge red">tracker · ${esc(trackerName)}</span><span class="tracker-error">${esc(tracker.error)}</span>`
-    : '';
+/* ---------- countdown card (shared by Flights details and My flight) ---------- */
 
-  if (!f) {
-    badge.className = 'badge dim';
-    badge.textContent = 'no flight plan';
-    if (timingEl) timingEl.innerHTML = '';
-    body.innerHTML =
-      '<div class="empty">No flight plan on file.<br>' +
-      '<span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>';
-    return;
-  }
-
-  badge.className = `chip ${esc(f.status)}`;
-  badge.textContent = STATUS_LABEL[f.status] || f.status;
-  if (timingEl) timingEl.innerHTML = timingChip(f);
-
-  const oTz = f.origin.tz || 'UTC';
-  const dTz = f.dest.tz || 'UTC';
+function renderCountdownCard(f) {
   const t = f.track || {};
   const orig = f.origin.iata || f.origin.icao;
   const destIata = f.dest.iata || f.dest.icao;
-  const watchTimingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code)
-    ? f.timing.code
-    : 'on_time';
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const watchTimingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   const watchTimingClass = watchTimingCode.replace('_', '-');
-
-  const watchEtd = Date.parse(f.etd_utc);
-  const watchEta = Date.parse(f.eta_utc);
-  const watchOff = t.off_utc ? Date.parse(t.off_utc) : NaN;   // ATOT (take-off)
-  const watchOn = t.on_utc ? Date.parse(t.on_utc) : NaN;      // ALDT (landing)
-  const watchIn = t.in_utc ? Date.parse(t.in_utc) : NaN;      // AIBT (on blocks)
-  const watchBlockMin = Math.max(1, Number(f.block_min) || 0);
-  const taxiOutMin = Math.min(15, Math.max(5, Math.round(watchBlockMin * 0.3)));
-  const taxiInMin = Math.min(10, Math.max(3, Math.round(watchBlockMin * 0.2)));
-  const takeoffMs = Number.isFinite(watchOff) ? watchOff : watchEtd + taxiOutMin * 60000;
-  const landingMs = Number.isFinite(watchOn) ? watchOn : watchEta - taxiInMin * 60000;
-  const onBlocksMs = Number.isFinite(watchIn) ? watchIn : watchEta;
-  const milestoneItem = (code, label, atMs, offsetMin, actualMs, actualCode) => {
-    const atIso = new Date(atMs).toISOString();
-    const isActual = Number.isFinite(actualMs);
-    const actualNote = isActual && actualCode ? ` · ${actualCode} ${fmtZulu(atIso)}` : '';
-    return `
-      <li class="milestone" data-at="${atMs}" data-code="${esc(code)}" data-label="${esc(label)}" title="${fmtZulu(atIso)} UTC${actualNote}">
-        <span class="dot"></span>
-        <span class="ms-time mono">${fmtTime(atIso, oTz)}</span>
-        <span class="ms-label">${esc(label)}${isActual && actualCode ? ` <em class="ms-actual">${esc(actualCode)}</em>` : ''}</span>
-        <span class="ms-off mono">${offsetMin >= 0 ? '+' : ''}${offsetMin}'</span>
-      </li>`;
-  };
   const nowMs = Date.now();
   const forecast = flightForecast(f, nowMs);
-  const preMilestones = (f.milestones || []).map((m) => {
+  const initialPhase = flightPhase({
+    status: f.status, trackStatus: t.status,
+    outMs: t.out_utc ? Date.parse(t.out_utc) : NaN, offMs: t.off_utc ? Date.parse(t.off_utc) : NaN,
+    onMs: t.on_utc ? Date.parse(t.on_utc) : NaN, inMs: t.in_utc ? Date.parse(t.in_utc) : NaN,
+    nowMs, gsxKind: gsxPhaseKind(),
+  });
+  const isDone = f.status === 'completed';
+  const isCancelled = f.status === 'cancelled';
+  const liveEtaActive = !isDone && !isCancelled && forecast.etaSource === 'live' && Number.isFinite(forecast.etaMs);
+  const etdIso = f.etd_utc;
+  const etaIso = f.eta_utc;
+  const bigEtd = showTime(etdIso, oTz);
+  const bigEta = showTime(etaIso, dTz);
+  const subEtd = isZuluMode()
+    ? `${fmtTime(etdIso, oTz)} ${orig} LT · ${dateInTz(etdIso, oTz)}`
+    : `${fmtZulu(etdIso)} · ${dateInTz(etdIso, oTz)}`;
+  const subEta = isZuluMode()
+    ? `${fmtTime(etaIso, dTz)} ${destIata} LT · ${dateInTz(etaIso, dTz)}`
+    : `${fmtZulu(etaIso)} · ${dateInTz(etaIso, dTz)}`;
+  const air = airTimeMin(f);
+  const airNote = Number(f.block_min) && air !== Number(f.block_min)
+    ? `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`
+    : `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`;
+  return `
+      <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
+        <div class="cd-main">
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'EST. OFF-BLOCKS IN'}</span>
+          <strong class="cd mono${isDone || isCancelled ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : isCancelled ? 'CANCELLED' : '--:--:--'}</strong>
+        </div>
+        <div class="cd-next">
+          <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : 'STATUS'}</span>
+          <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : isCancelled ? 'CANCELLED' : esc(phaseLabel(initialPhase))}</span>
+        </div>
+        <div class="cd-times">
+          <div>
+            <span title="Estimated off-blocks (ETD) from the filed plan">Est. off-blocks · ${esc(orig)}</span>
+            <strong class="mono">${esc(bigEtd)}</strong>
+            <small class="mono">${esc(subEtd)}</small>
+            ${f.coordinated ? `<em>filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</em>` : ''}
+          </div>
+          <div>
+            <span title="Estimated on-blocks (ETA) from the filed plan">Est. on-blocks · ${esc(destIata)}</span>
+            <strong class="mono">${esc(bigEta)}</strong>
+            <small class="mono">${esc(subEta)}</small>
+            <em class="cd-live-eta" data-eta-live${liveEtaActive ? '' : ' hidden'}>${liveEtaActive ? `live ETA ${esc(_fcTime(forecast.etaMs, dTz))}` : ''}</em>
+          </div>
+          <div>
+            <span title="Air time: block time without the planned taxi-out / taxi-in">Air time</span>
+            <strong class="mono">${esc(fmtFlightMinutes(air))}</strong>
+            <small>${airNote}${Number(f.block_min) && air !== Number(f.block_min) ? ` · ${esc(fmtFlightMinutes(f.block_min))} block` : ''}</small>
+          </div>
+        </div>
+      </div>`;
+}
+
+/* ---------- timeline: whole flight, coloured by delay, offsets in minutes ---------- */
+
+function _timelineTaxiMin(f) {
+  const sb = f.simbrief_params || {};
+  const out = Number(sb.taxiout), inn = Number(sb.taxiin);
+  const block = Math.max(1, Number(f.block_min) || 0);
+  return {
+    out: Number.isFinite(out) && out > 0 ? out : Math.min(15, Math.max(5, Math.round(block * 0.3))),
+    inn: Number.isFinite(inn) && inn > 0 ? inn : Math.min(10, Math.max(3, Math.round(block * 0.2))),
+  };
+}
+
+// Whole-flight timeline with actual / forecast times and the delay colour of each step:
+// green = on time or early, orange = delayed 15-44 min, red = late 45+ min.
+function timelineItems(f, forecast, nowMs = Date.now()) {
+  const t = f.track || {};
+  const filedMs = Date.parse(f.filed_etd_utc || f.etd_utc);
+  const etdMs = Date.parse(f.etd_utc);
+  const blockMs = Math.max(1, Number(f.block_min) || 0) * 60000;
+  const taxi = _timelineTaxiMin(f);
+  const outMs = t.out_utc ? Date.parse(t.out_utc) : NaN;
+  const offMs = t.off_utc ? Date.parse(t.off_utc) : NaN;
+  const onMs = t.on_utc ? Date.parse(t.on_utc) : NaN;
+  const inMs = t.in_utc ? Date.parse(t.in_utc) : NaN;
+  const fc = forecast || flightForecast(f, nowMs);
+  const trackStatus = String(t.status || '').toLowerCase();
+  const committed = Number.isFinite(outMs) || ['airborne', 'landed', 'in_block'].includes(trackStatus) || f.status === 'completed';
+  const depProjected = committed ? (Number.isFinite(outMs) ? outMs : etdMs) : etdMs;
+  const depDelay = Math.max(0, Math.round((depProjected - filedMs) / 60000));
+  const arrDelay = (Number.isFinite(fc.etaMs) && fc.airborne)
+    ? Math.max(0, Math.round((fc.etaMs - (filedMs + blockMs)) / 60000))
+    : Math.max(0, Number(f.timing?.delay_min || 0));
+  const items = [];
+  const blockMin = Math.round(blockMs / 60000);
+  const add = (code, label, atMs, actualCode, delayMin, plannedOffsetMin) => {
+    const delay = Math.round(Number(delayMin) || 0);
+    items.push({
+      code, label, atMs, actualCode,
+      offsetMin: Math.round(plannedOffsetMin != null ? plannedOffsetMin : (atMs - etdMs) / 60000),
+      delayMin: delay,
+      cls: delay >= 45 ? 'late' : delay >= 15 ? 'delayed' : (delay < -2 ? 'early' : 'ok'),
+    });
+  };
+  for (const m of (f.milestones || [])) {
     const offset = Number(m.offset_min);
-    return milestoneItem(m.code || '', m.label, watchEtd + offset * 60000, offset, NaN, '');
+    const planned = filedMs + offset * 60000;
+    const at = etdMs + offset * 60000;
+    let delay = depDelay;
+    if (m.code === 'OFP' && f.released_at_utc) {
+      delay = Math.max(0, Math.round((Date.parse(f.released_at_utc) - planned) / 60000));
+    }
+    add(m.code || '', m.label, at, '', delay, offset);
+  }
+  const plannedTakeoff = filedMs + taxi.out * 60000;
+  const takeoffAt = Number.isFinite(offMs) ? offMs : (Number.isFinite(outMs) ? outMs + taxi.out * 60000 : etdMs + taxi.out * 60000);
+  add('TAKEOFF', 'Take-off', takeoffAt, Number.isFinite(offMs) ? 'ATOT' : '',
+    Math.max(0, Math.round((takeoffAt - plannedTakeoff) / 60000)), taxi.out);
+  // Top of descent: live forecast when airborne, else the SimBrief plan TOD shifted by the
+  // actual take-off (so completed / landed flights keep their TOD step).
+  let todAt = fc.todMs;
+  let todOffset = Number.isFinite(todAt) ? Math.round((todAt - etdMs) / 60000) : null;
+  if (!(Number.isFinite(todAt) && todAt > Math.min(takeoffAt, etdMs) + 60000)) {
+    const plan = f.ofp_plan;
+    const pIdx = plan && Number.isInteger(plan.tod) ? plan.tod : -1;
+    if (plan && pIdx > 0 && plan.fixes && plan.fixes[pIdx]) {
+      const todT = Number(plan.fixes[pIdx].t) || 0;
+      todOffset = Math.round(taxi.out + todT / 60);
+      if (Number.isFinite(offMs) && offMs > 0) todAt = offMs + todT * 1000;
+      else if (plan.off_utc) todAt = Date.parse(plan.off_utc) + todT * 1000;
+      else todAt = NaN;
+    } else {
+      todAt = NaN;
+    }
+  }
+  if (Number.isFinite(todAt) && todAt > Math.min(takeoffAt, etdMs) + 60000) {
+    add('TOD', 'Top of descent', todAt, '', fc.etaSource === 'live' ? arrDelay : depDelay, todOffset);
+  }
+  const plannedLanding = filedMs + blockMs - taxi.inn * 60000;
+  let landingAt, landingCode = '';
+  if (Number.isFinite(onMs)) { landingAt = onMs; landingCode = 'ALDT'; }
+  else if (Number.isFinite(fc.landingMs) && fc.airborne) landingAt = fc.landingMs;
+  else landingAt = committed ? (Number.isFinite(outMs) ? outMs : etdMs) + blockMs - taxi.inn * 60000 : etdMs + blockMs - taxi.inn * 60000;
+  add('LANDING', 'Landing', landingAt, landingCode,
+    Math.max(0, Math.round((landingAt - plannedLanding) / 60000)), Math.round(blockMin - taxi.inn));
+  const plannedOn = filedMs + blockMs;
+  let onAt, onCode = '';
+  if (Number.isFinite(inMs)) { onAt = inMs; onCode = 'AIBT'; }
+  else if (Number.isFinite(onMs)) onAt = onMs + taxi.inn * 60000;
+  else if (Number.isFinite(fc.etaMs) && fc.airborne) onAt = fc.etaMs;
+  else onAt = (Number.isFinite(outMs) ? outMs : etdMs) + blockMs;
+  add('ONBLOCK', 'On blocks', onAt, onCode, Math.max(0, Math.round((onAt - plannedOn) / 60000)), blockMin);
+  items.sort((a, b) => a.atMs - b.atMs);
+  return items;
+}
+
+function renderTimelineCard(f, forecast) {
+  const oTz = f.origin.tz || 'UTC';
+  const orig = f.origin.iata || f.origin.icao;
+  const items = timelineItems(f, forecast || flightForecast(f), Date.now());
+  const list = items.map((it) => {
+    const iso = new Date(it.atMs).toISOString();
+    const big = isZuluMode() ? fmtZulu(iso) : fmtTime(iso, oTz);
+    const delayTxt = it.delayMin > 0 ? `+${it.delayMin} min` : (it.delayMin < -2 ? `${-it.delayMin} min early` : 'on time');
+    return `
+      <li class="milestone ms-${it.cls}" data-at="${it.atMs}" data-code="${esc(it.code)}" data-label="${esc(it.label)}"
+          title="${esc(it.label)} · ${esc(big)} ${esc(isZuluMode() ? '' : `${orig} LT`)} · ${esc(fmtOffsetMin(it.offsetMin))} from ETD · ${esc(delayTxt)}${it.actualCode ? ` · ${it.actualCode} actual` : ''}">
+        <span class="dot"></span>
+        <span class="ms-time mono">${esc(big)}</span>
+        <span class="ms-label">${esc(it.label)}${it.actualCode ? ` <em class="ms-actual">${esc(it.actualCode)}</em>` : ''}</span>
+        <span class="ms-off mono">${esc(fmtOffsetMin(it.offsetMin))}</span>
+      </li>`;
   }).join('');
-  // The timeline continues after pushback: take-off, top of descent (wind-aware forecast),
-  // landing and on-blocks. Times use actual tracker times / the forecast when available.
-  const postList = [
-    ['TAKEOFF', 'Take-off', takeoffMs, Math.round((takeoffMs - watchEtd) / 60000), watchOff, 'ATOT'],
-    ['LANDING', 'Landing', landingMs, Math.round((landingMs - watchEtd) / 60000), watchOn, 'ALDT'],
-    ['ONBLOCK', 'On blocks', onBlocksMs, Math.round((onBlocksMs - watchEtd) / 60000), watchIn, 'AIBT'],
-  ];
-  if (Number.isFinite(forecast.todMs) && forecast.todMs > watchEtd + 60000) {
-    postList.push(['TOD', 'Top of descent', forecast.todMs, Math.round((forecast.todMs - watchEtd) / 60000), NaN, '']);
-  }
-  const postMilestones = postList.sort((a, b) => a[2] - b[2]);
-  const milestones = preMilestones + postMilestones.map(([code, label, atMs, offsetMin, actualMs, actualCode]) =>
-    milestoneItem(code, label, atMs, offsetMin, actualMs, actualCode)).join('');
-
-  const links = [];
-  if (f.ofp_url) {
-    links.push(`<button type="button" class="btn small primary" data-ofp-open="${f.id}" title="Open the SimBrief OFP and briefing PDF inside Dispatch">Open OFP</button>`);
-  } else {
-    links.push('<span class="muted small">Set your SimBrief Pilot ID in Settings to open the OFP.</span>');
-  }
-  if (f.simbrief_url) {
-    links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
-  }
-
-  const planBits = [];
-  if (f.flight_level) planBits.push(['Initial altitude', f.flight_level]);
-  if (f.cost_index) planBits.push(['Cost index', f.cost_index]);
-  if (f.pax != null) planBits.push(['Passengers', f.pax]);
-  if (f.alternate) planBits.push(['Alternate', f.alternate]);
-
-  const planMetaBits = [];
-  if (f.flight_level) planMetaBits.push(f.flight_level);
-  if (f.cost_index) planMetaBits.push(`CI ${f.cost_index}`);
-  if (f.pax != null) planMetaBits.push(`${f.pax} pax`);
-  if (f.alternate) planMetaBits.push(`ALT ${f.alternate}`);
-  const planMeta = planMetaBits.length ? planMetaBits.join(' · ') : 'Route & remarks';
-  const planCard = (planBits.length || f.route || f.notes) ? `
-      <section class="fcard" data-card="flightplan">
+  return `
+      <section class="fcard" data-card="timeline">
         <header class="fcard-head">
-          <h4>Flight plan</h4>
-          <span class="fcard-meta">${esc(planMeta)}</span>
+          <h4>Timeline</h4>
+          <span class="fcard-meta">${items.length} steps · ${isZuluMode() ? 'Zulu (UTC)' : `${esc(orig)} local time`} · offsets in min</span>
         </header>
-        ${planBits.length ? `<dl class="detail-grid">${planBits.map(([k, v]) =>
-          `<div><dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd></div>`).join('')}</dl>` : ''}
-        ${f.route ? `<div class="route-line"><span class="label">Route · ${esc(f.origin.icao)} → ${esc(f.dest.icao)}</span><span class="mono">${esc(f.route)}</span></div>` : ''}
-        ${f.notes ? `<div class="note-line"><span class="note-ico">✎</span><span><b>Remarks</b> · ${esc(f.notes)}</span></div>` : ''}
-      </section>` : '';
+        <ul class="milestones">${list}</ul>
+        <div class="ms-legend small muted"><span class="ms-key ms-key-ok">on time / early</span><span class="ms-key ms-key-delayed">delayed 15–44 min</span><span class="ms-key ms-key-late">late 45+ min</span></div>
+        ${f.recalc_note ? `<div class="note-line"><span class="note-ico">↻</span><span>${esc(f.recalc_note)}</span></div>` : ''}
+      </section>`;
+}
 
-  // ---- Flight release card (My flight only) ---------------------------------
-  const releaseDueNow = !f.released && releaseDue(f) && f.status !== 'completed';
-  let releaseTag = '';
-  let releaseMeta = '';
-  let releaseBody = '';
+/* ---------- release card + OFP links (used on the My flight page) ---------- */
+
+function renderReleaseCard(f) {
+  const oTz = f.origin.tz || 'UTC';
+  const releaseDueNow = !f.released && releaseDue(f) && f.status !== 'completed' && f.status !== 'cancelled';
+  let releaseTag = '', releaseMeta = '', releaseBody = '';
   if (f.released) {
     releaseTag = '<span class="badge green">RELEASED</span>';
     releaseMeta = `PIC ${esc(f.released_by)} · ${fmtZ(f.released_at_utc)}`;
@@ -4541,17 +4853,19 @@ function renderWatch() {
         </div>
         <div class="release-actions">
           <button type="button" class="btn small primary" data-release-open="${f.id}">View release</button>
-          ${f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-release-void="${f.id}">Void</button>` : ''}
+          ${f.status !== 'completed' && f.status !== 'cancelled' ? `<button type="button" class="btn small ghost danger" data-release-void="${f.id}">Void</button>` : ''}
         </div>
       </div>`;
+  } else if (f.status === 'cancelled') {
+    releaseTag = '<span class="badge dim">CANCELLED</span>';
+    releaseMeta = 'Restore the flight to sign a release';
+    releaseBody = `<p class="release-text muted small">This flight was cancelled. Restore it first, then review and sign the release.</p>`;
   } else if (f.status === 'completed') {
     releaseTag = '<span class="badge dim">NOT RELEASED</span>';
     releaseMeta = 'No release was signed';
     releaseBody = `<p class="release-text muted small">No flight release was signed for this flight.</p>`;
   } else {
-    releaseTag = releaseDueNow
-      ? '<span class="badge red">RELEASE DUE</span>'
-      : '<span class="badge dim">PENDING</span>';
+    releaseTag = releaseDueNow ? '<span class="badge red">RELEASE DUE</span>' : '<span class="badge dim">PENDING</span>';
     releaseMeta = 'Review OFP & sign as PIC';
     releaseBody = `
       <div class="release-box">
@@ -4561,7 +4875,7 @@ function renderWatch() {
         </div>
       </div>`;
   }
-  const releaseCard = `
+  return `
       <section class="fcard release-card" data-card="release">
         <header class="fcard-head">
           <h4>Flight release</h4>
@@ -4570,72 +4884,465 @@ function renderWatch() {
         </header>
         ${releaseBody}
       </section>`;
+}
 
-  const acType = f.aircraft.type_name || f.aircraft.type_icao || '';
-  const mine = isMyFlight(f);
+function renderOfpLinks(f) {
+  const links = [];
+  if (f.ofp_url) {
+    links.push(`<button type="button" class="btn small primary" data-ofp-open="${f.id}" title="Open the SimBrief OFP and briefing PDF inside Dispatch">Open OFP</button>`);
+  } else {
+    links.push('<span class="muted small">Set your SimBrief Pilot ID in Settings to open the OFP.</span>');
+  }
+  if (f.simbrief_url) {
+    links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
+  }
+  return links.join('');
+}
 
-  // ---- Public detail tabs: Live | Flight | Arrival (+ private "My flight" for the owner) ----
-  const trackingCard = renderTracker(f);
+/* ---------- Flights tracker cards: registration, departure briefing, weather boards ---------- */
+
+function renderRegistrationCard(f) {
+  const reg = f.aircraft?.reg;
+  if (!reg) return '';
+  const now = Date.now();
+  const others = (state.flights || [])
+    .filter((x) => x.id !== f.id && x.aircraft?.reg === reg && x.status !== 'cancelled')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  if (!others.length) return '';
+  const rowHtml = (x) => {
+    const o = x.origin.iata || x.origin.icao;
+    const d = x.dest.iata || x.dest.icao;
+    const oTz = x.origin.tz || 'UTC';
+    const dTz = x.dest.tz || 'UTC';
+    const gate = (x.gates?.departure || x.gates?.arrival)
+      ? `<span class="leg-gate"><i>Gate</i> ${esc(x.gates?.departure || '—')} <em>→</em> ${esc(x.gates?.arrival || '—')}</span>` : '';
+    return `
+      <div class="reg-row ${esc(x.status)}" data-open-reg-flight="${x.id}" role="button" tabindex="0" title="Open ${esc(x.flight_number)} in Flight details">
+        <span class="mono reg-flt">${esc(x.flight_number)}</span>
+        <span class="mono reg-route">${esc(o)} → ${esc(d)}</span>
+        <span class="mono reg-time">${esc(showTime(x.etd_utc, oTz))} → ${esc(showTime(x.eta_utc, dTz))}</span>
+        <span class="chip ${esc(x.status)}">${STATUS_LABEL[x.status] || esc(x.status)}</span>
+        ${timingChip(x)}
+        ${gate}
+      </div>`;
+  };
+  return `
+    <section class="fcard reg-card" data-card="registration">
+      <header class="fcard-head">
+        <h4>Flights on ${esc(reg)}</h4>
+        <span class="fcard-meta">${others.length} other${others.length === 1 ? '' : 's'} · ${esc(showTime(new Date(now).toISOString(), 'UTC'))}</span>
+      </header>
+      <div class="reg-rows">${others.map(rowHtml).join('')}</div>
+    </section>`;
+}
+
+function renderDepartureBriefing(f) {
+  const db = f.departure_briefing;
+  if (!db || !db.airport) return '';
+  const ap = db.airport || {};
+  const icao = ap.icao || f.origin.icao;
+  const place = [ap.city, ap.country].filter(Boolean).join(', ');
+  const elev = ap.elevation_ft != null ? `${Number(ap.elevation_ft).toLocaleString('en-US')} ft elev` : '';
+  const runways = (db.runways || []).map((r) => `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
+  return `
+    <section class="fcard ops-box" data-card="departure">
+      <header class="fcard-head">
+        <h4>Departure <span class="fsec-airport">${esc(ap.iata || icao)}</span></h4>
+        ${ap.is_home_base ? '<span class="badge green">HOME BASE</span>' : '<span class="badge amber">OUTSTATION</span>'}
+        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''} · ${esc(ap.tz || f.origin.tz || 'UTC')}</span>
+      </header>
+      <div class="ops-airport">
+        <strong>${esc(ap.name || f.origin.name || icao)}</strong>
+        <div class="ops-meta">
+          <span>${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}</span>
+          ${place ? `<span>${esc(place)}</span>` : ''}
+          <span>${esc(fmtTime(new Date().toISOString(), ap.tz || f.origin.tz || 'UTC'))} local</span>
+          ${elev ? `<span>${esc(elev)}</span>` : ''}
+          ${ap.type_label ? `<span>${esc(ap.type_label)}</span>` : ''}
+        </div>
+      </div>
+      <div class="ops-facts">
+        <div class="ops-fact">
+          <span class="label">Departure gate / stand</span>
+          <strong class="mono">${esc(f.gates?.departure || '—')}</strong>
+          <small>Entered by the pilot flying this flight</small>
+        </div>
+        <div class="ops-fact">
+          <span class="label">Weather · ${esc(icao)} METAR</span>
+          <span class="ops-metar mono" data-ops-metar="${esc(icao)}">Loading METAR…</span>
+        </div>
+      </div>
+      <div class="ops-runways">
+        <span class="label">Runways</span>
+        <div class="ops-runway-list">${runways || '<span class="muted small">No open runway data on file.</span>'}</div>
+      </div>
+    </section>`;
+}
+
+// Weather board: the same METAR look as the top bar, full size, for any station.
+function weatherBoardHtml(data, icao, name) {
+  if (!data) return `<div class="wx-loading muted small">Loading ${esc(icao)} weather…</div>`;
+  const w = data.weather || null;
+  if (!w || !data.raw) {
+    return `<div class="wx-error muted small">${esc(icao)} weather unavailable${data.error ? `: ${esc(data.error)}` : ''}.</div>`;
+  }
+  const details = (typeof weatherDetails === 'function' ? weatherDetails(w) : []);
+  const temp = w.temperature_c == null ? '--°C' : `${Math.round(Number(w.temperature_c))}°C`;
+  return `
+      <div class="wx-board" data-wx-icao="${esc(icao)}">
+        <div class="wx-top">
+          <span class="wx-icon">${weatherIcon(w.condition || 'unknown')}</span>
+          <div class="wx-main">
+            <div class="wx-temp">${esc(temp)}</div>
+            <div class="wx-cond"><b>${esc(icao)}</b>${name ? ` · ${esc(name)}` : ''} · ${esc(w.label || 'Weather')}</div>
+          </div>
+        </div>
+        <div class="wx-details">${details.map((d) => `<div class="wx-detail"><span>${esc(d.k)}</span><b>${esc(d.v)}</b></div>`).join('')}</div>
+        ${data.raw ? `<div class="wx-raw mono">${esc(data.raw)}</div>` : ''}
+        <div class="wx-obs muted small">${data.observed_at ? `Observed ${esc(fmtZulu(data.observed_at))}` : ''}${data.stale ? ' · cached' : ''} · METAR via aviationweather.gov</div>
+      </div>`;
+}
+
+async function ensureStationWeather(icao) {
+  const code = String(icao || '').trim().toUpperCase();
+  if (!code || state.metarData[code] || state.metarPending[code]) return;
+  state.metarPending[code] = true;
+  try {
+    state.metarData[code] = await api(`/api/metar?station=${encodeURIComponent(code)}`);
+  } catch (e) {
+    state.metarData[code] = { station: code, raw: '', weather: null, error: e.message };
+  } finally {
+    delete state.metarPending[code];
+  }
+  $$(`[data-wx-slot="${code}"]`).forEach((slot) => {
+    slot.innerHTML = weatherBoardHtml(state.metarData[code], code, slot.dataset.wxName || '');
+  });
+}
+
+function weatherSlotHtml(icao, name) {
+  const code = String(icao || '').trim().toUpperCase();
+  if (!code) return '';
+  if (!state.metarData[code]) ensureStationWeather(code);
+  return `<div class="wx-slot" data-wx-slot="${esc(code)}" data-wx-name="${esc(name || '')}">${weatherBoardHtml(state.metarData[code], code, name || '')}</div>`;
+}
+
+/* ---------- My flight page (owner only) ---------- */
+
+function myFlightsList() {
+  return (state.flights || []).filter((f) => isMyFlight(f));
+}
+function rankOfFlight(f) {
+  return ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
+}
+function pickMyFlight() {
+  const mine = myFlightsList();
+  if (!mine.length) return null;
+  if (state.myFlightId) {
+    const picked = mine.find((f) => f.id === Number(state.myFlightId));
+    if (picked) return picked;
+  }
+  const live = mine.find((f) => f.status === 'live');
+  if (live) return live;
+  const upcoming = mine.filter((f) => f.status === 'upcoming')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  if (upcoming.length) return upcoming[0];
+  const completed = mine.filter((f) => f.status === 'completed')
+    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
+  return completed[0] || mine[0];
+}
+
+function renderMyFlightPage() {
+  const host = $('#myflight-page');
+  if (!host) return;
+  const mine = myFlightsList();
+  const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
+  const head = `
+    <header class="page-head mf-head">
+      <div>
+        <span class="page-eyebrow">SWISS · Crew operations</span>
+        <h1>My flight</h1>
+        <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
+      </div>
+      <div class="mf-head-actions">
+        <button type="button" class="btn small primary" data-mf-new>+ File a flight</button>
+      </div>
+    </header>`;
+  const f = pickMyFlight();
+  if (!f) {
+    host.innerHTML = `${head}<div class="empty">No flights on file yet.<br><span class="muted">File a flight plan on the Flight Plan tab to see your briefing here.</span></div>`;
+    return;
+  }
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const forecast = flightForecast(f, Date.now());
+  const t = f.track || {};
+  const sortedMine = mine.slice().sort((a, b) => rankOfFlight(a) - rankOfFlight(b)
+    || (a.status === 'completed' ? Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc) : Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc)));
+  const selector = sortedMine.length > 1 ? `
+      <div class="mf-selector" role="tablist" aria-label="My flights">
+        ${sortedMine.map((x) => `
+          <button type="button" class="mf-pick${x.id === f.id ? ' active' : ''} ${esc(x.status)}" data-mf-pick="${x.id}">
+            <b class="mono">${esc(x.flight_number)}</b>
+            <span class="mono">${esc(x.origin.iata || x.origin.icao)} → ${esc(x.dest.iata || x.dest.icao)}</span>
+            <small class="mono">${esc(showTime(x.etd_utc, x.origin.tz || 'UTC'))}</small>
+            <span class="chip ${esc(x.status)}">${STATUS_LABEL[x.status] || esc(x.status)}</span>
+          </button>`).join('')}
+      </div>` : '';
+  const isCancelled = f.status === 'cancelled';
+  const opsCol = `
+      ${renderTimelineCard(f, forecast)}
+      ${renderGatesSection(f, true)}
+      ${renderGroundTimeCard(f)}
+      ${renderReleaseCard(f)}
+      ${renderTurnSection(f)}
+      ${renderTurnaroundServicesCard(f)}
+      <div class="watch-links">${renderOfpLinks(f)}</div>
+      ${renderEvents(f)}`;
+  const sideCol = `
+      ${renderForecastCard(f)}
+      ${renderTracker(f)}
+      <section class="fcard wx-card" data-card="arrival-weather">
+        <header class="fcard-head">
+          <h4>Arrival weather <span class="fsec-airport">${esc(destIata)}</span></h4>
+          <span class="fcard-meta">${esc(f.dest.icao || '')}${f.dest.name ? ` · ${esc(f.dest.name)}` : ''}</span>
+        </header>
+        ${weatherSlotHtml(f.dest.icao || '', f.dest.city || f.dest.name || '')}
+      </section>
+      ${renderArrivalBriefing(f)}
+      <section class="fcard wx-card" data-card="departure-weather">
+        <header class="fcard-head">
+          <h4>Departure weather <span class="fsec-airport">${esc(orig)}</span></h4>
+          <span class="fcard-meta">${esc(f.origin.icao || '')}${f.origin.name ? ` · ${esc(f.origin.name)}` : ''}</span>
+        </header>
+        ${weatherSlotHtml(f.origin.icao || '', f.origin.city || f.origin.name || '')}
+        ${isCancelled ? '' : ''}
+      </section>
+      ${renderDepartureBriefing(f)}`;
+  host.innerHTML = `
+    ${head}
+    ${selector}
+    <article class="watch-card mf-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
+             data-in="${esc(t.in_utc || '')}" data-out="${esc(t.out_utc || '')}" data-off="${esc(t.off_utc || '')}"
+             data-on="${esc(t.on_utc || '')}" data-track="${esc(t.status || '')}" data-tz="${esc(oTz)}"
+             data-status="${esc(f.status)}" data-released="${f.released ? '1' : '0'}">
+      <header class="watch-head mf-ident">
+        <div class="watch-title">
+          <div class="watch-ident">
+            <span class="flt">${esc(f.flight_number)}</span>
+            <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
+            <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
+            ${!isCancelled ? timingChip(f) : ''}
+            ${f.released ? '<span class="badge green">RELEASED</span>' : ''}
+            ${f.coordinated ? `<span class="muted small">filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</span>` : ''}
+          </div>
+          <div class="watch-sub">
+            <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
+            <span>${esc(f.aircraft.type_name || f.aircraft.type_icao || '')}</span>
+            <span>· ${esc(f.origin.icao)} ${esc(f.origin.name || '')} → ${esc(f.dest.icao)} ${esc(f.dest.name || '')}</span>
+          </div>
+        </div>
+        <div class="watch-btns">
+          <button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button>
+          ${f.cancelled
+            ? `<button type="button" class="btn small ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore flight</button>`
+            : (f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>` : '')}
+        </div>
+      </header>
+      ${renderCountdownCard(f)}
+      <div class="mf-grid">
+        <div class="mf-col mf-col-main">
+          <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, turnaround, ground time</small></h2>
+          ${opsCol}
+        </div>
+        <aside class="mf-col mf-col-side">
+          <h2 class="mf-col-title"><span>Briefing</span><small>Live, forecast, weather, airports</small></h2>
+          ${sideCol}
+        </aside>
+      </div>
+    </article>`;
+  loadStationMetar(f.arrival_briefing?.airport?.icao || f.dest?.icao);
+  loadStationMetar(f.origin?.icao || '');
+  ensureOfpPlan(f);
+  tickCountdowns();
+}
+
+/* ---------- My schedule page (owner only): agenda + amend/cancel ---------- */
+
+async function cancelFlight(fid, cancel) {
+  const f = findFlight(fid);
+  if (!f) return;
+  if (!isMyFlight(f)) { toast('Only the pilot flying this flight can change it.'); return; }
+  try {
+    const data = await api(`/api/flights/${fid}`, {
+      method: 'PATCH', body: JSON.stringify({ cancelled: Boolean(cancel) }),
+    });
+    await loadFlights();
+    toast(cancel
+      ? `${f.flight_number} cancelled — it stays on file in red and no longer blocks the aircraft`
+      : `${f.flight_number} restored`, cancel ? undefined : 'ok');
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function renderMySchedulePage() {
+  const host = $('#myschedule-page');
+  if (!host) return;
+  const mine = myFlightsList();
+  const liveList = mine.filter((f) => f.status === 'live')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  const upcoming = mine.filter((f) => f.status === 'upcoming')
+    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+  const done = mine.filter((f) => f.status === 'completed')
+    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
+  const cancelled = mine.filter((f) => f.status === 'cancelled')
+    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
+  const rowHtml = (f) => {
+    const orig = f.origin.iata || f.origin.icao;
+    const dest = f.dest.iata || f.dest.icao;
+    const oTz = f.origin.tz || 'UTC';
+    const dTz = f.dest.tz || 'UTC';
+    const gates = f.gates || {};
+    const isCancelled = f.status === 'cancelled';
+    const gateText = (gates.departure || gates.arrival)
+      ? `<span class="leg-gate"><i>Gate</i> ${esc(gates.departure || '—')} <em>→</em> ${esc(gates.arrival || '—')}</span>` : '';
+    return `
+      <article class="ms-row ${esc(f.status)}" data-ms-flight="${f.id}">
+        <div class="ms-time">
+          <strong class="mono">${esc(showTime(f.etd_utc, oTz))}</strong>
+          <span class="mono ms-eta">→ ${esc(showTime(f.eta_utc, dTz))}</span>
+          <small class="mono">${esc(dateInTz(f.etd_utc, oTz))} · ${esc(fmtFlightMinutes(airTimeMin(f)))} air</small>
+        </div>
+        <div class="ms-main">
+          <div class="ms-head">
+            <span class="mono ms-flt">${esc(f.flight_number)}</span>
+            <span class="ms-route">${esc(orig)} <i>→</i> ${esc(dest)}</span>
+            <span class="muted small">${esc(f.dest.city || f.dest.name || '')}</span>
+          </div>
+          <div class="ms-sub">
+            <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
+            ${!isCancelled ? timingChip(f) : '<span class="muted small">Cancelled — not in the aircraft chain</span>'}
+            <span class="muted small mono">${esc(f.aircraft.reg)} · ${esc(f.aircraft.type_icao || '')}</span>
+            ${gateText}
+          </div>
+        </div>
+        <div class="ms-actions">
+          <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
+          <button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>
+          ${isCancelled
+            ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`
+            : (f.status !== 'completed' ? `<button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel</button>` : '')}
+        </div>
+      </article>`;
+  };
+  const section = (title, sub, list, emptyText) => `
+      <section class="panel ms-panel">
+        <div class="panel-head">
+          <h2>${esc(title)}</h2>
+          <span class="muted small">${esc(sub)}</span>
+        </div>
+        ${list.length ? `<div class="ms-rows">${list.map(rowHtml).join('')}</div>` : `<div class="empty small">${esc(emptyText)}</div>`}
+      </section>`;
+  host.innerHTML = `
+    <header class="page-head mf-head">
+      <div>
+        <span class="page-eyebrow">SWISS · Crew agenda</span>
+        <h1>My schedule</h1>
+        <p class="page-sub">Your flights in agenda order — amend times or route, cancel a flight (it stays on file in red and leaves the aircraft chain) or restore it. New flights are filed with “+ File a flight”.</p>
+      </div>
+      <div class="mf-head-actions">
+        <button type="button" class="btn small primary" data-ms-new>+ File a flight</button>
+      </div>
+    </header>
+    ${!mine.length ? '<div class="empty">No flights of your own yet.<br><span class="muted">File a flight plan — it appears here and on the Flights tracker.</span></div>' : `
+      ${liveList.length ? section('Active now', `${liveList.length} live`, liveList, '') : ''}
+      ${section('Upcoming', `${upcoming.length} scheduled`, upcoming, 'No upcoming flights. Use “+ File a flight” to plan the next one.')}
+      ${section('Completed', `${done.length} completed`, done, 'No completed flights yet.')}
+      ${cancelled.length ? section('Cancelled', `${cancelled.length} cancelled`, cancelled, '') : ''}`}`;
+}
+
+function renderWatch() {
+  const f = selectedFlight();
+  const tracker = state.tracker || {};
+  const trackerName = tracker.name || 'elevatex';
+  const badge = $('#watch-badge');
+  const timingEl = $('#watch-timing');
+  const banner = $('#watch-banner');
+  const body = $('#watch-body');
+  if (!body || !banner || !badge) return;
+
+  // The banner only carries tracker problems; the tracker name/time live in Live tracking.
+  banner.innerHTML = tracker.error
+    ? `<span class="badge red">tracker · ${esc(trackerName)}</span><span class="tracker-error">${esc(tracker.error)}</span>`
+    : '';
+
+  if (!f) {
+    badge.className = 'badge dim';
+    badge.textContent = 'no flight plan';
+    if (timingEl) timingEl.innerHTML = '';
+    body.innerHTML =
+      '<div class="empty">No flight plan on file.<br>' +
+      '<span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>';
+    stopWatchCycle();
+    return;
+  }
+
+  badge.className = `chip ${esc(f.status)}`;
+  badge.textContent = STATUS_LABEL[f.status] || f.status;
+  if (timingEl) timingEl.innerHTML = f.status === 'cancelled' ? '<span class="badge red">CANCELLED</span>' : timingChip(f);
+
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const oTz = f.origin.tz || 'UTC';
+  const t = f.track || {};
+  const forecast = flightForecast(f, Date.now());
+  const destIcao = f.dest?.icao || '';
+  const depIcao = f.origin?.icao || '';
+
+  // Live tab — FR24-style live view: wind-aware forecast, ElevateX live indications, the
+  // coloured whole-flight timeline and the other flights on this registration.
   const forecastCard = renderForecastCard(f);
-  const gsxHtml = renderGsx(f);
-  const liveEmpty = !trackingCard && !forecastCard && !gsxHtml;
+  const trackingCard = renderTracker(f);
+  const timelineCard = renderTimelineCard(f, forecast);
+  const regCard = renderRegistrationCard(f);
   const livePanel = `
       ${forecastCard}
       ${trackingCard}
-      <div id="gsx-slot" class="gsx-slot">${gsxHtml}</div>
-      ${liveEmpty ? '<div class="wd-empty">No live data yet — the forecast, tracking actuals and GSX ground status appear here once the flight is moving.</div>' : ''}`;
+      ${timelineCard}
+      ${regCard}
+      ${(!forecastCard && !trackingCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
 
-  const timelineCard = `
-      <section class="fcard" data-card="timeline">
+  // Weather tab — the full-size METAR board for the arrival airport (the departure weather
+  // lives in the Departure tab / Departure briefing).
+  const weatherPanel = `
+      <section class="fcard wx-card" data-card="weather">
         <header class="fcard-head">
-          <h4>Timeline</h4>
-          <span class="fcard-meta">${milestones ? `${((f.milestones?.length || 0) + postMilestones.length)} steps · ${esc(orig)} time` : 'no milestones'}</span>
+          <h4>Weather · arrival <span class="fsec-airport">${esc(destIata)}</span></h4>
+          <span class="fcard-meta">${esc(destIcao)}${f.dest?.name ? ` · ${esc(f.dest.name)}` : ''}</span>
         </header>
-        <ul class="milestones">${milestones}</ul>
-        ${f.recalc_note ? `<div class="note-line"><span class="note-ico">↻</span><span>${esc(f.recalc_note)}</span></div>` : ''}
+        ${weatherSlotHtml(destIcao, f.dest?.city || f.dest?.name || '')}
       </section>`;
 
-  const flightPanel = `
-      ${renderGatesSection(f)}
-      ${timelineCard}
-      ${planCard}`;
+  // Departure tab — gates (read-only preview for everyone here), departure airport briefing and
+  // the other flights on this registration.
+  const departurePanel = `
+      ${renderGatesSection(f, false)}
+      ${renderDepartureBriefing(f)}
+      ${regCard}`;
 
-  const arrivalPanel = renderArrivalBriefing(f) || '<div class="wd-empty">No arrival briefing data for this flight.</div>';
+  // Arrival tab — destination briefing (airport, runways, next sector, turnaround there).
+  const arrivalPanel = renderArrivalBriefing(f)
+    || '<div class="wd-empty">No arrival briefing data for this flight.</div>';
 
-  // My flight: everything operational that belongs to the pilot of this flight only.
-  const minePanel = `
-      ${renderTurnSection(f)}
-      ${renderGroundTimeCard(f)}
-      ${renderTurnaroundServicesCard(f)}
-      ${releaseCard}
-      <div class="watch-links">${links.join('')}</div>
-      ${renderEvents(f)}`;
-
-  const initialPhase = flightPhase({
-    status: f.status,
-    trackStatus: t.status,
-    outMs: t.out_utc ? Date.parse(t.out_utc) : NaN,
-    offMs: watchOff,
-    onMs: watchOn,
-    inMs: watchIn,
-    nowMs: nowMs,
-    gsxKind: gsxPhaseKind(),
-  });
-  const initialPhaseIdx = Math.max(0, FLIGHT_PHASES.findIndex(([k]) => k === initialPhase));
-  const phaseRail = FLIGHT_PHASES.map(([key, label], idx) =>
-    `<span class="cd-phase${idx < initialPhaseIdx ? ' done' : ''}${idx === initialPhaseIdx ? ' current' : ''}" data-phase-step="${idx}" data-phase-key="${key}">${esc(label)}</span>`).join('');
-  // A completed flight no longer counts: the card simply reads COMPLETED / DONE.
-  const isDone = f.status === 'completed';
-  const liveEtaActive = !isDone && forecast.etaSource === 'live' && Number.isFinite(forecast.etaMs);
-  const liveEtaHtml = liveEtaActive ? `live ETA ${fmtZulu(new Date(forecast.etaMs).toISOString())}` : '';
-
-  const detailTabs = mine ? ['mine', 'live', 'flight', 'arrival'] : ['live', 'flight', 'arrival'];
-  const detailTab = detailTabs.includes(state.detailTab) ? state.detailTab : (mine ? 'mine' : 'live');
-  const tabBtn = (key, label, extra = '') => `
-        <button type="button" class="wd-tab${detailTab === key ? ' active' : ''}" role="tab" id="wd-tab-${key}"
-                data-watch-tab="${key}" aria-controls="wd-panel-${key}" aria-selected="${detailTab === key ? 'true' : 'false'}">${label}${extra}</button>`;
+  const wt = WATCH_TABS.includes(state.watchTab) ? state.watchTab : 'live';
+  const tabBtn = (key, label) => `
+        <button type="button" class="wd-tab${wt === key ? ' active' : ''}" role="tab" id="wd-tab-${key}"
+                data-watch-tab="${key}" aria-controls="wd-panel-${key}" aria-selected="${wt === key ? 'true' : 'false'}">${label}</button>`;
   const tabPanel = (key, html) => `
-      <div class="wd-panel" id="wd-panel-${key}" role="tabpanel" aria-labelledby="wd-tab-${key}" data-watch-panel="${key}"${detailTab === key ? '' : ' hidden'}>
+      <div class="wd-panel" id="wd-panel-${key}" role="tabpanel" aria-labelledby="wd-tab-${key}" data-watch-panel="${key}"${wt === key ? '' : ' hidden'}>
         ${html}
       </div>`;
 
@@ -4643,73 +5350,40 @@ function renderWatch() {
     <article class="watch-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
              data-in="${esc(t.in_utc || '')}" data-out="${esc(t.out_utc || '')}" data-off="${esc(t.off_utc || '')}"
              data-on="${esc(t.on_utc || '')}" data-track="${esc(t.status || '')}" data-tz="${esc(oTz)}"
-             data-status="${esc(f.status)}" data-released="${f.released ? '1' : '0'}" data-mine="${mine ? '1' : '0'}">
+             data-status="${esc(f.status)}" data-released="${f.released ? '1' : '0'}">
       <header class="watch-head">
         <div class="watch-title">
           <div class="watch-ident">
             <span class="flt">${esc(f.flight_number)}</span>
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-            ${mine ? '<span class="badge blue watch-mine" title="Your flight — the My flight tab and its operational details are only visible to you">MY FLIGHT</span>' : ''}
+            ${isMyFlight(f) ? `<button type="button" class="badge blue watch-mine" data-open-myflight="${f.id}" title="Your flight — open the full briefing on the My flight tab">MY FLIGHT ↗</button>` : ''}
+            ${f.cancelled ? '<span class="badge red">CANCELLED</span>' : ''}
           </div>
           <div class="watch-sub">
             <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
-            <span>${esc(acType)}</span>
+            <span>${esc(f.aircraft.type_name || f.aircraft.type_icao || '')}</span>
             <span>· Pilot ${esc(flightPilotName(f))}</span>
-            ${mine ? '' : '<span class="badge dim watch-preview" title="This flight belongs to another pilot. Only the pilot flying it can amend, cancel, sign the release, edit gates or change the ground time — everyone else sees this read-only preview.">READ-ONLY PREVIEW</span>'}
+            ${isMyFlight(f) ? '' : '<span class="badge dim watch-preview" title="This flight belongs to another pilot — this is the read-only tracker view.">READ-ONLY</span>'}
           </div>
         </div>
-        ${mine ? `<div class="watch-btns">
-          <button type="button" class="btn tiny ghost" data-edit-watch="${f.id}">Amend</button>
-          <button type="button" class="btn tiny ghost danger" data-delete-watch="${f.id}">Cancel</button>
-        </div>` : ''}
       </header>
-
-      <div class="watch-cd timing-${watchTimingClass}">
-        <div class="cd-main">
-          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : 'EST. OFF-BLOCKS IN'}</span>
-          <strong class="cd mono${isDone ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : '--:--:--'}</strong>
-        </div>
-        <div class="cd-next">
-          <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : 'STATUS'}</span>
-          <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : esc(phaseLabel(initialPhase))}</span>
-        </div>
-        <div class="cd-times">
-          <div>
-            <span title="Estimated off-blocks (ETD) from the filed plan">Est. off-blocks · ${esc(orig)}</span>
-            <strong class="mono">${esc(f.etd_local)} <small>LT</small></strong>
-            <small class="mono">${fmtZulu(f.etd_utc)} · ${esc(dateInTz(f.etd_utc, oTz))}</small>
-            ${f.coordinated ? `<em>filed ${esc(f.filed_etd_local)} LT</em>` : ''}
-          </div>
-          <div>
-            <span title="Estimated on-blocks (ETA) from the filed plan">Est. on-blocks · ${esc(destIata)}</span>
-            <strong class="mono">${esc(f.eta_local)} <small>LT</small></strong>
-            <small class="mono">${fmtZulu(f.eta_utc)} · ${esc(dateInTz(f.eta_utc, dTz))}</small>
-            <em class="cd-live-eta" data-eta-live${liveEtaActive ? '' : ' hidden'}>${esc(liveEtaHtml)}</em>
-          </div>
-          <div>
-            <span title="Estimated block time from the filed plan">Est. block time</span>
-            <strong class="mono">${esc(fmtFlightMinutes(f.block_min))}</strong>
-            <small>${esc(f.origin.icao)} → ${esc(f.dest.icao)}</small>
-          </div>
-        </div>
-        <div class="cd-phases" aria-hidden="true">${phaseRail}</div>
-      </div>
-
-      <nav class="wd-tabs wd-tabs-${detailTabs.length}" role="tablist" aria-label="Flight details sections">
-        ${mine ? tabBtn('mine', 'My flight', releaseDueNow ? '<i class="wd-dot" title="Release due"></i>' : '') : ''}
+      ${renderCountdownCard(f)}
+      <nav class="wd-tabs wd-tabs-4" role="tablist" aria-label="Flight details sections">
         ${tabBtn('live', 'Live')}
-        ${tabBtn('flight', 'Flight')}
+        ${tabBtn('weather', 'Weather')}
+        ${tabBtn('departure', 'Departure')}
         ${tabBtn('arrival', 'Arrival')}
       </nav>
-
-      ${mine ? tabPanel('mine', minePanel) : ''}
       ${tabPanel('live', livePanel)}
-      ${tabPanel('flight', flightPanel)}
+      ${tabPanel('weather', weatherPanel)}
+      ${tabPanel('departure', departurePanel)}
       ${tabPanel('arrival', arrivalPanel)}
     </article>`;
-  loadStationMetar(f.arrival_briefing?.airport?.icao || f.dest?.icao);
+  loadStationMetar(destIcao);
+  loadStationMetar(depIcao);
   ensureOfpPlan(f);
   tickCountdowns();
+  scheduleWatchCycle();
 }
 
 function tickCountdowns() {
@@ -4725,6 +5399,7 @@ function tickCountdowns() {
     const trackStatus = String(card.dataset.track || '').toLowerCase();
     const flightStatus = String(card.dataset.status || '');
     const released = card.dataset.released === '1';
+    const cancelled = flightStatus === 'cancelled';
     const completed = flightStatus === 'completed' || Boolean(inUtc);
     const leftBlocks = completed || Number.isFinite(outUtc) || Number.isFinite(offUtc)
       || ['airborne', 'landed', 'in_block'].includes(trackStatus);
@@ -4733,15 +5408,18 @@ function tickCountdowns() {
     const labelEl = card.querySelector('[data-cd-label]');
 
     // A completed flight stops counting up: the card reads STATUS · COMPLETED / PROGRESS · DONE.
+    // A cancelled flight reads FLIGHT · CANCELLED.
     if (cdEl) {
-      cdEl.classList.toggle('is-text', completed);
+      cdEl.classList.toggle('is-text', completed || cancelled);
       if (completed) cdEl.textContent = 'COMPLETED';
+      else if (cancelled) cdEl.textContent = 'CANCELLED';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) cdEl.textContent = fmtDur(etd - now);
       else if (now < eta) cdEl.textContent = fmtDur(eta - now);
       else cdEl.textContent = `+${fmtDur(now - eta)}`;
     }
     if (labelEl) {
       if (completed) labelEl.textContent = 'STATUS';
+      else if (cancelled) labelEl.textContent = 'FLIGHT';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'EST. OFF-BLOCKS IN';
       else if (now < eta) labelEl.textContent = 'EST. ON-BLOCKS IN';
       else labelEl.textContent = 'EST. ON-BLOCKS OVERDUE';
@@ -4770,7 +5448,7 @@ function tickCountdowns() {
 
     // The countdown card shows the ACTUAL phase of the flight (not the next milestone):
     // On stand -> Pushback -> Taxi -> Takeoff -> Airborne -> Landing -> Taxi -> At stand.
-    const phase = completed ? 'at_stand' : flightPhase({
+    const phase = (completed || cancelled) ? 'at_stand' : flightPhase({
       status: flightStatus,
       trackStatus,
       outMs: outUtc,
@@ -4781,15 +5459,9 @@ function tickCountdowns() {
       gsxKind: gsxPhaseKind(),
     });
     const phaseEl = card.querySelector('[data-phase-label]');
-    if (phaseEl) phaseEl.textContent = completed ? 'DONE' : phaseLabel(phase);
+    if (phaseEl) phaseEl.textContent = completed ? 'DONE' : cancelled ? 'CANCELLED' : phaseLabel(phase);
     const phaseCaption = card.querySelector('[data-phase-caption]');
     if (phaseCaption) phaseCaption.textContent = completed ? 'PROGRESS' : 'STATUS';
-    const phaseIdx = Math.max(0, FLIGHT_PHASES.findIndex(([k]) => k === phase));
-    $$('[data-phase-step]', card).forEach((stepEl) => {
-      const i = Number(stepEl.dataset.phaseStep);
-      stepEl.classList.toggle('done', completed ? i < FLIGHT_PHASES.length - 1 : i < phaseIdx);
-      stepEl.classList.toggle('current', i === phaseIdx);
-    });
     // Wind-aware forecast card + the live ETA line in the countdown card tick every second.
     const fid = Number(card.dataset.flightId);
     const flight = (state.flights || []).find((x) => x.id === fid);
@@ -5898,7 +6570,7 @@ let pollTimer = null;
 
 function livePollingActive() {
   return (state.flights || []).some((f) => {
-    if (f.status === 'completed') return false;
+    if (f.status === 'completed' || f.status === 'cancelled') return false;
     const trackStatus = f.track && f.track.status;
     return f.status === 'live' || trackStatus === 'airborne' || trackStatus === 'landed';
   });
@@ -5906,7 +6578,7 @@ function livePollingActive() {
 
 function schedulePoll(delay = null) {
   if (pollTimer) clearTimeout(pollTimer);
-  const wait = delay != null ? delay : (livePollingActive() ? 30000 : 60000);
+  const wait = delay != null ? delay : (livePollingActive() ? 10000 : 60000);
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     await poll();
@@ -6813,6 +7485,7 @@ function bindEvents() {
   $('#flight-form').addEventListener('reset', (ev) => ev.preventDefault());
   $('#f-aircraft').addEventListener('change', () => {
     updateTypeField();
+    applyAircraftOrigin({ force: true });
     updateAircraftAvailability();
   });
   $('#f-block-h').addEventListener('input', updateAircraftAvailability);
@@ -6892,7 +7565,18 @@ function bindEvents() {
   $('#watch-body').addEventListener('click', (ev) => {
     const watchTab = ev.target.closest('[data-watch-tab]');
     if (watchTab) {
-      setDetailTab(watchTab.dataset.watchTab);
+      setWatchTab(watchTab.dataset.watchTab, { manual: true, fade: true });
+      return;
+    }
+    const regRow = ev.target.closest('[data-open-reg-flight]');
+    if (regRow) {
+      selectFlight(Number(regRow.dataset.openRegFlight));
+      return;
+    }
+    const openMine = ev.target.closest('[data-open-myflight]');
+    if (openMine) {
+      state.myFlightId = Number(openMine.dataset.openMyflight);
+      setTab('myflight');
       return;
     }
     const edit = ev.target.closest('[data-edit-watch]');
@@ -6924,20 +7608,62 @@ function bindEvents() {
       saveGroundTime(Number(form?.dataset.flightId || state.selectedId), null);
     }
   });
-  $('#watch-body').addEventListener('submit', (ev) => {
-    if (ev.target?.id === 'gates-form') saveFlightGates(ev);
-    else if (ev.target?.id === 'ground-time-form') submitGroundTime(ev);
+  document.addEventListener('submit', (ev) => {
+    if (ev.target?.id === 'gates-form') { ev.preventDefault(); saveFlightGates(ev); }
+    else if (ev.target?.id === 'ground-time-form') { ev.preventDefault(); submitGroundTime(ev); }
   });
-  // <details> toggle does not bubble; capture it so dropdown state survives
-  // the periodic flight-list re-renders.
-  $('#watch-body').addEventListener('toggle', (ev) => {
+  // <details> toggle does not bubble; capture it so dropdown state survives re-renders.
+  document.addEventListener('toggle', (ev) => {
     const target = ev.target;
     if (target?.matches?.('details[data-sec]')) {
       state.detailOpen[target.dataset.sec] = target.open;
     }
   }, true);
 
+  // My flight / My schedule pages: actions outside the Flights details panel.
+  document.addEventListener('click', (ev) => {
+    if (ev.target.closest('#watch-body')) return;   // handled by the watch-body listeners
+    const pick = ev.target.closest('[data-mf-pick]');
+    if (pick) {
+      state.myFlightId = Number(pick.dataset.mfPick);
+      renderMyFlightPage();
+      return;
+    }
+    if (ev.target.closest('[data-mf-new]') || ev.target.closest('[data-ms-new]')) {
+      setTab('flightplan');
+      return;
+    }
+    const msOpen = ev.target.closest('[data-ms-open]');
+    if (msOpen) {
+      state.myFlightId = Number(msOpen.dataset.msOpen);
+      setTab('myflight');
+      return;
+    }
+    const schedEdit = ev.target.closest('#myschedule-page [data-edit]');
+    if (schedEdit) {
+      const flight = findFlight(schedEdit.dataset.edit);
+      if (flight) startEdit(flight);
+      return;
+    }
+    const cancelBtn = ev.target.closest('[data-cancel-flight]');
+    if (cancelBtn) {
+      cancelFlight(Number(cancelBtn.dataset.cancelFlight), cancelBtn.dataset.cancel === '1');
+      return;
+    }
+    const relOpen = ev.target.closest('[data-release-open]');
+    if (relOpen) { openReleaseModal(Number(relOpen.dataset.releaseOpen)); return; }
+    const ofpOpen = ev.target.closest('[data-ofp-open]');
+    if (ofpOpen) { openOfpModal(Number(ofpOpen.dataset.ofpOpen)); return; }
+    const relVoid = ev.target.closest('[data-release-void]');
+    if (relVoid) { voidRelease(Number(relVoid.dataset.releaseVoid)); return; }
+    if (ev.target.closest('[data-gt-reset]')) {
+      const form = ev.target.closest('#ground-time-form');
+      saveGroundTime(Number(form?.dataset.flightId || state.selectedId), null);
+    }
+  });
+
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
+  $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#update-pill')?.addEventListener('click', installUpdate);
   $('#refresh').addEventListener('click', async () => {
     try {
@@ -7160,6 +7886,7 @@ async function init() {
     return;
   }
   applyTheme(currentTheme(), false);
+  applyTimeMode();
   applyMetaToChrome();
   populateStatic();
   updateFormMode();

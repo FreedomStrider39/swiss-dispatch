@@ -161,12 +161,15 @@ def min_turn_for(
 
 
 def chain_flights(conn: sqlite3.Connection, aircraft_id: int) -> list[dict]:
-    """All flights of one aircraft in filed order (which is the chain order)."""
-    return rows(
+    """All active (non-cancelled) flights of one aircraft in filed order (chain order)."""
+    from . import opsmeta
+
+    items = rows(
         conn,
         "SELECT * FROM flight WHERE aircraft_id = ? ORDER BY filed_etd_utc, id",
         (aircraft_id,),
     )
+    return [f for f in items if not opsmeta.is_cancelled(f.get("simbrief_params_json"))]
 
 
 def _airport_minutes(

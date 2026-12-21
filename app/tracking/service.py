@@ -87,11 +87,17 @@ def _pick_candidate(
 def _match_flight(
     conn: sqlite3.Connection, aircraft: dict, state: TrackState, now: datetime
 ) -> dict | None:
-    candidates = rows(
-        conn,
-        "SELECT * FROM flight WHERE aircraft_id = ? ORDER BY filed_etd_utc, id",
-        (aircraft["id"],),
-    )
+    from ..services import opsmeta
+
+    candidates = [
+        f
+        for f in rows(
+            conn,
+            "SELECT * FROM flight WHERE aircraft_id = ? ORDER BY filed_etd_utc, id",
+            (aircraft["id"],),
+        )
+        if not opsmeta.is_cancelled(f.get("simbrief_params_json"))
+    ]
     if not candidates:
         return None
     state_window = _state_window(state)

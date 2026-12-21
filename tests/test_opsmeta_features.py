@@ -274,3 +274,155 @@ def test_ofp_plan_is_stored_fetched_and_preserved_on_edit(monkeypatch):
         assert signed.status_code == 200 and signed.json()["flight"]["released"] is True
         again = client.post(f"/api/flights/{f['id']}/ofp-plan?at={AT}")
         assert again.status_code == 200 and again.json()["flight"]["released"] is True
+
+
+def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
+    import datetime as _dt
+
+    import app.main as main_module
+
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        a = file_flight(client, flight_number="LX1022")
+        b = file_flight(client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+                        date=DAY, etd_local="07:50", block_min=70)
+        # B waits 55' at EDDB outstation after A's 05:40Z ETA -> coordinated 06:35Z.
+        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        signed = client.post(f"/api/flights/{a['id']}/release?at={AT}",
+                             json={"signature": "Test Pilot", "signature_image": SIG_PNG})
+        assert signed.status_code == 200 and signed.json()["flight"]["released"] is True
+
+        # Owner-only: another signed-in pilot cannot cancel it.
+        with session() as conn:
+            conn.execute("UPDATE flight SET owner_id = ?, owner_name = ? WHERE id = ?",
+                         ("owner-uid", "Owner Pilot", a["id"]))
+            conn.commit()
+        monkeypatch.setattr(main_module.cloud_service, "current_user",
+                            lambda conn: {"id": "other-uid", "display_name": "Other Pilot"})
+        assert client.patch(f"/api/flights/{a['id']}", json={"cancelled": True}).status_code == 403
+        monkeypatch.setattr(main_module.cloud_service, "current_user",
+                            lambda conn: {"id": "owner-uid", "display_name": "Owner Pilot"})
+
+        # Soft cancel: stays on file in red, keeps the signed release, leaves the chain.
+        r = client.patch(f"/api/flights/{a['id']}?at={AT}", json={"cancelled": True})
+        assert r.status_code == 200, r.text
+        ca = r.json()["flight"]
+        assert ca["cancelled"] is True and ca["status"] == "cancelled"
+        assert ca["released"] is True and ca["released_by"] == "Test Pilot"
+        flights = {f["flight_number"]: f for f in client.get(
+            "/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
+        fb = flights["LX1023"]
+        assert fb["etd_utc"] == fb["filed_etd_utc"] == "2027-06-15T05:50:00Z"
+        assert fb["recalc_note"] is None
+        assert flights["LX1022"]["status"] == "cancelled"
+
+        # A cancelled flight releases the aircraft lock: the same slot can be filed again.
+        r = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-IJL", "flight_number": "LX1024", "origin": "LSZH", "dest": "EDDB",
+            "date": DAY, "etd_local": "06:30", "block_min": 70,
+        })
+        assert r.status_code == 200, r.text
+
+        # Tracker matching ignores cancelled flights: the state no longer updates LX1022.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="airborne",
+                out_utc="2027-06-15T04:30:00Z", source="elevatex",
+            ), now=_dt.datetime(2027, 6, 15, 4, 40, tzinfo=_dt.UTC))
+            assert event is None or event["flight_id"] != a["id"]
+            conn.commit()
+        with session() as conn:
+            cancelled_row = row(conn, "SELECT * FROM flight WHERE id = ?", (a["id"],))
+            assert cancelled_row["actual_off_utc"] is None
+            assert cancelled_row["track_status"] is None
+
+        # A cancelled flight cannot be released...
+        blocked = client.post(f"/api/flights/{a['id']}/release?at={AT}",
+                              json={"signature": "Owner Pilot", "signature_image": SIG_PNG})
+        assert blocked.status_code == 400
+        assert "cancelled" in blocked.json()["detail"].lower()
+
+        # ...and restoring puts it back on file and back in the aircraft chain.
+        r = client.patch(f"/api/flights/{a['id']}?at={AT}", json={"cancelled": False})
+        assert r.status_code == 200, r.text
+        restored = r.json()["flight"]
+        assert restored["cancelled"] is False and restored["status"] != "cancelled"
+        assert restored["released"] is True
+        flights = {f["flight_number"]: f for f in client.get(
+            "/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
+        assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert flights["LX1023"]["recalc_note"]
+
+
+def test_aircraft_departure_rule_validates_origin_chain():
+    with TestClient(app) as client:
+        # Unknown airports are still rejected.
+        unknown = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-IJL", "flight_number": "LX1022", "origin": "LSZH", "dest": "GVA",
+            "date": DAY, "etd_local": "06:30", "block_min": 70,
+        })
+        assert unknown.status_code == 400 and "Unknown airport" in unknown.json()["detail"]
+
+        # A fresh aircraft's first flight must start at a home base.
+        fresh_bad = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-JNE", "flight_number": "LX14", "origin": "EDDB", "dest": "LSZH",
+            "date": DAY, "etd_local": "09:00", "block_min": 480,
+        })
+        assert fresh_bad.status_code == 400
+        assert "HB-JNE has not flown yet" in fresh_bad.json()["detail"]
+        assert "home base" in fresh_bad.json()["detail"]
+        fresh_ok = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-JNE", "flight_number": "LX14", "origin": "LSZH", "dest": "KJFK",
+            "date": DAY, "etd_local": "09:00", "block_min": 480,
+        })
+        assert fresh_ok.status_code == 200, fresh_ok.text
+
+        a = file_flight(client, flight_number="LX1022")   # HB-IJL, LSZH -> EDDB
+        # The next flight of the same aircraft must leave from EDDB (BER), not LSZH.
+        bad_next = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-IJL", "flight_number": "LX1023", "origin": "LSZH", "dest": "LSGG",
+            "date": DAY, "etd_local": "08:00", "block_min": 60,
+        })
+        assert bad_next.status_code == 400
+        detail = bad_next.json()["detail"]
+        assert "HB-IJL is at EDDB (BER) after LX1022" in detail
+        assert "must depart from EDDB (BER)" in detail
+        ok_next = client.post(f"/api/flights?at={AT}", json={
+            "aircraft": "HB-IJL", "flight_number": "LX1023", "origin": "EDDB", "dest": "LSZH",
+            "date": DAY, "etd_local": "08:00", "block_min": 70,
+        })
+        assert ok_next.status_code == 200, ok_next.text
+
+        # Amending the route is validated the same way: LX1023 must still leave from EDDB.
+        bad_patch = client.patch(f"/api/flights/{ok_next.json()['flight']['id']}?at={AT}", json={
+            "origin": "LSZH", "dest": "EDDB",
+        })
+        assert bad_patch.status_code == 400
+        assert "HB-IJL is at EDDB (BER) after LX1022" in bad_patch.json()["detail"]
+        assert "LX1023 must depart from EDDB (BER)" in bad_patch.json()["detail"]
+
+
+def test_air_time_and_departure_briefing_payload():
+    with TestClient(app) as client:
+        f = file_flight(client, flight_number="LX1022", block_min=70)
+        # Without taxi figures the displayed air time falls back to block time.
+        assert f["air_time_min"] == 70
+        # SimBrief taxi-out/taxi-in are removed from the displayed air time.
+        r = client.patch(f"/api/flights/{f['id']}?at={AT}", json={
+            "simbrief_params": {"taxiout": "15", "taxiin": "10", "callsign": "SWR1022"},
+        })
+        assert r.status_code == 200, r.text
+        fa = r.json()["flight"]
+        assert fa["block_min"] == 70 and fa["air_time_min"] == 45
+        assert fa["simbrief_params"]["taxiout"] == "15"
+
+        # Departure briefing: airport info, runways and the METAR station of the origin.
+        db = fa["departure_briefing"]
+        assert db["airport"]["icao"] == "LSZH" and db["airport"]["iata"] == "ZRH"
+        assert db["airport"]["is_home_base"] is True
+        assert db["airport"]["tz"] == "Europe/Zurich"
+        assert db["metar_station"] == "LSZH"
+        assert isinstance(db["runways"], list)
+        if db["runways"]:
+            assert db["runways"][0]["le_ident"]

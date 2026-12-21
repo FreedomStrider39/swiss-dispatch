@@ -87,4 +87,4 @@ def _default_pilot_name() -> str:
 PILOT_NAME = _default_pilot_name()
 
 # Minimum seconds between tracker polls (unless an "at" sim clock is passed).
-TRACKER_TTL_SEC = int(os.getenv("DISPATCH_TRACKER_TTL", "15"))
+TRACKER_TTL_SEC = int(os.getenv("DISPATCH_TRACKER_TTL", "6"))

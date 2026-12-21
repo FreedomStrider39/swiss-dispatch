@@ -730,10 +730,11 @@ def test_aircraft_lock_prevents_overlapping_planned_flights():
         assert first["eta_utc"] == "2027-06-15T05:40:00Z"
 
         # Any overlapping block on the same aircraft is rejected with a clear lock error.
+        # (The aircraft is at EDDB after LX1022, so the next flight departs EDDB.)
         for etd in ("06:45", "07:00", "07:30"):
             blocked = client.post(f"/api/flights?at={AT}", json={
-                "aircraft": "HB-IJL", "flight_number": "LX1025", "origin": "LSZH",
-                "dest": "EDDB", "date": DAY, "etd_local": etd, "block_min": 70,
+                "aircraft": "HB-IJL", "flight_number": "LX1025", "origin": "EDDB",
+                "dest": "LSZH", "date": DAY, "etd_local": etd, "block_min": 70,
             })
             assert blocked.status_code == 409, blocked.text
             detail = blocked.json()["detail"]
@@ -756,9 +757,14 @@ def test_aircraft_lock_prevents_overlapping_planned_flights():
         )
         assert other["etd_utc"] == "2027-06-15T04:30:00Z"
 
-        # Amending an existing flight onto a locked aircraft/time is rejected.
-        move = client.patch(f"/api/flights/{other['id']}?at={AT}", json={"aircraft": "HB-IJL"})
-        assert move.status_code == 409
+        # Amending an existing flight onto a locked aircraft/time is rejected. HB-IJL is back at
+        # LSZH after LX1023 (filed 05:40Z), so an LSZH departure at 08:10 local (06:10Z) is
+        # route-valid but overlaps LX1023's block -> lock error.
+        move = client.patch(
+            f"/api/flights/{other['id']}?at={AT}",
+            json={"aircraft": "HB-IJL", "etd_local": "08:10"},
+        )
+        assert move.status_code == 409, move.text
         assert "HB-IJL is locked" in move.json()["detail"]
         earlier = client.patch(
             f"/api/flights/{boundary['id']}?at={AT}", json={"etd_local": "07:10"}
@@ -1771,10 +1777,10 @@ def test_palma_turnaround_and_thirty_minute_delay_light():
         assert b["etd_utc"] == "2027-06-15T10:25:00Z" and b["coordinated"] is False
         assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 0
 
-        # A different aircraft flying the same Palma turn is never affected.
+        # A different aircraft (first flight from the home base) is never affected by the turn.
         other = file_flight(
             client, aircraft="HB-IJN", flight_number="LX200",
-            origin="LEPA", dest="LSZH", etd_local="12:25", block_min=100,
+            origin="LSZH", dest="LEPA", etd_local="10:00", block_min=100,
         )
 
         # Actual in-block 12:10 Palma LT = 10:10Z: exactly 30 minutes late.
@@ -1814,7 +1820,7 @@ def test_palma_turnaround_and_thirty_minute_delay_light():
         assert b_now["timing"]["delay_min"] == 30 and b_now["timing"]["basis"] == "turnaround"
 
         # Different aircraft: still filed at 12:25 LT, unchanged and on time.
-        assert o_now["etd_utc"] == "2027-06-15T10:25:00Z" and o_now["coordinated"] is False
+        assert o_now["etd_utc"] == "2027-06-15T08:00:00Z" and o_now["coordinated"] is False
         assert o_now["turn"] is None and o_now["timing"]["code"] == "on_time"
 
 
@@ -2488,10 +2494,10 @@ def test_flight_gates_are_manual_only():
         assert cleared["gates"]["arrival"] is None and cleared["gates"]["departure"] == "A52"
         assert cleared["gates"]["source"] == "manual"
 
-        # Re-filing to a different route clears the gates for that flight.
+        # Re-filing to a different route (from where the aircraft is: EDDB) clears the gates.
         rerouted = client.patch(
             f"/api/flights/{second['id']}?at={AT}",
-            json={"origin": "LSZH", "dest": "LSGG", "date": DAY, "etd_local": "12:00"},
+            json={"origin": "EDDB", "dest": "LSGG", "date": DAY, "etd_local": "12:00"},
         )
         assert rerouted.status_code == 200, rerouted.text
         rg = rerouted.json()["flight"]["gates"]

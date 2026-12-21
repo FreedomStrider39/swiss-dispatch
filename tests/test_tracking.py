@@ -317,7 +317,7 @@ def test_gsx_at_stand_completes_a_landed_flight_without_tracker_aibt():
 
     with TestClient(app) as client:
         r = client.post(f"/api/flights?at={at}", json={
-            "aircraft": "HB-IJL", "flight_number": "LX2819", "origin": "LSGG", "dest": "LSZH",
+            "aircraft": "HB-IJL", "flight_number": "LX2819", "origin": "LSZH", "dest": "LSGG",
             "date": "2027-06-15", "etd_local": "06:05", "block_min": 46,
         })
         assert r.status_code == 200, r.text

@@ -13,14 +13,15 @@ DAY = "2027-06-15"
 AT = "2027-06-15T03:00:00Z"  # 05:00 local in Zurich
 
 
-def _file(client: TestClient, reg: str, number: str, etd_local: str, block_min: int = 70) -> dict:
+def _file(client: TestClient, reg: str, number: str, etd_local: str, block_min: int = 70,
+          origin: str = "LSZH", dest: str = "EDDB") -> dict:
     response = client.post(
         f"/api/flights?at={AT}",
         json={
             "aircraft": reg,
             "flight_number": number,
-            "origin": "LSZH",
-            "dest": "EDDB",
+            "origin": origin,
+            "dest": dest,
             "date": DAY,
             "etd_local": etd_local,
             "block_min": block_min,
@@ -347,8 +348,9 @@ def test_flight_payload_distance_and_fuel_estimates():
 
 def test_airframe_min_gap_change_recalculates_chain_and_delete_is_blocked():
     with TestClient(app) as client:
-        first = _file(client, "HB-IJL", "LX1022", "06:30", 70)
-        second = _file(client, "HB-IJL", "LX1023", "08:00", 70)
+        # First flight LSZH -> LSGG (both SWISS home bases, so the LSGG turn uses the base gap).
+        first = _file(client, "HB-IJL", "LX1022", "06:30", 70, dest="LSGG")
+        second = _file(client, "HB-IJL", "LX1023", "08:00", 70, origin="LSGG", dest="LSZH")
         # 06:30 local = 04:30Z, lands 05:40Z; +45 min => 06:25Z coordinated push,
         # even though LX1023 was filed for 08:00 local (06:00Z) => delayed 25 min.
         assert first["etd_utc"] == "2027-06-15T04:30:00Z"

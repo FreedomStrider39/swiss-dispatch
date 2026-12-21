@@ -106,6 +106,8 @@ class FlightPatch(BaseModel):
     arr_gate: str | None = None
     # Per-flight minimum turnaround override in minutes (1 .. 10080 = 7 days); null clears it.
     turn_min: int | None = None
+    # Soft cancel: the flight stays on file (shown in red) but leaves the aircraft's chain.
+    cancelled: bool | None = None
 
 
 class SettingsPatch(BaseModel):
