@@ -15,8 +15,53 @@
   <link rel="apple-touch-icon" href="../assets/logo.png" />
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
+  <style>
+    /* Critical inline splash so the red SWISS loading screen paints immediately. */
+    #splash{position:fixed;inset:0;z-index:99999;overflow:hidden;color:#fff;background:linear-gradient(180deg,#e30613 0%,#93040d 100%);display:flex;justify-content:center;transition:opacity .38s ease,visibility .38s ease}
+    #splash.hide{opacity:0;visibility:hidden;pointer-events:none}
+    .sp-inner{position:relative;width:100%;max-width:560px;height:100%;display:flex;flex-direction:column;align-items:center;padding-top:7vh;font-family:"Segoe UI",Arial,Helvetica,sans-serif}
+    .sp-rings{position:absolute;left:50%;top:calc(7vh + 164px);width:0;height:0}
+    .sp-rings i{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;border:1px solid rgba(255,255,255,.10)}
+    .sp-rings i:nth-child(1){width:160px;height:160px}
+    .sp-rings i:nth-child(2){width:264px;height:264px}
+    .sp-rings i:nth-child(3){width:388px;height:388px}
+    .sp-rings i:nth-child(4){width:524px;height:524px;max-width:140vw;max-height:140vw}
+    .sp-logo{position:relative;font-size:clamp(46px,13vw,62px);font-weight:800;letter-spacing:.06em;line-height:1;text-shadow:0 2px 12px rgba(90,0,0,.25)}
+    .sp-cross{position:absolute;right:-42px;top:2px;width:34px;height:34px}
+    .sp-cross:before,.sp-cross:after{content:"";position:absolute;background:#fff;border-radius:1px}
+    .sp-cross:before{left:0;right:0;top:11px;bottom:11px}
+    .sp-cross:after{top:0;bottom:0;left:11px;right:11px}
+    .sp-orbit{position:absolute;left:50%;top:calc(7vh + 164px);width:96px;height:96px;margin:-48px 0 0 -48px;border-radius:50%;border:1px dashed #ff9ea3}
+    .sp-spin{position:absolute;inset:-1px;animation:sp-orbit 3.1s linear infinite}
+    .sp-plane{position:absolute;left:50%;top:0;width:30px;height:30px;margin:-19px 0 0 -15px;transform:rotate(90deg);filter:drop-shadow(2px 3px 2px rgba(80,0,0,.45))}
+    .sp-plane svg{display:block;width:100%;height:100%}
+    .sp-trail{position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;border-radius:50%;background:#fff;transform:rotate(var(--a)) translateY(-48px);opacity:var(--o)}
+    .sp-loading{margin-top:auto;padding-bottom:2vh;font-size:14px;color:#ffe5e7;letter-spacing:.01em}
+    .sp-dots i{font-style:normal;opacity:.25;animation:sp-dot 1.2s infinite}
+    .sp-dots i:nth-child(2){animation-delay:.2s}.sp-dots i:nth-child(3){animation-delay:.4s}
+    .sp-sub{padding-bottom:6vh;font-size:9.5px;font-weight:700;letter-spacing:.17em;color:#ffb9be;text-transform:uppercase}
+    @keyframes sp-orbit{to{transform:rotate(360deg)}}
+    @keyframes sp-dot{0%,60%,100%{opacity:.25}30%{opacity:1}}
+    @media (prefers-reduced-motion:reduce){.sp-spin{animation-duration:8s}}
+  </style>
 </head>
 <body>
+  <div id="splash" role="status" aria-label="Loading SWISS Dispatch">
+    <div class="sp-inner">
+      <div class="sp-rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="sp-logo">SWISS<span class="sp-cross" aria-hidden="true"></span></div>
+      <div class="sp-orbit" aria-hidden="true">
+        <div class="sp-spin">
+          <i class="sp-trail" style="--a:-18deg;--o:.75"></i>
+          <i class="sp-trail" style="--a:-32deg;--o:.48;width:4px;height:4px"></i>
+          <i class="sp-trail" style="--a:-44deg;--o:.26;width:3px;height:3px"></i>
+          <span class="sp-plane"><svg viewBox="0 0 24 24"><path d="M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v5.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z" fill="#fff" stroke="#fff" stroke-width=".8" stroke-linejoin="round"/></svg></span>
+        </div>
+      </div>
+      <div class="sp-loading">Starting SWISS Dispatch<span class="sp-dots"><i>.</i><i>.</i><i>.</i></span></div>
+      <div class="sp-sub">SWISS Operations Control &middot; LSZH</div>
+    </div>
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <!-- Sign in with the same Supabase pilot account used by the desktop app -->

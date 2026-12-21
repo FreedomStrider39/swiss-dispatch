@@ -126,6 +126,8 @@ minimal impact on sim FPS. When minimized it pauses its timers/polling; live pol
    notification** to confirm the push path works.
 
 Live features:
+- **Loading splash** — red SWISS loading screen with the white SWISS wordmark/cross, orbiting
+  plane and “Starting SWISS Dispatch…” message, matching the desktop launch splash.
 - **Home tab** — SWISS welcome hero with the desktop welcome photo, live flight card with
   countdown, visual route progress, ETA/TOD forecast, altitude/ground speed/remaining
   distance, gates, GSX phase and gate, next-up card and simulator controls.
@@ -174,7 +176,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.2 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.3 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

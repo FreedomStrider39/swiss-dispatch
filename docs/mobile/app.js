@@ -48,6 +48,18 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const SPLASH_STARTED = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  function hideSplash(minMs = 1550) {
+    const el = $('#splash');
+    if (!el || el.dataset.hiding === '1') return;
+    el.dataset.hiding = '1';
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const wait = Math.max(0, minMs - (now - SPLASH_STARTED));
+    setTimeout(() => {
+      el.classList.add('hide');
+      setTimeout(() => { try { el.remove(); } catch { /* ignore */ } }, 480);
+    }, wait);
+  }
 
   function toast(text, type = '') {
     const el = $('#toast');
@@ -1209,6 +1221,7 @@
   async function boot() {
     if (!SB_URL || !SB_ANON) {
       document.body.innerHTML = '<div class="screen"><div class="screen-inner"><div class="panel"><b>Mobile configuration missing.</b><p class="muted small">config.js has no Supabase URL/key.</p></div></div></div>';
+      hideSplash(300);
       return;
     }
     loadSession();
@@ -1307,7 +1320,8 @@
       render();
     });
 
-    startAfterAuth();
+    startAfterAuth().catch(() => {});
+    hideSplash(1600);
   }
 
   async function startAfterAuth() {
