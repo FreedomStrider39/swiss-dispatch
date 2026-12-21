@@ -3669,8 +3669,18 @@ function refreshGsxSlot() {
 // ground operations).
 function gsxPollingNeeded() {
   const live = (state.flights || []).find((f) => f && f.status === 'live');
-  const target = live || (typeof pickMyFlight === 'function' ? pickMyFlight() : null);
-  if (!target || target.status === 'completed' || target.status === 'cancelled') return false;
+  let target = live || (typeof pickMyFlight === 'function' ? pickMyFlight() : null);
+  if (!target || target.status === 'completed' || target.status === 'cancelled') {
+    // Keep reading GSX briefly after landing so the arrival gate is filled from the
+    // stand selected in GSX even if the flight has already moved to Completed.
+    const now = Date.now();
+    const recent = (state.flights || [])
+      .map(withEffectiveStatus)
+      .filter((f) => gsxRecentArrival(f, now))
+      .sort((a, b) => gsxArrivalTimeMs(b) - gsxArrivalTimeMs(a));
+    if (!recent.length) return false;
+    target = recent[0];
+  }
   const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(target, Date.now()) : 'on_stand';
   if (['climbing', 'cruise', 'descent'].includes(phase)) return false;
   const g = state.gsx;
@@ -3693,10 +3703,18 @@ function gsxGateForFlight(f) {
   const dest = String(f.dest?.icao || '').trim().toUpperCase();
   const trackStatus = String(f.track?.status || '').toLowerCase();
   const landed = Boolean(f.actual_on_utc || f.track?.on_utc || ['landed', 'in_block'].includes(trackStatus));
+  const finished = f.status === 'completed';
   let side = null;
-  if (orig === dest) side = landed ? 'arrival' : 'departure';
-  else if (ap === orig) side = 'departure';
-  else if (ap === dest) side = 'arrival';
+  if (orig === dest) {
+    if (landed) side = 'arrival';
+    else if (!finished) side = 'departure';
+  } else if (ap === dest) {
+    side = 'arrival';
+  } else if (ap === orig) {
+    // A completed flight's departure gate is history; only an active/upcoming departure
+    // should follow the stand GSX currently has selected at its origin.
+    if (!finished) side = 'departure';
+  }
   if (!side) return null;
   return {
     gate: String(g.gate).trim().slice(0, 12),
@@ -3706,20 +3724,46 @@ function gsxGateForFlight(f) {
   };
 }
 
-// Auto-apply the GSX-selected gate to the relevant upcoming/live flight. It never
+function gsxArrivalTimeMs(f) {
+  return Date.parse(
+    f.actual_in_utc || f.actual_on_utc || f.track?.in_utc || f.track?.on_utc || f.eta_utc || '',
+  );
+}
+
+function gsxRecentArrival(f, now = Date.now()) {
+  if (!f || f.status !== 'completed') return false;
+  const at = gsxArrivalTimeMs(f);
+  if (!Number.isFinite(at)) return false;
+  return now - at >= -3600000 && now - at <= 24 * 3600000;
+}
+
+// Auto-apply the GSX-selected gate to the relevant live/upcoming flight, and to the
+// most recent completed arrival at GSX's current airport (so the arrival gate is also
+// filled straight from GSX once the flight has landed and GSX is at the stand). It never
 // overwrites the gate form while the pilot is typing or just interacting with it.
 async function syncGateFromGsx() {
   const g = state.gsx;
   if (!g || !g.available || !g.gate || state.gsxGateSyncing) return;
   if (state.activeTab === 'myflight' && myFlightFormBusy()) return;
-  const matches = (state.flights || [])
+  const now = Date.now();
+  const all = (state.flights || [])
     .map(withEffectiveStatus)
-    .filter((f) => ['live', 'upcoming'].includes(f.status) && isMyFlight(f))
+    .filter((f) => f.status !== 'cancelled' && isMyFlight(f));
+  const matches = all
+    .filter((f) => ['live', 'upcoming'].includes(f.status))
     .map((f) => ({ f, info: gsxGateForFlight(f) }))
     .filter((x) => x.info);
-  if (!matches.length) return;
   matches.sort((a, b) => (a.f.status === 'live' ? 0 : 1) - (b.f.status === 'live' ? 0 : 1)
     || Date.parse(a.f.etd_utc || 0) - Date.parse(b.f.etd_utc || 0));
+  // Only the latest completed flight landed at this GSX airport can claim the selected
+  // stand as its arrival gate.
+  const recent = all
+    .filter((f) => gsxRecentArrival(f, now))
+    .map((f) => ({ f, info: gsxGateForFlight(f) }))
+    .filter((x) => x.info && x.info.side === 'arrival')
+    .sort((a, b) => gsxArrivalTimeMs(b.f) - gsxArrivalTimeMs(a.f))[0];
+  if (recent && !matches.some((x) => x.f.id === recent.f.id)) matches.push(recent);
+  if (!matches.length) return;
   for (const { f, info } of matches) {
     const slotKey = `${f.id}:${info.side}`;
     const appliedKey = `${info.airport}:${info.gate.toUpperCase()}`;

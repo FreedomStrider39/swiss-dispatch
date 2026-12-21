@@ -62,8 +62,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
-  gate/stand selected in GSX is read automatically and applied to the matching departure or
-  arrival gate (when GSX selects a new stand).
+  gate/stand selected in GSX is read straight from GSX and applied automatically to the
+  matching departure gate before flight and the arrival gate after landing — even once the
+  flight has moved to Completed.
 - **Home live map** — active flights only, each drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
   (`#E60005`) planes that glide forward continuously along that route, synced to the live
@@ -123,7 +124,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.11.4 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.11.5 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
