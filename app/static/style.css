@@ -5376,13 +5376,27 @@ details[open] > summary .drop-chev {
 .ms-panel .empty.small { padding: 14px 12px; font-size: 12px; }
 
 /* ================= v0.4.1: aircraft card, dual weather, compact arrival ================= */
-.ac-profile { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr); gap: 12px; align-items: start; }
-.ac-photo .airframe-photo { border-radius: 10px; box-shadow: none; }
-.ac-specs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.ac-specs .airframe-spec { padding: 6px 9px 7px; border-radius: 8px; background: var(--panel-2); }
-.ac-specs .airframe-spec.wide { grid-column: span 2; }
-.ac-card .fcard-head h4 .fsec-airport { color: var(--red-dark); }
-@media (max-width: 620px) { .ac-profile { grid-template-columns: minmax(0, 1fr); } }
+.ac-photo-card {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+.ac-photo-card img { display: block; width: 100%; height: 220px; object-fit: cover; transition: transform 0.6s ease; }
+.ac-photo-card:hover img { transform: scale(1.03); }
+.ac-photo-card .ac-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.ac-photo-card .ac-open:focus-visible { outline: 2px solid var(--red); outline-offset: -3px; }
+.ac-photo-card .airframe-photo-credit { z-index: 2; }
+@media (max-width: 620px) { .ac-photo-card img { height: 170px; } }
 
 .wx-stage { display: grid; min-width: 0; }
 .wx-pane {

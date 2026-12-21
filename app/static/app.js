@@ -4966,35 +4966,27 @@ function renderRegistrationCard(f) {
     </section>`;
 }
 
-// New Flights details section: the operating aircraft's photo and its airframe specs.
+// Flights details section: the operating aircraft's photo used full-bleed as the card
+// background (click opens the airframe profile; the photo credit stays visible).
 function renderAircraftCard(f) {
   const reg = f.aircraft?.reg;
   if (!reg) return '';
   const fleetAc = (typeof findFleetAircraft === 'function' && findFleetAircraft(reg)) || null;
   const ac = { ...(f.aircraft || {}), ...(fleetAc || {}) };
+  const src = ac.photo_url || ac.photo_thumb_url || '';
+  if (!src) return '';
   const typeName = ac.type_name || f.aircraft?.type_name || ac.type_icao || f.aircraft?.type_icao || '';
-  const tiles = [
-    specTile('Type', typeName),
-    specTile('Manufacturer', ac.manufacturer),
-    specTile('Model / variant', ac.model, 'wide'),
-    specTile('ICAO type', ac.type_icao || f.aircraft?.type_icao, 'mono'),
-    specTile('Engines', ac.engines, 'wide'),
-    specTile('Built', ac.built),
-    specTile('Age', ac.age_years != null ? `${ac.age_years} yrs` : ''),
-    specTile('MSN', ac.msn, 'mono'),
-    specTile('Operator', ac.operator || flightAirlineLabel(f), 'wide'),
-  ].join('');
+  const creditText = ac.photo_credit ? `Photo: ${ac.photo_credit}` : '';
+  const credit = creditText
+    ? (ac.photo_page_url
+      ? `<a class="airframe-photo-credit" href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">${esc(creditText)}</a>`
+      : `<span class="airframe-photo-credit">${esc(creditText)}</span>`)
+    : '';
   return `
-    <section class="fcard ac-card" data-card="aircraft">
-      <header class="fcard-head">
-        <h4>Aircraft <span class="fsec-airport mono">${esc(reg)}</span></h4>
-        ${ac.type_icao || f.aircraft?.type_icao ? `<span class="badge dim mono">${esc(ac.type_icao || f.aircraft.type_icao)}</span>` : ''}
-        <button type="button" class="btn tiny ghost" data-aircraft-profile="${esc(reg)}" title="Open the full airframe profile card">Airframe profile ↗</button>
-      </header>
-      <div class="ac-profile">
-        <div class="ac-photo">${airframePhotoHtml(ac)}</div>
-        <div class="ac-specs">${tiles}</div>
-      </div>
+    <section class="fcard ac-card ac-photo-card" data-card="aircraft">
+      <img src="${esc(src)}" alt="${esc(reg)} ${esc(typeName)}" loading="lazy" referrerpolicy="no-referrer" />
+      <button type="button" class="ac-open" data-aircraft-profile="${esc(reg)}" aria-label="Open the airframe profile for ${esc(reg)}" title="${esc(reg)} · ${esc(typeName)} — open airframe profile"></button>
+      ${credit}
     </section>`;
 }
 

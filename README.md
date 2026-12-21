@@ -521,9 +521,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   - **Live** - *Flight forecast* (wind-aware ETA + top of descent, below), *Live tracking*
     (AOBT / ATOT / ALDT / AIBT in LT or Zulu, tracker status and last observation, and the live
     indications from ElevateX: **ALT ft, GS kt, VS fpm, HDG deg, WIND dir/kt, OAT deg C, XPDR**,
-    plus lat/lon and ON GROUND/AIRBORNE), the **Aircraft** card (a photo of the operating
-    aircraft with its airframe specs - type, manufacturer, model, engines, built, age, MSN,
-    operator - and an *Airframe profile* button opening the full profile card) and the *Timeline*.
+    plus lat/lon and ON GROUND/AIRBORNE), the **Aircraft** card (a full-width photo of the
+    operating aircraft as the card background; clicking it opens the full airframe profile
+    card) and the *Timeline*.
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
