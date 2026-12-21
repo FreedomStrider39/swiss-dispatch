@@ -242,6 +242,124 @@ def _plan_at(fixes: list[dict], key: str, d_nm: float) -> float:
     return _num(fixes[-1].get(key))
 
 
+def _wind_vec(dir_deg: float, speed_kt: float) -> dict | None:
+    if not (math.isfinite(dir_deg) and math.isfinite(speed_kt)) or speed_kt < 0:
+        return None
+    r = math.radians(dir_deg)
+    # Meteorological wind FROM direction -> drift vector (towards) in east/north knots.
+    return {"east": -speed_kt * math.sin(r), "north": -speed_kt * math.cos(r)}
+
+
+def _route_bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dlon = lon2 - lon1
+    if dlon > 180:
+        dlon -= 360
+    if dlon < -180:
+        dlon += 360
+    dl = math.radians(dlon)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def _wind_at_distance(fixes: list[dict], d_nm: float) -> dict | None:
+    if not fixes or not math.isfinite(d_nm):
+        return None
+    a, b, frac = fixes[0], fixes[0], 0.0
+    first, last = _num(fixes[0].get("d")), _num(fixes[-1].get("d"))
+    if first < d_nm < last:
+        for i in range(1, len(fixes)):
+            if _num(fixes[i].get("d")) >= d_nm:
+                a, b = fixes[i - 1], fixes[i]
+                span = _num(b.get("d")) - _num(a.get("d"))
+                frac = max(0.0, min(1.0, (d_nm - _num(a.get("d"))) / span)) if span > 0 else 0.0
+                break
+    elif d_nm >= last:
+        a = b = fixes[-1]
+    awd, aws = _num(a.get("wd")), _num(a.get("ws"))
+    bwd, bws = _num(b.get("wd")), _num(b.get("ws"))
+    aok = a.get("wd") is not None and a.get("ws") is not None and math.isfinite(awd) and math.isfinite(aws)
+    bok = b.get("wd") is not None and b.get("ws") is not None and math.isfinite(bwd) and math.isfinite(bws)
+    if not aok and not bok:
+        return None
+    if aok and bok:
+        diff = ((bwd - awd + 540.0) % 360.0) - 180.0
+        wdir = (awd + diff * frac + 360.0) % 360.0
+        wspd = aws + (bws - aws) * frac
+    elif aok:
+        wdir, wspd = awd, aws
+    else:
+        wdir, wspd = bwd, bws
+    vec = _wind_vec(wdir, wspd)
+    if vec is None:
+        return None
+    return {"dir": wdir, "speed": wspd, "east": vec["east"], "north": vec["north"]}
+
+
+def _leg_plan_gs(fixes: list[dict], i: int) -> float:
+    a, b = fixes[i - 1], fixes[i]
+    dd = _num(b.get("d")) - _num(a.get("d"))
+    dt = _num(b.get("t")) - _num(a.get("t"))
+    gs = (dd / dt) * 3600.0 if dt > 0 and dd > 0 else (_num(a.get("gs")) + _num(b.get("gs"))) / 2.0
+    if not math.isfinite(gs) or gs < 40:
+        cand = _num(b.get("gs"))
+        if not math.isfinite(cand) or cand < 40:
+            cand = _num(a.get("gs"))
+        gs = cand if math.isfinite(cand) and cand >= 40 else 400.0
+    return gs
+
+
+def _leg_tas(fixes: list[dict], i: int) -> float:
+    a, b = fixes[i - 1], fixes[i]
+    gs = _leg_plan_gs(fixes, i)
+    headwind = 0.0
+    coords = [_num(a.get("lat")), _num(a.get("lon")), _num(b.get("lat")), _num(b.get("lon"))]
+    if all(math.isfinite(v) for v in coords):
+        brg = _route_bearing_deg(coords[0], coords[1], coords[2], coords[3])
+        w = _wind_at_distance(fixes, (_num(a.get("d")) + _num(b.get("d"))) / 2.0)
+        if w:
+            ue, un = math.sin(math.radians(brg)), math.cos(math.radians(brg))
+            headwind = -(w["east"] * ue + w["north"] * un)
+    return max(70.0, min(620.0, gs + headwind))
+
+
+def _wind_adjusted_seconds(fixes: list[dict], start_nm: float, end_nm: float, opts: dict) -> float:
+    total_sec = 0.0
+    for i in range(1, len(fixes)):
+        a, b = fixes[i - 1], fixes[i]
+        d0, d1 = _num(a.get("d")), _num(b.get("d"))
+        if not (d1 > d0):
+            continue
+        s, e = max(start_nm, d0), min(end_nm, d1)
+        if not (e > s):
+            continue
+        frac = (e - s) / (d1 - d0)
+        plan_dt = max(0.0, _num(b.get("t")) - _num(a.get("t")))
+        plan_gs = _leg_plan_gs(fixes, i)
+        adj_gs = plan_gs
+        if opts.get("hasLiveWind"):
+            coords = [_num(a.get("lat")), _num(a.get("lon")), _num(b.get("lat")), _num(b.get("lon"))]
+            brg = _route_bearing_deg(coords[0], coords[1], coords[2], coords[3]) if all(math.isfinite(v) for v in coords) else 0.0
+            mid_d = (_num(a.get("d")) + _num(b.get("d"))) / 2.0
+            w = _wind_at_distance(fixes, mid_d) or {"east": 0.0, "north": 0.0}
+            delta_nm = max(0.0, mid_d - float(opts.get("fromNm") or 0.0))
+            decay = math.exp(-delta_nm / max(120.0, float(opts.get("decayNm") or 900.0)))
+            east = w["east"] + float(opts.get("anomalyE") or 0.0) * decay
+            north = w["north"] + float(opts.get("anomalyN") or 0.0) * decay
+            ue, un = math.sin(math.radians(brg)), math.cos(math.radians(brg))
+            tailwind = east * ue + north * un
+            model_gs = _leg_tas(fixes, i) * float(opts.get("perfRatio") or 1.0) * float(opts.get("tempFactor") or 1.0) + tailwind
+            if math.isfinite(model_gs) and model_gs > 80:
+                adj_gs = max(plan_gs * 0.6, min(plan_gs * 1.5, model_gs))
+        else:
+            adj_gs = plan_gs * float(opts.get("fallbackRatio") or 1.0)
+        if not math.isfinite(adj_gs) or adj_gs < 40:
+            adj_gs = plan_gs
+        total_sec += plan_dt * frac * (plan_gs / adj_gs)
+    return total_sec
+
+
 def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     """Port of the desktop's wind-aware ETA/TOD forecast (used for mobile + alerts)."""
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
@@ -375,6 +493,9 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         plan_elapsed_s = _plan_at(fixes, "t", along_nm)
     along_nm = max(0.0, min(total_nm, along_nm)) if math.isfinite(total_nm) else 0.0
 
+    # 2) Wind-aware ground speed model. Planned wind at each navlog fix + live wind from
+    #    the tracker: propagate the live-vs-planned wind anomaly with distance decay and
+    #    scale leg TAS by live performance, then rebuild ETA/TOD leg by leg.
     gs_plan_now = _plan_at(fixes, "gs", along_nm)
     tod_d_nm = _num(fixes[tod_idx].get("d")) if tod_idx > 0 else float("nan")
     before_tod = along_nm < tod_d_nm if math.isfinite(tod_d_nm) else True
@@ -383,7 +504,59 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     )
     gs_ratio = max(0.7, min(1.4, gs_live / gs_plan_now)) if live_ok else 1.0
     cruise_scale = gs_ratio if before_tod else 1 + (gs_ratio - 1) * 0.3
+    wind_dir_live = _num(pos.get("wind_dir"))
+    wind_kt_live = _num(pos.get("wind_kt"))
+    has_live_wind = (
+        airborne and math.isfinite(wind_dir_live) and math.isfinite(wind_kt_live) and wind_kt_live >= 2
+    )
+    perf_ratio = 1.0
+    temp_factor = 1.0
+    anomaly_e = anomaly_n = 0.0
+    wind_delta_kt = float("nan")
+    live_model_gs = float("nan")
+    wind_active = False
+    if has_live_wind:
+        live_vec = _wind_vec(wind_dir_live, wind_kt_live)
+        plan_now = _wind_at_distance(fixes, along_nm)
+        if live_vec:
+            plan_e = plan_now["east"] if plan_now else 0.0
+            plan_n = plan_now["north"] if plan_now else 0.0
+            anomaly_e = live_vec["east"] - plan_e
+            anomaly_n = live_vec["north"] - plan_n
+            cur_leg = len(fixes) - 1
+            for i in range(1, len(fixes)):
+                if _num(fixes[i].get("d")) > along_nm:
+                    cur_leg = i
+                    break
+            ca, cb = fixes[cur_leg - 1], fixes[cur_leg]
+            coords = [_num(ca.get("lat")), _num(ca.get("lon")), _num(cb.get("lat")), _num(cb.get("lon"))]
+            cur_brg = _route_bearing_deg(coords[0], coords[1], coords[2], coords[3]) if all(math.isfinite(v) for v in coords) else 0.0
+            ue, un = math.sin(math.radians(cur_brg)), math.cos(math.radians(cur_brg))
+            tail_plan_now = plan_e * ue + plan_n * un
+            tail_live_now = live_vec["east"] * ue + live_vec["north"] * un
+            wind_delta_kt = tail_live_now - tail_plan_now
+            tas_now = gs_plan_now - tail_plan_now if math.isfinite(gs_plan_now) else _leg_tas(fixes, cur_leg)
+            oat_live = _num(pos.get("oat_c"))
+            oat_plan = _plan_at(fixes, "oat", along_nm)
+            if math.isfinite(oat_live) and math.isfinite(oat_plan) and oat_live > -80 and oat_plan > -80:
+                # Constant-Mach TAS scales with sqrt(temperature): apply live-vs-planned OAT deviation.
+                temp_factor = max(0.97, min(1.03, math.sqrt((oat_live + 273.15) / (oat_plan + 273.15))))
+            live_model_gs = tas_now * temp_factor + tail_live_now
+            if live_ok and math.isfinite(live_model_gs) and live_model_gs > 90:
+                perf_ratio = max(0.82, min(1.18, gs_live / live_model_gs))
+            wind_active = True
+    wind_opts = {
+        "hasLiveWind": wind_active,
+        "anomalyE": anomaly_e,
+        "anomalyN": anomaly_n,
+        "perfRatio": perf_ratio,
+        "tempFactor": temp_factor,
+        "fallbackRatio": gs_ratio,
+        "fromNm": along_nm,
+        "decayNm": 900.0,
+    }
 
+    # 3) ETA & TOD. The last navlog fix is touchdown; SimBrief's on-blocks ETA adds taxi-in.
     taxi_in_s = _num(plan.get("taxi_in_s"))
     if not math.isfinite(taxi_in_s):
         p_in, p_on = _ms(plan.get("in_utc")), _ms(plan.get("on_utc"))
@@ -391,13 +564,22 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     taxi_in_s = max(0.0, taxi_in_s)
 
     eta_ms = tod_ms = float("nan")
+    effective_ratio = 1.0
     tod_source = ""
     tod_passed = False
     tod_in_min = float("nan")
     tod_dist_nm = float("nan")
     if using_live:
         rem_plan_s = max(0.0, total_s - plan_elapsed_s)
-        eta_ms = now_ms + (rem_plan_s / cruise_scale) * 1000.0 + taxi_in_s * 1000.0
+        rem_s = (
+            _wind_adjusted_seconds(fixes, along_nm, total_nm, wind_opts)
+            if wind_active else rem_plan_s / cruise_scale
+        )
+        if not (rem_s > 0) and rem_plan_s > 0:
+            rem_s = rem_plan_s / cruise_scale
+        if rem_s > 0 and rem_plan_s > 0:
+            effective_ratio = rem_plan_s / rem_s
+        eta_ms = now_ms + rem_s * 1000.0 + taxi_in_s * 1000.0
         out["etaSource"] = "live"
         if tod_idx > 0:
             tod_dist_nm = tod_d_nm
@@ -407,7 +589,12 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                 tod_source = "passed"
             else:
                 rem_to_tod_s = max(0.0, _num(fixes[tod_idx].get("t")) - plan_elapsed_s)
-                to_tod_s = rem_to_tod_s / cruise_scale
+                to_tod_s = (
+                    _wind_adjusted_seconds(fixes, along_nm, tod_d_nm, wind_opts)
+                    if wind_active else rem_to_tod_s / cruise_scale
+                )
+                if not (to_tod_s > 0) and rem_to_tod_s > 0:
+                    to_tod_s = rem_to_tod_s / cruise_scale
                 tod_ms = now_ms + to_tod_s * 1000.0
                 tod_source = "live"
                 tod_in_min = to_tod_s / 60.0
@@ -419,6 +606,12 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
             tod_ms = ref_off_ms + _num(fixes[tod_idx].get("t")) * 1000.0 if math.isfinite(ref_off_ms) else float("nan")
             tod_source = "plan"
             tod_in_min = max(0.0, (tod_ms - now_ms) / 60000.0) if math.isfinite(tod_ms) else float("nan")
+    out["gsRatio"] = effective_ratio if math.isfinite(effective_ratio) else 1.0
+    out["perfRatio"] = perf_ratio
+    out["windAdjusted"] = bool(wind_active)
+    out["windDeltaKt"] = wind_delta_kt
+    out["tempFactor"] = temp_factor
+    out["liveModelGs"] = live_model_gs
 
     dist_to_tod = float("nan")
     if tod_idx > 0 and math.isfinite(tod_d_nm):

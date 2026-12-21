@@ -59,6 +59,13 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   in-block times, position, altitude/speed/heading/wind, and updates the chain + timing.
   Live phase is derived from telemetry: **TAKEOFF** above 50 kt on the ground, then
   **CLIMBING / CRUISE / DESCENT / APPROACH / LANDING / TAXI / AT STAND**.
+- **Precision ETA & TOD forecast** - uses the SimBrief OFP winds aloft (wind direction/speed
+  and temperature at every navlog fix) together with the tracker's live wind, ground speed
+  and OAT. It compares live wind with the planned wind at the current position, propagates
+  the tail/headwind anomaly along each remaining leg with distance decay, applies the live
+  TAS performance ratio and constant-Mach temperature correction, and rebuilds ETA and TOD
+  leg-by-leg instead of scaling the whole cruise by one speed ratio. Faster/slower-than-plan
+  is shown from the resulting remaining-time ratio.
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
@@ -193,7 +200,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.5 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.6 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

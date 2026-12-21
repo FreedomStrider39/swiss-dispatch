@@ -3290,6 +3290,111 @@ function _minutesUntil(ms, nowMs) {
 //    current segment (actual winds/conditions), so ETA and TOD move earlier or later;
 //  - descent/approach is only lightly scaled; ElevateX's own eibt is shown as a cross-check;
 //  - before take-off (and without a navlog) the SimBrief plan / rule-of-thumb TOD is used.
+function _windVec(dirDeg, speedKt) {
+  if (!Number.isFinite(dirDeg) || !Number.isFinite(speedKt) || speedKt < 0) return null;
+  const r = (dirDeg * Math.PI) / 180;
+  // Meteorological wind "from" direction -> drift vector (towards) in east/north knots.
+  return { east: -speedKt * Math.sin(r), north: -speedKt * Math.cos(r) };
+}
+function _routeBearingDeg(lat1, lon1, lat2, lon2) {
+  const toRad = Math.PI / 180;
+  const p1 = lat1 * toRad, p2 = lat2 * toRad;
+  let dlon = lon2 - lon1;
+  if (dlon > 180) dlon -= 360;
+  if (dlon < -180) dlon += 360;
+  const dl = dlon * toRad;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / toRad + 360) % 360;
+}
+function _windAtDistance(fixes, dNm) {
+  if (!Array.isArray(fixes) || !fixes.length) return null;
+  let a = fixes[0], b = fixes[0], frac = 0;
+  const first = Number(fixes[0].d), last = Number(fixes[fixes.length - 1].d);
+  if (dNm > first && dNm < last) {
+    for (let i = 1; i < fixes.length; i += 1) {
+      if (Number(fixes[i].d) >= dNm) {
+        a = fixes[i - 1]; b = fixes[i];
+        const span = Number(b.d) - Number(a.d);
+        frac = span > 0 ? Math.max(0, Math.min(1, (dNm - Number(a.d)) / span)) : 0;
+        break;
+      }
+    }
+  } else if (dNm >= last) { a = b = fixes[fixes.length - 1]; }
+  const awd = Number(a.wd), aws = Number(a.ws), bwd = Number(b.wd), bws = Number(b.ws);
+  const aok = a.wd != null && a.ws != null && Number.isFinite(awd) && Number.isFinite(aws);
+  const bok = b.wd != null && b.ws != null && Number.isFinite(bwd) && Number.isFinite(bws);
+  if (!aok && !bok) return null;
+  let dir, spd;
+  if (aok && bok) {
+    let diff = ((bwd - awd + 540) % 360) - 180;
+    dir = (awd + diff * frac + 360) % 360;
+    spd = aws + (bws - aws) * frac;
+  } else if (aok) { dir = awd; spd = aws; } else { dir = bwd; spd = bws; }
+  const vec = _windVec(dir, spd);
+  if (!vec) return null;
+  return { dir, speed: spd, east: vec.east, north: vec.north };
+}
+function _legPlanGs(fixes, i) {
+  const a = fixes[i - 1], b = fixes[i];
+  const dd = Number(b.d) - Number(a.d), dt = Number(b.t) - Number(a.t);
+  let gs = dt > 0 && dd > 0 ? (dd / dt) * 3600 : (Number(a.gs) + Number(b.gs)) / 2;
+  if (!Number.isFinite(gs) || gs < 40) gs = Number(b.gs) || Number(a.gs) || 400;
+  return gs;
+}
+function _legTas(fixes, i) {
+  const a = fixes[i - 1], b = fixes[i];
+  const gs = _legPlanGs(fixes, i);
+  let headwind = 0;
+  if ([a.lat, a.lon, b.lat, b.lon].every((v) => Number.isFinite(Number(v)))) {
+    const brg = _routeBearingDeg(Number(a.lat), Number(a.lon), Number(b.lat), Number(b.lon));
+    const w = _windAtDistance(fixes, (Number(a.d) + Number(b.d)) / 2);
+    if (w) {
+      const uE = Math.sin((brg * Math.PI) / 180), uN = Math.cos((brg * Math.PI) / 180);
+      headwind = -(w.east * uE + w.north * uN);
+    }
+  }
+  return Math.max(70, Math.min(620, gs + headwind));
+}
+// Wind-adjusted remaining time over [startNm, endNm]: planned leg times are corrected by
+// (a) the difference between planned leg TAS and the live TAS performance ratio and
+// (b) the live-vs-planned wind vector anomaly, decaying along the remaining route.
+function _windAdjustedSeconds(fixes, startNm, endNm, opts) {
+  let totalSec = 0;
+  for (let i = 1; i < fixes.length; i += 1) {
+    const a = fixes[i - 1], b = fixes[i];
+    const d0 = Number(a.d), d1 = Number(b.d);
+    if (!(d1 > d0)) continue;
+    const s = Math.max(startNm, d0), e = Math.min(endNm, d1);
+    if (!(e > s)) continue;
+    const frac = (e - s) / (d1 - d0);
+    const planDt = Math.max(0, Number(b.t) - Number(a.t));
+    const planGs = _legPlanGs(fixes, i);
+    let adjGs = planGs;
+    if (opts.hasLiveWind) {
+      const brgValid = [a.lat, a.lon, b.lat, b.lon].every((v) => Number.isFinite(Number(v)));
+      const brg = brgValid ? _routeBearingDeg(Number(a.lat), Number(a.lon), Number(b.lat), Number(b.lon)) : 0;
+      const midD = (Number(a.d) + Number(b.d)) / 2;
+      const w = _windAtDistance(fixes, midD) || { east: 0, north: 0 };
+      const deltaNm = Math.max(0, midD - opts.fromNm);
+      const decay = Math.exp(-deltaNm / Math.max(120, opts.decayNm || 900));
+      const east = w.east + opts.anomalyE * decay;
+      const north = w.north + opts.anomalyN * decay;
+      const uE = Math.sin((brg * Math.PI) / 180), uN = Math.cos((brg * Math.PI) / 180);
+      const tailwind = east * uE + north * uN;
+      const modelGs = _legTas(fixes, i) * opts.perfRatio * (opts.tempFactor || 1) + tailwind;
+      if (Number.isFinite(modelGs) && modelGs > 80) {
+        adjGs = Math.max(planGs * 0.6, Math.min(planGs * 1.5, modelGs));
+      }
+    } else {
+      adjGs = planGs * opts.fallbackRatio;
+    }
+    if (!Number.isFinite(adjGs) || adjGs < 40) adjGs = planGs;
+    totalSec += planDt * frac * (planGs / adjGs);
+  }
+  return totalSec;
+}
+
 function flightForecast(f, nowMs = Date.now()) {
   const t = (f && f.track) || {};
   const pos = t.position || {};
@@ -3405,14 +3510,57 @@ function flightForecast(f, nowMs = Date.now()) {
   }
   alongNm = Math.max(0, Math.min(totalNm, alongNm));
 
-  // 2) Planned ground speed at the current point and the live speed ratio.
+  // 2) Wind-aware ground speed model. SimBrief gives planned wind (direction/speed) and
+  //    altitude at every navlog fix; the tracker gives the actual wind and ground speed at
+  //    the aircraft. We compare live wind with the planned wind at the current position and
+  //    propagate that wind anomaly along the remaining route (decaying over distance), and
+  //    scale planned leg TAS by the live performance ratio. This corrects ETA and TOD leg by
+  //    leg instead of applying one uniform cruise speed ratio.
   const gsPlanNow = _planAt(fixes, 'gs', alongNm);
   const todDNm = todIdx > 0 ? Number(fixes[todIdx].d) : NaN;
   const beforeTod = Number.isFinite(todDNm) ? alongNm < todDNm : true;
   const liveOk = Number.isFinite(gsLive) && gsLive > 90 && Number.isFinite(gsPlanNow) && gsPlanNow > 90;
   const gsRatio = liveOk ? Math.max(0.7, Math.min(1.4, gsLive / gsPlanNow)) : 1;
-  // Cruise time scales with the live wind/speed ratio; descent/approach is left to the plan.
   const cruiseScale = beforeTod ? gsRatio : 1 + (gsRatio - 1) * 0.3;
+  const hasLiveWind = airborne && Number.isFinite(windDir) && Number.isFinite(windKt) && windKt >= 2;
+  let perfRatio = 1, anomalyE = 0, anomalyN = 0, windDeltaKt = NaN, tempFactor = 1;
+  let liveModelGs = NaN;
+  if (hasLiveWind) {
+    const liveVec = _windVec(windDir, windKt);
+    const planNow = _windAtDistance(fixes, alongNm);
+    if (liveVec) {
+      const planE = planNow ? planNow.east : 0, planN = planNow ? planNow.north : 0;
+      anomalyE = liveVec.east - planE;
+      anomalyN = liveVec.north - planN;
+      let curLeg = fixes.length - 1;
+      for (let i = 1; i < fixes.length; i += 1) {
+        if (Number(fixes[i].d) > alongNm) { curLeg = i; break; }
+      }
+      const ca = fixes[curLeg - 1], cb = fixes[curLeg];
+      const coordsOk = [ca.lat, ca.lon, cb.lat, cb.lon].every((v) => Number.isFinite(Number(v)));
+      const curBrg = coordsOk
+        ? _routeBearingDeg(Number(ca.lat), Number(ca.lon), Number(cb.lat), Number(cb.lon)) : 0;
+      const uE = Math.sin((curBrg * Math.PI) / 180), uN = Math.cos((curBrg * Math.PI) / 180);
+      const tailPlanNow = planE * uE + planN * uN;
+      const tailLiveNow = liveVec.east * uE + liveVec.north * uN;
+      windDeltaKt = tailLiveNow - tailPlanNow;
+      const tasNow = Number.isFinite(gsPlanNow) ? gsPlanNow - tailPlanNow : _legTas(fixes, curLeg);
+      const planOat = _planAt(fixes, 'oat', alongNm);
+      if (Number.isFinite(oatC) && Number.isFinite(planOat) && oatC > -80 && planOat > -80) {
+        // Constant-Mach TAS scales with sqrt(temperature): apply live-vs-planned OAT deviation.
+        tempFactor = Math.max(0.97, Math.min(1.03, Math.sqrt((oatC + 273.15) / (planOat + 273.15))));
+      }
+      liveModelGs = tasNow * tempFactor + tailLiveNow;
+      if (liveOk && Number.isFinite(liveModelGs) && liveModelGs > 90) {
+        perfRatio = Math.max(0.82, Math.min(1.18, gsLive / liveModelGs));
+      }
+    }
+  }
+  const windOpts = {
+    hasLiveWind: Boolean(hasLiveWind && Number.isFinite(anomalyE)),
+    anomalyE, anomalyN, perfRatio, tempFactor, fallbackRatio: gsRatio,
+    fromNm: alongNm, decayNm: 900,
+  };
 
   // 3) ETA & TOD. The navlog's last fix is touchdown at the destination airport; SimBrief's
   //    on-blocks ETA adds the taxi-in (plan.taxi_in_s === est_in - est_on).
@@ -3424,9 +3572,15 @@ function flightForecast(f, nowMs = Date.now()) {
   }
   taxiInS = Math.max(0, taxiInS);
   let etaMs, todMs, todSource = '', todPassed = false, todInMin = NaN, todDistNm = NaN;
+  let effectiveRatio = 1;
   if (usingLive) {
     const remPlanS = Math.max(0, totalS - planElapsedS);
-    etaMs = nowMs + (remPlanS / cruiseScale) * 1000 + taxiInS * 1000;
+    let remS = windOpts.hasLiveWind
+      ? _windAdjustedSeconds(fixes, alongNm, totalNm, windOpts)
+      : remPlanS / cruiseScale;
+    if (!(remS > 0) && remPlanS > 0) remS = remPlanS / cruiseScale;
+    if (remS > 0 && remPlanS > 0) effectiveRatio = remPlanS / remS;
+    etaMs = nowMs + remS * 1000 + taxiInS * 1000;
     out.etaSource = 'live';
     if (todIdx > 0) {
       todDistNm = todDNm;
@@ -3436,7 +3590,10 @@ function flightForecast(f, nowMs = Date.now()) {
         todSource = 'passed';
       } else {
         const remToTodS = Math.max(0, Number(fixes[todIdx].t) - planElapsedS);
-        const toTodS = remToTodS / cruiseScale;
+        let toTodS = windOpts.hasLiveWind
+          ? _windAdjustedSeconds(fixes, alongNm, todDNm, windOpts)
+          : remToTodS / cruiseScale;
+        if (!(toTodS > 0) && remToTodS > 0) toTodS = remToTodS / cruiseScale;
         todMs = nowMs + toTodS * 1000;
         todSource = 'live';
         todInMin = toTodS / 60;
@@ -3452,6 +3609,12 @@ function flightForecast(f, nowMs = Date.now()) {
       todInMin = Number.isFinite(todMs) ? Math.max(0, (todMs - nowMs) / 60000) : NaN;
     }
   }
+  out.gsRatio = Number.isFinite(effectiveRatio) ? effectiveRatio : 1;
+  out.perfRatio = perfRatio;
+  out.windAdjusted = Boolean(windOpts.hasLiveWind);
+  out.windDeltaKt = windDeltaKt;
+  out.tempFactor = tempFactor;
+  out.liveModelGs = liveModelGs;
 
   // 4) Wind at the current point (live ElevateX wind preferred; planned winds otherwise).
   const pwd = _planAt(fixes, 'wd', alongNm), pws = _planAt(fixes, 'ws', alongNm);
@@ -3469,7 +3632,7 @@ function flightForecast(f, nowMs = Date.now()) {
     totalNm,
     eteMin: Number.isFinite(etaMs) ? Math.max(0, (etaMs - nowMs) / 60000) : NaN,
     gsPlan: Number.isFinite(gsPlanNow) ? gsPlanNow : NaN,
-    gsRatio,
+    gsRatio: out.gsRatio,
     crossNm,
     landingMs: Number.isFinite(etaMs) ? etaMs - taxiInS * 1000 : NaN,
     taxiInMin: taxiInS / 60,

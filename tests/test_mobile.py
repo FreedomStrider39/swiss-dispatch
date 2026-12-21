@@ -256,3 +256,50 @@ def test_mobile_timing_marks_for_progress_bar():
     assert marks[-1]["at"] == 0.8
     with session() as conn:
         conn.execute("DELETE FROM settings WHERE key = ?", (mobile.TIMING_MARKS_KEY,))
+
+
+def test_mobile_wind_aware_eta_and_tod():
+    # Eastbound route with a planned 50 kt tailwind (wind from 270) and 400 kt planned GS
+    # => planned TAS 350 kt. Live tracker reports the opposite wind (from 090, 50 kt headwind),
+    # so every remaining leg must slow down, moving ETA and TOD later than the OFP plan.
+    plan = {
+        "tod": 2,
+        "off_utc": "2026-12-21T10:00:00Z",
+        "on_utc": "2026-12-21T10:45:00Z",
+        "in_utc": "2026-12-21T10:50:00Z",
+        "taxi_in_s": 300,
+        "fixes": [
+            {"id": "A", "lat": 47.0, "lon": 5.0, "d": 0.0, "t": 0, "gs": 400, "wd": 270, "ws": 50, "st": "ORIG"},
+            {"id": "B", "lat": 47.0, "lon": 7.0, "d": 100.0, "t": 900, "gs": 400, "wd": 270, "ws": 50, "st": "CRZ"},
+            {"id": "TOD", "lat": 47.0, "lon": 9.0, "d": 200.0, "t": 1800, "gs": 400, "wd": 270, "ws": 50, "st": "TOD"},
+            {"id": "C", "lat": 47.0, "lon": 11.0, "d": 300.0, "t": 2700, "gs": 400, "wd": 270, "ws": 50, "st": "DES"},
+        ],
+    }
+    now = _ts("2026-12-21T10:15:00Z")
+    f = _flight(ofp_plan=plan)
+    f["eta_utc"] = "2026-12-21T10:50:00Z"
+    f["track"] = {
+        "status": "airborne",
+        "off_utc": "2026-12-21T10:00:00Z",
+        "position": {
+            "lat": 47.0, "lon": 7.0, "gs_kt": 300, "wind_dir": 90, "wind_kt": 50, "on_ground": 0, "alt_ft": 35000,
+        },
+    }
+    fc = mobile.flight_forecast(f, now)
+    assert fc["windAdjusted"] is True
+    assert fc["windDeltaKt"] < -80  # tailwind -100 kt vs plan
+    # Remaining 200 nm at 300 kt = 40 min, plus 5 min taxi-in => ETA 11:00Z.
+    # The wind anomaly decays over distance, so ETA lands just under 11:00Z (still ~8 min later than plan).
+    assert abs(fc["etaMs"] - _ts("2026-12-21T11:00:00Z")) < 120000
+    # TOD 100 nm ahead at ~300 kt => around 10:35Z (plan was 10:30Z).
+    assert abs(fc["todMs"] - _ts("2026-12-21T10:35:00Z")) < 60000
+    # Planned ETA (10:50Z) is earlier than the wind-corrected ETA.
+    assert fc["etaMs"] > _ts("2026-12-21T10:50:00Z")
+
+    # Same wind as planned -> wind anomaly ~0; the live speed sets the performance ratio.
+    f2 = {**f, "track": {**f["track"], "position": {**f["track"]["position"], "gs_kt": 400, "wind_dir": 270, "wind_kt": 50}}}
+    fc2 = mobile.flight_forecast(f2, now)
+    assert fc2["windAdjusted"] is True
+    assert abs(fc2["windDeltaKt"]) < 2
+    assert abs(fc2["etaMs"] - _ts("2026-12-21T10:50:00Z")) < 5000
+    assert abs(fc2["todMs"] - _ts("2026-12-21T10:30:00Z")) < 5000
