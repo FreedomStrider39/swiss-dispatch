@@ -1,0 +1,2498 @@
+import asyncio
+import json
+from datetime import timedelta
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app.db import row, session
+from app.main import app
+from app.services import chain as chain_service
+from app.services import simbrief as simbrief_service
+from app.services.flights import _timing as flight_timing, _turnaround_plan
+from app.services.times import iso, parse_iso
+from app.tracking.base import TrackState
+from app.tracking.service import apply_state
+from app.tracking.volanta import VolantaTracker, normalize_history_item
+
+DAY = "2027-06-15"
+AT = "2027-06-15T03:00:00Z"  # 05:00 local in Zurich, before the first push
+# A tiny valid PNG (1x1) standing in for the drawn / pasted signature image.
+SIG_PNG = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
+def file_flight(client: TestClient, **overrides) -> dict:
+    payload = {
+        "aircraft": "HB-IJL",
+        "flight_number": "LX1022",
+        "origin": "LSZH",
+        "dest": "EDDB",
+        "date": DAY,
+        "etd_local": "06:30",
+        "block_min": 70,
+    }
+    payload.update(overrides)
+    response = client.post(f"/api/flights?at={AT}", json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()["flight"]
+
+
+def test_meta_and_file_first_flight():
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        assert meta["tracker"] == "elevatex"
+        assert meta["trackers"] == ["elevatex", "volanta"]
+        assert meta["simbrief_configured"] is False
+        assert meta["elevatex_configured"] is False
+        assert meta["volanta_configured"] is False
+        assert meta["airline"]["icao"] == "SWR"
+        assert meta["airline"]["iata"] == "LX"
+        assert meta["airline"]["name"] == "SWISS International Air Lines"
+        assert len(meta["airlines"]) == 3
+        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW"]
+        regs = [a["reg"] for a in meta["airline"]["aircraft"]]
+        assert "HB-IJL" in regs
+        assert meta["home"]["icao"] == "LSZH"
+        assert meta["home"]["tz"] == "Europe/Zurich"
+        assert meta["airports_count"] > 25000
+        assert "airports" not in meta
+        lszh = client.get("/api/airports/LSZH").json()
+        assert lszh["airport"]["tz"] == "Europe/Zurich"
+        rwy_idents = {r["le_ident"] for r in lszh["runways"]} | {
+            r["he_ident"] for r in lszh["runways"]
+        }
+        assert {"10", "28", "14", "32", "16", "34"} <= rwy_idents
+        eddb = client.get("/api/airports/EDDB").json()
+        assert eddb["airport"]["tz"] == "Europe/Berlin"
+        # No timetable-source settings survived the pivot to manual filing.
+        assert "source" not in meta and "sources" not in meta
+        assert client.get("/api/health").json()["tracker"] == "elevatex"
+
+        flight = file_flight(client)
+        assert flight["flight_number"] == "LX1022"
+        assert flight["callsign"] == "SWR1022"
+        assert flight["aircraft"]["reg"] == "HB-IJL"
+        assert flight["aircraft"]["type_icao"] == "A320"
+        assert flight["origin"]["icao"] == "LSZH" and flight["origin"]["iata"] == "ZRH"
+        assert flight["dest"]["icao"] == "EDDB" and flight["dest"]["iata"] == "BER"
+        # Airport coordinates travel with the payload so the progression bar can follow
+        # the tracked aircraft position along the route.
+        assert 47.0 < flight["origin"]["lat"] < 48.0 and 8.0 < flight["origin"]["lon"] < 9.0
+        assert flight["dest"]["lat"] and flight["dest"]["lon"]
+        # 06:30 CEST in Zurich = 04:30Z; 70' block -> 05:40Z.
+        assert flight["filed_etd_utc"] == "2027-06-15T04:30:00Z"
+        assert flight["etd_utc"] == "2027-06-15T04:30:00Z"
+        assert flight["eta_utc"] == "2027-06-15T05:40:00Z"
+        assert flight["etd_local"] == "06:30" and flight["eta_local"] == "07:40"
+        assert flight["block_min"] == 70
+        assert flight["coordinated"] is False
+        assert flight["turn"] is None
+        assert flight["status"] == "upcoming"
+        assert flight["countdown"]["next"]["code"] == "OFP"
+        assert [m["code"] for m in flight["milestones"]] == [
+            "OFP", "GSX", "BOARD", "CLOSE", "PUSH",
+        ]
+        assert "dispatch.simbrief.com/options/custom" in flight["simbrief_url"]
+        assert "reg=HB-IJL" in flight["simbrief_url"]
+        assert "orig=LSZH" in flight["simbrief_url"]
+        assert "dest=EDDB" in flight["simbrief_url"]
+        assert flight["ofp_url"] is None  # no SimBrief user id configured
+
+        listing = client.get(f"/api/flights?at={AT}&track=false").json()
+        assert [f["id"] for f in listing["flights"]] == [flight["id"]]
+
+
+def test_airport_search_and_runways_full_database():
+    with TestClient(app) as client:
+        # ICAO, IATA, name and city searches hit the worldwide database.
+        assert client.get("/api/airports?q=KJFK").json()["airports"][0]["icao"] == "KJFK"
+        zrh = client.get("/api/airports?q=ZRH").json()["airports"]
+        assert zrh[0]["icao"] == "LSZH"
+        heathrow = client.get("/api/airports?q=Heathrow").json()["airports"]
+        assert any(a["icao"] == "EGLL" for a in heathrow)
+        tokyo = client.get("/api/airports?q=Tokyo&limit=10").json()["airports"]
+        assert any(a["icao"] in ("RJTT", "RJAA", "RJTO") for a in tokyo)
+        # Single-airport endpoint accepts ICAO or IATA and returns open runways.
+        assert client.get("/api/airports/ZZZZ").status_code == 404
+        lszh = client.get("/api/airports/ZRH").json()
+        assert lszh["airport"]["icao"] == "LSZH"
+        egll = client.get("/api/airports/EGLL").json()["runways"]
+        idents = {r["le_ident"] for r in egll} | {r["he_ident"] for r in egll}
+        assert {"09L", "27R", "09R", "27L"} <= idents
+        assert all(r["closed"] == 0 for r in egll)
+        # Empty query returns a featured scheduled-service list.
+        featured = client.get("/api/airports").json()["airports"]
+        assert featured and all(a["scheduled_service"] == 1 for a in featured)
+        # Wildcard characters in the query are treated literally.
+        assert client.get("/api/airports?q=%25").status_code == 200
+
+        # Alternate validation uses the full database.
+        base = {
+            "aircraft": "HB-IJL",
+            "flight_number": "LX1022",
+            "origin": "LSZH",
+            "dest": "KJFK",
+            "date": DAY,
+            "etd_local": "06:30",
+            "block_min": 540,
+        }
+        bad = client.post(f"/api/flights?at={AT}", json={**base, "alternate": "ZZZZ"})
+        assert bad.status_code == 400
+        assert "alternate" in bad.json()["detail"].lower()
+        good = client.post(f"/api/flights?at={AT}", json={**base, "alternate": "KEWR"})
+        assert good.status_code == 200, good.text
+        flight = good.json()["flight"]
+        assert flight["dest"]["icao"] == "KJFK"
+        assert flight["dest"]["tz"] == "America/New_York"
+        assert flight["alternate"] == "KEWR"
+        client.delete(f"/api/flights/{flight['id']}?at={AT}")
+
+
+def test_turnaround_coordination_shifts_and_restores():
+    with TestClient(app) as client:
+        a = file_flight(client)  # push 04:30Z, in-block 05:40Z, A320 (medium)
+        assert a["timing"]["code"] == "on_time" and a["timing"]["label"] == "ON TIME"
+        # B is filed at 08:05 Berlin = 06:05Z. After A's 05:40Z in-block the
+        # turnaround at EDDB (outstation) is 45' medium + 10' outstation = 55',
+        # so the earliest legal push is 06:35Z and B is coordinated +30'.
+        res = client.post(
+            f"/api/flights?at={AT}",
+            json={
+                "aircraft": "HB-IJL",
+                "flight_number": "LX1023",
+                "origin": "EDDB",
+                "dest": "LSZH",
+                "date": DAY,
+                "etd_local": "08:05",
+                "block_min": 70,
+            },
+        ).json()
+        b = res["flight"]
+        assert b["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert b["eta_utc"] == "2027-06-15T07:45:00Z"
+        assert b["coordinated"] is True
+        assert b["etd_local"] == "08:35" and b["filed_etd_local"] == "08:05"
+        assert "LX1022" in b["recalc_note"]
+        assert any(s["flight_id"] == b["id"] for s in res["shifts"])
+        turn = b["turn"]
+        assert turn["from_flight"] == "LX1022"
+        assert turn["basis"] == "planned" and turn["basis_label"] == "coordinated ETA"
+        assert turn["in_utc"] == "2027-06-15T05:40:00Z"
+        assert turn["earliest_push_utc"] == "2027-06-15T06:35:00Z"
+        assert turn["min_turn"] == 55
+        assert turn["base_turn_min"] == 45 and turn["outstation_extra_min"] == 10
+        assert turn["turn_airport"] == "EDDB" and turn["airport_role"] == "outstation"
+        assert turn["category"] == "medium"
+        assert turn["slack_min"] == 0
+        assert turn["filed_slack_min"] == -30
+        assert turn["coordinated"] is True and turn["shift_min"] == 30
+        assert b["timing"]["code"] == "delayed"
+        assert b["timing"]["label"] == "DELAYED"
+        assert b["timing"]["delay_min"] == 30
+
+        # C is filed at 09:45 Zurich = 07:45Z, exactly when B lands (no block
+        # overlap), at the LSZH home base (45' gap). B lands 07:45Z;
+        # +45' = 08:30Z, so C is coordinated +45'.
+        c = file_flight(
+            client, flight_number="LX1024", origin="LSZH", dest="EDDM",
+            etd_local="09:45", block_min=60,
+        )
+        assert c["filed_etd_utc"] == "2027-06-15T07:45:00Z"
+        assert c["etd_utc"] == "2027-06-15T08:30:00Z"
+        assert c["eta_utc"] == "2027-06-15T09:30:00Z"
+        assert c["coordinated"] is True and c["turn"]["shift_min"] == 45
+        assert c["turn"]["min_turn"] == 45 and c["turn"]["outstation_extra_min"] == 0
+        assert c["turn"]["is_home_base"] is True and c["turn"]["airport_role"] == "home_base"
+        assert c["timing"]["code"] == "late" and c["timing"]["delay_min"] == 45
+
+        # A different aircraft never inherits HB-IJL's turnarounds.
+        d = file_flight(
+            client, aircraft="HB-IJN", flight_number="1100",
+            origin="LSZH", dest="LSGG", etd_local="06:00", block_min=40,
+        )
+        assert d["flight_number"] == "LX1100"
+        assert d["callsign"] == "SWR1100"
+        assert d["etd_utc"] == "2027-06-15T04:00:00Z"
+        assert d["turn"] is None and d["coordinated"] is False
+
+        # Edit A earlier: 06:00 Zurich = 04:00Z, in-block 05:10Z.
+        # B's earliest push becomes 06:05Z, exactly its filed time, so B returns
+        # to 06:05Z and C moves from 08:30Z to 08:00Z.
+        patched = client.patch(
+            f"/api/flights/{a['id']}?at={AT}", json={"etd_local": "06:00"}
+        ).json()
+        assert patched["flight"]["filed_etd_utc"] == "2027-06-15T04:00:00Z"
+        assert patched["flight"]["eta_utc"] == "2027-06-15T05:10:00Z"
+        shifted_ids = {s["flight_id"] for s in patched["shifts"]}
+        assert {b["id"], c["id"]} <= shifted_ids
+
+        flights = {
+            f["id"]: f
+            for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        }
+        assert flights[b["id"]]["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert flights[b["id"]]["eta_utc"] == "2027-06-15T07:15:00Z"
+        assert flights[b["id"]]["coordinated"] is False
+        assert flights[b["id"]]["recalc_note"] is None
+        assert flights[b["id"]]["turn"]["slack_min"] == 0
+        assert flights[b["id"]]["turn"]["from_flight"] == "LX1022"
+        assert flights[c["id"]]["etd_utc"] == "2027-06-15T08:00:00Z"
+        assert flights[c["id"]]["eta_utc"] == "2027-06-15T09:00:00Z"
+        assert flights[c["id"]]["coordinated"] is True
+        assert flights[c["id"]]["turn"]["from_flight"] == "LX1023"
+        assert flights[c["id"]]["turn"]["shift_min"] == 15
+        assert flights[b["id"]]["timing"]["code"] == "on_time"
+        assert flights[c["id"]]["timing"]["code"] == "delayed"
+        assert flights[c["id"]]["timing"]["delay_min"] == 15
+
+        # Notes-only patch keeps schedule and coordination intact.
+        noted = client.patch(
+            f"/api/flights/{b['id']}?at={AT}",
+            json={"notes": "Expect LSZH hold"},
+        ).json()["flight"]
+        assert noted["notes"] == "Expect LSZH hold"
+        assert noted["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+
+        # Deleting B frees C: its previous flight is now A (in-block 05:10Z,
+        # earliest push 05:55Z with the 45' home-base gap), so C returns to its
+        # filed 07:45Z push with 110' spare.
+        deleted = client.delete(f"/api/flights/{b['id']}?at={AT}").json()
+        assert deleted["ok"] is True
+        assert any(s["flight_id"] == c["id"] for s in deleted["shifts"])
+        flights = {
+            f["id"]: f
+            for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        }
+        assert b["id"] not in flights
+        assert flights[c["id"]]["etd_utc"] == "2027-06-15T07:45:00Z"
+        assert flights[c["id"]]["eta_utc"] == "2027-06-15T08:45:00Z"
+        assert flights[c["id"]]["coordinated"] is False
+        assert flights[c["id"]]["turn"]["from_flight"] == "LX1022"
+        assert flights[c["id"]]["turn"]["slack_min"] == 110
+
+
+def test_tracker_actuals_recalculate_downstream():
+    with TestClient(app) as client:
+        a = file_flight(client)  # LX1022 push 04:30Z, block 70
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,
+        )
+        # Turnaround at EDDB outstation = 45' medium + 10' outstation = 55'.
+        # Coordinated from A's planned ETA: 05:40Z + 55' = 06:35Z.
+        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert b["eta_utc"] == "2027-06-15T07:45:00Z"
+
+        # Deterministic ElevateX-style actuals: A blocks in at 06:45Z.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(
+                conn,
+                aircraft,
+                TrackState(
+                    reg="HB-IJL",
+                    callsign="SWR1022",
+                    flight_number="LX1022",
+                    status="in_block",
+                    out_utc="2027-06-15T05:50:00Z",
+                    off_utc="2027-06-15T06:00:00Z",
+                    on_utc="2027-06-15T06:40:00Z",
+                    in_utc="2027-06-15T06:45:00Z",
+                    source="elevatex",
+                ),
+                parse_iso("2027-06-15T06:50:00Z"),
+            )
+        assert event and event.get("recalc")
+        # 06:45Z + 55' = 07:40Z -> B shifts +95' from its 06:05Z filed push.
+        recalc = next(s for s in event["recalc"] if s["flight_id"] == b["id"])
+        assert recalc["new_etd_utc"] == "2027-06-15T07:40:00Z"
+        assert recalc["shift_min"] == 95
+
+        out = client.get(f"/api/flights?reg=HB-IJL&at=2027-06-15T06:50:00Z&track=false").json()
+        by_id = {f["id"]: f for f in out["flights"]}
+        a_now, b_now = by_id[a["id"]], by_id[b["id"]]
+        assert a_now["status"] == "completed"
+        assert a_now["track"]["source"] == "elevatex"
+        assert a_now["track"]["in_utc"] == "2027-06-15T06:45:00Z"
+        assert a_now["track"]["status"] == "in_block"
+        # Actual in-block 06:45Z vs scheduled arrival 05:40Z -> 65 min late.
+        assert a_now["timing"]["code"] == "late"
+        assert a_now["timing"]["delay_min"] == 65
+        assert a_now["timing"]["basis"] == "actual_in"
+        assert b_now["timing"]["code"] == "late"
+        assert b_now["timing"]["delay_min"] == 95
+        assert b_now["etd_utc"] == "2027-06-15T07:40:00Z"
+        assert b_now["eta_utc"] == "2027-06-15T08:50:00Z"
+        assert b_now["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+        assert "LX1022" in b_now["recalc_note"]
+        assert "2027-06-15T07:40:00Z" in b_now["recalc_note"]
+        assert b_now["turn"]["basis"] == "actual_in"
+        assert b_now["turn"]["in_utc"] == "2027-06-15T06:45:00Z"
+        assert b_now["turn"]["earliest_push_utc"] == "2027-06-15T07:40:00Z"
+        assert b_now["turn"]["min_turn"] == 55
+        assert b_now["turn"]["slack_min"] == 0
+        assert b_now["turn"]["coordinated"] is True
+
+        # Countdown endpoint reflects the recalculated ETD: 50 min to push.
+        cd = client.get(f"/api/flights/{b['id']}/countdown?at=2027-06-15T06:50:00Z").json()
+        assert cd["seconds_to_etd"] == 50 * 60
+        # OFP (-60) is done; GSX/boarding (-35) comes next at 07:05Z.
+        assert cd["next"]["code"] == "GSX"
+
+
+def test_tracker_clears_actuals_when_flight_returns_to_scheduled():
+    with TestClient(app) as client:
+        a = file_flight(client)
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,
+        )
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(
+                conn,
+                aircraft,
+                TrackState(
+                    reg="HB-IJL",
+                    callsign="SWR1022",
+                    flight_number="LX1022",
+                    status="in_block",
+                    out_utc="2027-06-15T05:20:00Z",
+                    off_utc="2027-06-15T05:30:00Z",
+                    on_utc="2027-06-15T06:35:00Z",
+                    in_utc="2027-06-15T06:40:00Z",
+                    source="elevatex",
+                ),
+                parse_iso("2027-06-15T06:45:00Z"),
+            )
+        assert event and event.get("recalc")
+        day = client.get(
+            "/api/flights?reg=HB-IJL&at=2027-06-15T06:45:00Z&track=false"
+        ).json()
+        by_id = {f["id"]: f for f in day["flights"]}
+        a_now, b_now = by_id[a["id"]], by_id[b["id"]]
+        assert a_now["track"]["source"] == "elevatex"
+        assert a_now["track"]["status"] == "in_block"
+        assert a_now["track"]["in_utc"] == "2027-06-15T06:40:00Z"
+        # A in-block 06:40Z + 55' at EDDB = 07:35Z; filed 06:05Z -> +90'.
+        assert b_now["etd_utc"] == "2027-06-15T07:35:00Z"
+        assert b_now["turn"]["basis"] == "actual_in"
+        assert b_now["turn"]["from_flight"] == "LX1022"
+        assert b_now["turn"]["min_turn"] == 55
+
+        # Tracker reports pre-departure again: actuals clear and A is scheduled.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            cleared = apply_state(
+                conn,
+                aircraft,
+                TrackState(
+                    reg="HB-IJL",
+                    callsign="SWR1022",
+                    flight_number="LX1022",
+                    status="scheduled",
+                    source="elevatex",
+                ),
+                parse_iso(AT),
+            )
+        assert cleared is not None and cleared.get("recalc")
+        earlier = client.get(f"/api/flights?reg=HB-IJL&at={AT}&track=false").json()
+        by_id = {f["id"]: f for f in earlier["flights"]}
+        a_early, b_early = by_id[a["id"]], by_id[b["id"]]
+        assert a_early["status"] == "upcoming"
+        assert a_early["track"]["status"] == "scheduled"
+        assert a_early["track"]["out_utc"] is None and a_early["track"]["in_utc"] is None
+        pos = a_early["track"]["position"] or {}
+        assert "lat" not in pos and "on_ground" not in pos
+        assert b_early["turn"]["basis"] == "planned"
+        assert b_early["turn"]["min_turn"] == 55
+        assert b_early["etd_utc"] == "2027-06-15T06:35:00Z"
+
+
+def _volanta_history_record(day: str, **overrides) -> dict:
+    flight = {
+        "id": f"volanta-{day}",
+        "callsign": "SWR1022",
+        "flightNumber": "LX1022",
+        "originIcao": "LSZH",
+        "destinationIcao": "EDDB",
+        "aircraftRegistration": "HB-IJL",
+        "state": "Completed",
+        "offBlocksTime": f"{day}T04:28:00.000000",
+        "onBlocksTime": f"{day}T05:44:00.000000",
+        "actualRealTimeOffBlocksTime": f"{day}T04:28:00.000000",
+        "actualRealTimeDepartureTime": f"{day}T04:41:00.000000",
+        "actualRealTimeArrivalTime": f"{day}T05:37:00.000000",
+        "actualRealTimeOnBlocksTime": f"{day}T05:44:00.000000",
+        "updatedAt": f"{day}T05:46:00.000000",
+        "deletedAt": None,
+        "hasDiverted": False,
+        "positions": [],
+    }
+    flight.update(overrides)
+    return {"flight": flight, "summarisedPositions": []}
+
+
+def test_volanta_history_applies_completed_flight_and_ignores_old_entries():
+    with TestClient(app) as client:
+        a = file_flight(client)  # LX1022 push 04:30Z, block 70
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,
+        )
+        # Turnaround at EDDB outstation = 55': 05:40Z + 55' = 06:35Z.
+        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            # Yesterday's Volanta flight with the same flight number must NOT be
+            # applied to today's planned LX1022.
+            old_state = normalize_history_item(_volanta_history_record("2026-12-19"))
+            old_event = apply_state(
+                conn, aircraft, old_state, parse_iso("2027-06-15T03:00:00Z")
+            )
+        assert old_event is None
+
+        # Today's completed Volanta flight: exact logbook actuals are applied
+        # and cascade to LX1023 (in-block 05:44Z + 55' = 06:39Z).
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            new_state = normalize_history_item(_volanta_history_record("2027-06-15"))
+            event = apply_state(
+                conn, aircraft, new_state, parse_iso("2027-06-15T05:48:00Z")
+            )
+        assert event and event.get("recalc")
+        recalc = next(s for s in event["recalc"] if s["flight_id"] == b["id"])
+        assert recalc["new_etd_utc"] == "2027-06-15T06:39:00Z"
+        assert recalc["shift_min"] == 34
+
+        out = client.get(
+            "/api/flights?reg=HB-IJL&at=2027-06-15T05:48:00Z&track=false"
+        ).json()
+        by_id = {f["id"]: f for f in out["flights"]}
+        a_now, b_now = by_id[a["id"]], by_id[b["id"]]
+        assert a_now["status"] == "completed"
+        assert a_now["track"]["source"] == "volanta"
+        assert a_now["track"]["status"] == "in_block"
+        assert a_now["track"]["out_utc"] == "2027-06-15T04:28:00Z"
+        assert a_now["track"]["off_utc"] == "2027-06-15T04:41:00Z"
+        assert a_now["track"]["on_utc"] == "2027-06-15T05:37:00Z"
+        assert a_now["track"]["in_utc"] == "2027-06-15T05:44:00Z"
+        # Arrival 05:44Z vs scheduled 05:40Z -> 4 min late, on time.
+        assert a_now["timing"]["basis"] == "actual_in"
+        assert a_now["timing"]["delay_min"] == 4
+        assert a_now["timing"]["code"] == "on_time"
+        assert b_now["etd_utc"] == "2027-06-15T06:39:00Z"
+        assert b_now["eta_utc"] == "2027-06-15T07:49:00Z"
+        assert b_now["turn"]["basis"] == "actual_in"
+        assert b_now["turn"]["from_flight"] == "LX1022"
+        assert b_now["turn"]["in_utc"] == "2027-06-15T05:44:00Z"
+        assert b_now["turn"]["min_turn"] == 55
+        assert b_now["turn"]["slack_min"] == 0
+
+
+def test_volanta_tracker_fetches_profile_history_and_live_feed():
+    with TestClient(app) as client:
+        client.patch(
+            "/api/settings",
+            json={"tracker": "volanta", "volanta_username": "Pilot_One"},
+        )
+        flight = file_flight(client)  # HB-IJL LSZH->EDDB 04:30Z-05:40Z
+        today_history = _volanta_history_record("2027-06-15")
+        later_history = _volanta_history_record(
+            "2027-06-15",
+            id="volanta-later-flight",
+            offBlocksTime="2027-06-15T09:30:00.000000",
+            onBlocksTime="2027-06-15T10:20:00.000000",
+            actualRealTimeOffBlocksTime="2027-06-15T09:30:00.000000",
+            actualRealTimeDepartureTime="2027-06-15T09:40:00.000000",
+            actualRealTimeArrivalTime="2027-06-15T10:15:00.000000",
+            actualRealTimeOnBlocksTime="2027-06-15T10:20:00.000000",
+            updatedAt="2027-06-15T10:22:00.000000",
+        )
+        payloads = {
+            "history": [_volanta_history_record("2026-12-19")],
+            "live": [],
+        }
+
+        def live_item(**overrides):
+            item = {
+                "id": "01a2932f-live-1",
+                "callsign": "SWR1022",
+                "flightNumber": "LX1022",
+                "originIcao": "LSZH",
+                "destinationIcao": "EDDB",
+                "network": "Volanta",
+                "networkUserName": "Pilot_One",
+                "aircraftIcao": "A320",
+                "aircraftRegistration": "HB-IJL",
+                "position": {
+                    "latitude": 47.6,
+                    "longitude": 10.2,
+                    "altitude": 15000,
+                    "groundSpeed": 280,
+                    "onGround": False,
+                    "time": "2027-06-15T04:50:10Z",
+                    "simZuluTime": "2027-06-15T04:50:05Z",
+                },
+            }
+            item.update(overrides)
+            return item
+
+        calls: list[str] = []
+        payloads["live"] = [live_item()]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.path)
+            if request.url.path == "/api/v1/Profiles/Pilot_One":
+                return httpx.Response(200, json={"id": "user-uuid-1", "userName": "Pilot_One"})
+            if request.url.path == "/api/v1/Flights/user/user-uuid-1":
+                return httpx.Response(200, json=payloads["history"])
+            if request.url.path == "/api/v1/Flights/Volanta/Slim":
+                # Another pilot flying the same registration must be ignored.
+                other = live_item(
+                    id="other-live", networkUserName="Someone_Else", callsign="SWR9999",
+                    flightNumber="LX9999",
+                )
+                return httpx.Response(200, json=[other, *payloads["live"]])
+            return httpx.Response(404)
+
+        async def run_once(now_iso: str, twice: bool = False):
+            tracker = VolantaTracker()
+            tracker._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            try:
+                with session() as conn:
+                    aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+                    first = await tracker.get_states(conn, aircraft, parse_iso(now_iso))
+                    second = (
+                        await tracker.get_states(conn, aircraft, parse_iso(now_iso))
+                        if twice
+                        else None
+                    )
+            finally:
+                await tracker.aclose()
+            return first, second
+
+        try:
+            states, cached_states = asyncio.run(run_once("2027-06-15T04:50:00Z", twice=True))
+            # Profile + logbook + live feed fetched once; second call uses the cache.
+            assert calls == [
+                "/api/v1/Profiles/Pilot_One",
+                "/api/v1/Flights/user/user-uuid-1",
+                "/api/v1/Flights/Volanta/Slim",
+            ]
+            assert cached_states == states
+            # Only the live flight is relevant to today's planned flight; the
+            # old logbook flight (same callsign, different day) is dropped.
+            assert len(states) == 1
+            live = states[0]
+            assert live.status == "airborne" and live.source == "volanta"
+            assert live.callsign == "SWR1022" and live.flight_number == "LX1022"
+            assert live.reg == "HB-IJL"
+            assert live.alt_ft == 15000 and live.on_ground is False
+            # First airborne observation gives provisional off-block/take-off times.
+            assert live.out_utc == "2027-06-15T04:50:10Z"
+            assert live.off_utc == "2027-06-15T04:50:10Z"
+            assert live.observed_at == "2027-06-15T04:50:10Z"
+
+            # After landing: on-ground near the destination is classified as landed
+            # and gets a provisional landing time from first observation.
+            calls.clear()
+            with session() as conn:
+                eddb = row(conn, "SELECT lat, lon FROM airport WHERE icao = 'EDDB'")
+            payloads["live"] = [
+                live_item(
+                    id="01a2932f-live-2",
+                    position={
+                        "latitude": eddb["lat"],
+                        "longitude": eddb["lon"],
+                        "altitude": 180,
+                        "groundSpeed": 8,
+                        "onGround": True,
+                        "time": "2027-06-15T05:42:00Z",
+                    },
+                )
+            ]
+            landed_states, _ = asyncio.run(run_once("2027-06-15T05:43:00Z"))
+            assert len(landed_states) == 1
+            landed = landed_states[0]
+            assert landed.status == "landed" and landed.on_ground is True
+            assert landed.on_utc == "2027-06-15T05:42:00Z"
+
+            # Completed flight: the logbook supplies exact times. When the
+            # logbook has several flights with the same callsign, only the one
+            # whose block window is closest to the planned flight is applied.
+            payloads["live"] = []
+            payloads["history"] = [
+                _volanta_history_record("2026-12-19"),
+                later_history,
+                today_history,
+            ]
+            completed_states, _ = asyncio.run(run_once("2027-06-15T05:50:00Z"))
+            assert len(completed_states) == 1
+            completed = completed_states[0]
+            assert completed.status == "in_block"
+            assert completed.out_utc == "2027-06-15T04:28:00Z"
+            assert completed.in_utc == "2027-06-15T05:44:00Z"
+            assert completed.off_utc == "2027-06-15T04:41:00Z"
+            assert completed.on_utc == "2027-06-15T05:37:00Z"
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_delay_cascades_through_a_multi_leg_chain():
+    with TestClient(app) as client:
+        a = file_flight(client)  # LX1022 LSZH->EDDB 04:30Z, lands 05:40Z
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,  # filed 06:05Z
+        )
+        c = file_flight(
+            client, flight_number="LX1024", origin="LSZH", dest="EDDM",
+            etd_local="09:50", block_min=60,  # filed 07:50Z, after B's 07:45Z ETA
+        )
+        # Initial chain: B +30' (EDDB 55'), C +40' on top of B.
+        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert c["etd_utc"] == "2027-06-15T08:30:00Z"
+        assert b["timing"]["code"] == "delayed" and b["timing"]["delay_min"] == 30
+        assert c["timing"]["code"] == "delayed" and c["timing"]["delay_min"] == 40
+
+        def report_a_in_block(in_utc):
+            with session() as conn:
+                aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+                return apply_state(
+                    conn,
+                    aircraft,
+                    TrackState(
+                        reg="HB-IJL",
+                        callsign="SWR1022",
+                        flight_number="LX1022",
+                        status="in_block",
+                        in_utc=in_utc,
+                        source="elevatex",
+                    ),
+                    parse_iso(in_utc),
+                )
+
+        # A lands 5 min late (05:45Z): B slips to 06:40Z (+35' delayed) and
+        # C slips again to 08:35Z (+45' late) even though B has no actuals yet.
+        event = report_a_in_block("2027-06-15T05:45:00Z")
+        assert event and event.get("recalc")
+        changes = {s["flight_number"]: s for s in event["recalc"]}
+        assert changes["LX1023"]["new_etd_utc"] == "2027-06-15T06:40:00Z"
+        assert changes["LX1023"]["shift_min"] == 35
+        assert changes["LX1024"]["new_etd_utc"] == "2027-06-15T08:35:00Z"
+        assert changes["LX1024"]["shift_min"] == 45
+
+        out = {
+            f["flight_number"]: f
+            for f in client.get(
+                "/api/flights?reg=HB-IJL&at=2027-06-15T05:50:00Z&track=false"
+            ).json()["flights"]
+        }
+        assert out["LX1022"]["timing"]["code"] == "on_time"  # actual +5'
+        assert out["LX1023"]["timing"]["code"] == "delayed"
+        assert out["LX1023"]["timing"]["delay_min"] == 35
+        assert out["LX1023"]["timing"]["basis"] == "turnaround"
+        assert "LX1022" in out["LX1023"]["recalc_note"]
+        assert out["LX1024"]["timing"]["code"] == "late"
+        assert out["LX1024"]["timing"]["delay_min"] == 45
+        assert "LX1023" in out["LX1024"]["recalc_note"]
+
+        # A slips further to 06:30Z (+50'): both B and C cascade again.
+        event2 = report_a_in_block("2027-06-15T06:30:00Z")
+        changes2 = {s["flight_number"]: s for s in event2["recalc"]}
+        assert changes2["LX1023"]["new_etd_utc"] == "2027-06-15T07:25:00Z"
+        assert changes2["LX1023"]["shift_min"] == 80
+        assert changes2["LX1024"]["new_etd_utc"] == "2027-06-15T09:20:00Z"
+        assert changes2["LX1024"]["shift_min"] == 90
+        out2 = {
+            f["flight_number"]: f
+            for f in client.get(
+                "/api/flights?reg=HB-IJL&at=2027-06-15T06:35:00Z&track=false"
+            ).json()["flights"]
+        }
+        assert out2["LX1022"]["timing"]["code"] == "late"
+        assert out2["LX1022"]["timing"]["delay_min"] == 50
+        assert out2["LX1023"]["timing"]["code"] == "late"
+        assert out2["LX1024"]["timing"]["code"] == "late"
+        assert out2["LX1024"]["timing"]["delay_min"] == 90
+
+
+def test_aircraft_lock_prevents_overlapping_planned_flights():
+    with TestClient(app) as client:
+        first = file_flight(client)  # HB-IJL 04:30Z–05:40Z
+        assert first["filed_etd_utc"] == "2027-06-15T04:30:00Z"
+        assert first["eta_utc"] == "2027-06-15T05:40:00Z"
+
+        # Any overlapping block on the same aircraft is rejected with a clear lock error.
+        for etd in ("06:45", "07:00", "07:30"):
+            blocked = client.post(f"/api/flights?at={AT}", json={
+                "aircraft": "HB-IJL", "flight_number": "LX1025", "origin": "LSZH",
+                "dest": "EDDB", "date": DAY, "etd_local": etd, "block_min": 70,
+            })
+            assert blocked.status_code == 409, blocked.text
+            detail = blocked.json()["detail"]
+            assert "HB-IJL is locked by LX1022" in detail
+            assert "cannot be double-booked" in detail
+
+        # Starting exactly at the previous ETA is not an overlap; it is allowed
+        # and coordinated for the EDDB outstation turnaround (55').
+        boundary = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="07:40", block_min=70,  # 05:40Z = first ETA
+        )
+        assert boundary["filed_etd_utc"] == "2027-06-15T05:40:00Z"
+        assert boundary["etd_utc"] == "2027-06-15T06:35:00Z"
+
+        # A different aircraft can be planned at the same time.
+        other = file_flight(
+            client, aircraft="HB-IJN", flight_number="LX1100",
+            etd_local="06:30", block_min=70,
+        )
+        assert other["etd_utc"] == "2027-06-15T04:30:00Z"
+
+        # Amending an existing flight onto a locked aircraft/time is rejected.
+        move = client.patch(f"/api/flights/{other['id']}?at={AT}", json={"aircraft": "HB-IJL"})
+        assert move.status_code == 409
+        assert "HB-IJL is locked" in move.json()["detail"]
+        earlier = client.patch(
+            f"/api/flights/{boundary['id']}?at={AT}", json={"etd_local": "07:10"}
+        )
+        assert earlier.status_code == 409
+        assert "HB-IJL is locked by LX1022" in earlier.json()["detail"]
+
+        # Notes-only edits don't re-run the lock check.
+        noted = client.patch(
+            f"/api/flights/{boundary['id']}?at={AT}", json={"notes": "Gate B"}
+        )
+        assert noted.status_code == 200
+        assert noted.json()["flight"]["notes"] == "Gate B"
+
+        # Once the blocking flights are cancelled the time is available again.
+        client.delete(f"/api/flights/{boundary['id']}?at={AT}")
+        client.delete(f"/api/flights/{first['id']}?at={AT}")
+        freed = file_flight(
+            client, flight_number="LX1026", etd_local="06:45", block_min=70,
+        )
+        assert freed["filed_etd_utc"] == "2027-06-15T04:45:00Z"
+
+
+def test_flight_release_signoff_void_on_amendment_and_completion():
+    with TestClient(app) as client:
+        flight = file_flight(client)  # LX1022, push 04:30Z
+        fid = flight["id"]
+        assert flight["released"] is False
+        assert flight["released_at_utc"] is None and flight["released_by"] is None
+
+        # Sign first (drawn / pasted signature image), then type your name as PIC.
+        assert client.patch("/api/settings", json={"pilot_name": "Etienne Pilot"}).status_code == 200
+        for bad_signature in ("", "   "):
+            missing = client.post(
+                f"/api/flights/{fid}/release?at={AT}",
+                json={"signature": bad_signature, "signature_image": SIG_PNG},
+            )
+            assert missing.status_code == 400
+            assert "cannot be signed without" in missing.json()["detail"]
+        assert (
+            client.post(
+                f"/api/flights/{fid}/release?at={AT}", json={"signature": "A", "signature_image": SIG_PNG}
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                f"/api/flights/{fid}/release?at={AT}",
+                json={"signature": "x" * 81, "signature_image": SIG_PNG},
+            ).status_code
+            == 400
+        )
+        wrong_pic = client.post(
+            f"/api/flights/{fid}/release?at={AT}",
+            json={"signature": "Someone Else", "signature_image": SIG_PNG},
+        )
+        assert wrong_pic.status_code == 400
+        assert (
+            "Please enter your name exactly as it appears on your pilot profile (PIC: Etienne Pilot)"
+            in wrong_pic.json()["detail"]
+        )
+
+        # The drawn / pasted signature image is mandatory too — a name alone cannot sign.
+        no_image = client.post(
+            f"/api/flights/{fid}/release?at={AT}", json={"signature": "Etienne Pilot"}
+        )
+        assert no_image.status_code == 400
+        assert "Please draw or paste your signature first" in no_image.json()["detail"]
+        for bad_image in ("not-an-image", "data:image/png;base64,AAAA", "data:text/plain;base64,aGVsbG8="):
+            rejected = client.post(
+                f"/api/flights/{fid}/release?at={AT}",
+                json={"signature": "Etienne Pilot", "signature_image": bad_image},
+            )
+            assert rejected.status_code == 400
+
+        # PIC signs the release (signature image stored; whitespace-normalized name, UTC time + event).
+        signed_at = "2027-06-15T03:35:00Z"
+        r = client.post(
+            f"/api/flights/{fid}/release?at={signed_at}",
+            json={"signature": "  Etienne   Pilot  ", "signature_image": SIG_PNG},
+        )
+        assert r.status_code == 200, r.text
+        released = r.json()["flight"]
+        assert released["released"] is True
+        assert released["released_by"] == "Etienne Pilot"
+        assert released["released_at_utc"] == signed_at
+        assert released["release_signature"] == SIG_PNG
+        assert released["events"][0]["kind"] == "released"
+        assert "Etienne Pilot" in released["events"][0]["detail"]
+
+        # Remarks-only edits do not void the release (or its signature).
+        noted = client.patch(
+            f"/api/flights/{fid}?at={AT}", json={"notes": "Gate A42"}
+        ).json()
+        assert noted["release_voided"] is False
+        assert noted["flight"]["released"] is True
+        assert noted["flight"]["released_by"] == "Etienne Pilot"
+        assert noted["flight"]["release_signature"] == SIG_PNG
+
+        # Amending an operational detail voids the release and its signature, and logs it.
+        amended = client.patch(
+            f"/api/flights/{fid}?at={AT}", json={"etd_local": "07:00"}
+        ).json()
+        assert amended["release_voided"] is True
+        assert amended["flight"]["released"] is False
+        assert amended["flight"]["released_at_utc"] is None
+        assert amended["flight"]["released_by"] is None
+        assert amended["flight"]["release_signature"] is None
+        event_kinds = [e["kind"] for e in amended["flight"]["events"]]
+        assert "release_void" in event_kinds
+
+        # Re-sign with different casing/spacing: accepted, recorded as the canonical pilot name.
+        resigned = client.post(
+            f"/api/flights/{fid}/release?at={signed_at}",
+            json={"signature": "  etienne   PILOT ", "signature_image": SIG_PNG},
+        )
+        assert resigned.status_code == 200, resigned.text
+        assert resigned.json()["flight"]["released_by"] == "Etienne Pilot"
+        assert resigned.json()["flight"]["release_signature"] == SIG_PNG
+        voided = client.delete(f"/api/flights/{fid}/release?at={AT}").json()
+        assert voided["flight"]["released"] is False
+        assert voided["flight"]["release_signature"] is None
+        assert voided["flight"]["events"][0]["kind"] == "release_void"
+        assert "voided by pilot" in voided["flight"]["events"][0]["detail"]
+        # Idempotent void.
+        assert client.delete(f"/api/flights/{fid}/release?at={AT}").status_code == 200
+
+        # Once the flight is completed, a release can no longer be signed.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(
+                conn,
+                aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="in_block", out_utc="2027-06-15T05:00:00Z",
+                    in_utc="2027-06-15T06:00:00Z", source="volanta",
+                ),
+                parse_iso("2027-06-15T06:05:00Z"),
+            )
+        assert event is not None
+        late = client.post(
+            "/api/flights/%d/release?at=2027-06-15T06:10:00Z" % fid,
+            json={"signature": "Etienne Pilot", "signature_image": SIG_PNG},
+        )
+        assert late.status_code == 400
+        assert "already completed" in late.json()["detail"]
+        assert (
+            client.post(
+                "/api/flights/999999/release", json={"signature": "X Y", "signature_image": SIG_PNG}
+            ).status_code
+            == 404
+        )
+
+
+def test_full_swiss_group_fleet_and_geneva_second_home_base():
+    from app.swiss_fleet import ALL_FLEET, SWISS_FLEET
+
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        assert set(meta["home_bases"]) == {"LSZH", "LSGG"}
+        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW"]
+        counts = {a["icao"]: len(a["aircraft"]) for a in meta["airlines"]}
+        assert counts == {"SWR": 87, "EDW": 25, "OAW": 22}
+        assert meta["airline"]["icao"] == "SWR"
+        swiss = {a["reg"]: a for a in meta["airline"]["aircraft"]}
+        assert len(swiss) == len(SWISS_FLEET) == 87
+        fleet = {a["reg"]: a for air in meta["airlines"] for a in air["aircraft"]}
+        assert len(fleet) == len(ALL_FLEET) == 134
+        for reg in ("HB-IFA", "HB-IFD", "HB-JDM", "HB-JPH", "HB-JNA", "HB-IJL",
+                    "HB-IHA", "HB-JDB", "HB-AZA", "HB-JVM", "HB-AZM"):
+            assert reg in fleet
+        assert "HB-IJB" not in fleet
+        assert swiss["HB-IFA"]["type_icao"] == "A359"
+        assert swiss["HB-IFA"]["category"] == "heavy" and swiss["HB-IFA"]["min_turn"] == 75
+        assert swiss["HB-JDM"]["type_icao"] == "A20N" and swiss["HB-JDM"]["category"] == "medium"
+        assert swiss["HB-JPH"]["type_icao"] == "A21N"
+        assert swiss["HB-IFA"]["photo_url"]  # bundled SWISS fleet photo
+        assert swiss["HB-JDA"]["icao24"] == "4b1812"
+        # Edelweiss and Helvetic aircraft with their profiles and bundled photos.
+        assert fleet["HB-IHA"]["type_icao"] == "A359" and fleet["HB-IHA"]["operator"] == "Edelweiss Air"
+        assert fleet["HB-IHA"]["photo_url"] and fleet["HB-IHA"]["min_turn"] == 75
+        assert fleet["HB-JLQ"]["operator"] == "Edelweiss Air"
+        assert fleet["HB-JDB"]["type_icao"] == "A20N" and fleet["HB-JDB"]["operator_icao"] == "EDW"
+        assert fleet["HB-AZA"]["type_icao"] == "E290" and fleet["HB-AZA"]["category"] == "light"
+        assert fleet["HB-AZA"]["min_turn"] == 35 and fleet["HB-AZA"]["operator_icao"] == "OAW"
+        assert fleet["HB-JVM"]["type_icao"] == "E190" and fleet["HB-JVM"]["photo_url"]
+        assert fleet["HB-AZM"]["type_icao"] == "E295"
+
+        # LSZH -> LSGG then LSGG -> LSZH on HB-IJL (medium, base gap 45').
+        # Geneva is a SWISS home base, so no outstation buffer applies there.
+        leg1 = file_flight(
+            client, aircraft="HB-IJL", flight_number="LX2800",
+            origin="LSZH", dest="LSGG", etd_local="06:30", block_min=45,
+        )
+        leg2 = file_flight(
+            client, aircraft="HB-IJL", flight_number="LX2801",
+            origin="LSGG", dest="LSZH", etd_local="07:30", block_min=45,
+        )
+        assert leg1["etd_utc"] == "2027-06-15T04:30:00Z"
+        assert leg1["eta_utc"] == "2027-06-15T05:15:00Z"
+        # 07:30 Geneva = 05:30Z; 45' base gap => earliest 06:00Z (+30' shift).
+        assert leg2["filed_etd_utc"] == "2027-06-15T05:30:00Z"
+        assert leg2["etd_utc"] == "2027-06-15T06:00:00Z"
+        assert leg2["turn"]["turn_airport"] == "LSGG"
+        assert leg2["turn"]["is_home_base"] is True
+        assert leg2["turn"]["outstation_extra_min"] == 0
+        assert leg2["turn"]["min_turn"] == 45
+        assert leg2["arrival_briefing"]["airport"]["icao"] == "LSZH"
+        assert leg2["arrival_briefing"]["airport"]["is_home_base"] is True
+        # Pure outstation buffer checks still apply at LSGG as base.
+        assert chain_service.outstation_extra(
+            {"icao": "LSGG", "airport_type": "large_airport", "scheduled_service": 1},
+            "heavy",
+            "LSZH",
+        ) == 0
+        assert chain_service.outstation_extra(
+            {"icao": "EDDB", "airport_type": "large_airport", "scheduled_service": 1},
+            "heavy",
+            "LSZH",
+        ) == 15
+
+
+def test_aircraft_categories_outstation_buffers_and_arrival_briefing():
+    # Pure outstation-buffer rules.
+    assert chain_service.outstation_extra(
+        {"icao": "LSZH", "airport_type": "large_airport", "scheduled_service": 1},
+        "heavy",
+        "LSZH",
+    ) == 0
+    assert chain_service.outstation_extra(
+        {"icao": "EDDB", "airport_type": "large_airport", "scheduled_service": 1},
+        "heavy",
+        "LSZH",
+    ) == 15
+    assert chain_service.outstation_extra(
+        {"icao": "EDDB", "airport_type": "small_airport", "scheduled_service": 0},
+        "medium",
+        "LSZH",
+    ) == 15
+
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        fleet = {a["reg"]: a for a in meta["airline"]["aircraft"]}
+        assert fleet["HB-JBA"]["category"] == "light" and fleet["HB-JBA"]["min_turn"] == 35
+        assert fleet["HB-IJL"]["category"] == "medium" and fleet["HB-IJL"]["min_turn"] == 45
+        assert fleet["HB-JHA"]["category"] == "heavy" and fleet["HB-JHA"]["min_turn"] == 75
+        assert fleet["HB-JNA"]["category"] == "heavy" and fleet["HB-JNA"]["min_turn"] == 90
+
+        try:
+            # Light A220 LSZH -> EDDB. Arrival briefing at the EDDB outstation:
+            # 35' light base + 10' outstation = 45'.
+            light = file_flight(
+                client, aircraft="HB-JBA", flight_number="LX2100",
+                etd_local="06:30", block_min=70,
+            )
+            assert light["aircraft"]["category"] == "light"
+            brief = light["arrival_briefing"]
+            assert brief["airport"]["icao"] == "EDDB"
+            assert brief["airport"]["is_home_base"] is False
+            assert brief["turnaround"]["role"] == "outstation"
+            assert brief["turnaround"]["base_turn_min"] == 35
+            assert brief["turnaround"]["outstation_extra_min"] == 10
+            assert brief["turnaround"]["min_turn"] == 45
+            assert brief["turnaround"]["category"] == "light"
+            assert any(r["le_ident"] == "06L" or r["he_ident"] == "24L" for r in brief["runways"])
+            plan = brief["turnaround_plan"]
+            assert plan["airport_tier"] == "major"  # EDDB is a large scheduled airport
+            assert plan["power"]["mode"] == "off" and plan["power"]["badge"] == "APU OFF"
+            assert plan["power"]["start_apu_before_min"] == 15  # narrowbody
+            assert plan["fuel"]["method"] == "hydrant"
+            assert plan["baggage"]["method"] == "bulk"
+            # No onward leg was filed when LX2100 was created: plan for a typical 90' sector.
+            assert plan["basis"]["estimated"] is True
+            assert plan["basis"]["block_min"] == 90
+            assert plan["catering"]["required"] is True
+            assert plan["catering"]["level"] == "standard"
+            assert plan["cleaning"]["level"] == "standard"
+            assert plan["lavatory"]["required"] is True
+            assert plan["potable_water"]["required"] is False  # 90' < 120'
+            assert "Passenger deboarding & boarding" in brief["tasks"]
+            assert "Aircraft walkaround & dispatch" in brief["tasks"]
+            assert any(t.startswith("Refuelling — hydrant dispenser") for t in brief["tasks"])
+            assert any("EDDB is an outstation" in note and "not one of the SWISS home bases" in note for note in brief["notes"])
+            assert any("Planning minimums" in note for note in brief["notes"])
+            assert any("Catering high-loader truck" in e["name"] for e in plan["equipment"])
+
+            # Next flight on the same A220 departs EDDB -> LSZH. The gap at EDDB
+            # is 45' (light + outstation), and the briefing at LSZH is home base.
+            back = file_flight(
+                client, aircraft="HB-JBA", flight_number="LX2101",
+                origin="EDDB", dest="LSZH", etd_local="08:05", block_min=70,
+            )
+            assert back["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+            # A lands 05:40Z + 45' = 06:25Z -> +20' coordination.
+            assert back["etd_utc"] == "2027-06-15T06:25:00Z"
+            assert back["turn"]["min_turn"] == 45
+            assert back["turn"]["base_turn_min"] == 35
+            assert back["turn"]["outstation_extra_min"] == 10
+            # Re-read LX2100: its EDDB turnaround now plans for the real next leg LX2101 (70').
+            light_now = client.get(f"/api/flights/{light['id']}?at={AT}").json()
+            plan_now = light_now["arrival_briefing"]["turnaround_plan"]
+            assert plan_now["basis"]["estimated"] is False
+            assert plan_now["basis"]["next_flight_number"] == "LX2101"
+            assert plan_now["basis"]["block_min"] == 70
+            assert plan_now["basis"]["sector"] == "1h10"
+            assert plan_now["basis"]["to_iata"] == "ZRH"
+            assert plan_now["basis"]["departure_local"] == "08:25"  # coordinated EDDB LT
+            assert plan_now["catering"]["required"] is True
+            assert plan_now["cleaning"]["level"] == "quick"  # 70' < 90'
+            assert plan_now["lavatory"]["required"] is True  # 70' >= 60'
+            home_brief = back["arrival_briefing"]
+            assert home_brief["airport"]["icao"] == "LSZH"
+            assert home_brief["airport"]["is_home_base"] is True
+            assert home_brief["turnaround"]["role"] == "home_base"
+            assert home_brief["turnaround"]["outstation_extra_min"] == 0
+            assert home_brief["turnaround"]["min_turn"] == 35
+            home_plan = home_brief["turnaround_plan"]
+            assert home_plan["airport_tier"] == "home_base"
+            assert home_plan["power"]["mode"] == "off"
+            assert any("FEGP" in e["name"] for e in home_plan["equipment"])
+            assert any("Home base LSZH" in note for note in home_brief["notes"])
+
+            # Heavy B777: 90' base + 15' outstation = 105' at EDDB.
+            heavy = file_flight(
+                client, aircraft="HB-JNA", flight_number="LX8",
+                etd_local="10:00", block_min=540,
+            )
+            assert heavy["aircraft"]["category"] == "heavy"
+            assert heavy["aircraft"]["category_label"] == "Heavy / long-haul aircraft"
+            hb = heavy["arrival_briefing"]
+            assert hb["turnaround"]["base_turn_min"] == 90
+            assert hb["turnaround"]["outstation_extra_min"] == 15
+            assert hb["turnaround"]["min_turn"] == 105
+            hplan = hb["turnaround_plan"]
+            assert hplan["baggage"]["method"] == "ULD"
+            assert hplan["power"]["start_apu_before_min"] == 30  # widebody
+            assert hplan["catering"]["required"] is True and hplan["catering"]["level"] == "enhanced"
+            assert hplan["potable_water"]["level"] == "full"
+            assert any("Cargo high-loaders" in e["name"] for e in hplan["equipment"])
+            assert "Cargo & baggage unloading / loading" in hb["tasks"]
+            assert "Engineering & walkaround check" in hb["tasks"]
+            assert "Crew change & dispatch" in hb["tasks"]
+        finally:
+            for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]:
+                client.delete(f"/api/flights/{f['id']}?at={AT}")
+
+
+def test_turnaround_plan_service_rules_apu_and_equipment():
+    def turn(cat="medium", home=False, base=45, extra=10):
+        return {
+            "category": cat, "category_label": cat.title(), "is_home_base": home,
+            "role": "home_base" if home else "outstation",
+            "base_turn_min": base, "outstation_extra_min": extra,
+            "min_turn": base + extra, "limited_handling": False,
+        }
+
+    def airport(icao, tz, atype, scheduled, iata):
+        return {
+            "icao": icao, "iata": iata, "tz": tz, "airport_type": atype,
+            "scheduled_service": scheduled, "name": icao, "city": "", "country": "",
+            "elevation_ft": 100, "lat": 0, "lon": 0,
+        }
+
+    def nxt(block, etd_utc, dest="ZRH", number="LX900"):
+        return {"flight_number": number, "dest_icao": "LSZH", "dest_iata": dest,
+                "block_min": block, "etd_utc": etd_utc}
+
+    lsZH = airport("LSZH", "Europe/Zurich", "large_airport", 1, "ZRH")
+    lepa = airport("LEPA", "Europe/Madrid", "large_airport", 1, "PMI")
+    regional = airport("EDNY", "Europe/Berlin", "medium_airport", 1, "FDH")
+    limited = airport("LSZR", "Europe/Zurich", "small_airport", 0, "ACH")
+
+    # Home base + A220 + very short 45' sector: APU off, FEGP/PCA, jet bridge,
+    # no catering truck (<50'), quick tidy, lavatory/water checks only, hydrant fuel.
+    p = _turnaround_plan(lsZH, turn("light", True, 35, 0), nxt(45, "2027-06-15T07:00:00Z"))
+    assert p["airport_tier"] == "home_base" and p["power"]["mode"] == "off"
+    assert p["power"]["badge"] == "APU OFF" and p["power"]["start_apu_before_min"] == 10
+    assert p["power"]["rule_name"] == "Zurich"
+    assert "AIP Switzerland LSZH" in p["power"]["rule_source"]
+    assert "50 min" in p["power"]["detail"] and "70 min" in p["power"]["detail"]
+    assert p["catering"]["required"] is False and p["catering"]["level"] == "none"
+    assert "not required" in p["catering"]["name"].lower()
+    assert p["cleaning"]["level"] == "quick"
+    assert p["lavatory"]["required"] is False and p["lavatory"]["level"] == "check"
+    assert p["potable_water"]["level"] == "check" and p["potable_water"]["required"] is False
+    assert p["fuel"]["method"] == "hydrant"
+    assert p["baggage"]["method"] == "bulk"
+    assert p["basis"]["time_of_day"] == "breakfast"
+    names = [e["name"] for e in p["equipment"]]
+    assert any("FEGP" in n for n in names) and any("PCA" in n for n in names)
+    assert any("Jet bridge" in n for n in names)
+    assert any("Belt loader" in n for n in names)
+    assert any("Hydrant dispenser" in n for n in names)
+    assert any("Pushback tug" in n for n in names)
+    assert not any("Catering high-loader" in n for n in names)
+    assert not any("De-icing" in n for n in names)  # June
+    assert p["groups"][0]["label"] == "Standard services"
+    assert p["groups"][1]["label"] == "Additional services (as required)"
+    assert p["groups"][0]["items"][0]["name"] == "Passenger deboarding & boarding"
+    # Each service line names the equipment that performs it (equipment is listed once).
+    std = p["groups"][0]["items"]
+    assert all("equipment" in item for item in std + p["groups"][1]["items"])
+    power_item = next(i for i in std if i["name"] == "Ground power & air")
+    assert "FEGP" in power_item["equipment"] and "PCA" in power_item["equipment"]
+    push_item = next(i for i in std if i["name"] == "Pushback")
+    assert push_item["equipment"] == "Pushback tug + towbar"
+    fuel_item = next(i for i in std if i["name"].startswith("Refuelling"))
+    assert fuel_item["equipment"] == "Hydrant dispenser"
+    catering_item = next(i for i in p["groups"][1]["items"] if i["name"].startswith("Catering"))
+    assert catering_item["equipment"] is None  # not required on a 45' sector -> no catering truck
+
+    # Major outstation (Palma), A320: APU off, fixed GPU/PCA, hydrant fuel.
+    # 70' sector -> standard catering, quick tidy, full lavatory, water check.
+    p = _turnaround_plan(lepa, turn("medium", False, 45, 10), nxt(70, "2027-06-15T07:30:00Z"))
+    assert p["airport_tier"] == "major" and p["power"]["mode"] == "off"
+    assert p["catering"]["required"] is True and p["catering"]["level"] == "standard"
+    assert p["cleaning"]["level"] == "quick"
+    assert p["lavatory"]["required"] is True and p["lavatory"]["level"] == "service"
+    assert p["potable_water"]["required"] is False
+    assert p["fuel"]["method"] == "hydrant"
+    assert any("Catering high-loader" in e["name"] for e in p["equipment"])
+    assert p["basis"]["time_of_day"] == "breakfast"
+
+    # 2h sector at lunch time -> standard clean, potable water top-up.
+    p = _turnaround_plan(lepa, turn("medium", False, 45, 10), nxt(120, "2027-06-15T12:00:00Z"))
+    assert p["cleaning"]["level"] == "standard"
+    assert p["potable_water"]["required"] is True and p["potable_water"]["level"] == "top_up"
+    assert p["catering"]["level"] == "standard"
+    assert p["basis"]["time_of_day"] == "lunch"
+
+    # 3h20 sector -> enhanced hot-meal catering, still standard clean (<6h medium).
+    p = _turnaround_plan(lepa, turn("medium", False, 45, 10), nxt(200, "2027-06-15T18:30:00Z"))
+    assert p["catering"]["required"] is True and p["catering"]["level"] == "enhanced"
+    assert p["cleaning"]["level"] == "standard"
+    assert p["potable_water"]["level"] == "top_up"
+    assert p["basis"]["time_of_day"] == "dinner"
+
+    # 6h+ long-haul sector -> full catering, deep clean, full potable water.
+    p = _turnaround_plan(lepa, turn("medium", False, 45, 10), nxt(400, "2027-06-15T08:00:00Z"))
+    assert p["catering"]["level"] == "full"
+    assert p["cleaning"]["level"] == "deep"
+    assert p["potable_water"]["level"] == "full" and p["potable_water"]["required"] is True
+
+    # Widebody (heavy) at Zurich: ULD cargo, crew change; ZRH normal APU start is
+    # still 10' before off-block (engine start), with the 70' fallback in the rule.
+    p = _turnaround_plan(lsZH, turn("heavy", True, 90, 0), nxt(300, "2027-06-15T08:00:00Z"))
+    assert p["baggage"]["method"] == "ULD"
+    assert p["power"]["rule_name"] == "Zurich"
+    assert p["power"]["start_apu_before_min"] == 10
+    assert p["cleaning"]["level"] == "deep"  # heavy + 180'+
+    assert p["potable_water"]["level"] == "full"
+    assert p["catering"]["level"] == "enhanced"
+    assert any("Cargo high-loaders" in e["name"] for e in p["equipment"])
+    std_names = [i["name"] for i in p["groups"][0]["items"]]
+    assert "Crew change & dispatch" in std_names
+    assert "Engineering & walkaround check" in std_names
+
+    # Regional airport: mobile GPU + PCA preferred (APU off if connected), fuel truck, stairs.
+    p = _turnaround_plan(regional, turn("medium", False, 45, 10), nxt(70, "2027-06-15T08:00:00Z"))
+    assert p["airport_tier"] == "regional"
+    assert p["power"]["mode"] == "off_if_available" and p["power"]["badge"] == "GPU + PCA"
+    assert "Mobile GPU" in p["power"]["source"]
+    assert p["fuel"]["method"] == "truck"
+    assert "Passenger stairs" in p["access"]["label"]
+    names = [e["name"] for e in p["equipment"]]
+    assert any("Mobile GPU" in n for n in names) and any("Fuel truck" in n for n in names)
+
+    # Limited handling (small/unscheduled): APU stays ON, mobile fuel truck, stairs/airstairs.
+    p = _turnaround_plan(limited, turn("light", False, 35, 15), nxt(70, "2027-06-15T08:00:00Z"))
+    assert p["airport_tier"] == "limited"
+    assert p["power"]["mode"] == "on" and p["power"]["badge"] == "APU ON"
+    assert p["power"]["start_apu_before_min"] is None
+    assert p["fuel"]["method"] == "truck"
+    assert "airstairs" in p["access"]["label"]
+    assert any(e["name"] == "APU (running)" for e in p["equipment"])
+
+    # Winter standby: de-icing rig appears for Nov-Mar departures only.
+    winter = _turnaround_plan(lsZH, turn("light", True, 35, 0), nxt(70, "2027-01-15T07:00:00Z"))
+    assert winter["deicing"]["standby"] is True
+    assert any(e["name"] == "De-icing rig" for e in winter["equipment"])
+    summer = _turnaround_plan(lsZH, turn("light", True, 35, 0), nxt(70, "2027-07-15T07:00:00Z"))
+    assert summer["deicing"]["standby"] is False
+    assert not any(e["name"] == "De-icing rig" for e in summer["equipment"])
+
+    # No onward leg filed: plan for a typical 1h30 sector departing after the minimum turn.
+    p = _turnaround_plan(lsZH, turn("light", True, 35, 0), None, "2027-06-15T06:00:00Z")
+    assert p["basis"]["estimated"] is True and p["basis"]["block_min"] == 90
+    assert "typical 1h30" in p["basis"]["label"]
+    assert p["catering"]["required"] is True and p["catering"]["level"] == "standard"
+
+
+def test_apu_airport_rules_and_regional_dynamic_policy():
+    from app.services.flights import APU_AIRPORT_RULES
+
+    def turn(cat="medium", home=False, base=45, extra=10):
+        return {
+            "category": cat, "category_label": cat.title(), "is_home_base": home,
+            "role": "home_base" if home else "outstation",
+            "base_turn_min": base, "outstation_extra_min": extra,
+            "min_turn": base + extra, "limited_handling": False,
+        }
+
+    def airport(icao, tz, atype="large_airport", scheduled=1, iata="XXX"):
+        return {"icao": icao, "iata": iata, "tz": tz, "airport_type": atype,
+                "scheduled_service": scheduled, "name": icao, "city": "", "country": "",
+                "elevation_ft": 100, "lat": 0, "lon": 0}
+
+    leg = {"flight_number": "LX900", "dest_icao": "LSZH", "dest_iata": "ZRH",
+           "block_min": 70, "etd_utc": "2027-06-15T08:00:00Z"}
+    # Curated APU rule table: each airport resolves to its researched policy.
+    expected_starts = {
+        "LSZH": ("Zurich", 10, 10, "AIP Switzerland LSZH AD 2.21"),
+        "LSGG": ("Geneva", 5, 5, "LSGG AD 2.21"),
+        "EGLL": ("London Heathrow", 15, 30, "Heathrow OSI 078"),
+        "EHAM": ("Amsterdam Schiphol", 5, 10, "Schiphol"),
+        "LEPA": ("Palma de Mallorca", 6, 10, "AIP España AD 2 LEPA 20.2.1"),
+        "EDDF": ("Frankfurt", 5, 5, "Fraport Airport User Regulations"),
+        "EDDH": ("Hamburg", 8, 8, "Hamburg"),
+        "EDDL": ("Düsseldorf", 30, 30, "Düsseldorf"),
+        "LFPG": ("Paris Charles de Gaulle", 10, 10, "decree of 28 Jul 2023"),
+        "LFPO": ("Paris Orly", 10, 10, "decree of 28 Jul 2023"),
+        "LFPB": ("Paris Le Bourget", 10, 10, "Le Bourget"),
+        "LFML": ("Marseille Provence", 10, 10, "Marseille"),
+        "EKCH": ("Copenhagen", 5, 5, "Copenhagen"),
+        "ESSA": ("Stockholm Arlanda", 5, 5, "Swedavia"),
+        "LEMD": ("Madrid Barajas", 5, 5, "AIP España AD 2 LEMD"),
+        "LEBL": ("Barcelona El Prat", 5, 5, "Barcelona El Prat"),
+        "EGGD": ("Bristol", 10, 10, "Bristol Airport OSI ENV-005"),
+    }
+    assert set(expected_starts) <= set(APU_AIRPORT_RULES)
+    for icao, (name, narrow_start, wide_start, source_fragment) in expected_starts.items():
+        tz = "Europe/Zurich" if icao in ("LSZH", "LSGG") else "Europe/London"
+        ap = airport(icao, tz, iata="TST")
+        narrow = _turnaround_plan(ap, turn("medium"), leg)
+        wide = _turnaround_plan(ap, turn("heavy", base=90, extra=15), leg)
+        assert narrow["power"]["rule_name"] == name, icao
+        assert source_fragment in narrow["power"]["rule_source"], icao
+        assert narrow["power"]["mode"] == "off" and narrow["power"]["badge"] == "APU OFF", icao
+        assert narrow["power"]["start_apu_before_min"] == narrow_start, icao
+        assert wide["power"]["start_apu_before_min"] == wide_start, icao
+        assert narrow["power"]["source"], icao
+        assert any(e["name"] for e in narrow["equipment"]), icao
+        assert any("APU rule at " + icao in n for n in narrow["notes"]), icao
+    # Specific researched details appear in the plan.
+    lszh = _turnaround_plan(airport("LSZH", "Europe/Zurich"), turn("medium", True), leg)
+    assert "20 min after on-block" in lszh["power"]["detail"]
+    assert "engine start" in lszh["power"]["detail"]
+    lepa = _turnaround_plan(airport("LEPA", "Europe/Madrid"), turn("medium"), leg)
+    assert "Contact stands" in lepa["power"]["detail"] and "Remote stands" in lepa["power"]["detail"]
+    assert "50 min before departure" in lepa["power"]["detail"]
+    eddf = _turnaround_plan(airport("EDDF", "Europe/Berlin"), turn("medium"), leg)
+    assert "5 min before boarding" in eddf["power"]["detail"]
+    assert "end of deboarding" in eddf["power"]["detail"]
+    lfp = _turnaround_plan(airport("LFPG", "Europe/Paris"), turn("heavy", base=90, extra=15), leg)
+    assert "60 min for 140 t" in lfp["power"]["detail"]
+    bristol = _turnaround_plan(airport("EGGD", "Europe/London", "medium_airport"), turn("medium", False, 45, 10), leg)
+    assert bristol["power"]["fixed_power"] is False
+    assert any("Mobile GPU" in e["name"] for e in bristol["equipment"])
+
+    # Non-curated airports: tier defaults, with regional APU ON for short turns
+    # and widebodies, and GPU/PCA-preferred for longer narrowbody turns.
+    regional = airport("EDNY", "Europe/Berlin", "medium_airport", 1, "FDH")
+    light_short = _turnaround_plan(regional, turn("light", False, 35, 10), leg)  # 45' turn
+    assert light_short["power"]["mode"] == "on" and light_short["power"]["badge"] == "APU ON"
+    assert "Short turnaround (45 min)" in light_short["power"]["detail"]
+    assert any(e["name"] == "APU (running)" for e in light_short["equipment"])
+    medium_long = _turnaround_plan(regional, turn("medium", False, 45, 10), leg)  # 55' turn
+    assert medium_long["power"]["mode"] == "off_if_available"
+    assert medium_long["power"]["badge"] == "GPU + PCA"
+    assert any("Mobile GPU" in e["name"] for e in medium_long["equipment"])
+    heavy_regional = _turnaround_plan(regional, turn("heavy", False, 75, 15), leg)  # 90' turn
+    assert heavy_regional["power"]["mode"] == "on"
+    assert "Widebody at a regional outstation (90 min turnaround)" in heavy_regional["power"]["detail"]
+    # Widebody with a short regional turn gets both reasons.
+    heavy_short = _turnaround_plan(
+        airport("EDNY", "Europe/Berlin", "medium_airport", 1, "FDH"),
+        turn("heavy", False, 45, 15), leg,  # 60' turn == short-turn threshold for heavy
+    )
+    assert heavy_short["power"]["mode"] == "on"
+    assert "short turnaround also makes" in heavy_short["power"]["detail"]
+
+    # Uncurated major airport: fixed GPU/PCA assumption, APU off, 15/30 min restart.
+    major = airport("EDDB", "Europe/Berlin", "large_airport", 1, "BER")
+    m_narrow = _turnaround_plan(major, turn("medium"), leg)
+    m_wide = _turnaround_plan(major, turn("heavy", base=90, extra=15), leg)
+    assert m_narrow["power"]["mode"] == "off" and m_narrow["power"]["start_apu_before_min"] == 15
+    assert m_wide["power"]["start_apu_before_min"] == 30
+    assert "not in the curated APU rule table" in m_narrow["power"]["detail"]
+
+    # Limited handling: always APU on.
+    limited = airport("LSZR", "Europe/Zurich", "small_airport", 0, "ACH")
+    lim = _turnaround_plan(limited, turn("light", False, 35, 15), leg)
+    assert lim["power"]["mode"] == "on" and lim["power"]["badge"] == "APU ON"
+
+
+def test_filing_validation_and_block_estimate():
+    with TestClient(app) as client:
+        # Numeric flight number gets the SWISS prefix; block time is estimated.
+        flight = file_flight(
+            client, flight_number="1023", origin="LSZH", dest="LSGG", block_min=None,
+        )
+        assert flight["flight_number"] == "LX1023"
+        assert flight["callsign"] == "SWR1023"
+        assert 30 <= flight["block_min"] <= 45
+        assert flight["eta_utc"] == iso(
+            parse_iso(flight["etd_utc"]) + timedelta(minutes=flight["block_min"])
+        )
+
+        # Lowercase/spaced flight numbers and airport codes are normalised.
+        spaced = file_flight(
+            client, flight_number=" lx 1024 ", origin="lszh", dest="eddm",
+            aircraft="hb-ijn", block_min=60,
+        )
+        assert spaced["flight_number"] == "LX1024"
+        assert spaced["aircraft"]["reg"] == "HB-IJN"
+        assert spaced["origin"]["icao"] == "LSZH" and spaced["dest"]["icao"] == "EDDM"
+
+        bad_cases = [
+            ({"aircraft": "HB-XXX"}, 404),
+            ({"origin": "ZZZZ"}, 400),
+            ({"origin": "LSZH", "dest": "LSZH"}, 400),
+            ({"date": "15-06-2027"}, 400),
+            ({"etd_local": "25:00"}, 400),
+            ({"etd_local": "6.30"}, 400),
+            ({"flight_number": "!!"}, 400),
+            ({"flight_number": ""}, 400),
+            ({"block_min": 5}, 400),
+            ({"block_min": 900}, 400),
+        ]
+        for overrides, status in bad_cases:
+            payload = {
+                "aircraft": "HB-IJL",
+                "flight_number": "LX2000",
+                "origin": "LSZH",
+                "dest": "EDDB",
+                "date": DAY,
+                "etd_local": "12:00",
+                "block_min": 70,
+            }
+            payload.update(overrides)
+            response = client.post(f"/api/flights?at={AT}", json=payload)
+            assert response.status_code == status, (overrides, response.text)
+
+        # Unknown ids are 404s.
+        assert client.get(f"/api/flights/999999?at={AT}").status_code == 404
+        assert client.patch(f"/api/flights/999999?at={AT}", json={"notes": "x"}).status_code == 404
+        assert client.delete(f"/api/flights/999999?at={AT}").status_code == 404
+        assert client.get(f"/api/flights/999999/countdown?at={AT}").status_code == 404
+        assert client.get(f"/api/flights?at={AT}&reg=HB-XXX").status_code == 404
+
+        # Editing a flight to an invalid route is rejected and leaves it untouched.
+        bad_edit = client.patch(
+            f"/api/flights/{flight['id']}?at={AT}", json={"dest": "LSZH"}
+        )
+        assert bad_edit.status_code == 400
+        unchanged = client.get(f"/api/flights/{flight['id']}?at={AT}").json()
+        assert unchanged["dest"]["icao"] == "LSGG"
+
+
+def test_settings_ids_keys_masking_and_simbrief_wiring():
+    with TestClient(app) as client:
+        initial = client.get("/api/settings").json()
+        assert "values" in initial and "effective" in initial
+        assert initial["configured"]["simbrief_user"] is False
+        assert initial["configured"]["elevatex_user_id"] is False
+        assert initial["values"]["ofp_offset_min"] == "-60"
+
+        response = client.patch(
+            "/api/settings",
+            json={
+                "simbrief_user": " 123456 ",
+                "elevatex_user_id": "pilot_one",
+                "elevatex_api_key": "another-secret",
+                "tracker": "elevatex",
+            },
+        )
+        assert response.status_code == 200
+        assert "another-secret" not in response.text
+        data = response.json()
+        assert data["values"]["simbrief_user"] == "123456"
+        assert data["values"]["elevatex_user_id"] == "pilot_one"
+        assert "elevatex_api_key" not in data["values"]
+        assert "tracker" not in data["values"] and "tracker" not in data["effective"]
+        assert data["configured"]["simbrief_user"] is True
+        assert data["configured"]["elevatex_user_id"] is True
+        assert data["configured"]["elevatex_api_key"] is True
+        assert data["stored_secrets"]["elevatex_api_key"] is True
+
+        meta = client.get("/api/meta").json()
+        assert meta["simbrief_configured"] is True
+        assert meta["elevatex_configured"] is True
+        assert "another-secret" not in json.dumps(meta)
+        assert "elevatex_api_key" not in meta["settings"]
+
+        # The SimBrief user id from Settings is used for the OFP fetch link.
+        flight = file_flight(client)
+        try:
+            ofp = urlparse(flight["ofp_url"])
+            query = parse_qs(ofp.query)
+            assert query["userid"] == ["123456"]
+            assert query["static_id"] == [f"DISPATCH_{flight['id']}"]
+            sb = client.get(f"/api/flights/{flight['id']}/simbrief").json()
+            assert sb["ofp_url"] == flight["ofp_url"]
+            assert sb["url"] == flight["simbrief_url"]
+
+            # Clearing a secret removes the Settings override and masks it again.
+            cleared = client.patch("/api/settings", json={"elevatex_api_key": ""}).json()
+            assert cleared["configured"]["elevatex_api_key"] is False
+            assert cleared["stored_secrets"]["elevatex_api_key"] is False
+
+            # Clearing the SimBrief user id drops the OFP link.
+            client.patch("/api/settings", json={"simbrief_user": ""})
+            refreshed = client.get(f"/api/flights/{flight['id']}?at={AT}").json()
+            assert refreshed["ofp_url"] is None
+
+            # Milestone offsets feed the countdown.
+            changed = client.patch("/api/settings", json={"ofp_offset_min": -90}).json()
+            assert changed["values"]["ofp_offset_min"] == "-90"
+            refreshed = client.get(f"/api/flights/{flight['id']}?at={AT}").json()
+            ofp_ms = next(m for m in refreshed["milestones"] if m["code"] == "OFP")
+            assert ofp_ms["offset_min"] == -90
+            assert refreshed["countdown"]["milestones"][0]["code"] == "OFP"
+
+            # Validation is done at the API boundary.
+            assert client.patch("/api/settings", json={"simbrief_user": "12ab"}).status_code == 400
+            assert client.patch("/api/settings", json={"tracker": "bogus"}).status_code == 422
+            assert client.patch("/api/settings", json={"tracker": "mock"}).status_code == 422
+            assert client.patch("/api/settings", json={"tracker": "none"}).status_code == 422
+            assert (
+                client.patch("/api/settings", json={"elevatex_url": "ftp://nope"}).status_code
+                == 400
+            )
+            assert (
+                client.patch("/api/settings", json={"ofp_offset_min": 999}).status_code
+                == 400
+            )
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_tracker_default_and_validation():
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        try:
+            meta = client.get("/api/meta").json()
+            assert meta["tracker"] == "elevatex"
+            assert meta["trackers"] == ["elevatex", "volanta"]
+            assert meta["elevatex_configured"] is False
+            assert meta["volanta_configured"] is False
+            # Mock/off tracker values are not accepted.
+            assert client.patch("/api/settings", json={"tracker": "mock"}).status_code == 422
+            assert client.patch("/api/settings", json={"tracker": "none"}).status_code == 422
+
+            # Without an ElevateX user ID, flight listing still works and surfaces
+            # an actionable error instead of crashing or silently faking tracking.
+            out = client.get(f"/api/flights?reg=HB-IJL&at={AT}").json()
+            assert out["tracker"]["name"] == "elevatex"
+            assert "ElevateX user ID is not set" in out["tracker"]["error"]
+            assert any(f["id"] == flight["id"] for f in out["flights"])
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_volanta_tracker_settings_and_selection():
+    with TestClient(app) as client:
+        # Switch the active tracker to Volanta.
+        switched = client.patch("/api/settings", json={"tracker": "volanta"})
+        assert switched.status_code == 200
+        assert switched.json()["tracker"] == "volanta"
+        meta = client.get("/api/meta").json()
+        assert meta["tracker"] == "volanta"
+        assert meta["volanta_configured"] is False
+        assert client.get("/api/health").json()["tracker"] == "volanta"
+
+        flight = file_flight(client)
+        try:
+            # No Volanta username yet: listing works and returns an actionable error.
+            out = client.get(f"/api/flights?reg=HB-IJL&at={AT}").json()
+            assert out["tracker"]["name"] == "volanta"
+            assert "Volanta username is not set" in out["tracker"]["error"]
+
+            saved = client.patch(
+                "/api/settings",
+                json={
+                    "volanta_username": " @Pilot_One ",
+                    "volanta_api_token": "volanta-secret-token",
+                },
+            )
+            assert saved.status_code == 200
+            assert "volanta-secret-token" not in saved.text
+            data = saved.json()
+            assert data["values"]["volanta_username"] == "Pilot_One"
+            assert "volanta_api_token" not in data["values"]
+            assert data["configured"]["volanta_username"] is True
+            assert data["configured"]["volanta_api_token"] is True
+            assert data["stored_secrets"]["volanta_api_token"] is True
+            assert data["effective"]["volanta_username"] == "Pilot_One"
+
+            refreshed = client.get("/api/meta").json()
+            assert refreshed["volanta_configured"] is True
+            assert "volanta-secret-token" not in json.dumps(refreshed)
+
+            # Username validation + clearing the optional token override.
+            assert (
+                client.patch("/api/settings", json={"volanta_username": "bad name!"}).status_code
+                == 400
+            )
+            cleared = client.patch("/api/settings", json={"volanta_api_token": ""}).json()
+            assert cleared["configured"]["volanta_api_token"] is False
+            assert cleared["stored_secrets"]["volanta_api_token"] is False
+
+            # Switching back to ElevateX works.
+            back = client.patch("/api/settings", json={"tracker": "elevatex"})
+            assert back.status_code == 200
+            assert client.get("/api/meta").json()["tracker"] == "elevatex"
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def _simbrief_payload():
+    return {
+        "fetch": {"userid": "123456", "status": "Success"},
+        "params": {"userid": "123456", "time_generated": "1813024200"},
+        "general": {
+            "icao_airline": "SWR",
+            "flight_number": "1022",
+            "route": "DEGES1S DEGES Z2 GVA",
+            "initial_altitude": "35000",
+            "costindex": "25",
+            "passengers": "148",
+        },
+        "origin": {"icao_code": "LSZH", "iata_code": "ZRH", "name": "ZURICH", "plan_rwy": "28"},
+        "destination": {"icao_code": "EDDB", "iata_code": "BER", "name": "BERLIN", "plan_rwy": "25R"},
+        "alternate": {"icao_code": "LSGG", "iata_code": "GVA", "name": "GENEVA"},
+        "aircraft": {
+            "icao_code": "A320",
+            "reg": "HB-IJL",
+            "name": "Airbus A320-214",
+            "fin": "205",
+            "selcal": "ABCD",
+        },
+        "atc": {"callsign": "SWR1022", "flight_rules": "I", "flight_type": "S"},
+        "times": {
+            "sched_out": "1813033800",
+            "est_out": "1813033800",
+            "sched_in": "1813038000",
+            "est_in": "1813038000",
+            "est_block": "4200",
+            "sched_block": "4200",
+            "taxi_out": "1200",
+            "taxi_in": "480",
+            "orig_timezone": "2",
+            "dest_timezone": "2",
+        },
+    }
+
+
+def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
+    calls = []
+
+    async def fake_fetch(pilot):
+        calls.append(pilot)
+        return _simbrief_payload()
+
+    monkeypatch.setattr(simbrief_service, "fetch_latest_ofp", fake_fetch)
+
+    with TestClient(app) as client:
+        # Without a Pilot ID the endpoint explains what is missing.
+        missing = client.get("/api/simbrief/latest")
+        assert missing.status_code == 400
+        assert "SimBrief Pilot ID" in missing.json()["detail"]
+
+        # The Settings Pilot ID is used when no query parameter is given.
+        client.patch("/api/settings", json={"simbrief_user": "123456"})
+        preview_res = client.get("/api/simbrief/latest")
+        assert preview_res.status_code == 200, preview_res.text
+        preview = preview_res.json()
+        assert calls == ["123456"]
+        assert preview["flight_number"] == "LX1022"
+        assert preview["origin"]["icao"] == "LSZH"
+        assert preview["dest"]["icao"] == "EDDB"
+        assert preview["aircraft"]["in_fleet"] is True
+        assert preview["can_file"] is True
+        assert preview["filing"]["date"] == DAY
+        assert preview["filing"]["etd_local"] == "06:30"
+        assert preview["simbrief_params"]["callsign"] == "SWR1022"
+        assert preview["simbrief_params"]["origrwy"] == "28"
+
+        # File the imported plan as-is (filed ETD = origin-local SimBrief ETD).
+        payload = {
+            "aircraft": "HB-IJL",
+            **preview["filing"],
+        }
+        created = client.post(f"/api/flights?at={AT}", json=payload)
+        assert created.status_code == 200, created.text
+        flight = created.json()["flight"]
+        try:
+            assert flight["filed_etd_utc"] == "2027-06-15T04:30:00Z"
+            assert flight["block_min"] == 70
+            assert flight["route"] == "DEGES1S DEGES Z2 GVA"
+            assert flight["alternate"] == "LSGG"
+            assert flight["flight_level"] == "FL350"
+            assert flight["cost_index"] == "25"
+            assert flight["pax"] == 148
+            assert flight["simbrief_params"]["callsign"] == "SWR1022"
+            assert flight["simbrief_params"]["fin"] == "205"
+            assert flight["simbrief_params"]["destrwy"] == "25R"
+            assert flight["simbrief_params"]["stehour"] == "1"
+            # Prefill to SimBrief now carries the plan + SimBrief form fields.
+            sb_query = parse_qs(urlparse(flight["simbrief_url"]).query)
+            assert sb_query["altn"] == ["LSGG"]
+            assert sb_query["fl"] == ["FL350"]
+            assert sb_query["route"] == ["DEGES1S DEGES Z2 GVA"]
+            assert sb_query["pax"] == ["148"]
+            assert sb_query["callsign"] == ["SWR1022"]
+            assert sb_query["fin"] == ["205"]
+            assert sb_query["selcal"] == ["ABCD"]
+            assert sb_query["origrwy"] == ["28"]
+            assert sb_query["destrwy"] == ["25R"]
+            assert sb_query["stehour"] == ["1"] and sb_query["stemin"] == ["10"]
+            assert sb_query["pid"] == ["123456"]
+
+            # Plan fields can be amended and validated.
+            patched = client.patch(
+                f"/api/flights/{flight['id']}?at={AT}",
+                json={
+                    "flight_level": "37000",
+                    "cost_index": "auto",
+                    "pax": 150,
+                    "simbrief_params": {"callsign": "SWR1029", "fin": "999"},
+                },
+            ).json()["flight"]
+            assert patched["flight_level"] == "FL370"
+            assert patched["cost_index"] == "AUTO"
+            assert patched["pax"] == 150
+            assert patched["simbrief_params"] == {"callsign": "SWR1029", "fin": "999"}
+            for bad in (
+                {"alternate": "TOOLONGALT"},
+                {"pax": 1000},
+                {"pax": -1},
+                {"route": "X" * 601},
+                {"simbrief_params": "not-an-object"},
+                {"simbrief_params": {"cpt": "X" * 200}},
+            ):
+                res = client.patch(f"/api/flights/{flight['id']}?at={AT}", json=bad)
+                assert res.status_code in (400, 422), (bad, res.text)
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_simbrief_import_errors_surface_clearly(monkeypatch):
+    async def unknown_user(pilot):
+        raise simbrief_service.SimBriefError(
+            "SimBrief: Error: Unknown UserID. Check your SimBrief Pilot ID / username.",
+            400,
+        )
+
+    monkeypatch.setattr(simbrief_service, "fetch_latest_ofp", unknown_user)
+    with TestClient(app) as client:
+        res = client.get("/api/simbrief/latest?userid=999999999")
+        assert res.status_code == 400
+        assert "Unknown UserID" in res.json()["detail"]
+
+
+def test_timing_codes_thresholds_and_actuals():
+    base = {
+        "filed_etd_utc": "2027-06-15T04:30:00Z",
+        "etd_utc": "2027-06-15T04:30:00Z",
+        "block_min": 70,
+    }
+
+    def timing(shift_min):
+        etd = iso(parse_iso(base["filed_etd_utc"]) + timedelta(minutes=shift_min))
+        return flight_timing({**base, "etd_utc": etd})
+
+    assert timing(0)["code"] == "on_time" and timing(0)["label"] == "ON TIME"
+    assert timing(14)["code"] == "on_time"
+    assert timing(15)["code"] == "delayed" and timing(15)["label"] == "DELAYED"
+    assert timing(44)["code"] == "delayed"
+    assert timing(45)["code"] == "late" and timing(45)["label"] == "LATE"
+    assert timing(90)["code"] == "late"
+
+    # Actual arrival 30 min after scheduled arrival (05:40Z) -> delayed.
+    delayed_actual = flight_timing({**base, "actual_in_utc": "2027-06-15T06:10:00Z"})
+    assert delayed_actual["code"] == "delayed"
+    assert delayed_actual["delay_min"] == 30
+    assert delayed_actual["basis"] == "actual_in"
+
+    # Cancelled/diverted flights are always red LATE.
+    assert flight_timing({**base, "track_status": "diverted"})["code"] == "late"
+    assert flight_timing({**base, "track_status": "cancelled"})["label"] == "LATE"
+
+
+def test_palma_turnaround_and_thirty_minute_delay_light():
+    with TestClient(app) as client:
+        # Palma (LEPA) is an outstation: A220 light = 35' base + 10' = 45' turn.
+        a = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX100",
+            origin="LSZH", dest="LEPA", etd_local="10:00", block_min=100,
+        )
+        b = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX101",
+            origin="LEPA", dest="LSZH", etd_local="12:25", block_min=100,
+        )
+        assert a["etd_utc"] == "2027-06-15T08:00:00Z"
+        assert a["eta_utc"] == "2027-06-15T09:40:00Z"  # 11:40 Palma LT
+        assert b["filed_etd_utc"] == "2027-06-15T10:25:00Z"  # 12:25 Palma LT
+        assert b["turn"]["min_turn"] == 45
+        assert b["etd_utc"] == "2027-06-15T10:25:00Z" and b["coordinated"] is False
+        assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 0
+
+        # A different aircraft flying the same Palma turn is never affected.
+        other = file_flight(
+            client, aircraft="HB-IJN", flight_number="LX200",
+            origin="LEPA", dest="LSZH", etd_local="12:25", block_min=100,
+        )
+
+        # Actual in-block 12:10 Palma LT = 10:10Z: exactly 30 minutes late.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-JBA'")
+            event = apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-JBA", callsign="SWR100", flight_number="LX100",
+                    status="in_block",
+                    out_utc="2027-06-15T08:05:00Z", off_utc="2027-06-15T08:20:00Z",
+                    on_utc="2027-06-15T10:02:00Z", in_utc="2027-06-15T10:10:00Z",
+                    source="volanta",
+                ),
+                parse_iso("2027-06-15T10:15:00Z"),
+            )
+        assert event and event.get("recalc")
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T10:15:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now, o_now = out[a["id"]], out[b["id"]], out[other["id"]]
+
+        # Inbound: 30 minutes late -> orange DELAYED (15-44 band), not red.
+        assert a_now["timing"]["code"] == "delayed" and a_now["timing"]["label"] == "DELAYED"
+        assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["basis"] == "actual_in"
+
+        # Same aircraft next leg: 10:10Z + 45' = 10:55Z -> 12:55 Palma LT, filed 12:25 -> +30'.
+        assert b_now["etd_utc"] == "2027-06-15T10:55:00Z"
+        assert b_now["eta_utc"] == "2027-06-15T12:35:00Z"
+        assert b_now["coordinated"] is True
+        assert b_now["turn"]["min_turn"] == 45
+        assert b_now["turn"]["earliest_push_utc"] == "2027-06-15T10:55:00Z"
+        assert b_now["turn"]["shift_min"] == 30 and b_now["turn"]["slack_min"] == 0
+        assert b_now["turn"]["basis"] == "actual_in"
+        assert b_now["timing"]["code"] == "delayed" and b_now["timing"]["label"] == "DELAYED"
+        assert b_now["timing"]["delay_min"] == 30 and b_now["timing"]["basis"] == "turnaround"
+
+        # Different aircraft: still filed at 12:25 LT, unchanged and on time.
+        assert o_now["etd_utc"] == "2027-06-15T10:25:00Z" and o_now["coordinated"] is False
+        assert o_now["turn"] is None and o_now["timing"]["code"] == "on_time"
+
+
+def test_palma_medium_turnaround_and_late_threshold():
+    with TestClient(app) as client:
+        # A320 medium at Palma: 45' base + 10' outstation = 55' turn.
+        a = file_flight(
+            client, aircraft="HB-IJL", flight_number="LX200",
+            origin="LSZH", dest="LEPA", etd_local="10:00", block_min=100,
+        )
+        b = file_flight(
+            client, aircraft="HB-IJL", flight_number="LX201",
+            origin="LEPA", dest="LSZH", etd_local="12:25", block_min=100,
+        )
+        # Even before any delay, a 45' scheduled gap is 10' short of the 55' minimum.
+        assert b["turn"]["min_turn"] == 55
+        assert b["filed_etd_utc"] == "2027-06-15T10:25:00Z"
+        assert b["etd_utc"] == "2027-06-15T10:35:00Z"
+        assert b["turn"]["shift_min"] == 10 and b["turn"]["slack_min"] == 0
+        assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 10
+
+        def report(in_utc):
+            with session() as conn:
+                aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+                return apply_state(
+                    conn, aircraft,
+                    TrackState(
+                        reg="HB-IJL", callsign="SWR200", flight_number="LX200",
+                        status="in_block", out_utc="2027-06-15T08:05:00Z",
+                        off_utc="2027-06-15T08:20:00Z", in_utc=in_utc,
+                        source="volanta",
+                    ),
+                    parse_iso(in_utc),
+                )
+
+        # 30' late in-block (10:10Z): 10:10 + 55 = 11:05Z -> filed 10:25 -> +40' (still orange).
+        assert report("2027-06-15T10:10:00Z") is not None
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T10:15:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        assert a_now["timing"]["code"] == "delayed" and a_now["timing"]["delay_min"] == 30
+        assert b_now["etd_utc"] == "2027-06-15T11:05:00Z"
+        assert b_now["turn"]["shift_min"] == 40 and b_now["turn"]["slack_min"] == 0
+        assert b_now["timing"]["code"] == "delayed" and b_now["timing"]["delay_min"] == 40
+
+        # 45' late in-block (10:25Z): 10:25 + 55 = 11:20Z -> +55' -> both red LATE.
+        assert report("2027-06-15T10:25:00Z") is not None
+        out2 = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T10:30:00Z&track=false").json()["flights"]
+        }
+        a2, b2 = out2[a["id"]], out2[b["id"]]
+        assert a2["timing"]["code"] == "late" and a2["timing"]["delay_min"] == 45
+        assert b2["etd_utc"] == "2027-06-15T11:20:00Z"
+        assert b2["turn"]["shift_min"] == 55
+        assert b2["timing"]["code"] == "late" and b2["timing"]["label"] == "LATE"
+        assert b2["timing"]["delay_min"] == 55
+
+
+def test_turnaround_delay_absorbed_by_slack():
+    with TestClient(app) as client:
+        a = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX110",
+            origin="LSZH", dest="LEPA", etd_local="10:00", block_min=100,
+        )
+        # Filed 13:05 Palma LT = 11:05Z: 85' after scheduled arrival, 40' of slack over the 45' minimum.
+        b = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX111",
+            origin="LEPA", dest="LSZH", etd_local="13:05", block_min=100,
+        )
+        assert b["etd_utc"] == "2027-06-15T11:05:00Z" and b["coordinated"] is False
+        assert b["turn"]["slack_min"] == 40
+
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-JBA'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-JBA", callsign="SWR110", flight_number="LX110",
+                    status="in_block", in_utc="2027-06-15T10:10:00Z", source="volanta",
+                ),
+                parse_iso("2027-06-15T10:15:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T10:15:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        # The 30' delay is absorbed by the slack: next leg stays at its filed time and ON TIME.
+        assert a_now["timing"]["code"] == "delayed" and a_now["timing"]["delay_min"] == 30
+        assert b_now["etd_utc"] == "2027-06-15T11:05:00Z" and b_now["coordinated"] is False
+        assert b_now["turn"]["shift_min"] == 0 and b_now["turn"]["slack_min"] == 10
+        assert b_now["timing"]["code"] == "on_time" and b_now["timing"]["delay_min"] == 0
+
+
+def test_projected_actuals_timing_matches_next_turnaround():
+    # LX1022 LSZH->EDDB: filed 04:30Z, 70' block. Scheduled take-off 04:50Z
+    # (20' taxi-out), scheduled landing 05:30Z, scheduled in-block 05:40Z.
+    def clear(client):
+        for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]:
+            client.delete(f"/api/flights/{f['id']}")
+
+    def setup(client):
+        a = file_flight(client)
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,  # filed 06:05Z
+        )
+        return a, b
+
+    # Landing 30' late, no in-block yet: projected in-block = 06:00 + 10' taxi-in
+    # = 06:10Z -> 30' delay (not 20'), next leg 06:10 + 55' = 07:05Z -> +60' late.
+    with TestClient(app) as client:
+        a, b = setup(client)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="landed", on_utc="2027-06-15T06:00:00Z", source="volanta",
+                ),
+                parse_iso("2027-06-15T06:01:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T06:01:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        assert a_now["timing"]["basis"] == "actual_on"
+        assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
+        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
+        assert b_now["turn"]["shift_min"] == 60
+        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 60
+
+    # Take-off 30' late (05:20Z vs scheduled 04:50Z), no landing/in-block yet:
+    # projected in-block = 05:20 + 50' remaining = 06:10Z -> 30' delayed
+    # (not 50' late), next leg 07:05Z (+60').
+    with TestClient(app) as client:
+        clear(client)
+        a, b = setup(client)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", off_utc="2027-06-15T05:20:00Z", source="volanta",
+                ),
+                parse_iso("2027-06-15T05:25:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T05:25:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        assert a_now["timing"]["basis"] == "actual_off"
+        assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
+        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
+        assert b_now["turn"]["shift_min"] == 60
+        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 60
+
+    # Off-blocks 30' late (05:00Z): projected in-block = 05:00 + 70' = 06:10Z.
+    with TestClient(app) as client:
+        clear(client)
+        a, b = setup(client)
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="taxi", out_utc="2027-06-15T05:00:00Z", source="volanta",
+                ),
+                parse_iso("2027-06-15T05:05:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T05:05:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        assert a_now["timing"]["basis"] == "actual_out"
+        assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
+        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
+        assert b_now["turn"]["shift_min"] == 60
+
+
+def test_assistant_nvidia_settings_masking_and_chat(monkeypatch):
+    from app.services import assistant as assistant_service
+
+    captured: dict = {}
+
+    async def fake_post(api_key, base_url, payload):
+        captured.update(api_key=api_key, base_url=base_url, payload=payload)
+        return {
+            "model": payload["model"],
+            "usage": {"total_tokens": 42},
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "Try LX1022 LSZH→EDDB at 09:00 local.",
+                    }
+                }
+            ],
+        }
+
+    monkeypatch.setattr(assistant_service, "_post_completion", fake_post)
+
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        assert meta["assistant_configured"] is False
+        assert meta["assistant_model"] == "meta/llama-3.3-70b-instruct"
+
+        missing = client.post(
+            "/api/assistant/chat",
+            json={"messages": [{"role": "user", "content": "Hi"}]},
+        )
+        assert missing.status_code == 400
+        assert "NVIDIA NIM API key is not set" in missing.json()["detail"]
+
+        # Save key + model: key is secret, model is visible.
+        saved = client.patch(
+            "/api/settings",
+            json={
+                "nvidia_api_key": "nvapi-secret",
+                "nvidia_model": "meta/llama-3.1-8b-instruct",
+            },
+        )
+        assert saved.status_code == 200
+        assert "nvapi-secret" not in saved.text
+        data = saved.json()
+        assert data["values"]["nvidia_model"] == "meta/llama-3.1-8b-instruct"
+        assert "nvidia_api_key" not in data["values"]
+        assert data["configured"]["nvidia_api_key"] is True
+        assert data["stored_secrets"]["nvidia_api_key"] is True
+
+        meta2 = client.get("/api/meta").json()
+        assert meta2["assistant_configured"] is True
+        assert meta2["assistant_model"] == "meta/llama-3.1-8b-instruct"
+        assert "nvapi-secret" not in json.dumps(meta2)
+
+        flight = file_flight(client)
+        reply = client.post(
+            "/api/assistant/chat",
+            json={
+                "messages": [
+                    {"role": "user", "content": "Plan a flight"},
+                    {"role": "assistant", "content": "Sure, what aircraft?"},
+                    {"role": "user", "content": "Use HB-IJL tomorrow."},
+                ]
+            },
+        )
+        assert reply.status_code == 200, reply.text
+        out = reply.json()
+        assert out["reply"].startswith("Try LX1022")
+        assert out["model"] == "meta/llama-3.1-8b-instruct"
+        assert out["actions"] == [] and out["changed"] is False
+        assert captured["api_key"] == "nvapi-secret"
+        assert captured["base_url"].endswith("/v1")
+        assert captured["payload"]["model"] == "meta/llama-3.1-8b-instruct"
+        assert captured["payload"]["stream"] is False
+        tool_names = {t["function"]["name"] for t in captured["payload"]["tools"]}
+        assert {
+            "search_airports", "get_airport", "list_flights", "create_flight",
+            "update_flight", "delete_flight", "update_settings", "update_aircraft",
+        } <= tool_names
+        system = captured["payload"]["messages"][0]
+        assert system["role"] == "system"
+        assert "LIVE DISPATCH CONTEXT" in system["content"]
+        assert "Fleet (134 aircraft)" in system["content"] and "HB-JNA" in system["content"]
+        # Context includes the live flight data loaded from SQLite.
+        assert "LX1022" in system["content"] and "LSZH→EDDB" in system["content"]
+        assert captured["payload"]["messages"][1:] == [
+            {"role": "user", "content": "Plan a flight"},
+            {"role": "assistant", "content": "Sure, what aircraft?"},
+            {"role": "user", "content": "Use HB-IJL tomorrow."},
+        ]
+
+        # Clearing the saved key masks it again and disables chat.
+        cleared = client.patch("/api/settings", json={"nvidia_api_key": ""}).json()
+        assert cleared["configured"]["nvidia_api_key"] is False
+        assert cleared["stored_secrets"]["nvidia_api_key"] is False
+        assert client.patch("/api/settings", json={"nvidia_model": "x" * 101}).status_code == 400
+
+        # Chat input validation.
+        no_user = client.post(
+            "/api/assistant/chat",
+            json={"messages": [{"role": "assistant", "content": "Hello"}]},
+        )
+        assert no_user.status_code == 400
+        too_long = client.post(
+            "/api/assistant/chat",
+            json={"messages": [{"role": "user", "content": "x" * 4001}]},
+        )
+        assert too_long.status_code == 400
+        client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_assistant_tools_file_flight_and_update_settings(monkeypatch):
+    from app.services import assistant as assistant_service
+
+    payloads: list[dict] = []
+
+    async def fake_post(api_key, base_url, payload):
+        payloads.append(payload)
+        step = len(payloads)
+        if step == 1:
+            return {
+                "model": payload["model"],
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_create",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "create_flight",
+                                        "arguments": json.dumps(
+                                            {
+                                                "aircraft": "HB-IJL",
+                                                "flight_number": "LX1022",
+                                                "origin": "LSZH",
+                                                "dest": "EDDB",
+                                                "date": DAY,
+                                                "etd_local": "06:30",
+                                                "block_min": 70,
+                                                "flight_level": "FL350",
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ],
+            }
+        if step == 2:
+            return {
+                "model": payload["model"],
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_settings",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "update_settings",
+                                        "arguments": json.dumps({"pilot_name": "Captain Test"}),
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ],
+            }
+        return {
+            "model": payload["model"],
+            "usage": {"total_tokens": 99},
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "Done: filed LX1022 and updated your display name to Captain Test.",
+                    }
+                }
+            ],
+        }
+
+    monkeypatch.setattr(assistant_service, "_post_completion", fake_post)
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"nvidia_api_key": "nvapi-test"})
+        response = client.post(
+            "/api/assistant/chat",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "File LX1022 tomorrow at 06:30 and change my name to Captain Test",
+                    }
+                ]
+            },
+        )
+        assert response.status_code == 200, response.text
+        out = response.json()
+        assert out["reply"].startswith("Done: filed LX1022")
+        assert out["changed"] is True
+        assert [a["name"] for a in out["actions"]] == ["create_flight", "update_settings"]
+        assert all(a["ok"] for a in out["actions"])
+        assert "Filed LX1022" in out["actions"][0]["detail"]
+        assert "pilot_name" in out["actions"][1]["detail"]
+
+        # Tool results were fed back to the model between calls.
+        assert len(payloads) == 3
+        second_wire = payloads[1]["messages"]
+        assert any(m.get("role") == "assistant" and m.get("tool_calls") for m in second_wire)
+        tool_msgs = [m for m in second_wire if m.get("role") == "tool"]
+        assert tool_msgs and "Filed LX1022" in tool_msgs[0]["content"]
+        third_wire = payloads[2]["messages"]
+        assert sum(1 for m in third_wire if m.get("role") == "tool") == 2
+
+        # The flight really exists and the setting really changed.
+        flights = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        assert any(
+            f["flight_number"] == "LX1022" and f["aircraft"]["reg"] == "HB-IJL"
+            and f["etd_utc"] == "2027-06-15T04:30:00Z" and f["flight_level"] == "FL350"
+            for f in flights
+        )
+        assert client.get("/api/meta").json()["pilot_name"] == "Captain Test"
+        assert client.get("/api/settings").json()["values"]["pilot_name"] == "Captain Test"
+
+
+def test_assistant_tools_amend_delete_airports_and_aircraft():
+    from app.services import assistant as assistant_service
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        try:
+            with session() as conn:
+                amended = assistant_service._execute_tool(
+                    conn,
+                    "update_flight",
+                    {"flight_id": flight["id"], "etd_local": "07:00", "notes": "Assisted edit"},
+                    parse_iso(AT),
+                )
+                assert amended["ok"] is True
+                assert amended["flight"]["etd_utc"] == "2027-06-15T05:00:00Z"
+                assert amended["flight"]["etd_local"] == "07:00"
+
+                search = assistant_service._execute_tool(
+                    conn, "search_airports", {"query": "Zurich", "limit": 5}, parse_iso(AT)
+                )
+                assert search["ok"] is True
+                assert any(a["icao"] == "LSZH" for a in search["airports"])
+
+                airport = assistant_service._execute_tool(
+                    conn, "get_airport", {"icao": "ZRH"}, parse_iso(AT)
+                )
+                assert airport["ok"] is True and airport["airport"]["icao"] == "LSZH"
+                assert airport["airport"]["runways"]
+
+                aircraft = assistant_service._execute_tool(
+                    conn, "update_aircraft", {"reg": "HB-IJL", "min_turn": 50}, parse_iso(AT)
+                )
+                assert aircraft["ok"] is True and aircraft["aircraft"]["min_turn"] == 50
+
+                deleted = assistant_service._execute_tool(
+                    conn, "delete_flight", {"flight_id": flight["id"]}, parse_iso(AT)
+                )
+                assert deleted["ok"] is True
+
+                # Unknown IDs and bad values come back as tool errors, not crashes.
+                bad = assistant_service._execute_tool(
+                    conn, "update_flight", {"flight_id": 999999, "notes": "x"}, parse_iso(AT)
+                )
+                assert bad["ok"] is False and "not found" in bad["error"].lower()
+                bad_aircraft = assistant_service._execute_tool(
+                    conn, "update_aircraft", {"reg": "HB-IJL", "category": "jumbo"}, parse_iso(AT)
+                )
+                assert bad_aircraft["ok"] is False
+            assert client.get(f"/api/flights/{flight['id']}?at={AT}").status_code == 404
+        finally:
+            # Restore the seeded aircraft's minimum gap for other tests.
+            with session() as conn:
+                conn.execute("UPDATE aircraft SET min_turn = 45 WHERE reg = 'HB-IJL'")
+
+
+def test_pilot_name_in_meta_and_settings():
+    with TestClient(app) as client:
+        assert client.get("/api/meta").json()["pilot_name"] == "Test Pilot"
+        saved = client.patch("/api/settings", json={"pilot_name": "Etienne"}).json()
+        assert saved["values"]["pilot_name"] == "Etienne"
+        assert saved["effective"]["pilot_name"] == "Etienne"
+        assert client.get("/api/meta").json()["pilot_name"] == "Etienne"
+        # Clearing the override falls back to the env/default name.
+        client.patch("/api/settings", json={"pilot_name": ""})
+        assert client.get("/api/meta").json()["pilot_name"] == "Test Pilot"
+
+
+def test_local_pilot_profile_identity_fields_and_validation():
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        prof = meta["profile"]
+        assert prof["signed_in"] is False
+        assert prof["display_name"] == "Test Pilot" and prof["full_name"] == "Test Pilot"
+        assert prof["date_of_birth"] == "" and prof["simbrief_user"] == "" and prof["photo"] == ""
+        assert set(prof["home_bases"]) == {"LSZH", "LSGG"}
+
+        photo = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+        r = client.patch("/api/auth/profile", json={
+            "full_name": "  Etienne   Muster ", "date_of_birth": "1990-05-12",
+            "simbrief_user": "497098", "photo": photo,
+        })
+        assert r.status_code == 200, r.text
+        p = r.json()["profile"]
+        assert p["full_name"] == "Etienne Muster" and p["display_name"] == "Etienne Muster"
+        assert p["date_of_birth"] == "1990-05-12" and p["simbrief_user"] == "497098"
+        assert p["photo"] == photo
+        meta = client.get("/api/meta").json()
+        assert meta["pilot_name"] == "Etienne Muster"
+        assert meta["profile"]["full_name"] == "Etienne Muster"
+        assert meta["profile"]["date_of_birth"] == "1990-05-12"
+        assert client.get("/api/settings").json()["values"]["simbrief_user"] == "497098"
+
+        # Invalid identity fields are rejected and leave the saved profile untouched.
+        assert client.patch("/api/auth/profile", json={"full_name": "  "}).status_code == 400
+        assert client.patch("/api/auth/profile", json={"date_of_birth": ""}).status_code == 400
+        assert client.patch("/api/auth/profile", json={"date_of_birth": "12/05/1990"}).status_code == 400
+        assert client.patch("/api/auth/profile", json={"date_of_birth": "2999-01-01"}).status_code == 400
+        assert client.patch("/api/auth/profile", json={"simbrief_user": "abc"}).status_code == 400
+        assert client.patch("/api/auth/profile", json={"photo": "javascript:alert(1)"}).status_code == 400
+        still = client.get("/api/meta").json()["profile"]
+        assert still["full_name"] == "Etienne Muster" and still["date_of_birth"] == "1990-05-12"
+
+        # Photo can be removed; a partial edit (date only) keeps the other fields.
+        cleared = client.patch("/api/auth/profile", json={"photo": ""}).json()["profile"]
+        assert cleared["photo"] == ""
+        moved = client.patch("/api/auth/profile", json={"date_of_birth": "1991-01-02"}).json()["profile"]
+        assert moved["date_of_birth"] == "1991-01-02" and moved["full_name"] == "Etienne Muster"
+        assert moved["simbrief_user"] == "497098"
+
+
+def test_live_flight_blocks_filing_before_its_etd():
+    with TestClient(app) as client:
+        a = file_flight(client)  # LX1022, HB-IJL, filed 04:30Z, block 70'
+        try:
+            # Simulate ElevateX reporting LX1022 airborne at 05:00Z.
+            with session() as conn:
+                aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+                apply_state(
+                    conn,
+                    aircraft,
+                    TrackState(
+                        reg="HB-IJL",
+                        callsign="SWR1022",
+                        flight_number="LX1022",
+                        status="airborne",
+                        out_utc="2027-06-15T04:40:00Z",
+                        off_utc="2027-06-15T04:50:00Z",
+                        source="elevatex",
+                    ),
+                    parse_iso("2027-06-15T05:00:00Z"),
+                )
+            live = client.get(
+                f"/api/flights?reg=HB-IJL&at=2027-06-15T05:00:00Z&track=false"
+            ).json()
+            assert live["tracker"]["name"] == "elevatex"
+            by_id = {f["id"]: f for f in live["flights"]}
+            assert by_id[a["id"]]["status"] == "live"
+            floor = live["filing_floor"]
+            assert floor["flight_id"] == a["id"]
+            assert floor["flight_number"] == "LX1022"
+            assert floor["etd_utc"] == "2027-06-15T04:30:00Z"
+
+            # Filing anything before the live flight's ETD is rejected.
+            early_payload = {
+                "aircraft": "HB-IJN",
+                "flight_number": "LX1100",
+                "origin": "LSZH",
+                "dest": "LSGG",
+                "date": DAY,
+                "etd_local": "06:00",  # 04:00Z, before LX1022's 04:30Z
+                "block_min": 40,
+            }
+            early = client.post(
+                "/api/flights?at=2027-06-15T05:00:00Z", json=early_payload
+            )
+            assert early.status_code == 400
+            assert "LX1022" in early.json()["detail"]
+            assert "live" in early.json()["detail"].lower()
+
+            # Filing at/after the live flight's ETD is allowed.
+            later_payload = {**early_payload, "etd_local": "06:45"}  # 04:45Z
+            later = client.post(
+                "/api/flights?at=2027-06-15T05:00:00Z", json=later_payload
+            )
+            assert later.status_code == 200, later.text
+            assert later.json()["flight"]["filed_etd_utc"] == "2027-06-15T04:45:00Z"
+
+            # Even an amendment of the live flight that would move it before
+            # its own ETD is rejected once the change moves the filed time.
+            # (Existing legs before a newly live flight may still get non-time edits.)
+        finally:
+            for f in client.get("/api/flights?at=2027-06-15T05:00:00Z&track=false").json()["flights"]:
+                client.delete(f"/api/flights/{f['id']}?at=2027-06-15T05:00:00Z")
+
+
+def test_flight_gates_are_manual_only():
+    with TestClient(app) as client:
+        # Two legs on the same aircraft: ZRH -> BER, then BER -> ZRH.
+        first = file_flight(client)  # LX1022, HB-IJL, push 04:30Z (06:30 local)
+        second = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="09:05", block_min=70,
+        )
+        assert first["gates"]["departure"] is None and first["gates"]["arrival"] is None
+        assert second["gates"]["departure"] is None
+
+        # There is no gate lookup endpoint anymore: gates are only typed by hand.
+        gone = client.post(f"/api/flights/{first['id']}/gates/lookup?at={AT}", json={})
+        assert gone.status_code in (404, 405)
+
+        # Gates are typed by hand (normalised to upper case) and logged as a 'gate' event.
+        saved = client.patch(
+            f"/api/flights/{first['id']}?at={AT}",
+            json={"dep_gate": " a48 ", "arr_gate": "b12"},
+        )
+        assert saved.status_code == 200, saved.text
+        g1 = saved.json()["flight"]["gates"]
+        assert g1["departure"] == "A48" and g1["arrival"] == "B12"
+        assert g1["source"] == "manual" and g1["source_label"] == "Manual"
+        assert g1["departure_source"] == "manual" and g1["arrival_source"] == "manual"
+        assert g1["carried_from"] is None and g1["ref"] is None
+        assert saved.json()["flight"]["events"][0]["kind"] == "gate"
+        assert "A48" in saved.json()["flight"]["events"][0]["detail"]
+
+        # Nothing is carried over to the next leg on the same aircraft: its departure gate
+        # stays empty until the pilot types one.
+        listed = {f["id"]: f for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]}
+        assert listed[second["id"]]["gates"]["departure"] is None
+        assert listed[second["id"]]["gates"]["departure_source"] is None
+        assert listed[second["id"]]["gates"]["carried_from"] is None
+
+        # Typing gates on the second leg works the same way.
+        saved2 = client.patch(
+            f"/api/flights/{second['id']}?at={AT}", json={"dep_gate": " c 22 ", "arr_gate": "a 34"}
+        )
+        assert saved2.status_code == 200, saved2.text
+        g2 = saved2.json()["flight"]["gates"]
+        assert g2["departure"] == "C 22" and g2["arrival"] == "A 34" and g2["source"] == "manual"
+        assert saved2.json()["release_voided"] is False
+
+        # Gates are not release material: signing first, then changing a gate keeps the signature.
+        signed = client.post(
+            f"/api/flights/{first['id']}/release?at={AT}",
+            json={"signature": "Test Pilot", "signature_image": SIG_PNG},
+        )
+        assert signed.status_code == 200, signed.text
+        moved = client.patch(f"/api/flights/{first['id']}?at={AT}", json={"dep_gate": "A52"})
+        assert moved.status_code == 200
+        assert moved.json()["release_voided"] is False
+        assert moved.json()["flight"]["released"] is True
+        assert moved.json()["flight"]["gates"]["departure"] == "A52"
+        assert moved.json()["flight"]["gates"]["arrival"] == "B12"  # untouched by a dep-only patch
+
+        # The Gates form sends both fields together (and lower-case typing); that must
+        # never void the signature either.
+        both = client.patch(
+            f"/api/flights/{first['id']}?at={AT}", json={"dep_gate": "a52", "arr_gate": "b12"}
+        )
+        assert both.status_code == 200, both.text
+        assert both.json()["release_voided"] is False
+        assert both.json()["flight"]["released"] is True
+        assert both.json()["flight"]["gates"]["departure"] == "A52"
+        assert both.json()["flight"]["gates"]["arrival"] == "B12"
+
+        # Invalid gates are rejected.
+        bad = client.patch(f"/api/flights/{first['id']}?at={AT}", json={"dep_gate": "$$$"})
+        assert bad.status_code == 400
+
+        # Clearing a gate just clears it.
+        cleared = client.patch(f"/api/flights/{first['id']}?at={AT}", json={"arr_gate": ""}).json()["flight"]
+        assert cleared["gates"]["arrival"] is None and cleared["gates"]["departure"] == "A52"
+        assert cleared["gates"]["source"] == "manual"
+
+        # Re-filing to a different route clears the gates for that flight.
+        rerouted = client.patch(
+            f"/api/flights/{second['id']}?at={AT}",
+            json={"origin": "LSZH", "dest": "LSGG", "date": DAY, "etd_local": "12:00"},
+        )
+        assert rerouted.status_code == 200, rerouted.text
+        rg = rerouted.json()["flight"]["gates"]
+        assert rg["departure"] is None and rg["arrival"] is None and rg["departure_filed"] is None

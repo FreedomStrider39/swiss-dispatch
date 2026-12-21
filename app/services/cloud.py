@@ -1,0 +1,1003 @@
+"""Supabase pilot accounts + shared SWISS / Edelweiss / Helvetic fleet sync.
+
+The local FastAPI backend talks to Supabase over HTTPS:
+  * Auth: email + password accounts via Supabase Auth (GoTrue).
+  * Shared data: aircraft + flights tables via PostgREST using the signed-in
+    pilot's access token (Row Level Security: authenticated pilots only).
+  * Local SQLite stays the working cache/engine (airports, airframe reference,
+    turnaround chain); ``pull`` copies shared state down and ``push`` writes
+    local changes back up.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+import uuid
+from datetime import date, timedelta
+from typing import Any
+
+import httpx
+
+from .. import config
+from ..db import row, rows, set_setting
+from .times import iso, now_utc, parse_iso
+
+SESSION_KEYS = (
+    "cloud_access_token",
+    "cloud_refresh_token",
+    "cloud_user_id",
+    "cloud_email",
+    "cloud_display_name",
+    "cloud_token_expires_at",
+)
+HTTP_TIMEOUT = 20.0
+PAGE_SIZE = 1000
+
+_FLIGHT_CLOUD_COLUMNS = (
+    "owner_id", "owner_name", "flight_number", "callsign", "block_min",
+    "filed_etd_utc", "etd_utc", "eta_utc", "notes", "route", "alternate_icao",
+    "flight_level", "cost_index", "pax", "simbrief_params_json", "recalc_note",
+    "released_at_utc", "released_by",
+    "dep_gate", "arr_gate", "gate_source", "gate_ref",
+    "actual_out_utc", "actual_off_utc", "actual_on_utc", "actual_in_utc",
+    "track_status", "track_source", "track_updated_at", "position_json",
+    "created_at", "updated_at",
+)
+_GATE_COLUMNS = ("dep_gate", "arr_gate", "gate_source", "gate_ref")
+# None = not probed yet, True = remote flights table has the gate columns, False = no.
+_GATE_SYNC: dict[str, bool | None] = {"supported": None}
+
+
+class CloudError(RuntimeError):
+    """Supabase/cloud error; ``status_code`` maps to HTTP."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def configured() -> bool:
+    return bool(config.SUPABASE_URL and config.SUPABASE_ANON_KEY)
+
+
+def _get(conn: sqlite3.Connection, key: str) -> str:
+    found = row(conn, "SELECT value FROM settings WHERE key = ?", (key,))
+    return str(found["value"]) if found and found.get("value") is not None else ""
+
+
+def _del(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+
+def _norm_ts(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        return iso(parse_iso(value))
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _clean(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _display_from_user(user: dict, hint: str | None = None) -> str:
+    meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
+    name = (
+        _clean(hint)
+        or _clean(meta.get("full_name"))
+        or _clean(meta.get("display_name"))
+        or _clean(user.get("email")).split("@")[0]
+    )
+    return (name or "Pilot")[:80]
+
+
+# ---------------------------------------------------------------------------
+# Pilot profile: full name, date of birth, SimBrief Pilot ID, photo
+# ---------------------------------------------------------------------------
+
+PROFILE_FULL_NAME_KEY = "profile_full_name"
+PROFILE_DOB_KEY = "profile_dob"
+PROFILE_PHOTO_KEY = "profile_photo"
+MAX_PHOTO_CHARS = 450_000
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PHOTO_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$")
+
+
+def clean_full_name(value: Any, *, required: bool = True) -> str:
+    name = " ".join(str(value or "").split())
+    if not name:
+        if required:
+            raise CloudError("Please enter your full name.", 400)
+        return ""
+    if len(name) < 2:
+        raise CloudError("Your full name must be at least 2 characters.", 400)
+    if len(name) > 80:
+        raise CloudError("Your full name must be at most 80 characters.", 400)
+    return name
+
+
+def clean_date_of_birth(value: Any, *, today: date | None = None) -> str:
+    text = _clean(value)
+    if not text:
+        raise CloudError("Please enter your date of birth.", 400)
+    if not _DATE_RE.fullmatch(text):
+        raise CloudError("Enter your date of birth as YYYY-MM-DD.", 400)
+    try:
+        dob = date.fromisoformat(text)
+    except ValueError as exc:
+        raise CloudError("Enter a valid date of birth.", 400) from exc
+    today = today or now_utc().date()
+    if dob > today:
+        raise CloudError("Date of birth cannot be in the future.", 400)
+    age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    if dob.year < 1900 or age > 120:
+        raise CloudError("Enter a valid date of birth.", 400)
+    return dob.isoformat()
+
+
+def clean_simbrief_user(value: Any) -> str:
+    text = _clean(value)
+    if not text:
+        return ""
+    if not text.isdigit() or len(text) > 15:
+        raise CloudError("SimBrief Pilot ID must be numeric (e.g. 123456).", 400)
+    return text
+
+
+def clean_profile_photo(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_PHOTO_CHARS:
+        raise CloudError("That photo is too large. Please choose a smaller image.", 400)
+    if not _PHOTO_RE.match(text):
+        raise CloudError("Photo must be a JPG, PNG or WebP image.", 400)
+    return text
+
+
+def _metadata_from_user(user: dict) -> dict:
+    meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
+    return {
+        "display_name": _clean(meta.get("display_name")),
+        "full_name": " ".join(str(meta.get("full_name") or "").split())[:80],
+        "date_of_birth": _clean(meta.get("date_of_birth"))[:10],
+        "simbrief_user": _clean(meta.get("simbrief_user"))[:20],
+    }
+
+
+def _push_user_metadata(conn: sqlite3.Connection, uid: str, meta: dict) -> None:
+    """Write the profile fields to Supabase account metadata (no schema change needed)."""
+    body = {
+        "display_name": meta.get("display_name") or "Pilot",
+        "full_name": meta.get("full_name") or meta.get("display_name") or "Pilot",
+        "date_of_birth": meta.get("date_of_birth") or "",
+        "simbrief_user": meta.get("simbrief_user") or "",
+    }
+    if config.SUPABASE_SERVICE_ROLE_KEY:
+        response = _request(
+            "PUT", _auth_url(f"admin/users/{uid}"),
+            headers=_anon_headers(service=True),
+            json={"user_metadata": body},
+        )
+    else:
+        response = _request(
+            "PUT", _auth_url("user"),
+            headers=_anon_headers(_get(conn, "cloud_access_token")),
+            json={"data": body},
+        )
+    if response.status_code >= 400:
+        raise CloudError(f"Supabase profile update failed: {_error_detail(response)}", 400)
+
+
+def _error_detail(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        return response.text[:240] or f"HTTP {response.status_code}"
+    if isinstance(data, dict):
+        for key in ("error_description", "msg", "message", "error", "detail", "hint"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            if isinstance(value, dict):
+                nested = value.get("message") or value.get("detail")
+                if nested:
+                    return str(nested)
+        if data.get("error_code"):
+            return str(data["error_code"])
+    return f"HTTP {response.status_code}"
+
+
+def _request(method: str, url: str, *, headers: dict, json: Any = None,
+             params: dict | None = None) -> httpx.Response:
+    try:
+        with httpx.Client(timeout=HTTP_TIMEOUT, follow_redirects=True) as client:
+            return client.request(method, url, headers=headers, json=json, params=params)
+    except httpx.HTTPError as exc:
+        raise CloudError(f"Could not reach Supabase: {exc.__class__.__name__}", 502) from exc
+
+
+def _anon_headers(token: str | None = None, service: bool = False) -> dict:
+    if service and config.SUPABASE_SERVICE_ROLE_KEY:
+        key = config.SUPABASE_SERVICE_ROLE_KEY
+    else:
+        key = config.SUPABASE_ANON_KEY
+    headers = {
+        "apikey": key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if token or service:
+        headers["Authorization"] = f"Bearer {token or key}"
+    return headers
+
+
+def _auth_url(path: str) -> str:
+    return f"{config.SUPABASE_URL}/auth/v1/{path.lstrip('/')}"
+
+
+# ---------------------------------------------------------------------------
+# Auth session
+# ---------------------------------------------------------------------------
+
+
+def current_user(conn: sqlite3.Connection) -> dict | None:
+    if not configured():
+        return None
+    user_id = _get(conn, "cloud_user_id")
+    email = _get(conn, "cloud_email")
+    if not user_id or not _get(conn, "cloud_access_token"):
+        return None
+    display = _get(conn, "cloud_display_name") or email.split("@")[0] or "Pilot"
+    return {
+        "id": user_id,
+        "email": email,
+        "display_name": display,
+        "full_name": _get(conn, PROFILE_FULL_NAME_KEY) or display,
+        "date_of_birth": _get(conn, PROFILE_DOB_KEY),
+        "simbrief_user": _get(conn, "simbrief_user"),
+    }
+
+
+def authenticated(conn: sqlite3.Connection) -> bool:
+    return current_user(conn) is not None
+
+
+def status(conn: sqlite3.Connection) -> dict:
+    return {
+        "configured": configured(),
+        "authenticated": authenticated(conn),
+        "user": current_user(conn),
+        "auto_confirm": bool(config.SUPABASE_SERVICE_ROLE_KEY),
+    }
+
+
+def _clear_session(conn: sqlite3.Connection) -> None:
+    for key in SESSION_KEYS:
+        _del(conn, key)
+
+
+def _save_session(conn: sqlite3.Connection, data: dict, display_name_hint: str | None = None) -> dict:
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    access = _clean(data.get("access_token"))
+    if not access or not user.get("id"):
+        raise CloudError("Supabase did not return a login session.", 502)
+    expires_in = int(data.get("expires_in") or 3600)
+    name = _display_from_user(user, display_name_hint)
+    prev_uid = _get(conn, "cloud_user_id")
+    switching = bool(prev_uid and prev_uid != _clean(user.get("id")))
+    meta = _metadata_from_user(user)
+    set_setting(conn, "cloud_access_token", access)
+    set_setting(conn, "cloud_refresh_token", _clean(data.get("refresh_token")))
+    set_setting(conn, "cloud_user_id", _clean(user.get("id")))
+    set_setting(conn, "cloud_email", _clean(user.get("email")))
+    set_setting(conn, "cloud_display_name", name)
+    set_setting(conn, "cloud_token_expires_at", iso(now_utc() + timedelta(seconds=max(30, expires_in - 60))))
+    set_setting(conn, "pilot_name", name)
+    # Hydrate the pilot's profile fields from Supabase account metadata.
+    if switching or meta["full_name"]:
+        set_setting(conn, PROFILE_FULL_NAME_KEY, meta["full_name"] or name[:80])
+    if switching or meta["date_of_birth"]:
+        set_setting(conn, PROFILE_DOB_KEY, meta["date_of_birth"])
+    if meta["simbrief_user"]:
+        set_setting(conn, "simbrief_user", meta["simbrief_user"])
+    elif switching:
+        set_setting(conn, "simbrief_user", "")
+    if switching:
+        set_setting(conn, PROFILE_PHOTO_KEY, "")
+    return user
+
+
+def _ensure_token(conn: sqlite3.Connection, force: bool = False) -> str:
+    if not configured():
+        raise CloudError("Supabase is not configured.", 503)
+    token = _get(conn, "cloud_access_token")
+    expires_at = _get(conn, "cloud_token_expires_at")
+    stale = force or not token
+    if not stale and expires_at:
+        try:
+            stale = parse_iso(expires_at) <= now_utc()
+        except (TypeError, ValueError):
+            stale = True
+    if not stale:
+        return token
+    refresh_token = _get(conn, "cloud_refresh_token")
+    if not refresh_token:
+        _clear_session(conn)
+        raise CloudError("Session expired. Please sign in again.", 401)
+    response = _request(
+        "POST",
+        _auth_url("token?grant_type=refresh_token"),
+        headers=_anon_headers(),
+        json={"refresh_token": refresh_token},
+    )
+    if response.status_code >= 400:
+        _clear_session(conn)
+        raise CloudError("Session expired. Please sign in again.", 401)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise CloudError("Supabase returned an invalid token response.", 502) from exc
+    _save_session(conn, data)
+    return _get(conn, "cloud_access_token")
+
+
+def _finish_login(conn: sqlite3.Connection, data: dict, display_name: str | None = None) -> dict:
+    user = _save_session(conn, data, display_name)
+    _upsert_profile(conn, user, display_name)
+    bootstrap(conn)
+    return current_user(conn) or {}
+
+
+def _upsert_profile(conn: sqlite3.Connection, user: dict, display_name: str | None = None) -> None:
+    current = current_user(conn) or {}
+    uid = _clean(user.get("id")) or current.get("id")
+    if not uid:
+        return
+    existing_name = ""
+    try:
+        existing = rest(
+            conn, "GET", "profiles",
+            params={"select": "display_name", "id": f"eq.{uid}", "limit": 1},
+        ).json()
+        if isinstance(existing, list) and existing:
+            existing_name = _clean(existing[0].get("display_name"))
+    except (CloudError, ValueError):
+        existing_name = ""
+    name = existing_name or _display_from_user(user, display_name or current.get("display_name"))
+    body = {
+        "id": uid,
+        "email": _clean(user.get("email")) or current.get("email"),
+        "display_name": name,
+        "updated_at": iso(now_utc()),
+    }
+    rest(
+        conn, "POST", "profiles",
+        params={"on_conflict": "id"}, json=body,
+        prefer="resolution=merge-duplicates,return=minimal",
+    )
+    set_setting(conn, "cloud_display_name", name)
+    set_setting(conn, "pilot_name", name)
+
+
+def sign_up(
+    conn: sqlite3.Connection,
+    email: str,
+    password: str,
+    display_name: str | None = None,
+    full_name: str | None = None,
+    date_of_birth: str | None = None,
+    simbrief_user: str | None = None,
+) -> dict:
+    if not configured():
+        raise CloudError("Supabase is not configured.", 503)
+    email = _clean(email).lower()
+    password = str(password or "")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise CloudError("Enter a valid email address.", 400)
+    if len(password) < 6:
+        raise CloudError("Password must be at least 6 characters.", 400)
+    # Registration asks for the pilot's full name and date of birth so the
+    # identity card data is accurate. (display_name is accepted as a fallback.)
+    name = clean_full_name(full_name if full_name is not None else display_name)
+    dob = clean_date_of_birth(date_of_birth)
+    sim = clean_simbrief_user(simbrief_user) if simbrief_user else ""
+    metadata = {
+        "display_name": name,
+        "full_name": name,
+        "date_of_birth": dob,
+    }
+    if sim:
+        metadata["simbrief_user"] = sim
+    if config.SUPABASE_SERVICE_ROLE_KEY:
+        # Auto-confirmed open registration (no email round-trip) when the
+        # backend has the service role key configured.
+        response = _request(
+            "POST", _auth_url("admin/users"),
+            headers=_anon_headers(service=True),
+            json={
+                "email": email, "password": password, "email_confirm": True,
+                "user_metadata": metadata,
+            },
+        )
+        if response.status_code >= 400:
+            detail = _error_detail(response)
+            if "already" in detail.lower() or "exists" in detail.lower() or response.status_code == 422:
+                raise CloudError("An account with this email already exists. Try signing in.", 400)
+            raise CloudError(detail, 400)
+        return sign_in(conn, email, password)
+    response = _request(
+        "POST", _auth_url("signup"),
+        headers=_anon_headers(),
+        json={"email": email, "password": password, "data": metadata},
+    )
+    if response.status_code >= 400:
+        detail = _error_detail(response)
+        if "already" in detail.lower() or "registered" in detail.lower():
+            raise CloudError("An account with this email already exists. Try signing in.", 400)
+        raise CloudError(detail, 400)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise CloudError("Supabase returned an invalid sign-up response.", 502) from exc
+    if data.get("access_token") and data.get("user"):
+        return {"user": _finish_login(conn, data, name), "needs_confirmation": False}
+    return {
+        "user": None,
+        "needs_confirmation": True,
+        "email": email,
+        "message": "Account created. Check your email to confirm it, then sign in.",
+    }
+
+
+def sign_in(conn: sqlite3.Connection, email: str, password: str) -> dict:
+    if not configured():
+        raise CloudError("Supabase is not configured.", 503)
+    email = _clean(email).lower()
+    if not email or not password:
+        raise CloudError("Email and password are required.", 400)
+    response = _request(
+        "POST", _auth_url("token?grant_type=password"),
+        headers=_anon_headers(),
+        json={"email": email, "password": password},
+    )
+    if response.status_code >= 400:
+        detail = _error_detail(response)
+        if response.status_code in (400, 401):
+            raise CloudError("Incorrect email or password.", 401)
+        if "confirm" in detail.lower():
+            raise CloudError("Email not confirmed yet. Check your inbox.", 400)
+        raise CloudError(detail, 400)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise CloudError("Supabase returned an invalid login response.", 502) from exc
+    return {"user": _finish_login(conn, data), "needs_confirmation": False}
+
+
+def update_profile(
+    conn: sqlite3.Connection,
+    display_name: str | None = None,
+    *,
+    full_name: str | None = None,
+    date_of_birth: str | None = None,
+    simbrief_user: str | None = None,
+    photo: str | None = None,
+) -> dict:
+    """Update the pilot's profile: local settings + Supabase account metadata.
+
+    Works in cloud mode (signed-in pilot) and local mode (single-pilot app);
+    only the fields passed in are changed. ``photo`` is a resized image data URL
+    and stays on this device.
+    """
+    new_display = ""
+    if display_name is not None:
+        new_display = " ".join(str(display_name).split())[:80]
+        if not new_display:
+            raise CloudError("Display name is required.", 400)
+    if full_name is not None:
+        new_display = clean_full_name(full_name)
+    dob = clean_date_of_birth(date_of_birth) if date_of_birth is not None else None
+    sim = clean_simbrief_user(simbrief_user) if simbrief_user is not None else None
+    photo_clean = clean_profile_photo(photo) if photo is not None else None
+
+    user = current_user(conn)
+    if user:
+        meta = {
+            "display_name": _clean(user.get("display_name")),
+            "full_name": _clean(user.get("full_name")) or _clean(user.get("display_name")),
+            "date_of_birth": _clean(user.get("date_of_birth")),
+            "simbrief_user": _clean(user.get("simbrief_user")),
+        }
+        if new_display:
+            meta["display_name"] = new_display
+            if full_name is not None or not meta["full_name"]:
+                meta["full_name"] = new_display
+        if dob is not None:
+            meta["date_of_birth"] = dob
+        if sim is not None:
+            meta["simbrief_user"] = sim
+        if new_display or dob is not None or sim is not None or full_name is not None:
+            _push_user_metadata(conn, user["id"], meta)
+        if new_display:
+            rest(
+                conn, "PATCH", "profiles",
+                params={"id": f"eq.{user['id']}"},
+                json={"display_name": new_display, "updated_at": iso(now_utc())},
+                prefer="return=minimal",
+            )
+            set_setting(conn, "cloud_display_name", new_display)
+            set_setting(conn, "pilot_name", new_display)
+    elif new_display:
+        set_setting(conn, "pilot_name", new_display)
+
+    if new_display and full_name is not None:
+        set_setting(conn, PROFILE_FULL_NAME_KEY, new_display)
+    if dob is not None:
+        set_setting(conn, PROFILE_DOB_KEY, dob)
+    if sim is not None:
+        if sim:
+            set_setting(conn, "simbrief_user", sim)
+        else:
+            _del(conn, "simbrief_user")
+    if photo is not None:
+        if photo_clean:
+            set_setting(conn, PROFILE_PHOTO_KEY, photo_clean)
+        else:
+            _del(conn, PROFILE_PHOTO_KEY)
+    return current_user(conn) or {}
+
+
+def logout(conn: sqlite3.Connection) -> None:
+    if configured() and authenticated(conn):
+        try:
+            _request("POST", _auth_url("logout"), headers=_anon_headers(_get(conn, "cloud_access_token")))
+        except CloudError:
+            pass
+    _clear_session(conn)
+
+
+# ---------------------------------------------------------------------------
+# REST helpers
+# ---------------------------------------------------------------------------
+
+
+def rest(conn: sqlite3.Connection, method: str, path: str, *, params: dict | None = None,
+         json: Any = None, prefer: str | None = None, service: bool = False,
+         retry_auth: bool = True) -> httpx.Response:
+    if not configured():
+        raise CloudError("Supabase is not configured.", 503)
+    if service and config.SUPABASE_SERVICE_ROLE_KEY:
+        headers = _anon_headers(service=True)
+    else:
+        token = _ensure_token(conn)
+        headers = _anon_headers(token)
+    if prefer:
+        headers["Prefer"] = prefer
+    url = f"{config.SUPABASE_URL}/rest/v1/{path.lstrip('/')}"
+    response = _request(method, url, headers=headers, json=json, params=params)
+    if response.status_code == 401 and retry_auth and not service:
+        _ensure_token(conn, force=True)
+        return rest(
+            conn, method, path, params=params, json=json, prefer=prefer,
+            service=service, retry_auth=False,
+        )
+    if response.status_code >= 400:
+        detail = _error_detail(response)
+        lowered = detail.lower()
+        if response.status_code == 404 or "does not exist" in lowered or "schema cache" in lowered:
+            raise CloudError(
+                "Supabase shared tables are not set up yet. Run supabase/schema.sql "
+                "in the Supabase SQL editor, then try again.",
+                503,
+            )
+        raise CloudError(detail, 502 if response.status_code >= 500 else 400)
+    return response
+
+
+def _select_all(conn: sqlite3.Connection, table: str, order: str) -> list[dict]:
+    items: list[dict] = []
+    offset = 0
+    while True:
+        response = rest(
+            conn, "GET", table,
+            params={"select": "*", "order": order, "limit": PAGE_SIZE, "offset": offset},
+        )
+        try:
+            chunk = response.json()
+        except ValueError as exc:
+            raise CloudError("Supabase returned invalid data.", 502) from exc
+        if not isinstance(chunk, list):
+            raise CloudError("Supabase returned unexpected data.", 502)
+        items.extend(chunk)
+        if len(chunk) < PAGE_SIZE:
+            return items
+        offset += PAGE_SIZE
+
+
+# ---------------------------------------------------------------------------
+# Shared fleet + flights sync
+# ---------------------------------------------------------------------------
+
+
+def _apply_remote_aircraft(conn: sqlite3.Connection, items: list[dict]) -> None:
+    airline_ids = {
+        r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airline")
+    }
+    remote_regs: list[str] = []
+    for item in items:
+        reg = _clean(item.get("reg")).upper()
+        if not reg:
+            continue
+        remote_regs.append(reg)
+        airline_icao = _clean(item.get("airline_icao")).upper()
+        airline_id = airline_ids.get(airline_icao) or airline_ids.get("SWR")
+        if airline_id is None:
+            continue
+        conn.execute(
+            """INSERT INTO aircraft
+               (airline_id, reg, icao24, type_icao, type_name, livery, min_turn,
+                category, active, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(reg) DO UPDATE SET
+                 airline_id = excluded.airline_id,
+                 icao24 = excluded.icao24,
+                 type_icao = excluded.type_icao,
+                 type_name = excluded.type_name,
+                 livery = excluded.livery,
+                 min_turn = excluded.min_turn,
+                 category = excluded.category,
+                 active = excluded.active,
+                 notes = excluded.notes""",
+            (
+                airline_id, reg, _clean(item.get("icao24")).lower() or None,
+                _clean(item.get("type_icao")).upper() or "ZZZZ",
+                _clean(item.get("type_name")) or None,
+                _clean(item.get("livery")) or None,
+                item.get("min_turn"),
+                _clean(item.get("category")).lower() or "medium",
+                1 if item.get("active", True) else 0,
+                _clean(item.get("notes")) or None,
+            ),
+        )
+    if remote_regs:
+        marks = ",".join("?" for _ in remote_regs)
+        conn.execute(f"DELETE FROM aircraft WHERE reg NOT IN ({marks})", remote_regs)
+    else:
+        conn.execute("DELETE FROM aircraft")
+
+
+def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
+    aircraft_ids = {r["reg"]: r["id"] for r in rows(conn, "SELECT id, reg FROM aircraft")}
+    airport_ids = {r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airport")}
+    remote_ids: list[str] = []
+    for item in items:
+        cloud_id = _clean(item.get("id"))
+        reg = _clean(item.get("aircraft_reg")).upper()
+        origin_icao = _clean(item.get("origin_icao")).upper()
+        dest_icao = _clean(item.get("dest_icao")).upper()
+        aircraft_id = aircraft_ids.get(reg)
+        origin_id = airport_ids.get(origin_icao)
+        dest_id = airport_ids.get(dest_icao)
+        if not cloud_id or aircraft_id is None or origin_id is None or dest_id is None:
+            continue
+        remote_ids.append(cloud_id)
+        values = (
+            aircraft_id,
+            _clean(item.get("owner_id")) or None,
+            _clean(item.get("owner_name")) or None,
+            _clean(item.get("flight_number")) or "LX0000",
+            _clean(item.get("callsign")) or None,
+            origin_id,
+            dest_id,
+            int(item.get("block_min") or 0),
+            _norm_ts(item.get("filed_etd_utc")),
+            _norm_ts(item.get("etd_utc")),
+            _norm_ts(item.get("eta_utc")),
+            _clean(item.get("notes")) or None,
+            _clean(item.get("route")) or None,
+            _clean(item.get("alternate_icao")) or None,
+            _clean(item.get("flight_level")) or None,
+            _clean(item.get("cost_index")) or None,
+            item.get("pax"),
+            item.get("simbrief_params_json"),
+            _clean(item.get("recalc_note")) or None,
+            _norm_ts(item.get("released_at_utc")),
+            _clean(item.get("released_by")) or None,
+            _norm_ts(item.get("actual_out_utc")),
+            _norm_ts(item.get("actual_off_utc")),
+            _norm_ts(item.get("actual_on_utc")),
+            _norm_ts(item.get("actual_in_utc")),
+            _clean(item.get("track_status")) or None,
+            _clean(item.get("track_source")) or None,
+            _norm_ts(item.get("track_updated_at")),
+            item.get("position_json"),
+            _norm_ts(item.get("created_at")) or iso(now_utc()),
+            _norm_ts(item.get("updated_at")) or iso(now_utc()),
+        )
+        existing = row(
+            conn,
+            "SELECT id, released_at_utc, released_by FROM flight WHERE cloud_id = ?",
+            (cloud_id,),
+        )
+        if existing:
+            conn.execute(
+                """UPDATE flight SET
+                     aircraft_id = ?, owner_id = ?, owner_name = ?, flight_number = ?,
+                     callsign = ?, origin_id = ?, dest_id = ?, block_min = ?,
+                     filed_etd_utc = ?, etd_utc = ?, eta_utc = ?, notes = ?,
+                     route = ?, alternate_icao = ?, flight_level = ?, cost_index = ?,
+                     pax = ?, simbrief_params_json = ?, recalc_note = ?,
+                     released_at_utc = ?, released_by = ?,
+                     actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?,
+                     actual_in_utc = ?, track_status = ?, track_source = ?,
+                     track_updated_at = ?, position_json = ?, created_at = ?,
+                     updated_at = ?
+                   WHERE id = ?""",
+                (*values, existing["id"]),
+            )
+            # The drawn signature image is local-only: if another pilot signed/voided the
+            # release remotely, the local signature no longer belongs to this release.
+            remote_released_at = _norm_ts(item.get("released_at_utc"))
+            remote_released_by = _clean(item.get("released_by")) or None
+            if (
+                (existing.get("released_at_utc") or None) != remote_released_at
+                or (existing.get("released_by") or None) != remote_released_by
+            ):
+                conn.execute(
+                    "UPDATE flight SET release_signature = NULL WHERE id = ?",
+                    (existing["id"],),
+                )
+        else:
+            conn.execute(
+                """INSERT INTO flight
+                   (aircraft_id, owner_id, owner_name, flight_number, callsign,
+                    origin_id, dest_id, block_min, filed_etd_utc, etd_utc, eta_utc,
+                    notes, route, alternate_icao, flight_level, cost_index, pax,
+                    simbrief_params_json, recalc_note, released_at_utc, released_by,
+                    actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc,
+                    track_status, track_source, track_updated_at, position_json,
+                    created_at, updated_at, cloud_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (*values, cloud_id),
+            )
+        # Gates sync only when the remote table has the optional gate columns; local
+        # gates are kept either way (pulling never wipes them if the columns are absent).
+        if any(name in item for name in _GATE_COLUMNS):
+            _GATE_SYNC["supported"] = True
+            gate_values = (
+                _clean(item.get("dep_gate")) or None,
+                _clean(item.get("arr_gate")) or None,
+                _clean(item.get("gate_source")) or None,
+                _clean(item.get("gate_ref")) or None,
+            )
+            if existing:
+                conn.execute(
+                    "UPDATE flight SET dep_gate = ?, arr_gate = ?, gate_source = ?, gate_ref = ? WHERE id = ?",
+                    (*gate_values, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE flight SET dep_gate = ?, arr_gate = ?, gate_source = ?, gate_ref = ? WHERE cloud_id = ?",
+                    (*gate_values, cloud_id),
+                )
+    if remote_ids:
+        marks = ",".join("?" for _ in remote_ids)
+        conn.execute(
+            f"DELETE FROM flight WHERE cloud_id IS NULL OR cloud_id NOT IN ({marks})",
+            remote_ids,
+        )
+    else:
+        conn.execute("DELETE FROM flight")
+
+
+def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
+    """Pull the shared fleet (and flights) from Supabase into local SQLite."""
+    if not authenticated(conn):
+        return {"skipped": True}
+    remote_aircraft = _select_all(conn, "aircraft", "reg.asc")
+    _apply_remote_aircraft(conn, remote_aircraft)
+    counts: dict[str, Any] = {"aircraft": len(remote_aircraft)}
+    if include_flights:
+        remote_flights = _select_all(conn, "flights", "created_at.asc")
+        _apply_remote_flights(conn, remote_flights)
+        counts["flights"] = len(remote_flights)
+    return counts
+
+
+def push_aircraft(conn: sqlite3.Connection) -> None:
+    if not authenticated(conn):
+        return
+    user = current_user(conn) or {}
+    local = rows(
+        conn,
+        "SELECT ac.*, al.icao AS airline_icao FROM aircraft ac "
+        "LEFT JOIN airline al ON al.id = ac.airline_id ORDER BY ac.reg",
+    )
+    if not local:
+        return
+    now = iso(now_utc())
+    payload = [
+        {
+            "reg": ac["reg"],
+            "airline_icao": ac.get("airline_icao") or "SWR",
+            "icao24": ac.get("icao24"),
+            "type_icao": ac.get("type_icao") or "ZZZZ",
+            "type_name": ac.get("type_name"),
+            "livery": ac.get("livery"),
+            "min_turn": ac.get("min_turn"),
+            "category": ac.get("category") or "medium",
+            "active": bool(ac.get("active", 1)),
+            "notes": ac.get("notes"),
+            "updated_by": user.get("id"),
+            "updated_at": now,
+        }
+        for ac in local
+    ]
+    rest(
+        conn, "POST", "aircraft",
+        params={"on_conflict": "reg"}, json=payload,
+        prefer="resolution=merge-duplicates,return=minimal",
+    )
+
+
+def push_flights(conn: sqlite3.Connection, deleted_ids: list[str] | None = None) -> None:
+    if not authenticated(conn):
+        return
+    user = current_user(conn) or {}
+    local = rows(
+        conn,
+        """SELECT f.*, ac.reg AS aircraft_reg, o.icao AS origin_icao,
+                  d.icao AS dest_icao
+           FROM flight f
+           JOIN aircraft ac ON ac.id = f.aircraft_id
+           JOIN airport o ON o.id = f.origin_id
+           JOIN airport d ON d.id = f.dest_id
+           ORDER BY f.created_at, f.id""",
+    )
+    payload: list[dict] = []
+    for f in local:
+        cloud_id = _clean(f.get("cloud_id"))
+        if not cloud_id:
+            cloud_id = str(uuid.uuid4())
+            conn.execute("UPDATE flight SET cloud_id = ? WHERE id = ?", (cloud_id, f["id"]))
+        can_edit_owner = not f.get("owner_id")
+        owner_id = f.get("owner_id") or user.get("id")
+        owner_name = f.get("owner_name") or user.get("display_name") or "Pilot"
+        if can_edit_owner:
+            conn.execute(
+                "UPDATE flight SET owner_id = ?, owner_name = ? WHERE id = ?",
+                (owner_id, owner_name, f["id"]),
+            )
+        payload.append({
+            "id": cloud_id,
+            "aircraft_reg": f["aircraft_reg"],
+            "owner_id": owner_id,
+            "owner_name": owner_name,
+            "flight_number": f.get("flight_number"),
+            "callsign": f.get("callsign"),
+            "origin_icao": f["origin_icao"],
+            "dest_icao": f["dest_icao"],
+            "block_min": f.get("block_min"),
+            "filed_etd_utc": _norm_ts(f.get("filed_etd_utc")),
+            "etd_utc": _norm_ts(f.get("etd_utc")),
+            "eta_utc": _norm_ts(f.get("eta_utc")),
+            "notes": f.get("notes"),
+            "route": f.get("route"),
+            "alternate_icao": f.get("alternate_icao"),
+            "flight_level": f.get("flight_level"),
+            "cost_index": f.get("cost_index"),
+            "pax": f.get("pax"),
+            "simbrief_params_json": f.get("simbrief_params_json"),
+            "recalc_note": f.get("recalc_note"),
+            "released_at_utc": _norm_ts(f.get("released_at_utc")),
+            "released_by": f.get("released_by"),
+            "dep_gate": _clean(f.get("dep_gate")) or None,
+            "arr_gate": _clean(f.get("arr_gate")) or None,
+            "gate_source": _clean(f.get("gate_source")) or None,
+            "gate_ref": _clean(f.get("gate_ref")) or None,
+            "actual_out_utc": _norm_ts(f.get("actual_out_utc")),
+            "actual_off_utc": _norm_ts(f.get("actual_off_utc")),
+            "actual_on_utc": _norm_ts(f.get("actual_on_utc")),
+            "actual_in_utc": _norm_ts(f.get("actual_in_utc")),
+            "track_status": f.get("track_status"),
+            "track_source": f.get("track_source"),
+            "track_updated_at": _norm_ts(f.get("track_updated_at")),
+            "position_json": f.get("position_json"),
+            "created_at": _norm_ts(f.get("created_at")),
+            "updated_at": _norm_ts(f.get("updated_at")) or iso(now_utc()),
+        })
+    if payload:
+        if _GATE_SYNC["supported"] is False:
+            # Remote flights table has no gate columns yet: push everything else.
+            for item in payload:
+                for name in _GATE_COLUMNS:
+                    item.pop(name, None)
+            rest(
+                conn, "POST", "flights",
+                params={"on_conflict": "id"}, json=payload,
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+        else:
+            _GATE_SYNC["supported"] = _post_flights_with_optional_gates(conn, payload)
+    for cloud_id in deleted_ids or []:
+        if _clean(cloud_id):
+            rest(conn, "DELETE", "flights", params={"id": f"eq.{cloud_id}"}, prefer="return=minimal")
+
+
+def _post_flights_with_optional_gates(conn: sqlite3.Connection, payload: list[dict]) -> bool:
+    """Upsert flights including gate columns; retry without them when the remote table
+    does not have dep_gate/arr_gate/gate_source yet (returns False in that case)."""
+    try:
+        rest(
+            conn, "POST", "flights",
+            params={"on_conflict": "id"}, json=payload,
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        return True
+    except CloudError as exc:
+        text = str(exc).lower()
+        missing_columns = any(name in text for name in _GATE_COLUMNS) or (
+            "shared tables are not set up" in text or "schema cache" in text
+        )
+        if not missing_columns:
+            raise
+        for item in payload:
+            for name in _GATE_COLUMNS:
+                item.pop(name, None)
+        rest(
+            conn, "POST", "flights",
+            params={"on_conflict": "id"}, json=payload,
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        return False
+
+
+def delete_remote_aircraft(conn: sqlite3.Connection, reg: str) -> None:
+    if not authenticated(conn):
+        return
+    rest(conn, "DELETE", "aircraft", params={"reg": f"eq.{reg}"}, prefer="return=minimal")
+
+
+def sync_after_mutation(conn: sqlite3.Connection, deleted_flight_ids: list[str] | None = None) -> None:
+    if not authenticated(conn):
+        return
+    push_aircraft(conn)
+    push_flights(conn, deleted_flight_ids)
+
+
+def bootstrap(conn: sqlite3.Connection) -> None:
+    """First sign-in: seed the shared fleet from local seed data if remote is empty."""
+    if not authenticated(conn):
+        return
+    remote = _select_all(conn, "aircraft", "reg.asc")
+    if not remote:
+        push_aircraft(conn)
+        remote = _select_all(conn, "aircraft", "reg.asc")
+    _apply_remote_aircraft(conn, remote)
+    flights = _select_all(conn, "flights", "created_at.asc")
+    _apply_remote_flights(conn, flights)
+
+
+def prepare_local_flight(conn: sqlite3.Connection, flight_id: int) -> None:
+    """Assign a cloud UUID + pilot owner to a newly filed local flight."""
+    f = row(conn, "SELECT id, cloud_id, owner_id, owner_name FROM flight WHERE id = ?", (flight_id,))
+    if not f:
+        return
+    updates: list[str] = []
+    params: list[Any] = []
+    if not f.get("cloud_id"):
+        updates.append("cloud_id = ?")
+        params.append(str(uuid.uuid4()))
+    user = current_user(conn)
+    if user and not f.get("owner_id"):
+        updates.append("owner_id = ?")
+        params.append(user["id"])
+        updates.append("owner_name = ?")
+        params.append(user["display_name"])
+    if updates:
+        params.append(flight_id)
+        conn.execute(f"UPDATE flight SET {', '.join(updates)} WHERE id = ?", params)

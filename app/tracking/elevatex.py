@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime
+
+import httpx
+
+from ..services import settings as runtime_settings
+from ..services.times import iso
+from .base import Tracker, TrackerError, TrackState
+
+# ELEVATEX public live feed (the data behind map.elevatex.app).
+#   GET https://api.elevatex.app/live/elvtx-traffic.json  -> JSON array of active flights
+# Also available per flight: /api/flight/{id}/details/public and /api/flight/{id}/positions.
+#
+# Observed item shape (2026-12):
+#   aircraftRegistration, callsign, flightNumber, aircraftIcao, simulator,
+#   userId, user {userId, username}, sessionId, completed, cancelled,
+#   divertedAt, diversion,
+#   origin / destination {icao, iata, name, timezone, ...},
+#   aobt / atot / aldt / aibt   actual off-blocks, take-off, landing, in-blocks (ISO)
+#   eobt / ctot / eldt / eibt   estimated off-blocks, take-off, landing, in-blocks
+#   offBlocks / onBlocks        manual/other-mode timestamps (often null)
+#   updatedAt, createdAt,
+#   position {latitude, longitude, altitude, altitudeCalibrated [metres],
+#             groundSpeed [m/s], heading, verticalSpeed [m/s], createdAt [epoch s]}
+#
+# Matching is by aircraft registration AND (when user_id is configured) by the
+# user's ElevateX ID or username, so other pilots flying the same registration
+# are ignored.
+GROUND_STATUSES = ("scheduled", "taxi", "landed", "in_block")
+M_TO_FT = 3.28084
+
+
+def _parse_time(value) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        if ts > 1e12:  # milliseconds
+            ts /= 1000.0
+        try:
+            return iso(datetime.fromtimestamp(ts, UTC))
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value).strip()
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return iso(parsed)
+
+
+def _items(payload) -> list[dict]:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in ("data", "flights", "results", "items"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+        if payload.get("id") or payload.get("callsign"):
+            return [payload]
+    return []
+
+
+def _matches_user(item: dict, wanted: str) -> bool:
+    wanted_norm = wanted.strip().lower()
+    if not wanted_norm:
+        return True
+    user = item.get("user") if isinstance(item.get("user"), dict) else {}
+    candidates = (
+        item.get("userId"),
+        user.get("userId"),
+        user.get("username"),
+        item.get("username"),
+    )
+    return any(
+        str(value).strip().lower() == wanted_norm
+        for value in candidates
+        if value not in (None, "")
+    )
+
+
+def _derive_status(item: dict, out, off, on, inb) -> str:
+    if item.get("cancelled"):
+        return "cancelled"
+    if item.get("divertedAt") or item.get("diversion"):
+        return "diverted"
+    if inb or item.get("completed"):
+        return "in_block"
+    if on:
+        return "landed"
+    if off:
+        return "airborne"
+    if out:
+        return "taxi"
+    return "scheduled"
+
+
+def normalize_payload(
+    payload, aircraft: dict | None = None, user_id: str | None = None
+) -> list[TrackState]:
+    """Turn ElevateX feed JSON (or one flight object) into TrackStates."""
+    states: list[TrackState] = []
+    for item in _items(payload):
+        aircraft_obj = item.get("aircraft") if isinstance(item.get("aircraft"), dict) else {}
+        reg = item.get("aircraftRegistration") or aircraft_obj.get("registration")
+        if aircraft:
+            if not reg or str(reg).strip().upper() != aircraft["reg"].strip().upper():
+                continue
+        if user_id and not _matches_user(item, user_id):
+            continue
+
+        out = _parse_time(item.get("aobt") or item.get("offBlocks"))
+        off = _parse_time(item.get("atot"))
+        on = _parse_time(item.get("aldt"))
+        inb = _parse_time(item.get("aibt") or item.get("onBlocks"))
+        status = _derive_status(item, out, off, on, inb)
+
+        position = item.get("position") if isinstance(item.get("position"), dict) else {}
+        lat = lon = alt_ft = None
+        if position.get("latitude") is not None and position.get("longitude") is not None:
+            try:
+                lat = float(position["latitude"])
+                lon = float(position["longitude"])
+            except (TypeError, ValueError):
+                lat = lon = None
+        if position.get("altitude") is not None:
+            try:
+                # The feed reports altitude in metres.
+                alt_ft = int(round(float(position["altitude"]) * M_TO_FT))
+            except (TypeError, ValueError):
+                alt_ft = None
+
+        eobt = _parse_time(item.get("eobt") or item.get("ctot"))
+        delay_min = None
+        if out and eobt:
+            try:
+                delta = datetime.fromisoformat(out.replace("Z", "+00:00")) - datetime.fromisoformat(
+                    eobt.replace("Z", "+00:00")
+                )
+                delay_min = max(0, int(round(delta.total_seconds() / 60)))
+            except ValueError:
+                delay_min = None
+
+        observed = _parse_time(item.get("updatedAt")) or _parse_time(position.get("createdAt"))
+        states.append(
+            TrackState(
+                reg=str(reg).strip() if reg else None,
+                callsign=(str(item.get("callsign") or "").strip() or None),
+                flight_number=(str(item.get("flightNumber") or "").strip() or None),
+                status=status,
+                out_utc=out,
+                off_utc=off,
+                on_utc=on,
+                in_utc=inb,
+                lat=lat,
+                lon=lon,
+                alt_ft=alt_ft,
+                on_ground=status in GROUND_STATUSES,
+                delay_min=delay_min,
+                observed_at=observed,
+                source="elevatex",
+                raw=item,
+            )
+        )
+    return states
+
+
+class ElevateXTracker(Tracker):
+    """Tracks YOUR sim flight from the ElevateX public live traffic feed.
+
+    Settings:
+      - ElevateX user ID or username (Settings -> ElevateX; required, so other
+        pilots flying the same registration are ignored)
+      - feed URL and optional bearer token (Settings / env), defaulting to the
+        public feed at https://api.elevatex.app/live/elvtx-traffic.json
+    """
+
+    name = "elevatex"
+
+    def __init__(self) -> None:
+        self._client: httpx.AsyncClient | None = None
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=20, follow_redirects=True)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def get_states(
+        self, conn: sqlite3.Connection, aircraft: dict, now: datetime
+    ) -> list[TrackState]:
+        user_id = runtime_settings.elevatex_user_id(conn)
+        if not user_id:
+            raise TrackerError(
+                "ElevateX user ID is not set. Open Settings and enter your ElevateX "
+                "user ID (or username) so only YOUR sim flight is tracked."
+            )
+
+        headers = {"Accept": "application/json"}
+        api_key = runtime_settings.elevatex_api_key(conn)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            response = await self._http().get(
+                runtime_settings.elevatex_url(conn), headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise TrackerError(f"ElevateX request failed: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise TrackerError(
+                f"ElevateX returned {response.status_code}: {response.text[:160]}"
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise TrackerError("ElevateX returned non-JSON") from exc
+
+        states = normalize_payload(payload, aircraft, user_id)
+        for state in states:
+            if not state.observed_at:
+                state.observed_at = iso(now)
+        return states

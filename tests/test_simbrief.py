@@ -1,0 +1,285 @@
+from urllib.parse import parse_qs, urlparse
+
+from app.services.simbrief import (
+    _ofp_pdf_url,
+    build_ofp_url,
+    build_prefill_url,
+    normalize_fl,
+    parse_latest_ofp,
+)
+
+
+def test_ofp_pdf_url_from_simbrief_files_block():
+    # Real SimBrief JSON: files.directory + files.pdf.link (filename).
+    payload = {
+        "files": {
+            "directory": "https://www.simbrief.com/ofp/flightplans/",
+            "pdf": {"link": "LSZHEDDB_PDF_1797706338.pdf", "name": "PDF Document"},
+        }
+    }
+    assert _ofp_pdf_url(payload) == (
+        "https://www.simbrief.com/ofp/flightplans/LSZHEDDB_PDF_1797706338.pdf"
+    )
+    # Absolute links are kept as-is; missing link/pdf blocks return None.
+    assert _ofp_pdf_url({"files": {"pdf": {"link": "https://cdn.example/brief.pdf"}}}) == (
+        "https://cdn.example/brief.pdf"
+    )
+    assert _ofp_pdf_url({"files": {"pdf": {"link": ""}}}) is None
+    assert _ofp_pdf_url({"files": {}}) is None
+    assert _ofp_pdf_url({}) is None
+
+
+def test_prefill_url_contains_expected_params():
+    url = build_prefill_url(
+        planned_id=7,
+        flight_number="LH1022",
+        airline_icao="DLH",
+        type_icao="A320",
+        reg="D-AIZZ",
+        orig="EDDF",
+        dest="EDDB",
+        etd_utc="2026-07-15T04:30:00Z",
+        origin_tz="Europe/Berlin",
+        pax=153,
+        cost_index="25",
+        taxi_out=25,
+        taxi_in=10,
+    )
+    parsed = urlparse(url)
+    assert parsed.netloc == "dispatch.simbrief.com"
+    assert parsed.path == "/options/custom"
+    query = parse_qs(parsed.query)
+    assert query["airline"] == ["DLH"]
+    assert query["fltnum"] == ["1022"]
+    assert query["type"] == ["A320"]
+    assert query["reg"] == ["D-AIZZ"]
+    assert query["orig"] == ["EDDF"]
+    assert query["dest"] == ["EDDB"]
+    assert query["date"] == ["15JUL26"]
+    assert query["steh"] == ["6"]
+    assert query["stem"] == ["30"]
+    assert query["pax"] == ["153"]
+    assert query["civalue"] == ["25"]
+    assert query["taxiout"] == ["25"]
+    assert query["taxiin"] == ["10"]
+    assert query["static_id"] == ["DISPATCH_7"]
+
+
+def test_ofp_url_needs_userid():
+    assert build_ofp_url("DISPATCH_7", "") is None
+    assert "static_id=DISPATCH_7" in build_ofp_url("DISPATCH_7", "123")
+
+
+def _sample_simbrief_payload(**overrides):
+    payload = {
+        "fetch": {"userid": "123456", "status": "Success"},
+        "params": {"userid": "123456", "time_generated": "1813024200", "units": "kgs"},
+        "general": {
+            "icao_airline": "SWR",
+            "flight_number": "1022",
+            "route": "LSZH/28 DEGES1S DEGES Z2 GVA",
+            "route_ifps": "LSZH/28 DEGES1S DEGES Z2 GVA",
+            "initial_altitude": "35000",
+            "costindex": "25",
+            "passengers": "148",
+        },
+        "origin": {
+            "icao_code": "LSZH",
+            "iata_code": "ZRH",
+            "name": "ZURICH",
+            "timezone": "2",
+            "plan_rwy": "28",
+        },
+        "destination": {
+            "icao_code": "EDDB",
+            "iata_code": "BER",
+            "name": "BERLIN BRANDENBURG",
+            "timezone": "2",
+            "plan_rwy": "25R",
+        },
+        "alternate": {"icao_code": "LSGG", "iata_code": "GVA", "name": "GENEVA"},
+        "aircraft": {
+            "icao_code": "A320",
+            "icaocode": "A320",
+            "reg": "HB-IJB",
+            "name": "Airbus A320-214",
+            "fin": "205",
+            "selcal": "ABCD",
+            "hexcode": "4B1234",
+            "equip_navigation": "SDE3FGHIRWY",
+            "equip_transponder": "LB1",
+        },
+        "atc": {"callsign": "SWR1022", "flight_rules": "I", "flight_type": "S"},
+        "weights": {"pax_count": "148"},
+        "times": {
+            # 2027-06-15 04:30Z / 05:40Z (CEST = UTC+2 -> 06:30 / 07:40 local)
+            "sched_out": "1813033800",
+            "est_out": "1813033800",
+            "sched_in": "1813038000",
+            "est_in": "1813038000",
+            "est_block": "4200",
+            "sched_block": "4200",
+            "taxi_out": "1200",
+            "taxi_in": "480",
+            "orig_timezone": "2",
+            "dest_timezone": "2",
+        },
+    }
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(payload.get(key), dict):
+            payload[key] = {**payload[key], **value}
+        else:
+            payload[key] = value
+    return payload
+
+
+_FLEET = [
+    {"reg": "HB-IJB", "airline_icao": "SWR", "airline_iata": "LX"},
+    {"reg": "HB-IJN", "airline_icao": "SWR", "airline_iata": "LX"},
+]
+_AIRPORTS = {
+    "LSZH": {"icao": "LSZH", "iata": "ZRH", "name": "Zurich", "tz": "Europe/Zurich"},
+    "EDDB": {"icao": "EDDB", "iata": "BER", "name": "Berlin Brandenburg", "tz": "Europe/Berlin"},
+    "LSGG": {"icao": "LSGG", "iata": "GVA", "name": "Geneva", "tz": "Europe/Zurich"},
+}
+
+
+def test_parse_latest_ofp_maps_simbrief_fields_to_filing():
+    preview = parse_latest_ofp(_sample_simbrief_payload(), fleet=_FLEET, airports=_AIRPORTS)
+    assert preview["flight_number"] == "LX1022"
+    assert preview["airline_icao"] == "SWR"
+    assert preview["airline_iata"] == "LX"
+    assert preview["origin"]["icao"] == "LSZH"
+    assert preview["dest"]["icao"] == "EDDB"
+    assert preview["alternate"]["icao"] == "LSGG"
+    assert preview["aircraft"]["reg"] == "HB-IJB"
+    assert preview["aircraft"]["in_fleet"] is True
+    assert preview["aircraft"]["fleet_reg"] == "HB-IJB"
+    # 04:30Z in Zurich (CEST) = 06:30 local; 70 min block.
+    assert preview["date"] == "2027-06-15"
+    assert preview["etd_local"] == "06:30"
+    assert preview["std_local"] == "06:30"
+    assert preview["etd_utc"] == "2027-06-15T04:30:00Z"
+    assert preview["eta_utc"] == "2027-06-15T05:40:00Z"
+    assert preview["block_min"] == 70
+    assert preview["flight_level"] == "FL350"
+    assert preview["cost_index"] == "25"
+    assert preview["pax"] == 148
+    assert preview["route"].startswith("LSZH/28")
+    assert preview["can_file"] is True
+    assert preview["issues"] == []
+    assert preview["warnings"] == []
+    assert preview["filing"]["flight_number"] == "LX1022"
+    assert preview["filing"]["origin"] == "LSZH"
+    assert preview["filing"]["dest"] == "EDDB"
+    assert preview["filing"]["date"] == "2027-06-15"
+    assert preview["filing"]["etd_local"] == "06:30"
+    assert preview["filing"]["block_min"] == 70
+    assert preview["filing"]["alternate"] == "LSGG"
+    assert preview["filing"]["flight_level"] == "FL350"
+    assert preview["filing"]["cost_index"] == "25"
+    assert preview["filing"]["pax"] == 148
+    # The remaining SimBrief New Flight form parameters are carried through.
+    sb = preview["simbrief_params"]
+    assert preview["filing"]["simbrief_params"] == sb
+    assert sb["callsign"] == "SWR1022"
+    assert sb["fin"] == "205"
+    assert sb["selcal"] == "ABCD"
+    assert sb["hexcode"] == "4B1234"
+    assert sb["equipment"] == "SDE3FGHIRWY"
+    assert sb["transponder"] == "LB1"
+    assert sb["origrwy"] == "28" and sb["destrwy"] == "25R"
+    assert sb["flightrules"] == "i" and sb["flighttype"] == "s"
+    assert sb["taxiout"] == "20" and sb["taxiin"] == "8"
+    assert sb["stehour"] == "1" and sb["stemin"] == "10"
+    assert sb["pounds"] == "0"
+
+
+def test_parse_latest_ofp_flags_unknown_airport_and_foreign_aircraft():
+    payload = _sample_simbrief_payload(
+        origin={"icao_code": "KJFK", "iata_code": "JFK", "name": "KENNEDY"},
+        aircraft={"icao_code": "A320", "reg": "N320SB", "name": "A320-200"},
+    )
+    preview = parse_latest_ofp(payload, fleet=_FLEET, airports=_AIRPORTS)
+    assert preview["can_file"] is False
+    assert any("KJFK" in issue for issue in preview["issues"])
+    assert preview["aircraft"]["in_fleet"] is False
+    assert any("N320SB" in warning for warning in preview["warnings"])
+
+
+def test_normalize_fl():
+    assert normalize_fl("35000") == "FL350"
+    assert normalize_fl("350") == "FL350"
+    assert normalize_fl("FL350") == "FL350"
+    assert normalize_fl("FL 90") == "FL090"
+    assert normalize_fl("") is None
+    assert normalize_fl({}) is None
+
+
+def test_prefill_url_includes_route_fl_and_alternate_when_set():
+    url = build_prefill_url(
+        planned_id=9,
+        flight_number="LX1022",
+        airline_icao="SWR",
+        type_icao="A320",
+        reg="HB-IJB",
+        orig="LSZH",
+        dest="EDDB",
+        etd_utc="2027-06-15T04:30:00Z",
+        origin_tz="Europe/Zurich",
+        pax=148,
+        cost_index="25",
+        taxi_out=20,
+        taxi_in=8,
+        route="DEGES1S DEGES Z2 GVA",
+        flight_level="FL350",
+        alternate="LSGG",
+    )
+    query = parse_qs(urlparse(url).query)
+    assert query["route"] == ["DEGES1S DEGES Z2 GVA"]
+    assert query["fl"] == ["FL350"]
+    assert query["altn"] == ["LSGG"]
+
+
+def test_prefill_url_carries_simbrief_form_extras():
+    url = build_prefill_url(
+        planned_id=10,
+        flight_number="LX1022",
+        airline_icao="SWR",
+        type_icao="A320",
+        reg="HB-IJB",
+        orig="LSZH",
+        dest="EDDB",
+        etd_utc="2027-06-15T04:30:00Z",
+        origin_tz="Europe/Zurich",
+        pax=148,
+        cost_index="25",
+        taxi_out=20,
+        taxi_in=8,
+        manualrmk="EXPECT HOLD",
+        extra_params={
+            "callsign": "SWR1022",
+            "fin": "205",
+            "origrwy": "28",
+            "stehour": "1",
+            "stemin": "10",
+            "navlog": "1",
+            "pid": "123456",
+            # Reserved core params must never be duplicated from extras.
+            "orig": "XXXX",
+            "fltnum": "9999",
+            "taxiout": "99",
+            "unknown_key": "nope",
+        },
+    )
+    query = parse_qs(urlparse(url).query)
+    assert query["manualrmk"] == ["EXPECT HOLD"]
+    assert query["callsign"] == ["SWR1022"]
+    assert query["fin"] == ["205"]
+    assert query["origrwy"] == ["28"]
+    assert query["stehour"] == ["1"] and query["stemin"] == ["10"]
+    assert query["navlog"] == ["1"] and query["pid"] == ["123456"]
+    assert query["orig"] == ["LSZH"]
+    assert query["fltnum"] == ["1022"]
+    assert query["taxiout"] == ["20"]
+    assert "unknown_key" not in query

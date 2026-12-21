@@ -1,0 +1,1028 @@
+from __future__ import annotations
+
+import mimetypes
+import re
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config
+from . import updater as updater_service
+from .db import init_db, row, rows, session, set_setting
+from .services import airframes as airframes_service
+from .services import assistant as assistant_service
+from .services import cloud as cloud_service
+from .services import flights as flights_service
+from .services import metar as metar_service
+from .services import settings as runtime_settings
+from .services import simbrief as simbrief_service
+from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
+from .tracking import gsx as gsx_service
+from .tracking.base import TrackerError, reset_trackers
+from .tracking.service import apply_gsx_in_block, poll_tracker
+from .version import app_version
+
+STATIC_DIR = Path(__file__).parent / "static"
+# SWISS web fonts (SwissHead / SwissText) are served from /static/fonts/swiss.
+mimetypes.add_type("font/woff", ".woff")
+mimetypes.add_type("font/woff2", ".woff2")
+TRACKER_NAMES = ("elevatex", "volanta")
+VOLANTA_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+MILESTONE_KEYS = (
+    "ofp_offset_min",
+    "gsx_offset_min",
+    "boarding_offset_min",
+    "close_offset_min",
+    "push_offset_min",
+)
+SECRET_SETTING_KEYS = ("elevatex_api_key", "volanta_api_token", "nvidia_api_key")
+TEXT_SETTING_KEYS = (
+    "pilot_name",
+    "simbrief_user",
+    "elevatex_user_id",
+    "elevatex_url",
+    "elevatex_api_key",
+    "volanta_username",
+    "volanta_api_token",
+    "nvidia_api_key",
+    "nvidia_model",
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    # Auto-update: only runs when the build knows its release feed (no-op in dev/tests).
+    updater_service.start_background_checks()
+    yield
+
+
+app = FastAPI(title="Dispatch", version=app_version(), lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class FlightIn(BaseModel):
+    aircraft: str
+    flight_number: str
+    origin: str
+    dest: str
+    date: str
+    etd_local: str
+    block_min: int | None = None
+    notes: str | None = None
+    alternate: str | None = None
+    route: str | None = None
+    flight_level: str | None = None
+    cost_index: str | None = None
+    pax: int | None = None
+    simbrief_params: dict | None = None
+    dep_gate: str | None = None
+    arr_gate: str | None = None
+
+
+class FlightPatch(BaseModel):
+    aircraft: str | None = None
+    flight_number: str | None = None
+    origin: str | None = None
+    dest: str | None = None
+    date: str | None = None
+    etd_local: str | None = None
+    block_min: int | None = None
+    notes: str | None = None
+    alternate: str | None = None
+    route: str | None = None
+    flight_level: str | None = None
+    cost_index: str | None = None
+    pax: int | None = None
+    simbrief_params: dict | None = None
+    dep_gate: str | None = None
+    arr_gate: str | None = None
+
+
+class SettingsPatch(BaseModel):
+    ofp_offset_min: int | None = None
+    gsx_offset_min: int | None = None
+    boarding_offset_min: int | None = None
+    close_offset_min: int | None = None
+    push_offset_min: int | None = None
+    tracker: Literal["elevatex", "volanta"] | None = None
+    pilot_name: str | None = None
+    simbrief_user: str | None = None
+    elevatex_user_id: str | None = None
+    elevatex_url: str | None = None
+    elevatex_api_key: str | None = None
+    volanta_username: str | None = None
+    volanta_api_token: str | None = None
+    nvidia_api_key: str | None = None
+    nvidia_model: str | None = None
+
+
+class AircraftCreate(BaseModel):
+    reg: str
+    category: Literal["light", "medium", "heavy"] | None = None
+    min_turn: int | None = None
+    notes: str | None = None
+    livery: str | None = None
+    type_icao: str | None = None
+    type_name: str | None = None
+    manufacturer: str | None = None
+    model: str | None = None
+    msn: str | None = None
+    line_number: str | None = None
+    engines: str | None = None
+    built: str | None = None
+    first_flight: str | None = None
+    registered: str | None = None
+    operator: str | None = None
+    owner: str | None = None
+    country: str | None = None
+    icao24: str | None = None
+    skip_lookup: bool = False
+
+
+class AircraftPatch(BaseModel):
+    category: Literal["light", "medium", "heavy"] | None = None
+    min_turn: int | None = None
+    active: bool | None = None
+    notes: str | None = None
+    livery: str | None = None
+
+
+class AuthCredentials(BaseModel):
+    email: str
+    password: str
+    display_name: str | None = None
+    full_name: str | None = None
+    date_of_birth: str | None = None
+    simbrief_user: str | None = None
+
+
+class AuthProfilePatch(BaseModel):
+    display_name: str | None = None
+    full_name: str | None = None
+    date_of_birth: str | None = None
+    simbrief_user: str | None = None
+    photo: str | None = None
+
+
+class ReleaseIn(BaseModel):
+    signature: str
+    signature_image: str | None = None
+
+
+class AssistantMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class AssistantChatIn(BaseModel):
+    messages: list[AssistantMessage]
+
+
+def _settings_payload(conn) -> dict:
+    """Settings safe to hand to the UI: no secret values, only flags for keys."""
+    raw = {r["key"]: r["value"] for r in rows(conn, "SELECT * FROM settings")}
+    allowed = set(TEXT_SETTING_KEYS) | set(MILESTONE_KEYS)
+    values = {
+        k: v for k, v in raw.items() if k not in SECRET_SETTING_KEYS and k in allowed
+    }
+    return {
+        "values": values,
+        "tracker": runtime_settings.tracker_name(conn),
+        "effective": runtime_settings.effective(conn),
+        "configured": {
+            "simbrief_user": bool(runtime_settings.simbrief_user(conn)),
+            "elevatex_user_id": bool(runtime_settings.elevatex_user_id(conn)),
+            "elevatex_api_key": bool(runtime_settings.elevatex_api_key(conn)),
+            "volanta_username": bool(runtime_settings.volanta_username(conn)),
+            "volanta_api_token": bool(runtime_settings.volanta_api_token(conn)),
+            "nvidia_api_key": bool(runtime_settings.nvidia_api_key(conn)),
+        },
+        "stored_secrets": {key: bool(raw.get(key)) for key in SECRET_SETTING_KEYS},
+        "env_defaults": runtime_settings.env_defaults(),
+    }
+
+
+def _clock(at: str | None) -> datetime:
+    if not at:
+        return now_utc()
+    try:
+        return parse_iso(at)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"Invalid at timestamp: {exc}") from exc
+
+
+def _http(exc: Exception) -> HTTPException:
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, flights_service.AircraftLockedError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, TrackerError):
+        return HTTPException(status_code=502, detail=str(exc))
+    return HTTPException(status_code=500, detail="Internal error")
+
+
+_last_track: dict[int, float] = {}
+
+
+def _cloud_pre(conn, include_flights: bool = True) -> None:
+    """Before a shared mutation: require pilot sign-in and pull cloud state."""
+    if not cloud_service.configured():
+        return
+    if not cloud_service.authenticated(conn):
+        raise HTTPException(status_code=401, detail="Sign in with your pilot profile first.")
+    try:
+        cloud_service.pull(conn, include_flights=include_flights)
+    except cloud_service.CloudError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+def _cloud_post(conn, deleted_flight_ids: list[str] | None = None) -> str | None:
+    if not cloud_service.configured() or not cloud_service.authenticated(conn):
+        return None
+    try:
+        cloud_service.sync_after_mutation(conn, deleted_flight_ids=deleted_flight_ids)
+        return None
+    except cloud_service.CloudError as exc:
+        return str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Pilot accounts (Supabase Auth)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/auth/status")
+def auth_status() -> dict:
+    with session() as conn:
+        return cloud_service.status(conn)
+
+
+def _setting_text(conn, key: str) -> str:
+    found = row(conn, "SELECT value FROM settings WHERE key = ?", (key,))
+    return str(found["value"]) if found and found.get("value") is not None else ""
+
+
+def _profile_payload(conn) -> dict:
+    """Pilot identity-card profile: signed-in cloud pilot, or the local pilot in offline mode."""
+    cloud = cloud_service.current_user(conn) or {}
+    display = (cloud.get("display_name") or runtime_settings.pilot_name(conn) or "Pilot").strip() or "Pilot"
+    full = (_setting_text(conn, "profile_full_name") or cloud.get("full_name") or display).strip()
+    return {
+        "signed_in": bool(cloud),
+        "id": cloud.get("id") or "",
+        "email": cloud.get("email") or "",
+        "display_name": display,
+        "full_name": full,
+        "date_of_birth": _setting_text(conn, "profile_dob").strip(),
+        "simbrief_user": (runtime_settings.simbrief_user(conn) or "").strip(),
+        "photo": _setting_text(conn, "profile_photo").strip(),
+        "home_bases": list(config.HOME_AIRPORTS),
+    }
+
+
+@app.post("/api/auth/signup")
+def auth_signup(payload: AuthCredentials) -> dict:
+    with session() as conn:
+        try:
+            result = cloud_service.sign_up(
+                conn, payload.email, payload.password,
+                display_name=payload.display_name,
+                full_name=payload.full_name,
+                date_of_birth=payload.date_of_birth,
+                simbrief_user=payload.simbrief_user,
+            )
+            if isinstance(result, dict) and result.get("user"):
+                result["profile"] = _profile_payload(conn)
+            return result
+        except cloud_service.CloudError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: AuthCredentials) -> dict:
+    with session() as conn:
+        try:
+            return cloud_service.sign_in(conn, payload.email, payload.password)
+        except cloud_service.CloudError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/logout")
+def auth_logout() -> dict:
+    with session() as conn:
+        cloud_service.logout(conn)
+    return {"ok": True}
+
+
+@app.patch("/api/auth/profile")
+def auth_profile(payload: AuthProfilePatch) -> dict:
+    with session() as conn:
+        try:
+            user = cloud_service.update_profile(
+                conn,
+                display_name=payload.display_name,
+                full_name=payload.full_name,
+                date_of_birth=payload.date_of_birth,
+                simbrief_user=payload.simbrief_user,
+                photo=payload.photo,
+            )
+            profile = _profile_payload(conn)
+        except cloud_service.CloudError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"ok": True, "user": user, "profile": profile}
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health() -> dict:
+    with session() as conn:
+        tracker = runtime_settings.tracker_name(conn)
+    return {"ok": True, "tracker": tracker, "now_utc": iso(now_utc()), "version": app_version()}
+
+
+@app.get("/api/update")
+def update_status(refresh: bool = False) -> dict:
+    """Auto-update state for the UI (does not hit the network unless ?refresh=true)."""
+    return updater_service.status(refresh=refresh)
+
+
+@app.post("/api/update/check")
+def update_check() -> dict:
+    """Check the release feed now and download a newer exe when one is available."""
+    return updater_service.status(refresh=True)
+
+
+@app.post("/api/update/apply")
+def update_apply() -> dict:
+    """Install the downloaded update: the exe is swapped and Dispatch restarts itself."""
+    try:
+        return updater_service.install_and_restart()
+    except updater_service.UpdateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/meta")
+def meta() -> dict:
+    with session() as conn:
+        cloud_error = None
+        if cloud_service.configured() and cloud_service.authenticated(conn):
+            try:
+                cloud_service.pull(conn, include_flights=False)
+            except cloud_service.CloudError as exc:
+                cloud_error = str(exc)
+        home = row(conn, "SELECT * FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
+        tz = home.get("tz") or "UTC"
+        airlines = []
+        # SWISS Group operating fleet: SWISS (SWR), Edelweiss (EDW), Helvetic (OAW).
+        airline_rows = rows(
+            conn,
+            "SELECT * FROM airline ORDER BY CASE icao "
+            "WHEN 'SWR' THEN 0 WHEN 'EDW' THEN 1 WHEN 'OAW' THEN 2 ELSE 3 END, name",
+        )
+        for airline in airline_rows:
+            aircraft = airframes_service.fleet_for_airline(conn, airline["id"])
+            airlines.append(
+                {
+                    "id": airline["id"],
+                    "icao": airline["icao"],
+                    "iata": airline["iata"],
+                    "name": airline["name"],
+                    "callsign": airline["callsign"],
+                    "home_base": airline["home_base"],
+                    "aircraft": aircraft,
+                }
+            )
+        primary_airline = next(
+            (a for a in airlines if a["icao"] == config.DEFAULT_AIRLINE),
+            airlines[0] if airlines else None,
+        )
+        raw_settings = {r["key"]: r["value"] for r in rows(conn, "SELECT * FROM settings")}
+        milestone_settings = {
+            k: raw_settings[k] for k in MILESTONE_KEYS if k in raw_settings
+        }
+        airports_count = conn.execute("SELECT COUNT(*) FROM airport").fetchone()[0]
+        tracker = runtime_settings.tracker_name(conn)
+        simbrief_configured = bool(runtime_settings.simbrief_user(conn))
+        elevatex_configured = bool(runtime_settings.elevatex_user_id(conn))
+        volanta_configured = bool(runtime_settings.volanta_username(conn))
+        cloud_user = cloud_service.current_user(conn)
+        pilot_name = (cloud_user or {}).get("display_name") or runtime_settings.pilot_name(conn)
+        assistant_configured = bool(runtime_settings.nvidia_api_key(conn))
+        assistant_model = runtime_settings.nvidia_model(conn)
+        auth = cloud_service.status(conn)
+        auth["cloud_error"] = cloud_error
+        profile = _profile_payload(conn)
+    return {
+        "tracker": tracker,
+        "trackers": list(TRACKER_NAMES),
+        "pilot_name": pilot_name,
+        "today": today_in(tz).isoformat(),
+        "now_utc": iso(now_utc()),
+        "home": {
+            "icao": home.get("icao"),
+            "iata": home.get("iata"),
+            "name": home.get("name"),
+            "city": home.get("city"),
+            "country": home.get("country"),
+            "tz": tz,
+        },
+        "home_bases": list(config.HOME_AIRPORTS),
+        "airline": primary_airline,
+        "airlines": airlines,
+        "airports_count": airports_count,
+        "milestones": milestones_from_settings(milestone_settings),
+        "settings": milestone_settings,
+        "simbrief_configured": simbrief_configured,
+        "elevatex_configured": elevatex_configured,
+        "volanta_configured": volanta_configured,
+        "assistant_configured": assistant_configured,
+        "assistant_model": assistant_model,
+        "auth": auth,
+        "profile": profile,
+    }
+
+
+_AIRPORT_COLUMNS = (
+    "icao, iata, name, city, country, tz, lat, lon, elevation_ft, airport_type, scheduled_service"
+)
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@app.get("/api/airports")
+def search_airports(q: str = "", limit: int = 25) -> dict:
+    """Search the worldwide airport database by ICAO, IATA, name, city or country."""
+    query = (q or "").strip()
+    try:
+        limit_n = max(1, min(int(limit), 50))
+    except (TypeError, ValueError):
+        limit_n = 25
+    with session() as conn:
+        if query:
+            upper = query.upper()
+            escaped = _like_escape(upper)
+            contains = f"%{escaped}%"
+            prefix = f"{escaped}%"
+            airports = rows(
+                conn,
+                f"""SELECT {_AIRPORT_COLUMNS}
+                    FROM airport
+                    WHERE UPPER(icao) LIKE ? ESCAPE '\\'
+                       OR UPPER(COALESCE(iata, '')) LIKE ? ESCAPE '\\'
+                       OR UPPER(name) LIKE ? ESCAPE '\\'
+                       OR UPPER(COALESCE(city, '')) LIKE ? ESCAPE '\\'
+                       OR UPPER(COALESCE(country, '')) LIKE ? ESCAPE '\\'
+                    ORDER BY
+                      CASE
+                        WHEN UPPER(icao) = ? OR UPPER(COALESCE(iata, '')) = ? THEN 0
+                        WHEN UPPER(icao) LIKE ? ESCAPE '\\'
+                          OR UPPER(COALESCE(iata, '')) LIKE ? ESCAPE '\\' THEN 1
+                        WHEN scheduled_service = 1 AND COALESCE(iata, '') <> '' THEN 2
+                        WHEN COALESCE(iata, '') <> '' THEN 3
+                        WHEN scheduled_service = 1 THEN 4
+                        ELSE 5
+                      END,
+                      CASE airport_type
+                        WHEN 'large_airport' THEN 0
+                        WHEN 'medium_airport' THEN 1
+                        ELSE 2
+                      END,
+                      LENGTH(name), name COLLATE NOCASE
+                    LIMIT ?""",
+                (
+                    contains,
+                    contains,
+                    contains,
+                    contains,
+                    contains,
+                    upper,
+                    upper,
+                    prefix,
+                    prefix,
+                    limit_n,
+                ),
+            )
+        else:
+            airports = rows(
+                conn,
+                f"""SELECT {_AIRPORT_COLUMNS}
+                    FROM airport
+                    WHERE scheduled_service = 1 AND COALESCE(iata, '') <> ''
+                    ORDER BY
+                      CASE WHEN icao = ? THEN 0 ELSE 1 END,
+                      CASE airport_type
+                        WHEN 'large_airport' THEN 0
+                        WHEN 'medium_airport' THEN 1
+                        ELSE 2
+                      END,
+                      name COLLATE NOCASE
+                    LIMIT ?""",
+                (config.HOME_AIRPORT, limit_n),
+            )
+    return {"airports": airports, "count": len(airports)}
+
+
+@app.get("/api/airports/{icao}")
+def get_airport(icao: str) -> dict:
+    """One airport (ICAO or IATA) plus its open runways."""
+    code = (icao or "").strip().upper()
+    with session() as conn:
+        airport = row(
+            conn,
+            f"""SELECT {_AIRPORT_COLUMNS} FROM airport
+                WHERE UPPER(icao) = ? OR UPPER(COALESCE(iata, '')) = ?
+                LIMIT 1""",
+            (code, code),
+        )
+        if not airport:
+            raise HTTPException(status_code=404, detail=f"Unknown airport: {icao}")
+        runways = rows(
+            conn,
+            """SELECT le_ident, he_ident, length_ft, width_ft, surface, lighted,
+                      closed, le_heading_deg, he_heading_deg
+               FROM runway
+               WHERE airport_id = (SELECT id FROM airport WHERE icao = ?) AND closed = 0
+               ORDER BY COALESCE(length_ft, 0) DESC, le_ident, he_ident""",
+            (airport["icao"],),
+        )
+    return {"airport": airport, "runways": runways}
+
+
+@app.get("/api/airframes/search")
+def search_airframes(q: str = "", limit: int = 12) -> dict:
+    """Instant local airframe database search (registration, MSN, type, operator)."""
+    with session() as conn:
+        items = airframes_service.search_airframes(conn, q, limit)
+    return {"airframes": items, "count": len(items), "query": q}
+
+
+@app.get("/api/airframes/lookup")
+async def lookup_airframe(reg: str, live: bool = True, force: bool = False) -> dict:
+    """One airframe profile; enriches from ADSBDB / Planespotters and caches it."""
+    with session() as conn:
+        try:
+            profile = await airframes_service.lookup_airframe(
+                conn, reg, allow_live=live, force=force
+            )
+        except airframes_service.AirframeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"airframe": profile}
+
+
+@app.post("/api/aircraft", status_code=201)
+async def create_aircraft(payload: AircraftCreate) -> dict:
+    """Register a new airframe in the SWISS fleet (from the database or manual)."""
+    with session() as conn:
+        _cloud_pre(conn)
+        try:
+            profile = await airframes_service.register_aircraft(
+                conn, payload.model_dump(exclude_unset=True)
+            )
+        except airframes_service.AirframeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cloud_error = _cloud_post(conn)
+    return {"ok": True, "aircraft": profile, "cloud_error": cloud_error}
+
+
+@app.patch("/api/aircraft/{reg}")
+def patch_aircraft(reg: str, payload: AircraftPatch) -> dict:
+    """Update fleet-specific airframe settings (category, gap, active, notes)."""
+    with session() as conn:
+        _cloud_pre(conn)
+        try:
+            result = airframes_service.update_aircraft(
+                conn, reg, payload.model_dump(exclude_unset=True)
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cloud_error = _cloud_post(conn)
+    return {"ok": True, **result, "cloud_error": cloud_error}
+
+
+@app.delete("/api/aircraft/{reg}")
+def remove_aircraft(reg: str) -> dict:
+    """Remove an airframe from the fleet (blocked while flights are filed on it)."""
+    with session() as conn:
+        _cloud_pre(conn)
+        try:
+            result = airframes_service.delete_aircraft(conn, reg)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except airframes_service.AirframeError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        cloud_error = None
+        if cloud_service.configured() and cloud_service.authenticated(conn):
+            try:
+                cloud_service.delete_remote_aircraft(conn, result.get("removed") or reg)
+            except cloud_service.CloudError as exc:
+                cloud_error = str(exc)
+    return {**result, "cloud_error": cloud_error}
+
+
+@app.get("/api/gsx")
+async def gsx_status() -> dict:
+    """GSX ground status on this PC (GSX Remote API, with a Couatl log fallback)."""
+    return await gsx_service.get_gsx_status(now_utc())
+
+
+@app.get("/api/flights")
+async def get_flights(
+    at: str | None = None,
+    reg: str | None = None,
+    track: bool = True,
+    force_track: bool = False,
+) -> dict:
+    clock = _clock(at)
+    tracker_events: list[dict] = []
+    tracker_error: str | None = None
+    cloud_error: str | None = None
+    cloud_active = False
+    with session() as conn:
+        if cloud_service.configured() and cloud_service.authenticated(conn):
+            cloud_active = True
+            try:
+                cloud_service.pull(conn, include_flights=True)
+            except cloud_service.CloudError as exc:
+                cloud_error = str(exc)
+                cloud_active = False
+        if reg:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg,))
+            if not aircraft:
+                raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
+            targets = [aircraft]
+        else:
+            targets = rows(
+                conn,
+                "SELECT DISTINCT ac.* FROM aircraft ac "
+                "JOIN flight f ON f.aircraft_id = ac.id ORDER BY ac.reg",
+            )
+
+        if track:
+            for aircraft in targets:
+                now_mono = time.monotonic()
+                throttled = (
+                    at is None
+                    and not force_track
+                    and now_mono - _last_track.get(aircraft["id"], 0.0) < config.TRACKER_TTL_SEC
+                )
+                if throttled:
+                    continue
+                try:
+                    outcome = await poll_tracker(conn, aircraft, clock)
+                    tracker_events.extend(outcome["events"])
+                    _last_track[aircraft["id"]] = now_mono
+                except TrackerError as exc:
+                    tracker_error = str(exc)
+
+            # GSX: once the aircraft is parked at the stand after landing, complete the
+            # flight even when the tracker has not reported its in-block (AIBT) yet.
+            pending_in_block = rows(
+                conn,
+                """SELECT 1 FROM flight
+                   WHERE actual_in_utc IS NULL
+                     AND LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
+                     AND (actual_on_utc IS NOT NULL
+                          OR LOWER(COALESCE(track_status, '')) = 'landed')
+                   LIMIT 1""",
+            )
+            if targets and pending_in_block:
+                try:
+                    gsx_live = await gsx_service.get_gsx_status(clock)
+                except Exception:  # noqa: BLE001 - GSX is best-effort
+                    gsx_live = None
+                if gsx_live and gsx_live.get("available"):
+                    for aircraft in targets:
+                        try:
+                            gsx_event = apply_gsx_in_block(conn, aircraft, gsx_live, clock)
+                        except Exception:  # noqa: BLE001
+                            gsx_event = None
+                        if gsx_event:
+                            tracker_events.append(gsx_event)
+
+        if cloud_active and not cloud_error:
+            try:
+                cloud_service.sync_after_mutation(conn)
+            except cloud_service.CloudError as exc:
+                cloud_error = str(exc)
+        items = flights_service.list_flights(conn, clock, reg)
+        floor = flights_service.live_floor(conn, clock)
+        tracker_name = runtime_settings.tracker_name(conn)
+        auth_state = cloud_service.status(conn)
+    return {
+        "now_utc": iso(clock),
+        "flights": items,
+        "filing_floor": floor,
+        "tracker": {"name": tracker_name, "events": tracker_events, "error": tracker_error},
+        "cloud": {"configured": auth_state["configured"], "error": cloud_error},
+    }
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(payload: AssistantChatIn) -> dict:
+    """Chat with the dispatcher assistant via NVIDIA NIM."""
+    messages: list[dict] = []
+    for item in payload.messages:
+        content = (item.content or "").strip()
+        if not content:
+            continue
+        if len(content) > 4000:
+            raise HTTPException(
+                status_code=400,
+                detail="Message is too long (maximum 4000 characters).",
+            )
+        messages.append({"role": item.role, "content": content})
+    if not messages or messages[-1]["role"] != "user":
+        raise HTTPException(status_code=400, detail="Send a message to the assistant.")
+    messages = messages[-24:]
+    with session() as conn:
+        _cloud_pre(conn)
+        try:
+            result = await assistant_service.chat(conn, messages)
+        except assistant_service.AssistantError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        cloud_error = _cloud_post(conn) if result.get("changed") else None
+    if cloud_error:
+        result["cloud_error"] = cloud_error
+    return result
+
+
+@app.get("/api/metar")
+async def get_metar(station: str | None = None, force: bool = False) -> dict:
+    with session() as conn:
+        home = row(conn, "SELECT icao FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
+    return await metar_service.fetch_metar(station or home.get("icao") or config.HOME_AIRPORT, force)
+
+
+@app.get("/api/simbrief/latest")
+async def get_simbrief_latest(
+    userid: str | None = None, username: str | None = None
+) -> dict:
+    """Fetch the latest SimBrief OFP and map it onto Dispatch filing fields."""
+    with session() as conn:
+        pilot = (userid or username or runtime_settings.simbrief_user(conn) or "").strip()
+        if not pilot:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "SimBrief Pilot ID is not set. Enter your Pilot ID on the Flight "
+                    "Plan tab or in Settings."
+                ),
+            )
+        try:
+            return await simbrief_service.latest_preview(conn, pilot)
+        except simbrief_service.SimBriefError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/flights")
+def create_flight(payload: FlightIn, at: str | None = None) -> dict:
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            result = flights_service.create_flight(conn, payload.model_dump(), clock)
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
+
+
+@app.get("/api/flights/{flight_id}")
+def get_one_flight(flight_id: int, at: str | None = None) -> dict:
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            return flights_service.flight_payload(conn, flight_id, clock)
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.patch("/api/flights/{flight_id}")
+def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) -> dict:
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            result = flights_service.update_flight(
+                conn, flight_id, payload.model_dump(exclude_unset=True), clock
+            )
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
+
+
+@app.delete("/api/flights/{flight_id}")
+def remove_flight(flight_id: int, at: str | None = None) -> dict:
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            existing = row(conn, "SELECT cloud_id FROM flight WHERE id = ?", (flight_id,))
+            cloud_id = (existing or {}).get("cloud_id")
+            result = flights_service.delete_flight(conn, flight_id, clock)
+            result["cloud_error"] = _cloud_post(
+                conn, deleted_flight_ids=[cloud_id] if cloud_id else None
+            )
+            return result
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+def _release_pic_name(conn) -> str:
+    """Name the PIC must type to sign: the signed-in profile name, else the configured pilot name."""
+    user = cloud_service.current_user(conn) or {}
+    name = " ".join(str(user.get("display_name") or "").split())
+    if name:
+        return name
+    try:
+        return " ".join(str(runtime_settings.pilot_name(conn) or "").split())
+    except Exception:  # noqa: BLE001 - fall back to basic validation only
+        return ""
+
+
+@app.post("/api/flights/{flight_id}/release")
+def release_flight(flight_id: int, payload: ReleaseIn, at: str | None = None) -> dict:
+    """Sign the flight release / OFP as Pilot-in-Command."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            result = flights_service.sign_release(
+                conn, flight_id, payload.signature, clock,
+                expected_pilot=_release_pic_name(conn),
+                signature_image=payload.signature_image,
+            )
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
+
+
+@app.delete("/api/flights/{flight_id}/release")
+def void_flight_release(flight_id: int, at: str | None = None) -> dict:
+    """Void a signed flight release so it can be reviewed and signed again."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            result = flights_service.void_release(conn, flight_id, clock)
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.get("/api/flights/{flight_id}/countdown")
+def get_countdown(flight_id: int, at: str | None = None) -> dict:
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            return flights_service.flight_payload(conn, flight_id, clock)["countdown"]
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.get("/api/flights/{flight_id}/simbrief")
+def get_simbrief(flight_id: int) -> dict:
+    try:
+        with session() as conn:
+            payload = flights_service.flight_payload(conn, flight_id)
+            return {
+                "url": payload["simbrief_url"],
+                "ofp_url": payload["ofp_url"],
+                "static_id": payload["static_id"],
+            }
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.get("/api/flights/{flight_id}/briefing")
+async def get_briefing_info(flight_id: int) -> dict:
+    """Locate the SimBrief briefing PDF for this flight (static_id, else latest OFP)."""
+    try:
+        with session() as conn:
+            flight = flights_service._base_flight(conn, flight_id)
+            info = await simbrief_service.fetch_briefing(conn, flight)
+    except LookupError as exc:
+        raise _http(exc) from exc
+    except simbrief_service.SimBriefError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {**info, "pdf_url": f"/api/flights/{flight_id}/briefing.pdf"}
+
+
+@app.get("/api/flights/{flight_id}/briefing.pdf")
+async def get_briefing_pdf(flight_id: int) -> Response:
+    """Proxy SimBrief's full OFP briefing PDF for the in-app review / annotation view."""
+    try:
+        with session() as conn:
+            flight = flights_service._base_flight(conn, flight_id)
+            info = await simbrief_service.fetch_briefing(conn, flight)
+        pdf_bytes = await simbrief_service.download_briefing_pdf(info["url"])
+    except LookupError as exc:
+        raise _http(exc) from exc
+    except simbrief_service.SimBriefError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="briefing-{flight_id}.pdf"',
+            "Cache-Control": "no-store",
+            "X-Briefing-Source": str(info.get("source") or ""),
+            "X-Briefing-Matches": "1" if info.get("matches") else "0",
+        },
+    )
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    with session() as conn:
+        return _settings_payload(conn)
+
+
+@app.patch("/api/settings")
+def patch_settings(payload: SettingsPatch) -> dict:
+    updates = payload.model_dump(exclude_unset=True)
+    with session() as conn:
+        for key, value in updates.items():
+            if value is None:
+                continue
+            if key == "tracker":
+                if value not in TRACKER_NAMES:
+                    raise HTTPException(status_code=400, detail=f"Unknown tracker: {value}")
+                set_setting(conn, key, str(value))
+                continue
+            if key in MILESTONE_KEYS:
+                number = int(value)
+                if number < -480 or number > 120:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{key} must be between -480 and 120 minutes",
+                    )
+                set_setting(conn, key, str(number))
+                continue
+            if key not in TEXT_SETTING_KEYS:
+                raise HTTPException(status_code=400, detail=f"Unknown setting: {key}")
+            text = str(value).strip()
+            if key == "simbrief_user" and text and not text.isdigit():
+                raise HTTPException(
+                    status_code=400,
+                    detail="SimBrief user ID must be numeric (your SimBrief Pilot ID).",
+                )
+            if key == "elevatex_url" and text and not text.startswith(("http://", "https://")):
+                raise HTTPException(
+                    status_code=400,
+                    detail="ElevateX feed URL must start with http:// or https://",
+                )
+            if key == "volanta_username":
+                text = text.lstrip("@").strip()
+                if text and not VOLANTA_USERNAME_RE.fullmatch(text):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Volanta username may only contain letters, numbers, dots, underscores and hyphens.",
+                    )
+            if key == "nvidia_model" and len(text) > 100:
+                raise HTTPException(
+                    status_code=400,
+                    detail="NVIDIA model ID must be at most 100 characters.",
+                )
+            if text == "":
+                # Empty means "clear the override and fall back to .env / default".
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            else:
+                set_setting(conn, key, text)
+        _last_track.clear()  # a new tracker selection should apply immediately
+        reset_trackers()
+        if (
+            updates.get("pilot_name")
+            and cloud_service.configured()
+            and cloud_service.authenticated(conn)
+        ):
+            try:
+                cloud_service.update_profile(conn, str(updates["pilot_name"]).strip())
+            except cloud_service.CloudError:
+                pass
+        return _settings_payload(conn)

@@ -1,0 +1,351 @@
+"""Turnaround coordination for manually filed flights.
+
+Each filed flight carries the pilot's target off-blocks (``filed_etd_utc``). For
+every aircraft the app keeps the flights in filed order and makes sure a flight
+never pushes before the previous flight's in-block plus the minimum turnaround::
+
+    coordinated_etd(i) = max(filed_etd(i), in_block(i - 1) + min_turn)
+
+``etd_utc`` / ``eta_utc`` are the coordinated times; ``filed_etd_utc`` is never
+rewritten, so a flight returns to its filed push as soon as the constraint allows.
+
+In-block comes from the tracker's actuals when present (actual in-block, or
+projected from actual landing / take-off / off-blocks); otherwise the previous
+flight's coordinated ETA is used.
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+from .. import config
+from ..db import row, rows
+from .times import iso, minutes_between, parse_iso
+
+BASIS_LABELS = {
+    "actual_in": "actual in-block",
+    "projected_on": "projected from landing",
+    "projected_off": "projected from take-off",
+    "projected_out": "projected from off-blocks",
+    "planned": "coordinated ETA",
+}
+
+# SWISS-style minimum ground times by size category (minutes at home base).
+CATEGORY_LABELS = {
+    "light": "Light aircraft",
+    "medium": "Medium-haul aircraft",
+    "heavy": "Heavy / long-haul aircraft",
+}
+OUTSTATION_BUFFER_MIN = {"light": 10, "medium": 10, "heavy": 15}
+_LIMITED_AIRPORT_TYPES = frozenset({"small_airport", "seaplane_base", "heliport", "closed"})
+
+
+def aircraft_category(aircraft: dict | None) -> str:
+    category = str((aircraft or {}).get("category") or "medium").strip().lower()
+    return category if category in CATEGORY_LABELS else "medium"
+
+
+def category_label(category: str) -> str:
+    return CATEGORY_LABELS.get(category, CATEGORY_LABELS["medium"])
+
+
+def home_bases_for(
+    conn: sqlite3.Connection, aircraft: dict | None = None
+) -> tuple[str, ...]:
+    """SWISS home bases: Zurich (main) and Geneva (secondary)."""
+    bases: list[str] = []
+    if aircraft and aircraft.get("airline_id"):
+        airline = row(
+            conn, "SELECT home_base FROM airline WHERE id = ?", (aircraft["airline_id"],)
+        ) or {}
+        if airline.get("home_base"):
+            bases.append(str(airline["home_base"]).strip().upper())
+    bases.extend([config.HOME_AIRPORT.upper(), config.SECONDARY_HOME_AIRPORT.upper()])
+    return tuple(dict.fromkeys(base for base in bases if base))
+
+
+def home_base_for(conn: sqlite3.Connection, aircraft: dict | None = None) -> str:
+    """Primary home base (Zurich); use ``home_bases_for`` for both bases."""
+    return home_bases_for(conn, aircraft)[0]
+
+
+def aircraft_record(conn: sqlite3.Connection, aircraft_id: int) -> dict:
+    found = row(conn, "SELECT * FROM aircraft WHERE id = ?", (aircraft_id,))
+    if not found:
+        raise LookupError(f"Aircraft {aircraft_id} not found")
+    return found
+
+
+def base_min_turn(conn: sqlite3.Connection, aircraft: dict) -> int:
+    """Minimum turnaround at the home base for this aircraft (minutes)."""
+    if aircraft.get("min_turn"):
+        return int(aircraft["min_turn"])
+    airline = row(
+        conn, "SELECT turn_min FROM airline WHERE id = ?", (aircraft.get("airline_id"),)
+    ) or {}
+    return int(airline.get("turn_min") or 45)
+
+
+def _home_base_set(home_base: str | tuple[str, ...] | list[str]) -> set[str]:
+    if isinstance(home_base, str):
+        bases = {home_base.strip().upper()}
+    else:
+        bases = {str(base).strip().upper() for base in home_base}
+    for configured in getattr(config, "HOME_AIRPORTS", ()):
+        if configured:
+            bases.add(str(configured).strip().upper())
+    return bases
+
+
+def outstation_extra(
+    airport: dict | None, category: str, home_base: str | tuple[str, ...] | list[str]
+) -> int:
+    """Extra ground time at a non-base airport (0 at LSZH, LSGG or any base)."""
+    if not airport:
+        return 0
+    if str(airport.get("icao") or "").upper() in _home_base_set(home_base):
+        return 0
+    extra = OUTSTATION_BUFFER_MIN.get(category, OUTSTATION_BUFFER_MIN["medium"])
+    airport_type = str(airport.get("airport_type") or "").strip().lower()
+    scheduled = bool(airport.get("scheduled_service"))
+    if airport_type in _LIMITED_AIRPORT_TYPES or not scheduled:
+        extra += 5
+    return extra
+
+
+def turnaround_for(
+    conn: sqlite3.Connection, aircraft: dict, airport_id=None
+) -> dict:
+    """Full turnaround context for an aircraft at a given airport.
+
+    The base minimum depends on the aircraft category; non-base airports add an
+    outstation buffer (another +5 min at smaller/unscheduled airports).
+    """
+    category = aircraft_category(aircraft)
+    base = base_min_turn(conn, aircraft)
+    home_bases = home_bases_for(conn, aircraft)
+    home_base = home_bases[0]
+    airport = None
+    if airport_id is not None:
+        airport = row(conn, "SELECT * FROM airport WHERE id = ?", (airport_id,))
+    is_home = bool(airport and str(airport.get("icao") or "").upper() in home_bases)
+    extra = outstation_extra(airport, category, home_bases)
+    airport_type = str((airport or {}).get("airport_type") or "").strip().lower()
+    scheduled = bool((airport or {}).get("scheduled_service"))
+    limited = bool(airport) and (
+        airport_type in _LIMITED_AIRPORT_TYPES or not scheduled
+    )
+    return {
+        "airport_id": airport["id"] if airport else None,
+        "airport_icao": airport["icao"] if airport else None,
+        "home_base": home_base,
+        "home_bases": list(home_bases),
+        "is_home_base": is_home,
+        "role": "home_base" if is_home else ("outstation" if airport else "unknown"),
+        "base_turn_min": base,
+        "outstation_extra_min": extra,
+        "min_turn": base + extra,
+        "category": category,
+        "category_label": CATEGORY_LABELS[category],
+        "limited_handling": limited,
+    }
+
+
+def min_turn_for(
+    conn: sqlite3.Connection, aircraft: dict, airport_id=None
+) -> int:
+    """Total minimum turnaround (base only when no airport is supplied)."""
+    if airport_id is None:
+        return base_min_turn(conn, aircraft)
+    return int(turnaround_for(conn, aircraft, airport_id)["min_turn"])
+
+
+def chain_flights(conn: sqlite3.Connection, aircraft_id: int) -> list[dict]:
+    """All flights of one aircraft in filed order (which is the chain order)."""
+    return rows(
+        conn,
+        "SELECT * FROM flight WHERE aircraft_id = ? ORDER BY filed_etd_utc, id",
+        (aircraft_id,),
+    )
+
+
+def _airport_minutes(
+    conn: sqlite3.Connection, airport_id, column: str, default: int
+) -> int:
+    found = row(
+        conn, f"SELECT {column} AS value FROM airport WHERE id = ?", (airport_id,)
+    ) or {}
+    try:
+        value = int(found.get("value"))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def _label(flight: dict) -> str:
+    return flight.get("flight_number") or flight.get("callsign") or f"#{flight['id']}"
+
+
+def in_block(conn: sqlite3.Connection, flight: dict) -> tuple[datetime, str]:
+    """Best in-block estimate for a filed flight.
+
+    Priority: actual in-block, projected from actual landing (plus taxi-in),
+    projected from actual take-off (plus taxi-in and remaining air time),
+    projected from actual off-blocks (plus block time), else coordinated ETA.
+    """
+    if flight.get("actual_in_utc"):
+        return parse_iso(flight["actual_in_utc"]), "actual_in"
+    if flight.get("actual_on_utc"):
+        taxi_in = _airport_minutes(conn, flight.get("dest_id"), "max_taxi_in", 8)
+        return (
+            parse_iso(flight["actual_on_utc"]) + timedelta(minutes=taxi_in),
+            "projected_on",
+        )
+    block = max(1, int(flight.get("block_min") or 0))
+    if flight.get("actual_off_utc"):
+        taxi_out = _airport_minutes(conn, flight.get("origin_id"), "max_taxi_out", 12)
+        remaining = max(0, block - taxi_out)
+        return (
+            parse_iso(flight["actual_off_utc"]) + timedelta(minutes=remaining),
+            "projected_off",
+        )
+    if flight.get("actual_out_utc"):
+        return (
+            parse_iso(flight["actual_out_utc"]) + timedelta(minutes=block),
+            "projected_out",
+        )
+    return parse_iso(flight["eta_utc"]), "planned"
+
+
+def coordinate_chain(
+    conn: sqlite3.Connection, aircraft: dict, now: datetime
+) -> list[dict]:
+    """Recalculate coordinated ETD/ETA of one aircraft's flights in sequence.
+
+    Returns the flights whose coordinated times or note changed.
+    """
+    flights = chain_flights(conn, aircraft["id"])
+    if not flights:
+        return []
+    changes: list[dict] = []
+    previous = None
+    for flight in flights:
+        filed = parse_iso(flight["filed_etd_utc"])
+        etd = filed
+        note = None
+        if previous is not None:
+            ready, _basis = in_block(conn, previous)
+            # The turnaround happens at the departure airport of this flight
+            # (normally the destination of the previous flight).
+            turn = turnaround_for(conn, aircraft, flight["origin_id"])
+            min_turn = int(turn["min_turn"])
+            earliest = ready + timedelta(minutes=min_turn)
+            if etd < earliest:
+                shift = max(0, minutes_between(filed, earliest))
+                if turn["outstation_extra_min"]:
+                    where = (
+                        f" at {turn['airport_icao']} outstation: "
+                        f"{turn['base_turn_min']}' {turn['category']} + "
+                        f"{turn['outstation_extra_min']}' outstation"
+                    )
+                else:
+                    where = (
+                        f" at {turn['airport_icao']} home base "
+                        f"({turn['base_turn_min']}' {turn['category']})"
+                    )
+                note = (
+                    f"Turn after {_label(previous)}: earliest push {iso(earliest)} "
+                    f"(in-block {iso(ready)} + {min_turn}' min turn{where}), "
+                    f"coordinated +{shift}' from filed {iso(filed)}"
+                )
+                etd = earliest
+        eta = etd + timedelta(minutes=int(flight["block_min"]))
+        new_etd, new_eta = iso(etd), iso(eta)
+        old_note = flight.get("recalc_note") or None
+        was_coordinated = old_note is not None or flight["etd_utc"] != flight["filed_etd_utc"]
+        if (
+            flight["etd_utc"] != new_etd
+            or flight["eta_utc"] != new_eta
+            or old_note != note
+        ):
+            conn.execute(
+                "UPDATE flight SET etd_utc = ?, eta_utc = ?, recalc_note = ? WHERE id = ?",
+                (new_etd, new_eta, note, flight["id"]),
+            )
+            if note:
+                detail = note
+            elif was_coordinated:
+                detail = "Back on filed push time; turnaround now has enough slack"
+            else:
+                detail = "Coordinated times refreshed"
+            if note or was_coordinated:
+                conn.execute(
+                    "INSERT INTO flight_event (flight_id, at_utc, kind, detail) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        flight["id"],
+                        iso(now),
+                        "chain_recalc" if note else "restored",
+                        detail,
+                    ),
+                )
+            changes.append(
+                {
+                    "flight_id": flight["id"],
+                    "flight_number": flight["flight_number"],
+                    "filed_etd_utc": flight["filed_etd_utc"],
+                    "old_etd_utc": flight["etd_utc"],
+                    "new_etd_utc": new_etd,
+                    "old_eta_utc": flight["eta_utc"],
+                    "new_eta_utc": new_eta,
+                    "shift_min": max(0, minutes_between(filed, etd)),
+                    "note": note,
+                }
+            )
+            flight["etd_utc"], flight["eta_utc"], flight["recalc_note"] = (
+                new_etd,
+                new_eta,
+                note,
+            )
+        previous = flight
+    return changes
+
+
+def turn_for(
+    conn: sqlite3.Connection, flight: dict, aircraft: dict
+) -> dict | None:
+    """Turnaround context for one flight against the previous flight of its aircraft."""
+    flights = chain_flights(conn, flight["aircraft_id"])
+    index = next((i for i, item in enumerate(flights) if item["id"] == flight["id"]), None)
+    if index is None or index == 0:
+        return None
+    previous = flights[index - 1]
+    turn = turnaround_for(conn, aircraft, flight["origin_id"])
+    min_turn = int(turn["min_turn"])
+    ready, basis = in_block(conn, previous)
+    earliest = ready + timedelta(minutes=min_turn)
+    etd = parse_iso(flight["etd_utc"])
+    filed = parse_iso(flight["filed_etd_utc"])
+    return {
+        "from_flight_id": previous["id"],
+        "from_flight": _label(previous),
+        "basis": basis,
+        "basis_label": BASIS_LABELS.get(basis, basis),
+        "in_utc": iso(ready),
+        "earliest_push_utc": iso(earliest),
+        "min_turn": min_turn,
+        "base_turn_min": turn["base_turn_min"],
+        "outstation_extra_min": turn["outstation_extra_min"],
+        "turn_airport": turn["airport_icao"],
+        "home_base": turn["home_base"],
+        "home_bases": turn.get("home_bases") or [turn["home_base"]],
+        "is_home_base": turn["is_home_base"],
+        "airport_role": turn["role"],
+        "category": turn["category"],
+        "category_label": turn["category_label"],
+        "limited_handling": turn["limited_handling"],
+        "slack_min": minutes_between(earliest, etd),
+        "filed_slack_min": minutes_between(earliest, filed),
+        "coordinated": etd != filed,
+        "shift_min": max(0, minutes_between(filed, etd)),
+    }

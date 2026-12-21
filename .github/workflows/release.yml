@@ -1,0 +1,78 @@
+name: Release SWISS Dispatch
+
+# Push a version tag (e.g. `v0.3.0`): tests run, the Windows exe is built, and a GitHub
+# Release is published with SWISS-Dispatch.exe + latest.json. Running copies of Dispatch
+# pick the new version up automatically on their next update check / restart.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v" + (Select-String -Path app/version.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          }
+          $ver = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Building $tag"
+
+      - name: Build exe (version + update repo baked in)
+        run: python scripts/build_exe.py --version ${{ steps.ver.outputs.version }} --repo ${{ github.repository }}
+
+      - name: Prepare release assets (exe + latest.json)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item "dist/SWISS Dispatch.exe" "release/SWISS-Dispatch.exe"
+          $hash = (Get-FileHash "release/SWISS-Dispatch.exe" -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item "release/SWISS-Dispatch.exe").Length
+          $manifest = [ordered]@{
+            version = $ver
+            tag = $tag
+            asset = "SWISS-Dispatch.exe"
+            sha256 = $hash
+            size = $size
+            published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            notes = "SWISS Dispatch $ver - see the release notes on GitHub."
+          }
+          $manifest | ConvertTo-Json | Set-Content release/latest.json -Encoding utf8
+          Get-Content release/latest.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          gh release create "$tag" "release/SWISS-Dispatch.exe" "release/latest.json" --title "SWISS Dispatch $ver" --generate-notes

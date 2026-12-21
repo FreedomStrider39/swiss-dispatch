@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.db
+*.db-shm
+*.db-wal
+.pytest_cache/
+build/
+dist/
+assets/dispatch.ico
+# release identity (version + update repo) written by scripts/build_exe.py / CI
+app/_build_info.py

@@ -1,0 +1,699 @@
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import UTC, datetime, timedelta, timezone
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from ..db import rows
+from .times import iso, parse_iso
+
+PREFILL_BASE = "https://dispatch.simbrief.com/options/custom"
+OFP_FETCH_BASE = "https://www.simbrief.com/api/xml.fetcher.php"
+
+# Extra SimBrief "New Flight" form parameters stored per flight and sent back
+# to dispatch.simbrief.com/options/custom with the same input names.
+# Core parameters (airline, fltnum, type, reg, orig, dest, date, steh/stem, pax,
+# civalue, taxiout, taxiin, altn, fl, route, static_id, manualrmk) are built
+# from the dedicated flight columns / arguments.
+SIMBRIEF_EXTRA_KEYS = (
+    "callsign",
+    "fin",
+    "selcal",
+    "hexcode",
+    "equipment",
+    "transponder",
+    "pbn",
+    "extrarmk",
+    "climb",
+    "cruisemode",
+    "descent",
+    "fuelfactor",
+    "planformat",
+    "pounds",
+    "maps",
+    "flightrules",
+    "flighttype",
+    "altncount",
+    "navlog",
+    "etops",
+    "stepclimbs",
+    "tlr",
+    "notams",
+    "firnot",
+    "stehour",
+    "stemin",
+    "origrwy",
+    "destrwy",
+    "cargo",
+    "manualpayload",
+    "manualzfw",
+    "contpct",
+    "resvrule",
+    "taxifuel",
+    "minfob",
+    "minfob_units",
+    "minfod",
+    "minfod_units",
+    "melfuel",
+    "melfuel_units",
+    "atcfuel",
+    "atcfuel_units",
+    "wxxfuel",
+    "wxxfuel_units",
+    "addedfuel_label",
+    "addedfuel",
+    "addedfuel_units",
+    "tankering",
+    "tankering_units",
+    "pid",
+    "cpt",
+    "fo",
+    "dxname",
+    "taxiout",
+    "taxiin",
+)
+
+_PREFILL_RESERVED = frozenset(
+    {
+        "airline",
+        "fltnum",
+        "type",
+        "reg",
+        "orig",
+        "dest",
+        "date",
+        "steh",
+        "stem",
+        "pax",
+        "civalue",
+        "taxiout",
+        "taxiin",
+        "static_id",
+        "altn",
+        "fl",
+        "route",
+        "manualrmk",
+    }
+)
+
+
+class SimBriefError(RuntimeError):
+    """A SimBrief request or OFP parse failed; ``status_code`` maps to HTTP."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def build_prefill_url(
+    *,
+    planned_id: int,
+    flight_number: str,
+    airline_icao: str,
+    type_icao: str,
+    reg: str,
+    orig: str,
+    dest: str,
+    etd_utc,
+    origin_tz: str,
+    pax: int,
+    cost_index: str | int,
+    taxi_out: int,
+    taxi_in: int,
+    route: str | None = None,
+    flight_level: str | None = None,
+    alternate: str | None = None,
+    manualrmk: str | None = None,
+    extra_params: dict | None = None,
+) -> str:
+    """SimBrief prefill URL using the SimBrief dispatch-option input names."""
+    etd = parse_iso(etd_utc).astimezone(ZoneInfo(origin_tz))
+    digits = "".join(ch for ch in flight_number if ch.isdigit()) or flight_number
+    params = [
+        ("airline", airline_icao),
+        ("fltnum", digits),
+        ("type", type_icao),
+        ("reg", reg),
+        ("orig", orig),
+        ("dest", dest),
+        ("date", etd.strftime("%d%b%y").upper()),
+        ("steh", str(etd.hour)),
+        ("stem", str(etd.minute)),
+        ("pax", str(int(pax))),
+        ("civalue", str(cost_index)),
+        ("taxiout", str(int(taxi_out))),
+        ("taxiin", str(int(taxi_in))),
+        ("static_id", f"DISPATCH_{planned_id}"),
+    ]
+    if alternate:
+        params.append(("altn", alternate))
+    if flight_level:
+        params.append(("fl", flight_level))
+    if route:
+        params.append(("route", route))
+    if manualrmk:
+        params.append(("manualrmk", manualrmk))
+    if extra_params:
+        for key in SIMBRIEF_EXTRA_KEYS:
+            value = extra_params.get(key)
+            if value in (None, "") or key in _PREFILL_RESERVED:
+                continue
+            params.append((key, str(value)))
+    return f"{PREFILL_BASE}?{urlencode(params)}"
+
+
+def build_ofp_url(static_id: str, userid: str) -> str | None:
+    if not userid:
+        return None
+    query = urlencode({"json": "1", "userid": userid, "static_id": static_id})
+    return f"{OFP_FETCH_BASE}?{query}"
+
+
+def static_id_for(planned_id: int) -> str:
+    return f"DISPATCH_{planned_id}"
+
+
+# ------------------------------------------------------------------
+# Importing the latest SimBrief OFP (the reverse direction)
+# ------------------------------------------------------------------
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value) -> str:
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return str(value).strip()
+
+
+def _as_int(value) -> int | None:
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    try:
+        return int(round(float(str(value).strip())))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value) -> float | None:
+    if value is None or isinstance(value, (dict, list)):
+        return None
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_fl(raw) -> str | None:
+    """Normalise SimBrief initial_altitude / hand-entered altitude to FL###."""
+    text = _text(raw).upper().replace(" ", "")
+    if not text:
+        return None
+    if text.startswith("FL") and text[2:].isdigit():
+        number = int(text[2:])
+        if number >= 1000:
+            number = int(round(number / 100))
+        return f"FL{number:03d}"
+    if text.isdigit():
+        number = int(text)
+        if number >= 1000:
+            number = int(round(number / 100))
+        if 1 <= number <= 999:
+            return f"FL{number:03d}"
+    return text[:12]
+
+
+def _flight_number(general: dict, aircraft: dict, atc: dict) -> tuple[str, str]:
+    """SimBrief stores the airline ICAO and bare flight number separately."""
+    airline_icao = _text(general.get("icao_airline")).upper()
+    raw = _text(general.get("flight_number")).upper().replace(" ", "")
+    callsign = _text(atc.get("callsign")).upper()
+    if raw.isdigit():
+        if airline_icao == "SWR":
+            return f"LX{raw}", airline_icao
+        if airline_icao:
+            return f"{airline_icao}{raw}", airline_icao
+        return raw, airline_icao
+    if raw.startswith("SWR") and raw[3:].isdigit():
+        return f"LX{raw[3:]}", "SWR"
+    if raw:
+        return raw, airline_icao
+    if callsign:
+        return callsign, airline_icao
+    return _text(aircraft.get("reg")).upper(), airline_icao
+
+
+def _local_time(
+    dt_utc: datetime, tz_name: str | None, offset_hours: float | None
+) -> datetime:
+    if tz_name:
+        try:
+            return dt_utc.astimezone(ZoneInfo(tz_name))
+        except Exception:  # noqa: BLE001 - fall back to SimBrief's offset
+            pass
+    return dt_utc.astimezone(timezone(timedelta(hours=offset_hours or 0)))
+
+
+async def fetch_latest_ofp(pilot: str) -> dict:
+    """Fetch the user's most recent OFP JSON from SimBrief's XML/JSON fetcher."""
+    pilot = (pilot or "").strip()
+    if not pilot:
+        raise SimBriefError(
+            "SimBrief Pilot ID is not set. Enter your Pilot ID on the Flight Plan "
+            "tab or in Settings.",
+            400,
+        )
+    params = {"json": "1"}
+    if pilot.isdigit():
+        params["userid"] = pilot
+    else:
+        params["username"] = pilot
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            response = await client.get(
+                OFP_FETCH_BASE,
+                params=params,
+                headers={"Accept": "application/json"},
+            )
+    except httpx.HTTPError as exc:
+        raise SimBriefError(f"SimBrief request failed: {exc}") from exc
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise SimBriefError("SimBrief returned non-JSON data.", 502) from exc
+
+    fetch = payload.get("fetch") if isinstance(payload, dict) else None
+    status = ""
+    if isinstance(fetch, dict):
+        raw_status = fetch.get("status")
+        status = raw_status if isinstance(raw_status, str) else ""
+    if response.status_code >= 400 or (status and not status.lower().startswith("success")):
+        detail = status or f"HTTP {response.status_code}"
+        raise SimBriefError(
+            f"SimBrief: {detail}. Check your SimBrief Pilot ID / username.", 400
+        )
+    if not isinstance(payload, dict) or not isinstance(payload.get("general"), dict):
+        raise SimBriefError("SimBrief returned no flight plan data.", 400)
+    return payload
+
+
+async def _fetch_ofp_json(pilot: str, static_id: str | None = None) -> dict:
+    """Fetch a SimBrief OFP JSON payload for a pilot (optionally a static_id flight)."""
+    pilot = (pilot or "").strip()
+    params = {"json": "1"}
+    if pilot.isdigit():
+        params["userid"] = pilot
+    else:
+        params["username"] = pilot
+    if static_id:
+        params["static_id"] = static_id
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            response = await client.get(
+                OFP_FETCH_BASE, params=params, headers={"Accept": "application/json"}
+            )
+    except httpx.HTTPError as exc:
+        raise SimBriefError(f"SimBrief request failed: {exc}", 502) from exc
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        # SimBrief replies with plain text such as "Error: No flight plan on file..." on 4xx.
+        detail = response.text.strip()[:160] or f"HTTP {response.status_code}"
+        raise SimBriefError(f"SimBrief: {detail}", 400) from exc
+    fetch = payload.get("fetch") if isinstance(payload, dict) else None
+    status = ""
+    if isinstance(fetch, dict):
+        raw_status = fetch.get("status")
+        status = raw_status if isinstance(raw_status, str) else ""
+    if response.status_code >= 400 or (status and not status.lower().startswith("success")):
+        raise SimBriefError(
+            f"SimBrief: {status or f'HTTP {response.status_code}'}", 400
+        )
+    if not isinstance(payload, dict) or not isinstance(payload.get("general"), dict):
+        raise SimBriefError("SimBrief returned no flight plan data.", 400)
+    return payload
+
+
+def _ofp_pdf_url(payload: dict) -> str | None:
+    files = payload.get("files") if isinstance(payload, dict) else None
+    if not isinstance(files, dict):
+        return None
+    pdf = files.get("pdf")
+    if not isinstance(pdf, dict):
+        return None
+    link = str(pdf.get("link") or "").strip()
+    if not link:
+        return None
+    if link.startswith(("http://", "https://")):
+        return link
+    directory = str(
+        files.get("directory") or "https://www.simbrief.com/ofp/flightplans/"
+    ).strip()
+    return directory.rstrip("/") + "/" + link.lstrip("/")
+
+
+async def fetch_briefing(conn: sqlite3.Connection, flight: dict) -> dict:
+    """Locate the SimBrief briefing PDF for this flight (its static_id) or the latest OFP."""
+    from . import settings as runtime_settings
+
+    pilot = runtime_settings.simbrief_user(conn)
+    if not pilot:
+        raise SimBriefError(
+            "SimBrief Pilot ID is not set. Enter your Pilot ID in Settings to fetch "
+            "the briefing PDF.",
+            400,
+        )
+    flight_id = int(flight["id"])
+    static_id = static_id_for(flight_id)
+    payload: dict | None = None
+    source = "flight"
+    first_error = ""
+    try:
+        payload = await _fetch_ofp_json(pilot, static_id=static_id)
+    except SimBriefError as exc:
+        first_error = str(exc)
+    if payload is None:
+        source = "latest"
+        try:
+            payload = await _fetch_ofp_json(pilot, None)
+        except SimBriefError as exc:
+            detail = first_error or str(exc)
+            raise SimBriefError(
+                f"No SimBrief briefing found for {flight.get('flight_number') or 'this flight'} "
+                f"({detail}). Generate the OFP from the SimBrief prefill link first.",
+                404,
+            ) from exc
+    url = _ofp_pdf_url(payload)
+    if not url:
+        raise SimBriefError("SimBrief has no PDF briefing file attached to this OFP.", 404)
+
+    origin = str((payload.get("origin") or {}).get("icao_code") or "").upper()
+    dest = str((payload.get("destination") or {}).get("icao_code") or "").upper()
+    general = payload.get("general") or {}
+    aircraft_raw = payload.get("aircraft") or {}
+    atc = payload.get("atc") or {}
+    try:
+        sim_number, _airline = _flight_number(general, aircraft_raw, atc)
+    except Exception:  # noqa: BLE001
+        sim_number = ""
+    sim_number = str(sim_number or "").upper()
+    flight_number = str(flight.get("flight_number") or "").upper()
+    matches = bool(
+        origin == str(flight.get("origin_icao") or "").upper()
+        and dest == str(flight.get("dest_icao") or "").upper()
+        and (not sim_number or not flight_number or sim_number == flight_number)
+    )
+    label = f"{origin or '?'} → {dest or '?'}" + (f" · {sim_number}" if sim_number else "")
+    return {
+        "url": url,
+        "source": source,
+        "matches": matches,
+        "label": label,
+        "origin_icao": origin,
+        "dest_icao": dest,
+        "flight_number": sim_number,
+        "static_id": static_id,
+    }
+
+
+async def download_briefing_pdf(url: str) -> bytes:
+    """Download the SimBrief PDF briefing and verify that it really is a PDF."""
+    try:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+            response = await client.get(url, headers={"Accept": "application/pdf"})
+    except httpx.HTTPError as exc:
+        raise SimBriefError(f"SimBrief briefing download failed: {exc}", 502) from exc
+    if response.status_code >= 400:
+        raise SimBriefError(
+            f"SimBrief briefing PDF returned HTTP {response.status_code}.", 502
+        )
+    if not response.content.startswith(b"%PDF"):
+        raise SimBriefError("SimBrief did not return a PDF briefing.", 502)
+    return response.content
+
+
+def parse_latest_ofp(
+    payload: dict,
+    *,
+    fleet: list[dict],
+    airports: dict[str, dict],
+) -> dict:
+    """Map a SimBrief OFP JSON payload onto Dispatch's filing fields."""
+    general = _dict(payload.get("general"))
+    origin_raw = _dict(payload.get("origin"))
+    dest_raw = _dict(payload.get("destination"))
+    altn_raw = _dict(payload.get("alternate"))
+    aircraft_raw = _dict(payload.get("aircraft"))
+    times = _dict(payload.get("times"))
+    params = _dict(payload.get("params"))
+    atc = _dict(payload.get("atc"))
+    weights = _dict(payload.get("weights"))
+
+    orig_icao = (_text(origin_raw.get("icao_code")) or _text(params.get("orig"))).upper()
+    dest_icao = (_text(dest_raw.get("icao_code")) or _text(params.get("dest"))).upper()
+    altn_icao = _text(altn_raw.get("icao_code")).upper() or None
+    if not orig_icao or not dest_icao:
+        raise SimBriefError("SimBrief OFP is missing departure or arrival airport.", 400)
+
+    flight_number, airline_icao = _flight_number(general, aircraft_raw, atc)
+    if not flight_number:
+        raise SimBriefError("SimBrief OFP is missing a flight number or registration.", 400)
+
+    airline_iata = ""
+    for ac in fleet:
+        if str(ac.get("airline_icao") or "").upper() == airline_icao and ac.get("airline_iata"):
+            airline_iata = str(ac["airline_iata"]).upper()
+            break
+    if airline_icao == "SWR" and not airline_iata:
+        airline_iata = "LX"
+
+    reg = _text(aircraft_raw.get("reg")).upper()
+    type_icao = (
+        _text(aircraft_raw.get("icao_code")) or _text(aircraft_raw.get("icaocode"))
+    ).upper()
+    type_name = _text(aircraft_raw.get("name"))
+    fleet_match = next(
+        (ac for ac in fleet if str(ac.get("reg", "")).upper() == reg), None
+    )
+
+    sched_out = _as_int(times.get("sched_out"))
+    est_out = _as_int(times.get("est_out")) or sched_out
+    sched_in = _as_int(times.get("sched_in"))
+    est_in = _as_int(times.get("est_in")) or sched_in
+    if est_out is None:
+        raise SimBriefError("SimBrief OFP has no departure time.", 400)
+
+    sched_block = _as_int(times.get("sched_block")) or 0
+    est_block = _as_int(times.get("est_block")) or sched_block
+    if not est_block:
+        est_block = (
+            (_as_int(times.get("est_time_enroute")) or 0)
+            + (_as_int(times.get("taxi_out")) or 0)
+            + (_as_int(times.get("taxi_in")) or 0)
+        )
+    block_min = max(10, int(round(est_block / 60))) if est_block else None
+
+    etd_dt = datetime.fromtimestamp(est_out, UTC)
+    std_dt = datetime.fromtimestamp(sched_out, UTC) if sched_out else None
+    eta_dt = (
+        datetime.fromtimestamp(est_in, UTC)
+        if est_in
+        else etd_dt + timedelta(minutes=block_min or 0)
+    )
+
+    origin_known = orig_icao in airports
+    dest_known = dest_icao in airports
+    orig_tz = _text((airports.get(orig_icao) or {}).get("tz")) or None
+    dest_tz = _text((airports.get(dest_icao) or {}).get("tz")) or None
+    orig_offset = _as_float(times.get("orig_timezone"))
+    dest_offset = _as_float(times.get("dest_timezone"))
+
+    etd_local_dt = _local_time(etd_dt, orig_tz, orig_offset)
+    eta_local_dt = _local_time(eta_dt, dest_tz, dest_offset)
+    std_local_dt = _local_time(std_dt, orig_tz, orig_offset) if std_dt else None
+    date_local = etd_local_dt.strftime("%Y-%m-%d")
+    etd_local = etd_local_dt.strftime("%H:%M")
+    std_local = std_local_dt.strftime("%H:%M") if std_local_dt else None
+    eta_local = eta_local_dt.strftime("%H:%M")
+
+    route = _text(general.get("route")) or _text(general.get("route_ifps")) or None
+    flight_level = normalize_fl(general.get("initial_altitude"))
+    cost_index = _text(general.get("costindex")).upper() or None
+    pax = _as_int(general.get("passengers"))
+    if pax is None:
+        pax = _as_int(weights.get("pax_count"))
+    if pax is not None and not (0 <= pax <= 999):
+        pax = None
+
+    generated_epoch = _as_int(params.get("time_generated"))
+    generated_at = (
+        iso(datetime.fromtimestamp(generated_epoch, UTC)) if generated_epoch else None
+    )
+
+    # Carry the remaining SimBrief form parameters so an imported plan is
+    # indistinguishable from one generated by SimBrief's own New Flight form.
+    extras: dict[str, str] = {}
+
+    def put_extra(key: str, value) -> None:
+        text = _text(value)
+        if text:
+            extras[key] = text
+
+    put_extra("callsign", atc.get("callsign"))
+    put_extra("fin", aircraft_raw.get("fin"))
+    put_extra("selcal", aircraft_raw.get("selcal"))
+    put_extra("hexcode", aircraft_raw.get("hexcode") or aircraft_raw.get("mode_s"))
+    put_extra("equipment", aircraft_raw.get("equip_navigation"))
+    put_extra("transponder", aircraft_raw.get("equip_transponder"))
+    put_extra("climb", general.get("climb_profile"))
+    put_extra("descent", general.get("descent_profile"))
+    put_extra("origrwy", origin_raw.get("plan_rwy"))
+    put_extra("destrwy", dest_raw.get("plan_rwy"))
+    rules = _text(atc.get("flight_rules")).lower()
+    if rules in ("i", "v", "y", "z"):
+        extras["flightrules"] = rules
+    ftype = _text(atc.get("flight_type")).lower()
+    if ftype in ("s", "n", "g", "m", "x"):
+        extras["flighttype"] = ftype
+    taxi_out_sec = _as_int(times.get("taxi_out"))
+    taxi_in_sec = _as_int(times.get("taxi_in"))
+    if taxi_out_sec is not None and taxi_out_sec >= 0:
+        extras["taxiout"] = str(int(round(taxi_out_sec / 60)))
+    if taxi_in_sec is not None and taxi_in_sec >= 0:
+        extras["taxiin"] = str(int(round(taxi_in_sec / 60)))
+    sched_block_sec = _as_int(times.get("sched_block"))
+    if not sched_block_sec and sched_out and sched_in and sched_in > sched_out:
+        sched_block_sec = sched_in - sched_out
+    if sched_block_sec:
+        sched_min = max(0, int(round(sched_block_sec / 60)))
+        extras["stehour"] = str(sched_min // 60)
+        extras["stemin"] = f"{sched_min % 60:02d}"
+    units = _text(params.get("units")).lower()
+    if units in ("kgs", "lbs"):
+        extras["pounds"] = "1" if units == "lbs" else "0"
+
+    issues: list[str] = []
+    warnings: list[str] = []
+    if not origin_known:
+        issues.append(
+            f"Departure airport {orig_icao} is not in Dispatch's airport database."
+        )
+    if not dest_known:
+        issues.append(
+            f"Arrival airport {dest_icao} is not in Dispatch's airport database."
+        )
+    filing_altn = altn_icao
+    if altn_icao and altn_icao not in airports:
+        filing_altn = None
+        warnings.append(
+            f"Alternate {altn_icao} is not in Dispatch's airport database — "
+            "it will be left blank when filed."
+        )
+    if not fleet_match:
+        label = reg or type_icao or "aircraft"
+        suffix = f" ({type_name})" if type_name and type_name != label else ""
+        warnings.append(
+            f"SimBrief aircraft {label}{suffix} is not in your Dispatch fleet — "
+            "choose one of your airframes below."
+        )
+
+    return {
+        "source": "simbrief",
+        "flight_number": flight_number,
+        "airline_icao": airline_icao or None,
+        "airline_iata": airline_iata or None,
+        "callsign": _text(atc.get("callsign")) or None,
+        "origin": {
+            "icao": orig_icao,
+            "iata": _text(origin_raw.get("iata_code"))
+            or (airports.get(orig_icao) or {}).get("iata"),
+            "name": _text(origin_raw.get("name"))
+            or (airports.get(orig_icao) or {}).get("name"),
+            "city": (airports.get(orig_icao) or {}).get("city"),
+            "country": (airports.get(orig_icao) or {}).get("country") or None,
+            "tz": (airports.get(orig_icao) or {}).get("tz"),
+            "known": origin_known,
+        },
+        "dest": {
+            "icao": dest_icao,
+            "iata": _text(dest_raw.get("iata_code"))
+            or (airports.get(dest_icao) or {}).get("iata"),
+            "name": _text(dest_raw.get("name"))
+            or (airports.get(dest_icao) or {}).get("name"),
+            "city": (airports.get(dest_icao) or {}).get("city"),
+            "country": (airports.get(dest_icao) or {}).get("country") or None,
+            "tz": (airports.get(dest_icao) or {}).get("tz"),
+            "known": dest_known,
+        },
+        "alternate": (
+            {
+                "icao": altn_icao,
+                "iata": _text(altn_raw.get("iata_code")) or None,
+                "name": _text(altn_raw.get("name")) or None,
+            }
+            if altn_icao
+            else None
+        ),
+        "aircraft": {
+            "reg": reg or None,
+            "type_icao": type_icao or None,
+            "type_name": type_name or None,
+            "in_fleet": bool(fleet_match),
+            "fleet_reg": fleet_match["reg"] if fleet_match else None,
+        },
+        "date": date_local,
+        "etd_local": etd_local,
+        "std_local": std_local,
+        "etd_utc": iso(etd_dt),
+        "std_utc": iso(std_dt) if std_dt else None,
+        "eta_utc": iso(eta_dt),
+        "eta_local": eta_local,
+        "block_min": block_min,
+        "route": route,
+        "flight_level": flight_level,
+        "cost_index": cost_index,
+        "pax": pax,
+        "generated_at": generated_at,
+        "can_file": bool(origin_known and dest_known),
+        "issues": issues,
+        "warnings": warnings,
+        "simbrief_params": extras,
+        "filing": {
+            "flight_number": flight_number,
+            "origin": orig_icao,
+            "dest": dest_icao,
+            "date": date_local,
+            "etd_local": etd_local,
+            "block_min": block_min,
+            "alternate": filing_altn,
+            "route": route,
+            "flight_level": flight_level,
+            "cost_index": cost_index,
+            "pax": pax,
+            "simbrief_params": extras,
+        },
+    }
+
+
+async def latest_preview(conn: sqlite3.Connection, pilot: str) -> dict:
+    """Fetch the latest SimBrief OFP and return it mapped for Dispatch."""
+    fleet = rows(
+        conn,
+        "SELECT ac.reg, ac.icao24, ac.type_icao, ac.type_name, ac.livery, ac.min_turn, "
+        "al.icao AS airline_icao, al.iata AS airline_iata "
+        "FROM aircraft ac LEFT JOIN airline al ON al.id = ac.airline_id "
+        "WHERE ac.active = 1 ORDER BY ac.reg",
+    )
+    airports = {
+        r["icao"]: r
+        for r in rows(conn, "SELECT icao, iata, name, city, tz FROM airport")
+    }
+    payload = await fetch_latest_ofp(pilot)
+    return parse_latest_ofp(payload, fleet=fleet, airports=airports)

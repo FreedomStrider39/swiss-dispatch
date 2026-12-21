@@ -1,0 +1,6555 @@
+/* SWISS Dispatch — SimBrief import + manual filing with automatic turnaround coordination. */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const TAB_IDS = ['home', 'flightplan', 'rotation', 'fleet', 'assistant'];
+
+const STATUS_LABEL = {
+  upcoming: 'SCHEDULED',
+  live: 'ACTIVE',
+  completed: 'COMPLETED',
+};
+
+const TRACK_STATUS_LABEL = {
+  scheduled: 'scheduled',
+  boarding: 'boarding',
+  taxi: 'taxi',
+  airborne: 'airborne',
+  landed: 'landed',
+  in_block: 'on blocks',
+  cancelled: 'cancelled',
+  diverted: 'diverted',
+};
+
+const TRACKER_HINTS = {
+  elevatex: 'Live ElevateX feed · actual AIBT revises the next filed ETD.',
+  volanta: 'Volanta logbook + live feed · actual block times revise the next filed ETD.',
+};
+
+// Aircraft size classification (light / medium / heavy) is kept in Dispatch's
+// backend logic for turnaround buffers, service levels and equipment only —
+// it is intentionally not shown in the UI.
+const OUTSTATION_EXTRA = { light: 10, medium: 10, heavy: 15 };
+
+function timingTone(code) {
+  return code === 'delayed' ? 'orange' : code === 'late' ? 'red' : 'green';
+}
+
+function timingCodeForDelay(minutes) {
+  const value = Number(minutes) || 0;
+  if (value >= 45) return 'late';
+  if (value >= 15) return 'delayed';
+  return 'on_time';
+}
+
+function toneForDelay(minutes) {
+  return timingTone(timingCodeForDelay(minutes));
+}
+
+function timingChip(f) {
+  const timing = f?.timing;
+  if (!timing) return '';
+  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const cls = code === 'on_time' ? 'on-time' : code;
+  const delay = Number(timing.delay_min || 0);
+  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const basisText = {
+    turnaround: 'previous flight / turnaround',
+    actual_in: 'actual arrival',
+    actual_on: 'actual landing',
+    actual_off: 'actual departure',
+    actual_out: 'actual off-blocks',
+  }[timing.basis] || timing.basis || 'schedule';
+  return `<span class="timing-chip ${cls}" title="Timing vs schedule — ${esc(basisText)}; ${delay} min delay">${esc(timing.label || code.toUpperCase())}${suffix}</span>`;
+}
+
+const DEFAULT_FORM_HINT = 'Departure Time (EOBT) is origin local (LT). Off-blocks coordinate automatically after the inbound flight + minimum turnaround.';
+
+const EVENT_LABEL = {
+  filed: 'Filed',
+  updated: 'Amended',
+  chain_recalc: 'ETD revised',
+  restored: 'Restored',
+  released: 'Released',
+  release_void: 'Release voided',
+};
+
+const TRACK_FIELD_TITLES = {
+  AOBT: 'Actual off-block time',
+  ATOT: 'Actual take-off time',
+  ALDT: 'Actual landing time',
+  AIBT: 'Actual in-block time',
+};
+
+const state = {
+  meta: null,
+  settings: null,
+  flights: [],
+  filingFloor: null,
+  tracker: { name: 'elevatex', events: [], error: null },
+  gsx: null,
+  gsxSig: '',
+  selectedId: null,
+  chainFilter: '',
+  detailOpen: {},
+  detailTab: 'live',   // Flight details tab: live | flight | arrival | release
+  releaseId: null,
+  releasePdf: null,
+  releaseMode: 'release',
+  briefingMarks: null,
+  editingId: null,
+  activeTab: 'home',
+  homeTz: 'UTC',
+  homeBases: ['LSZH', 'LSGG'],
+  polling: false,
+  update: null,
+  lastTrackerError: null,
+  metar: null,
+  simbriefPreview: null,
+  airports: {},
+  airportsByIata: {},
+  detailsByIcao: {},
+  detailsPromises: {},
+  runwaysByIcao: {},
+  pickerTimers: {},
+  pickerSeq: {},
+  pickerActive: {},
+  pickerResults: {},
+  stationMetar: {},
+  fleetCategory: 'all',
+  fleetAirline: 'all',
+  fleetQuery: '',
+  profileReg: null,
+  profileHydrating: false,
+  registerResults: [],
+  registerPreview: null,
+  registerManual: false,
+  registerBusy: false,
+  registerSeq: 0,
+  registerSearchTimer: null,
+  assistantMessages: [],
+  assistantBusy: false,
+  assistantLoaded: false,
+  assistantModel: '',
+  authMode: 'login',
+  authBusy: false,
+  appStarted: false,
+  homeRevealInit: false,
+  scheduleReg: null,
+};
+
+/* ---------- helpers ---------- */
+
+const esc = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) {
+    const detail = data && (data.detail || data.message);
+    throw new Error(typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`);
+  }
+  return data;
+}
+
+function toast(message, kind = 'error') {
+  const host = $('#toasts');
+  if (!host) return;
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  host.appendChild(el);
+  setTimeout(() => el.classList.add('out'), 4200);
+  setTimeout(() => el.remove(), 4700);
+}
+
+function fmtTime(iso, tz) {
+  if (!iso) return '--:--';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz || 'UTC', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(new Date(iso));
+  } catch {
+    return '--:--';
+  }
+}
+
+function fmtClockUtc(iso) {
+  if (!iso) return '--:--:--';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).format(new Date(iso));
+  } catch {
+    return '--:--:--';
+  }
+}
+
+/* UTC in aviation form: 0430Z */
+function fmtZulu(iso) {
+  if (!iso) return '----Z';
+  return `${fmtTime(iso, 'UTC').replace(':', '')}Z`;
+}
+
+/* UTC with a colon for detailed time display: 04:30Z */
+function fmtZ(iso) {
+  return iso ? `${fmtTime(iso, 'UTC')}Z` : '--:--Z';
+}
+
+function dateInTz(iso, tz) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return '';
+  }
+}
+
+function shortDateInTz(iso, tz) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz || 'UTC', day: '2-digit', month: 'short',
+    }).format(new Date(iso));
+  } catch {
+    return '';
+  }
+}
+
+function formatDay(today) {
+  if (!today) return '';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC',
+    }).format(new Date(`${today}T12:00:00Z`));
+  } catch {
+    return today;
+  }
+}
+
+function tzOffsetMinutes(date, tz) {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const parts = Object.fromEntries(dtf.formatToParts(date).map((p) => [p.type, p.value]));
+  const hour = parts.hour === '24' ? 0 : Number(parts.hour);
+  return Date.UTC(
+    Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+    hour, Number(parts.minute), Number(parts.second),
+  ) - date.getTime();
+}
+
+/* Origin-local date + HH:MM (LT) -> UTC ISO string (Z). */
+function localToUtcIso(date, time, tz) {
+  if (!date || !time) return null;
+  const naive = Date.parse(`${date}T${time}:00Z`);
+  if (Number.isNaN(naive)) return null;
+  try {
+    const offset = tzOffsetMinutes(new Date(naive), tz || 'UTC');
+    return new Date(naive - offset).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  } catch {
+    return null;
+  }
+}
+
+function fmtDur(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/* ---------- light / dark colour theme (toggle in the top bar, saved locally) ---------- */
+
+const THEME_KEY = 'dispatch_theme';
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+}
+
+function applyTheme(theme, persist = false) {
+  const dark = theme === 'dark';
+  if (dark) document.documentElement.dataset.theme = 'dark';
+  else document.documentElement.removeAttribute('data-theme');
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); } catch { /* storage blocked */ }
+  }
+  const btn = $('#theme-toggle');
+  if (btn) {
+    btn.title = dark ? 'Light mode' : 'Dark mode';
+    btn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+}
+
+/* ---------- idle CPU saver: pause timers & CSS animations while the window is minimised/hidden ---------- */
+
+let windowSuspended = false;
+
+function uiSuspended() {
+  return windowSuspended || document.hidden;
+}
+
+function syncSuspendedUi() {
+  document.body.classList.toggle('is-suspended', uiSuspended());
+}
+
+function resumeUiWork() {
+  // Catch up immediately when the window becomes visible again.
+  updateClocks();
+  tickCountdowns();
+  if (state.appStarted) {
+    setTimeout(() => {
+      if (uiSuspended()) return;
+      loadMetar().catch(() => {});
+      loadGsxStatus().catch(() => {});
+      poll();
+    }, 300);
+  }
+}
+
+function setWindowSuspended(suspended) {
+  const next = Boolean(suspended);
+  if (windowSuspended === next) return;
+  windowSuspended = next;
+  syncSuspendedUi();
+  if (!uiSuspended()) resumeUiWork();
+}
+
+// The desktop shell (desktop.py / WebView2) sends this when the window is minimised/restored.
+window.addEventListener('dispatch:window-state', (ev) => {
+  setWindowSuspended(Boolean(ev.detail && ev.detail.minimized));
+});
+document.addEventListener('visibilitychange', () => {
+  syncSuspendedUi();
+  if (!uiSuspended()) resumeUiWork();
+});
+
+const clockFormatters = new Map();
+function clockFormatter(tz) {
+  let fmt = clockFormatters.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    clockFormatters.set(tz, fmt);
+  }
+  return fmt;
+}
+
+function updateClocks() {
+  if (uiSuspended()) return;
+  const now = new Date();
+  const utc = $('#clock-utc');
+  const local = $('#clock-local');
+  if (utc) utc.textContent = clockFormatter('UTC').format(now);
+  if (local) local.textContent = clockFormatter(state.homeTz || 'UTC').format(now);
+}
+
+/* ---------- tabs ---------- */
+
+function setTab(tab, { push = true } = {}) {
+  if (!TAB_IDS.includes(tab)) tab = 'home';
+  const changed = state.activeTab !== tab;
+  state.activeTab = tab;
+  $$('.tab-panel').forEach((el) => el.classList.toggle('active', el.id === `tab-${tab}`));
+  $$('.nav-tab').forEach((btn) => {
+    const on = btn.dataset.tab === tab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  if (push) {
+    try { history.replaceState(null, '', `#${tab}`); } catch { /* ignore */ }
+  }
+  if (tab === 'home') renderHome();
+  if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
+  if (tab === 'rotation') { renderChain(); renderWatch(); }
+  if (tab === 'fleet') renderFleet();
+  if (tab === 'assistant') { loadAssistant(); renderAssistant(); }
+  if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+/* ---------- home-base weather tab ---------- */
+
+const WEATHER_DETAIL_HOLD_MS = 3200;
+let weatherDetailTimer = null;
+let weatherDetailSwap = null;
+
+function weatherIcon(condition) {
+  const cloudPath = 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z';
+  const cloud = (transform, cls) => `<g transform="${transform}" class="${cls}"><path d="${cloudPath}"/></g>`;
+  const svg = (inner) => `<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">${inner}</svg>`;
+  const sunRays = (cx, cy, from, to, count = 8, width = 3) => {
+    const rays = [];
+    for (let i = 0; i < count; i += 1) {
+      const a = (Math.PI * 2 * i) / count;
+      const x1 = cx + Math.cos(a) * from;
+      const y1 = cy + Math.sin(a) * from;
+      const x2 = cx + Math.cos(a) * to;
+      const y2 = cy + Math.sin(a) * to;
+      rays.push(`M${x1.toFixed(1)} ${y1.toFixed(1)}L${x2.toFixed(1)} ${y2.toFixed(1)}`);
+    }
+    return `<g class="wi-ray" stroke-width="${width}" stroke-linecap="round"><path d="${rays.join(' ')}"/></g>`;
+  };
+  switch (condition) {
+    case 'clear':
+      return svg(`
+        ${sunRays(32, 32, 18.5, 25.5, 8, 3.4)}
+        <circle class="wi-sun" cx="32" cy="32" r="12"/>
+        <circle class="wi-sun-core" cx="32" cy="32" r="7.5" opacity=".55"/>`);
+    case 'partly_cloudy':
+      return svg(`
+        ${sunRays(23, 20, 13.5, 19, 6, 3)}
+        <circle class="wi-sun" cx="23" cy="20" r="8.5"/>
+        <circle class="wi-sun-core" cx="23" cy="20" r="5" opacity=".55"/>
+        ${cloud('translate(14 17) scale(1.72)', 'wi-cloud')}`);
+    case 'cloudy':
+      return svg(`
+        ${cloud('translate(4 8) scale(1.3)', 'wi-cloud-back')}
+        ${cloud('translate(14 19) scale(1.72)', 'wi-cloud')}`);
+    case 'overcast':
+      return svg(`
+        ${cloud('translate(4 10) scale(1.35)', 'wi-cloud')}
+        ${cloud('translate(13 20) scale(1.72)', 'wi-cloud-dark')}`);
+    case 'rain':
+      return svg(`
+        ${cloud('translate(13 7) scale(1.72)', 'wi-cloud-dark')}
+        <g class="wi-rain" stroke-width="3.4" stroke-linecap="round">
+          <path d="M25 45.5 22.4 53.5"/><path d="M34 45.5 31.4 53.5"/><path d="M43 45.5 40.4 53.5"/>
+        </g>`);
+    case 'drizzle':
+      return svg(`
+        ${cloud('translate(13 7) scale(1.72)', 'wi-cloud-dark')}
+        <g class="wi-rain" stroke-width="3.2" stroke-linecap="round">
+          <path d="M25.5 47v3.5"/><path d="M34.5 47v3.5"/><path d="M43.5 47v3.5"/>
+        </g>`);
+    case 'snow':
+      return svg(`
+        ${cloud('translate(13 6) scale(1.72)', 'wi-cloud-dark')}
+        <g class="wi-snow" stroke-width="2.4" stroke-linecap="round">
+          <path d="M24 45.5v6M21.4 47l5.2 3M26.6 47l-5.2 3"/>
+          <path d="M41 45v6M38.4 46.5l5.2 3M43.6 46.5l-5.2 3"/>
+          <path d="M32.5 52v5M30.2 53.2l4.6 2.6M34.8 53.2l-4.6 2.6"/>
+        </g>`);
+    case 'thunderstorm':
+      return svg(`
+        ${cloud('translate(13 6) scale(1.72)', 'wi-cloud-dark')}
+        <path class="wi-bolt" d="M35 34 25.5 49.5h6.6L29.5 60l10.2-15h-6.9L35 34Z"/>`);
+    case 'fog':
+      return svg(`
+        ${cloud('translate(15 4) scale(1.55)', 'wi-cloud')}
+        <g class="wi-fog" stroke-width="3.4" stroke-linecap="round">
+          <path d="M10 39h44"/><path d="M16 46.5h32"/><path d="M11 54h42"/>
+        </g>`);
+    case 'mist':
+    case 'haze':
+      return svg(`
+        <circle class="wi-sun" cx="32" cy="22" r="8.5" opacity=".85"/>
+        <circle class="wi-sun-core" cx="32" cy="22" r="5" opacity=".4"/>
+        <g class="wi-fog" stroke-width="3.4" stroke-linecap="round">
+          <path d="M10 38h44"/><path d="M15 45.5h34"/><path d="M11 53h42"/>
+        </g>`);
+    default:
+      return svg(`
+        ${cloud('translate(13 14) scale(1.72)', 'wi-cloud')}`);
+  }
+}
+
+function weatherNumber(value, digits = 1) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Number.isInteger(n) ? String(n) : n.toFixed(digits).replace(/\.?0+$/, '');
+}
+
+function weatherDetails(w) {
+  const items = [];
+  if (!w) return items;
+  if (w.visibility_km != null) {
+    const km = Number(w.visibility_km);
+    const text = km >= 9.95 && km <= 10.05 ? '10 km+' : `${weatherNumber(km)} km`;
+    items.push({ k: 'Visibility', v: text });
+  }
+  if (w.wind_speed_kt != null) {
+    const speed = Math.round(Number(w.wind_speed_kt) || 0);
+    const gust = w.wind_gust_kt != null ? Math.round(Number(w.wind_gust_kt)) : null;
+    if (speed === 0 && !gust) {
+      items.push({ k: 'Wind', v: 'Calm' });
+    } else {
+      const dir = (w.wind_dir === 'VRB' || w.wind_dir == null || w.wind_dir === '')
+        ? 'VRB'
+        : `${String(Math.round(Number(w.wind_dir))).padStart(3, '0')}°`;
+      items.push({ k: 'Wind', v: `${dir} ${speed} kt${gust ? ` G${gust}` : ''}` });
+    }
+  }
+  if (w.qnh_hpa != null) items.push({ k: 'QNH', v: `${Math.round(Number(w.qnh_hpa))} hPa` });
+  if (w.dewpoint_c != null) items.push({ k: 'Dew point', v: `${Math.round(Number(w.dewpoint_c))}°C` });
+  if (w.humidity_pct != null) items.push({ k: 'Humidity', v: `${Math.round(Number(w.humidity_pct))}%` });
+  const layers = Array.isArray(w.clouds) ? w.clouds.filter((l) => l && l.cover) : [];
+  if (layers.length) {
+    const rank = { VV: 6, OVC: 5, BKN: 4, SCT: 3, FEW: 2 };
+    const names = { FEW: 'Few', SCT: 'Scattered', BKN: 'Broken', OVC: 'Overcast', VV: 'Vertical vis' };
+    const primary = [...layers].sort((a, b) => (rank[b.cover] || 0) - (rank[a.cover] || 0))[0];
+    let text = names[primary.cover] || primary.cover;
+    if (primary.base_ft != null) text += ` ${Number(primary.base_ft).toLocaleString('en-US')} ft`;
+    items.push({ k: (primary.cover === 'BKN' || primary.cover === 'OVC') ? 'Ceiling' : 'Clouds', v: text });
+  } else if (['CLR', 'SKC', 'NSC', 'NCD', 'CAVOK'].includes(String(w.cloud_cover || '').toUpperCase())) {
+    items.push({ k: 'Clouds', v: 'Clear' });
+  }
+  if (w.flight_category) items.push({ k: 'Flight cat', v: w.flight_category });
+  return items;
+}
+
+function stopWeatherTicker() {
+  if (weatherDetailTimer) { clearInterval(weatherDetailTimer); weatherDetailTimer = null; }
+  if (weatherDetailSwap) { clearTimeout(weatherDetailSwap); weatherDetailSwap = null; }
+}
+
+function weatherDetailHtml(detail) {
+  return `<span class="weather-detail"><span class="weather-detail-k">${esc(detail.k)}</span><span class="weather-detail-v">${esc(detail.v)}</span></span>`;
+}
+
+function startWeatherTicker(details) {
+  stopWeatherTicker();
+  const slot = $('#weather-detail-slot');
+  if (!slot) return;
+  const list = details.length ? details : [{ k: 'Weather', v: 'No data' }];
+  let index = 0;
+  slot.innerHTML = weatherDetailHtml(list[0]);
+  slot.firstElementChild?.classList.add('enter');
+  if (list.length < 2) return;
+  weatherDetailTimer = setInterval(() => {
+    if (uiSuspended()) return;
+    const old = slot.querySelector('.weather-detail');
+    if (old) {
+      old.classList.remove('enter');
+      old.classList.add('leave');
+    }
+    weatherDetailSwap = setTimeout(() => {
+      weatherDetailSwap = null;
+      index = (index + 1) % list.length;
+      slot.innerHTML = weatherDetailHtml(list[index]);
+      slot.firstElementChild?.classList.add('enter');
+    }, 270);
+  }, WEATHER_DETAIL_HOLD_MS);
+}
+
+function renderWeather(data) {
+  const box = $('#weather-tab');
+  if (!box) return;
+  const icon = $('#weather-icon');
+  const temp = $('#weather-temp');
+  const cond = $('#weather-cond');
+  const station = data.station || state.meta?.home?.icao || 'LSZH';
+  const w = data.weather;
+  if (w && data.raw) {
+    box.classList.remove('has-error');
+    if (icon) icon.innerHTML = weatherIcon(w.condition);
+    if (temp) temp.textContent = w.temperature_c == null ? '--°C' : `${Math.round(Number(w.temperature_c))}°C`;
+    if (cond) cond.textContent = `${station} · ${w.label || 'Weather'}`;
+    const details = weatherDetails(w);
+    const summary = [
+      `${station}: ${temp?.textContent || ''}`,
+      w.label,
+      ...details.map((d) => `${d.k} ${d.v}`),
+    ].filter(Boolean).join('. ');
+    box.setAttribute('aria-label', summary);
+    box.title = `METAR ${station} · observed ${data.observed_at ? fmtZulu(data.observed_at) : 'n/a'}${data.stale ? ' · cached (refresh failed)' : ''}\n${data.raw}`;
+    startWeatherTicker(details);
+  } else {
+    box.classList.add('has-error');
+    if (icon) icon.innerHTML = weatherIcon('unknown');
+    if (temp) temp.textContent = '--°C';
+    if (cond) cond.textContent = `${station} · Unavailable`;
+    box.title = data.error || 'METAR unavailable';
+    box.setAttribute('aria-label', `${station} weather unavailable: ${data.error || 'no data'}`);
+    startWeatherTicker([{ k: 'Weather', v: 'No data' }]);
+  }
+}
+
+async function loadMetar({ force = false } = {}) {
+  const box = $('#weather-tab');
+  if (!box) return;
+  if (uiSuspended() && !force) return;
+  try {
+    const data = await api(`/api/metar${force ? '?force=true' : ''}`);
+    state.metar = data;
+    renderWeather(data);
+  } catch (e) {
+    state.metar = null;
+    renderWeather({
+      station: state.meta?.home?.icao || 'LSZH',
+      raw: null,
+      weather: null,
+      error: e.message,
+    });
+  }
+}
+
+function findFlight(id) {
+  return (state.flights || []).find((f) => f.id === Number(id));
+}
+
+function selectedFlight() {
+  return findFlight(state.selectedId) || null;
+}
+
+function rememberAirport(ap) {
+  if (!ap || !ap.icao) return null;
+  const code = String(ap.icao).toUpperCase();
+  const rec = { ...(state.airports[code] || {}), ...ap, icao: code };
+  state.airports[code] = rec;
+  if (rec.iata) state.airportsByIata[String(rec.iata).toUpperCase()] = rec;
+  return rec;
+}
+
+function airportByIcao(icao) {
+  if (!icao) return null;
+  return state.airports[String(icao).trim().toUpperCase()] || null;
+}
+
+function airportByCode(code) {
+  if (!code) return null;
+  const upper = String(code).trim().toUpperCase();
+  return state.airports[upper] || state.airportsByIata[upper] || null;
+}
+
+function locationLabel(icao, fallback = {}) {
+  const ap = airportByIcao(icao) || {};
+  const iata = fallback.iata || ap.iata || '';
+  const name = fallback.name || ap.name || '';
+  const code = iata && iata !== icao ? `${iata} (${icao})` : icao;
+  return name ? `${code} · ${name}` : code;
+}
+
+/* ---------- airport search pickers & runway lookups ---------- */
+
+const AIRPORT_PICKERS = ['origin', 'dest', 'alternate'];
+
+function pickerEls(which) {
+  const map = {
+    origin: ['#f-origin', '#f-origin-search', '#f-origin-suggest', '#f-origin-picked'],
+    dest: ['#f-dest', '#f-dest-search', '#f-dest-suggest', '#f-dest-picked'],
+    alternate: ['#f-alternate', '#f-alternate-search', '#f-alternate-suggest', '#f-alternate-picked'],
+  }[which];
+  if (!map) return {};
+  return { hidden: $(map[0]), search: $(map[1]), suggest: $(map[2]), picked: $(map[3]) };
+}
+
+function airportPickedText(ap) {
+  if (!ap || !ap.icao) return '';
+  const name = ap.name || '';
+  const place = [ap.city, ap.country].filter(Boolean).join(', ');
+  const codes = ap.iata ? `${ap.iata} / ${ap.icao}` : ap.icao;
+  return [name, place].filter(Boolean).join(' · ') + ` (${codes})`;
+}
+
+async function ensureAirportDetails(icao) {
+  const code = String(icao || '').trim().toUpperCase();
+  if (!code) return null;
+  if (state.detailsByIcao[code]) return state.detailsByIcao[code];
+  if (state.detailsPromises[code]) return state.detailsPromises[code];
+  const promise = api(`/api/airports/${encodeURIComponent(code)}`)
+    .then((data) => {
+      const airport = rememberAirport(data.airport);
+      const canonical = airport ? airport.icao : code;
+      state.runwaysByIcao[canonical] = data.runways || [];
+      const details = { ...data, airport };
+      state.detailsByIcao[code] = details;
+      state.detailsByIcao[canonical] = details;
+      return details;
+    })
+    .catch((e) => {
+      delete state.detailsPromises[code];
+      throw e;
+    });
+  state.detailsPromises[code] = promise;
+  return promise;
+}
+
+function populateRunwaySelect(select, runways) {
+  if (!select) return;
+  const desired = String(select.dataset.desired || '').trim().toUpperCase();
+  const ends = [];
+  for (const rwy of runways || []) {
+    const length = rwy.length_ft != null ? `${Number(rwy.length_ft).toLocaleString('en-US')} ft` : '';
+    const surface = rwy.surface ? ` · ${esc(rwy.surface)}` : '';
+    const pair = rwy.le_ident && rwy.he_ident
+      ? `${rwy.le_ident}/${rwy.he_ident}`
+      : (rwy.le_ident || rwy.he_ident || '');
+    for (const ident of [rwy.le_ident, rwy.he_ident]) {
+      if (!ident) continue;
+      ends.push({
+        ident: String(ident).toUpperCase(),
+        label: `${ident} — RWY ${pair}${length ? ` · ${length}` : ''}${surface}`,
+      });
+    }
+  }
+  const options = ['<option value="">AUTO</option>'];
+  const seen = new Set();
+  for (const end of ends) {
+    if (seen.has(end.ident)) continue;
+    seen.add(end.ident);
+    options.push(`<option value="${esc(end.ident)}">${esc(end.label)}</option>`);
+  }
+  if (desired && !seen.has(desired)) {
+    options.splice(1, 0, `<option value="${esc(desired)}">${esc(desired)} (SimBrief)</option>`);
+  }
+  select.innerHTML = options.join('');
+  select.value = desired && [...select.options].some((o) => o.value === desired) ? desired : '';
+}
+
+async function loadRunwaysFor(which) {
+  const select = which === 'origin' ? $('#f-origrwy') : which === 'dest' ? $('#f-destrwy') : null;
+  if (!select) return;
+  const code = String(pickerEls(which).hidden?.value || '').trim().toUpperCase();
+  if (!code) {
+    populateRunwaySelect(select, []);
+    return;
+  }
+  let runways = state.runwaysByIcao[code];
+  if (!runways) {
+    try {
+      const data = await ensureAirportDetails(code);
+      runways = data?.runways || [];
+      const rec = airportByIcao(code);
+      const els = pickerEls(which);
+      if (rec && els.picked && String(els.hidden.value || '').toUpperCase() === code) {
+        els.picked.textContent = airportPickedText(rec);
+      }
+    } catch {
+      runways = [];
+    }
+  }
+  if (String(pickerEls(which).hidden?.value || '').trim().toUpperCase() !== code) return;
+  populateRunwaySelect(select, runways);
+}
+
+function setAirportPicker(which, icao, info = null, options = {}) {
+  const els = pickerEls(which);
+  if (!els.hidden) return;
+  const code = icao ? String(icao).trim().toUpperCase() : '';
+  let rec = null;
+  if (code) {
+    if (info) rec = rememberAirport({ ...info, icao: info.icao || code });
+    else rec = airportByCode(code);
+    if (!rec) rec = rememberAirport({ icao: code, name: '' });
+  }
+  els.hidden.value = rec ? rec.icao : '';
+  els.search.value = rec ? rec.icao : '';
+  els.picked.textContent = rec ? airportPickedText(rec) : '';
+  els.search.classList.toggle('has-selection', Boolean(rec && rec.name));
+  closeAirportSuggestions(which);
+  if (which === 'origin' || which === 'dest') {
+    const select = which === 'origin' ? $('#f-origrwy') : $('#f-destrwy');
+    if (select && Object.prototype.hasOwnProperty.call(options, 'desiredRunway')) {
+      select.dataset.desired = String(options.desiredRunway || '').trim().toUpperCase();
+    }
+    loadRunwaysFor(which);
+  }
+  updateEtdHint();
+}
+
+function closeAirportSuggestions(which) {
+  const els = pickerEls(which);
+  if (!els.suggest) return;
+  els.suggest.hidden = true;
+  els.search?.setAttribute('aria-expanded', 'false');
+}
+
+function renderAirportSuggestions(which, airports) {
+  const els = pickerEls(which);
+  if (!els.suggest) return;
+  state.pickerResults[which] = airports;
+  state.pickerActive[which] = -1;
+  if (!airports.length) {
+    els.suggest.innerHTML = '<div class="ap-empty">No airports found</div>';
+  } else {
+    els.suggest.innerHTML = airports.map((ap, index) => {
+      const place = [ap.city, ap.country].filter(Boolean).join(', ');
+      return `
+        <button type="button" class="ap-option" role="option" data-index="${index}">
+          <span class="ap-code mono">${esc(ap.icao)}</span>
+          <span class="ap-name">${esc(ap.name || '')}${ap.iata ? ` <span class="ap-iata mono">${esc(ap.iata)}</span>` : ''}</span>
+          ${place ? `<span class="ap-place">${esc(place)}</span>` : ''}
+        </button>`;
+    }).join('');
+  }
+  els.suggest.hidden = false;
+  els.search?.setAttribute('aria-expanded', 'true');
+}
+
+async function fetchAirportSuggestions(which, query) {
+  const seq = (state.pickerSeq[which] = (state.pickerSeq[which] || 0) + 1);
+  try {
+    const data = await api(`/api/airports?q=${encodeURIComponent(query || '')}&limit=25`);
+    if (seq !== state.pickerSeq[which]) return;
+    renderAirportSuggestions(which, data.airports || []);
+  } catch (e) {
+    if (seq !== state.pickerSeq[which]) return;
+    const els = pickerEls(which);
+    if (els.suggest) {
+      els.suggest.innerHTML = `<div class="ap-empty">${esc(e.message)}</div>`;
+      els.suggest.hidden = false;
+    }
+  }
+}
+
+function chooseAirport(which, ap) {
+  if (!ap) return;
+  const rec = rememberAirport(ap);
+  const els = pickerEls(which);
+  setAirportPicker(
+    which,
+    rec.icao,
+    rec,
+    which === 'alternate' ? {} : { desiredRunway: '' },
+  );
+  els.search?.blur();
+}
+
+function onAirportSearchInput(which) {
+  const els = pickerEls(which);
+  if (!els.search) return;
+  els.hidden.value = '';
+  els.picked.textContent = '';
+  els.search.classList.remove('has-selection');
+  const query = els.search.value.trim();
+  clearTimeout(state.pickerTimers[which]);
+  state.pickerTimers[which] = setTimeout(() => fetchAirportSuggestions(which, query), 160);
+}
+
+function onAirportSearchKeydown(which, ev) {
+  const els = pickerEls(which);
+  if (!els.search) return;
+  const results = state.pickerResults[which] || [];
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    if (els.suggest.hidden) {
+      fetchAirportSuggestions(which, els.search.value.trim());
+      return;
+    }
+    if (!results.length) return;
+    ev.preventDefault();
+    const count = results.length;
+    let index = state.pickerActive[which] ?? -1;
+    index = ev.key === 'ArrowDown' ? (index + 1) % count : (index - 1 + count) % count;
+    state.pickerActive[which] = index;
+    $$('.ap-option', els.suggest).forEach((el, i) => el.classList.toggle('active', i === index));
+    $$('.ap-option', els.suggest)[index]?.scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'Enter') {
+    if (!els.suggest.hidden && results.length) {
+      ev.preventDefault();
+      const index = state.pickerActive[which] ?? 0;
+      chooseAirport(which, results[index >= 0 ? index : 0]);
+    }
+  } else if (ev.key === 'Escape') {
+    closeAirportSuggestions(which);
+  }
+}
+
+async function resolvePickedAirport(which, { optional = false } = {}) {
+  const els = pickerEls(which);
+  if (!els.hidden) return '';
+  let code = String(els.hidden.value || '').trim().toUpperCase();
+  if (code) return code;
+  const text = String(els.search?.value || '').trim();
+  if (!text) return optional ? '' : null;
+  const cached = airportByCode(text);
+  if (cached) {
+    setAirportPicker(which, cached.icao, cached, which === 'alternate' ? {} : { desiredRunway: '' });
+    return cached.icao;
+  }
+  try {
+    const data = await api(`/api/airports?q=${encodeURIComponent(text)}&limit=8`);
+    const upper = text.toUpperCase();
+    const exact = (data.airports || []).find(
+      (a) => String(a.icao || '').toUpperCase() === upper
+        || String(a.iata || '').toUpperCase() === upper,
+    );
+    if (exact) {
+      setAirportPicker(which, exact.icao, exact, which === 'alternate' ? {} : { desiredRunway: '' });
+      return exact.icao;
+    }
+  } catch { /* ignored: handled below as unresolved */ }
+  if (optional) {
+    setAirportPicker('alternate', '', null, {});
+    return '';
+  }
+  return null;
+}
+
+function bindAirportPicker(which) {
+  const els = pickerEls(which);
+  if (!els.search) return;
+  els.search.addEventListener('input', () => onAirportSearchInput(which));
+  els.search.addEventListener('focus', () => {
+    if (els.hidden.value) els.search.select();
+    fetchAirportSuggestions(which, els.search.value.trim());
+  });
+  els.search.addEventListener('keydown', (ev) => onAirportSearchKeydown(which, ev));
+  els.search.addEventListener('blur', () => setTimeout(() => closeAirportSuggestions(which), 140));
+  els.suggest.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+    const option = ev.target.closest('.ap-option');
+    if (!option) return;
+    const ap = (state.pickerResults[which] || [])[Number(option.dataset.index)];
+    if (ap) chooseAirport(which, ap);
+  });
+}
+
+/* ---------- static chrome ---------- */
+
+function applyMetaToChrome() {
+  const meta = state.meta;
+  if (!meta) return;
+  state.homeTz = meta.home?.tz || state.homeTz || 'UTC';
+  if (Array.isArray(meta.home_bases) && meta.home_bases.length) {
+    state.homeBases = meta.home_bases.map((code) => String(code).toUpperCase());
+  }
+  const localLabel = $('#clock-local-label');
+  if (localLabel) localLabel.textContent = `${meta.home?.iata || 'LOCAL'} LOCAL`;
+
+  const heroName = $('#hero-name');
+  if (heroName) heroName.textContent = (meta.pilot_name || '').trim() || 'Pilot';
+  const heroHome = $('#hero-home');
+  if (heroHome) heroHome.textContent = meta.home?.icao || 'LSZH';
+
+  const modelEl = $('#assistant-model');
+  if (modelEl) {
+    state.assistantModel = meta.assistant_model || state.assistantModel || 'NVIDIA NIM';
+    modelEl.textContent = state.assistantModel;
+  }
+  const chip = $('#pilot-chip');
+  if (chip) {
+    const profile = currentProfile();
+    const chipName = profile.display_name || profile.full_name || 'Pilot';
+    // No pilot chip on the sign-in screen: the base app carries no personal profile.
+    const authPending = Boolean(state.meta?.auth?.configured && !state.meta?.auth?.authenticated && !profile.signed_in);
+    chip.classList.toggle('hidden', authPending);
+    const avatar = profile.photo
+      ? `<img class="pilot-chip-avatar" src="${esc(profile.photo)}" alt="" />`
+      : `<span class="pilot-chip-avatar is-initials" aria-hidden="true">${esc(initialsFromName(profile.full_name || chipName))}</span>`;
+    chip.innerHTML = `${avatar}<span class="pilot-chip-name">${esc(chipName)}</span>`;
+    chip.title = profile.signed_in
+      ? `Signed in as ${profile.email || chipName} — open your pilot identity card`
+      : 'Open your pilot profile';
+  }
+}
+
+/* Show the UTC (Zulu) equivalent of the entered origin-local EOBT. */
+function updateEtdHint() {
+  const form = $('#flight-form');
+  if (!form) return;
+  const f = form.elements;
+  const airport = airportByIcao(f.origin.value);
+  const tag = $('#f-origin-tz');
+  if (tag) {
+    const tz = airport?.tz || 'UTC';
+    const utcIso = airport ? localToUtcIso(f.date.value, f.etd_local.value, tz) : null;
+    if (utcIso) {
+      tag.textContent = fmtZulu(utcIso);
+      tag.classList.add('zulu');
+      tag.title = `Origin local (LT, ${tz}) converts to ${fmtZulu(utcIso)} UTC / Zulu`;
+    } else {
+      tag.textContent = airport ? airport.tz.split('/').pop().replace(/_/g, ' ') : 'origin LT';
+      tag.classList.remove('zulu');
+      tag.title = airport ? `Times are origin local (LT, ${tz})` : 'Times are origin local';
+    }
+  }
+  updateAircraftAvailability();
+}
+
+function fleetAirlines() {
+  const meta = state.meta;
+  if (Array.isArray(meta?.airlines) && meta.airlines.length) return meta.airlines;
+  return meta?.airline ? [meta.airline] : [];
+}
+
+function allFleetAircraft() {
+  return fleetAirlines().flatMap((airline) => (airline.aircraft || []).map((ac) => ({
+    ...ac,
+    airline_icao: airline.icao,
+    airline_iata: airline.iata,
+    airline_name: airline.name,
+  })));
+}
+
+function airlineDisplayName(airline) {
+  return airline?.icao === 'SWR' ? 'SWISS' : (airline?.name || airline?.icao || 'Airline');
+}
+
+const FLIGHT_AIRLINE_LABELS = { SWR: 'SWISS', EDW: 'Edelweiss', OAW: 'Helvetic' };
+
+function flightAirlineLabel(f) {
+  const airline = f?.airline || {};
+  const icao = String(airline.icao || '').toUpperCase();
+  return FLIGHT_AIRLINE_LABELS[icao] || airline.name || icao || 'Airline';
+}
+
+function flightPilotName(f) {
+  const name = String(f?.pilot?.name || '').trim();
+  if (name) return name;
+  // Local (single-pilot) mode has no shared owner name: fall back to the
+  // signed-in / configured pilot display name.
+  return String(
+    state.meta?.auth?.user?.display_name
+    || state.meta?.pilot_name
+    || '',
+  ).trim() || 'Pilot';
+}
+
+function currentAircraft() {
+  const form = $('#flight-form');
+  if (!form) return null;
+  return allFleetAircraft().find((ac) => ac.reg === form.elements.aircraft.value) || null;
+}
+
+function updateCallsignPlaceholder() {
+  const el = $('#f-callsign');
+  if (!el) return;
+  const raw = String($('#f-flight-number')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
+  const digits = raw.replace(/\D/g, '');
+  const prefixes = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
+  const callsign = prefixes[raw.slice(0, 2)] || prefixes[raw.slice(0, 3)] || 'SWR';
+  el.placeholder = digits ? `${callsign}${digits}` : 'SWR1022';
+}
+
+function updateTypeField() {
+  const ac = currentAircraft();
+  const typeEl = $('#f-type');
+  if (typeEl) typeEl.textContent = ac ? `${ac.type_icao} · ${ac.type_name || ''}`.trim() : '—';
+  const regEl = $('#f-reg');
+  if (regEl) regEl.textContent = ac ? ac.reg : '—';
+  updateCallsignPlaceholder();
+}
+
+function populateSbSelects() {
+  const fuelFactor = $('#f-fuelfactor');
+  if (fuelFactor && fuelFactor.options.length <= 1) {
+    for (let i = 80; i >= 41; i -= 1) {
+      fuelFactor.insertAdjacentHTML('beforeend', `<option value="P${i}">P${i}</option>`);
+    }
+  }
+  const contpct = $('#f-contpct');
+  if (contpct && contpct.options.length <= 1) {
+    const opts = [
+      ['auto', 'Auto'], ['0', 'None'], ['easa', 'EASA'],
+      ['0.03/5', '3% or 5 Minutes'], ['0.03/10', '3% or 10 Minutes'],
+      ['0.03/15', '3% or 15 Minutes'], ['0.03/20', '3% or 20 Minutes'],
+      ['0.05/5', '5% or 5 Minutes'], ['0.05/10', '5% or 10 Minutes'],
+      ['0.05/15', '5% or 15 Minutes'], ['0.05/20', '5% or 20 Minutes'],
+      ['0.02', '2%'], ['0.03', '3%'], ['0.05', '5%'], ['0.1', '10%'],
+      ['0.15', '15%'], ['0.2', '20%'],
+    ];
+    for (let i = 1; i <= 30; i += 1) {
+      opts.push([String(i), `${i} ${i === 1 ? 'Minute' : 'Minutes'}`]);
+    }
+    contpct.insertAdjacentHTML(
+      'beforeend',
+      opts.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join(''),
+    );
+  }
+}
+
+function setSbParams(params) {
+  const values = params && typeof params === 'object' ? params : {};
+  $$('#flight-form [data-sb]').forEach((el) => {
+    const key = el.dataset.sb;
+    const value = values[key] != null ? String(values[key]) : '';
+    if (el.dataset.runway) {
+      const upper = value.trim().toUpperCase();
+      el.dataset.desired = upper;
+      if ([...el.options].some((o) => o.value === upper)) el.value = upper;
+      return;
+    }
+    if (el.type === 'checkbox') {
+      el.checked = value !== '' && value !== '0' && value.toLowerCase() !== 'false';
+    } else if (el.tagName === 'SELECT') {
+      if (value && ![...el.options].some((o) => o.value === value)) {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = value;
+        el.appendChild(opt);
+      }
+      el.value = value;
+    } else {
+      el.value = value;
+    }
+  });
+}
+
+function collectSbParams() {
+  const out = {};
+  $$('#flight-form [data-sb]').forEach((el) => {
+    const key = el.dataset.sb;
+    if (el.type === 'checkbox') {
+      if (el.checked) out[key] = '1';
+      return;
+    }
+    const value = String(el.value ?? '').trim();
+    if (value) out[key] = value;
+  });
+  return out;
+}
+
+function setBlockTime(minutes) {
+  const h = $('#f-block-h');
+  const m = $('#f-block-m');
+  if (!h || !m) return;
+  if (minutes == null || minutes === '' || Number.isNaN(Number(minutes))) {
+    h.value = '';
+    m.value = '';
+    return;
+  }
+  const total = Math.max(0, Math.round(Number(minutes)));
+  h.value = String(Math.floor(total / 60));
+  m.value = String(total % 60).padStart(2, '0');
+}
+
+function readBlockTime() {
+  const hRaw = String($('#f-block-h')?.value ?? '').trim();
+  const mRaw = String($('#f-block-m')?.value ?? '').trim();
+  if (!hRaw && !mRaw) return null;
+  const h = Number(hRaw || 0);
+  const m = Number(mRaw || 0);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 60 + m;
+}
+
+/* ---------- aircraft lock / individual schedules ---------- */
+
+function flightLockInterval(f) {
+  const starts = [f.etd_utc, f.track?.out_utc, f.track?.off_utc]
+    .filter(Boolean).map((v) => Date.parse(v)).filter(Number.isFinite);
+  const ends = [f.eta_utc, f.track?.in_utc, f.track?.on_utc]
+    .filter(Boolean).map((v) => Date.parse(v)).filter(Number.isFinite);
+  if (!starts.length || !ends.length) return null;
+  return { start: Math.min(...starts), end: Math.max(...ends) };
+}
+
+function candidateFlightWindow() {
+  const form = $('#flight-form');
+  if (!form) return null;
+  const f = form.elements;
+  const origin = airportByIcao(f.origin.value);
+  if (!origin || !f.date.value || !f.etd_local.value) return null;
+  const startIso = localToUtcIso(f.date.value, f.etd_local.value, origin.tz || 'UTC');
+  const startMs = startIso ? Date.parse(startIso) : NaN;
+  if (!Number.isFinite(startMs)) return null;
+  const block = readBlockTime();
+  const blockMin = block && block > 0 ? block : 60;
+  return {
+    startMs,
+    endMs: startMs + blockMin * 60000,
+    startIso,
+    blockMin,
+    approximate: !(block && block > 0),
+  };
+}
+
+function aircraftConflicts(reg, startMs, endMs, excludeId = null) {
+  const flights = state.flights || [];
+  return flights.filter((f) => {
+    if (String(f.aircraft?.reg || '') !== String(reg)) return false;
+    if (excludeId != null && Number(f.id) === Number(excludeId)) return false;
+    const iv = flightLockInterval(f);
+    return Boolean(iv && startMs < iv.end && endMs > iv.start);
+  });
+}
+
+function utcSpanLabel(f) {
+  const iv = flightLockInterval(f);
+  if (!iv) return '';
+  const fmt = (ms) => new Date(ms).toISOString().slice(11, 16);
+  const d1 = new Date(iv.start).toISOString().slice(0, 10);
+  const d2 = new Date(iv.end).toISOString().slice(0, 10);
+  if (d1 === d2) return `${fmt(iv.start)}Z–${fmt(iv.end)}Z`;
+  return `${fmt(iv.start)}Z–${fmt(iv.end)}Z`;
+}
+
+function updateAircraftAvailability() {
+  const select = $('#f-aircraft');
+  if (!select) return;
+  const noteEl = $('#f-aircraft-lock');
+  const win = candidateFlightWindow();
+  const excludeId = state.editingId;
+  const options = [...select.options].filter((o) => o.value);
+  if (!options.length) return;
+  const locked = new Map();
+  options.forEach((opt) => {
+    if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
+    if (!win) {
+      opt.disabled = false;
+      opt.textContent = opt.dataset.baseLabel;
+      return;
+    }
+    const conflicts = aircraftConflicts(opt.value, win.startMs, win.endMs, excludeId);
+    if (conflicts.length) {
+      const c = conflicts[0];
+      locked.set(opt.value, c);
+      opt.disabled = true;
+      const span = utcSpanLabel(c);
+      opt.textContent = `${opt.dataset.baseLabel} · LOCKED by ${c.flight_number} ${span}`;
+    } else {
+      opt.disabled = false;
+      opt.textContent = opt.dataset.baseLabel;
+    }
+  });
+  // Remove any previous no-aircraft placeholder now that options exist.
+  [...select.options].filter((o) => o.dataset.noAvail === '1').forEach((o) => o.remove());
+  const current = select.selectedOptions[0];
+  if (!current || current.disabled || !select.value) {
+    const firstAvailable = [...select.options].find((o) => o.value && !o.disabled);
+    if (firstAvailable) {
+      select.value = firstAvailable.value;
+      updateTypeField();
+    } else if (win) {
+      const placeholder = new Option('No aircraft available at this time', '', true, true);
+      placeholder.disabled = true;
+      placeholder.dataset.noAvail = '1';
+      select.add(placeholder, 0);
+      select.value = '';
+      updateTypeField();
+    }
+  }
+  if (!noteEl) return;
+  noteEl.classList.remove('error', 'ok');
+  if (!win) {
+    noteEl.textContent = 'Enter date, departure time and block time to check aircraft availability.';
+    return;
+  }
+  const chosen = select.value;
+  if (chosen && locked.has(chosen)) {
+    const c = locked.get(chosen);
+    noteEl.textContent = `${chosen} is locked by ${c.flight_number} (${utcSpanLabel(c)}).`;
+    noteEl.classList.add('error');
+    return;
+  }
+  // Turnaround hint (no block overlap, but less than the minimum ground gap).
+  const chosenAc = currentAircraft();
+  if (chosen && chosenAc && !win.approximate) {
+    const prior = (state.flights || [])
+      .filter((f) => String(f.aircraft?.reg || '') === chosen && Number(f.id) !== Number(excludeId))
+      .map((f) => ({ f, iv: flightLockInterval(f) }))
+      .filter((x) => x.iv && x.iv.end <= win.startMs)
+      .sort((a, b) => b.iv.end - a.iv.end)[0];
+    if (prior) {
+      const minTurn = Number(prior.f.arrival_briefing?.turnaround?.min_turn)
+        || (chosenAc.category === 'light' ? 35 : chosenAc.category === 'heavy' ? 75 : 45);
+      const earliestMs = prior.iv.end + minTurn * 60000;
+      if (win.startMs < earliestMs) {
+        const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16) + 'Z';
+        noteEl.textContent =
+          `${chosen} lands ${hhmm(prior.iv.end)} · needs ${minTurn}' turnaround — earliest off-blocks ${hhmm(earliestMs)}; Dispatch will coordinate the ETD.`;
+        noteEl.classList.add('ok');
+        return;
+      }
+    }
+  }
+  noteEl.textContent = locked.size
+    ? `${locked.size} aircraft locked at this time by other planned flights.`
+    : 'Aircraft is available at this time.';
+  if (!locked.size) noteEl.classList.add('ok');
+}
+
+function refreshFleetSelects() {
+  const airlines = fleetAirlines();
+  const aircraft = allFleetAircraft();
+  const acEl = $('#f-aircraft');
+  if (acEl) {
+    const prev = acEl.value;
+    const groups = airlines
+      .filter((al) => (al.aircraft || []).length)
+      .map((al) => `<optgroup label="${esc(al.name)} (${esc(al.iata || al.icao)})">` +
+        al.aircraft.map((ac) =>
+          `<option value="${esc(ac.reg)}">${esc(ac.reg)} · ${esc(ac.type_icao)}</option>`).join('') +
+        '</optgroup>');
+    acEl.innerHTML = aircraft.length
+      ? groups.join('')
+      : '<option value="">No airframes — register one in Fleet</option>';
+    if (prev && aircraft.some((ac) => ac.reg === prev)) acEl.value = prev;
+  }
+  const chainEl = $('#chain-filter');
+  if (chainEl) {
+    const prev = chainEl.value;
+    const groups = airlines
+      .filter((al) => (al.aircraft || []).length)
+      .map((al) => `<optgroup label="${esc(al.name)}">` +
+        al.aircraft.map((ac) =>
+          `<option value="${esc(ac.reg)}">${esc(ac.reg)} · ${esc(ac.type_icao)}</option>`).join('') +
+        '</optgroup>');
+    chainEl.innerHTML = '<option value="">All aircraft</option>' + groups.join('');
+    if (prev && (prev === '' || aircraft.some((ac) => ac.reg === prev))) chainEl.value = prev;
+  }
+  updateTypeField();
+  updateAircraftAvailability();
+}
+
+function findFleetAircraft(reg) {
+  const wanted = String(reg || '').trim().toUpperCase();
+  return allFleetAircraft().find((ac) => String(ac.reg).toUpperCase() === wanted) || null;
+}
+
+function populateStatic() {
+  const meta = state.meta;
+  const airline = meta.airline || (meta.airlines || [])[0];
+
+  const airlineEl = $('#f-airline');
+  if (airlineEl) {
+    airlineEl.textContent = airline ? airline.icao : 'SWR';
+    airlineEl.title = airline?.name || 'SWISS International Air Lines';
+  }
+  populateSbSelects();
+  refreshFleetSelects();
+
+  setSbParams({});
+  $('#f-date').value = meta.today || '';
+  setAirportPicker('origin', meta.home?.icao || 'LSZH', meta.home, { desiredRunway: '' });
+  setAirportPicker('dest', '', null, { desiredRunway: '' });
+  setAirportPicker('alternate', '', null);
+  updateTypeField();
+  updateEtdHint();
+}
+
+/* ---------- flight plan form ---------- */
+
+function updateFormMode() {
+  const editing = findFlight(state.editingId);
+  $('#file-title').textContent = editing ? `Amend ${editing.flight_number}` : 'File flight plan';
+  const mode = $('#file-mode');
+  mode.textContent = editing ? 'amendment' : 'manual filing';
+  mode.className = `badge ${editing ? 'red' : 'dim'}`;
+  $('#f-submit').textContent = editing ? 'Save amendment' : 'File flight plan';
+  $('#f-cancel').classList.toggle('hidden', !editing);
+}
+
+function setSelectValue(el, value) {
+  if (!el) return;
+  const options = [...el.options];
+  if (value != null && options.some((o) => o.value === value)) el.value = value;
+}
+
+function resetForm(prefill = null) {
+  const f = $('#flight-form').elements;
+  state.editingId = null;
+  const aircraft = prefill?.aircraft || f.aircraft.value || '';
+  setSelectValue(f.aircraft, aircraft);
+  f.flight_number.value = '';
+  f.date.value = prefill?.date || state.meta?.today || '';
+  f.etd_local.value = '';
+  setBlockTime(null);
+  f.flight_level.value = '';
+  f.cost_index.value = '';
+  f.pax.value = '';
+  f.route.value = '';
+  f.notes.value = '';
+  setSbParams({});
+  const originIcao = prefill?.origin || state.meta?.home?.icao || 'LSZH';
+  const originInfo = state.airports[originIcao]
+    || (originIcao === state.meta?.home?.icao ? state.meta.home : null);
+  setAirportPicker('origin', originIcao, originInfo, { desiredRunway: '' });
+  setAirportPicker('dest', '', null, { desiredRunway: '' });
+  setAirportPicker('alternate', '', null);
+  updateTypeField();
+  updateEtdHint();
+  updateFormMode();
+}
+
+function fillForm(flight) {
+  const f = $('#flight-form').elements;
+  const sb = flight.simbrief_params || {};
+  setSelectValue(f.aircraft, flight.aircraft.reg);
+  f.flight_number.value = flight.flight_number;
+  f.date.value = dateInTz(flight.filed_etd_utc, flight.origin.tz || 'UTC');
+  f.etd_local.value = flight.filed_etd_local;
+  setBlockTime(flight.block_min);
+  f.flight_level.value = flight.flight_level || '';
+  f.cost_index.value = flight.cost_index || '';
+  f.pax.value = flight.pax != null ? flight.pax : '';
+  f.route.value = flight.route || '';
+  f.notes.value = flight.notes || '';
+  setAirportPicker('origin', flight.origin.icao, flight.origin, { desiredRunway: sb.origrwy || '' });
+  setAirportPicker('dest', flight.dest.icao, flight.dest, { desiredRunway: sb.destrwy || '' });
+  if (flight.alternate) {
+    setAirportPicker(
+      'alternate',
+      flight.alternate,
+      airportByIcao(flight.alternate) || { icao: flight.alternate, name: '' },
+    );
+  } else {
+    setAirportPicker('alternate', '', null);
+  }
+  setSbParams(sb);
+  updateTypeField();
+  updateEtdHint();
+  updateFormMode();
+}
+
+function fillManualFromImport(preview) {
+  const f = $('#flight-form').elements;
+  const fleet = allFleetAircraft();
+  const reg = preview.aircraft?.fleet_reg || fleet[0]?.reg || '';
+  const sb = preview.simbrief_params || preview.filing?.simbrief_params || {};
+  state.editingId = null;
+  setSelectValue(f.aircraft, reg);
+  f.flight_number.value = preview.filing?.flight_number || preview.flight_number || '';
+  f.date.value = preview.date || state.meta?.today || '';
+  f.etd_local.value = preview.etd_local || '';
+  setBlockTime(preview.block_min);
+  f.flight_level.value = preview.flight_level || '';
+  f.cost_index.value = preview.cost_index || '';
+  f.pax.value = preview.pax != null ? preview.pax : '';
+  f.route.value = preview.route || '';
+  f.notes.value = preview.filing?.notes || '';
+  setAirportPicker('origin', preview.origin?.icao, preview.origin, {
+    desiredRunway: sb.origrwy || '',
+  });
+  setAirportPicker('dest', preview.dest?.icao, preview.dest, {
+    desiredRunway: sb.destrwy || '',
+  });
+  if (preview.alternate?.icao) {
+    setAirportPicker('alternate', preview.alternate.icao, preview.alternate);
+  } else {
+    setAirportPicker('alternate', '', null);
+  }
+  setSbParams(sb);
+  updateTypeField();
+  updateEtdHint();
+  updateFormMode();
+  $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#f-flight-number')?.focus({ preventScroll: true });
+}
+
+function startEdit(flight) {
+  state.editingId = flight.id;
+  state.selectedId = flight.id;
+  fillForm(flight);
+  setTab('flightplan');
+  renderChain();
+  renderWatch();
+  requestAnimationFrame(() => {
+    $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#f-flight-number')?.focus({ preventScroll: true });
+  });
+}
+
+function readForm() {
+  const fd = new FormData($('#flight-form'));
+  const numOrNull = (value) => {
+    const raw = String(value ?? '').trim();
+    return raw ? Number(raw) : null;
+  };
+  const textOrNull = (value) => {
+    const raw = String(value ?? '').trim();
+    return raw || null;
+  };
+  const blockMin = readBlockTime();
+  const sbParams = collectSbParams();
+  if (blockMin != null) {
+    sbParams.stehour = String(Math.floor(blockMin / 60));
+    sbParams.stemin = String(blockMin % 60).padStart(2, '0');
+  }
+  return {
+    aircraft: String(fd.get('aircraft') || ''),
+    flight_number: String(fd.get('flight_number') || '').trim(),
+    origin: String(fd.get('origin') || ''),
+    dest: String(fd.get('dest') || ''),
+    alternate: textOrNull(fd.get('alternate')),
+    date: String(fd.get('date') || ''),
+    etd_local: String(fd.get('etd_local') || ''),
+    block_min: blockMin,
+    flight_level: textOrNull(fd.get('flight_level')),
+    cost_index: textOrNull(fd.get('cost_index')),
+    pax: numOrNull(fd.get('pax')),
+    route: textOrNull(fd.get('route')),
+    notes: String(fd.get('notes') || '').trim(),
+    simbrief_params: sbParams,
+  };
+}
+
+async function submitFlight(ev) {
+  ev.preventDefault();
+  const editingId = state.editingId;
+  const btn = $('#f-submit');
+  btn.disabled = true;
+  try {
+    const originIcao = await resolvePickedAirport('origin');
+    if (!originIcao) {
+      toast('Select a valid Depart airport from the list.');
+      $('#f-origin-search')?.focus();
+      return;
+    }
+    const destIcao = await resolvePickedAirport('dest');
+    if (!destIcao) {
+      toast('Select a valid Arrive airport from the list.');
+      $('#f-dest-search')?.focus();
+      return;
+    }
+    await resolvePickedAirport('alternate', { optional: true });
+    const payload = readForm();
+    const res = editingId
+      ? await api(`/api/flights/${editingId}`, {
+        method: 'PATCH', body: JSON.stringify(payload),
+      })
+      : await api('/api/flights', {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+    const flight = res.flight;
+    const shifts = res.shifts || [];
+
+    const coord = flight.coordinated
+      ? ` (coordinated from filed ${fmtZulu(flight.filed_etd_utc)})`
+      : '';
+    toast(
+      `Flight plan ${flight.flight_number} ${editingId ? 'amended' : 'filed'} — ` +
+      `ETD ${fmtZulu(flight.etd_utc)}, ETA ${fmtZulu(flight.eta_utc)}${coord}`,
+      'ok',
+    );
+
+    const downstream = shifts.filter((s) => s.flight_id !== flight.id && s.shift_min > 0);
+    if (downstream.length) {
+      const bits = downstream.slice(0, 3).map((s) => `${s.flight_number} ${fmtZulu(s.new_etd_utc)} (+${s.shift_min}')`);
+      const more = downstream.length > 3 ? ` +${downstream.length - 3} more` : '';
+      toast(`ETD revised: ${bits.join(', ')}${more}`, 'ok');
+    }
+
+    if (res.release_voided) {
+      toast(`${flight.flight_number} release voided — flight details changed, review and sign again`);
+    }
+    state.chainFilter = '';
+    $('#chain-filter').value = '';
+    state.selectedId = flight.id;
+    rememberAirport(flight.origin);
+    rememberAirport(flight.dest);
+    resetForm(editingId
+      ? { aircraft: flight.aircraft.reg, origin: state.meta.home.icao, date: state.meta.today }
+      : {
+        aircraft: flight.aircraft.reg,
+        origin: flight.dest.icao,
+        date: dateInTz(flight.eta_utc, flight.dest.tz || 'UTC'),
+      });
+    await loadFlights();
+    if (editingId) openFlightInRotation(flight.id);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function removeFlight(flight) {
+  const ok = window.confirm(
+    `Cancel and remove flight plan ${flight.flight_number} ` +
+    `(${flight.origin.icao} → ${flight.dest.icao})?\n` +
+    'Later flights for this aircraft will be adjusted automatically.',
+  );
+  if (!ok) return;
+  try {
+    const res = await api(`/api/flights/${flight.id}`, { method: 'DELETE' });
+    if (state.editingId === flight.id) resetForm();
+    if (state.selectedId === flight.id) state.selectedId = null;
+    toast(`Flight plan ${flight.flight_number} cancelled`, 'ok');
+    const affected = res.shifts || [];
+    if (affected.length) {
+      const bits = affected.slice(0, 4).map((s) =>
+        `${s.flight_number} ${fmtZulu(s.new_etd_utc)}${s.shift_min > 0 ? ` (+${s.shift_min}')` : ''}`);
+      const more = affected.length > 4 ? ` +${affected.length - 4} more` : '';
+      toast(`ETD revised: ${bits.join(', ')}${more}`, 'ok');
+    }
+    await loadFlights();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/* ---------- SimBrief import ---------- */
+
+async function refreshSettingsCache() {
+  try {
+    state.settings = await api('/api/settings');
+  } catch {
+    state.settings = null;
+  }
+  const input = $('#sb-pilot');
+  if (input && state.settings) {
+    input.value = state.settings.values?.simbrief_user || '';
+    const env = state.settings.env_defaults?.simbrief_user;
+    input.placeholder = env ? `env: ${env}` : 'e.g. 123456';
+  }
+}
+
+function airportName(icao, fallback = '') {
+  const ap = airportByIcao(icao);
+  return ap?.name || fallback || '';
+}
+
+function setImportStatus(message, isError = false) {
+  const status = $('#sb-status');
+  if (!status) return;
+  status.textContent = message || '';
+  status.className = `import-status small${isError ? ' error' : ''}`;
+}
+
+async function importFromSimbrief() {
+  const input = $('#sb-pilot');
+  const status = $('#sb-status');
+  const btn = $('#sb-import-btn');
+  const box = $('#sb-preview');
+  const pilot = (input?.value || '').trim();
+  if (!pilot && !state.meta?.simbrief_configured) {
+    setImportStatus('Enter your SimBrief Pilot ID (or username) first.', true);
+    input?.focus();
+    return;
+  }
+  btn.disabled = true;
+  setImportStatus('Fetching your latest SimBrief OFP…');
+  box.classList.add('hidden');
+  box.innerHTML = '';
+  try {
+    const qs = pilot
+      ? `?${/^\d+$/.test(pilot) ? 'userid' : 'username'}=${encodeURIComponent(pilot)}`
+      : '';
+    const preview = await api(`/api/simbrief/latest${qs}`);
+    state.simbriefPreview = preview;
+    // Remember a numeric Pilot ID so OFP links and later imports work without retyping.
+    if (/^\d+$/.test(pilot) && pilot !== (state.settings?.values?.simbrief_user || '')) {
+      try {
+        await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ simbrief_user: pilot }) });
+        await refreshMeta();
+        await refreshSettingsCache();
+      } catch { /* non-fatal: the import itself succeeded */ }
+    }
+    setImportStatus(
+      preview.generated_at
+        ? `Imported SimBrief OFP generated ${fmtZulu(preview.generated_at)}.`
+        : 'SimBrief OFP imported.',
+    );
+    renderSimbriefPreview();
+  } catch (e) {
+    state.simbriefPreview = null;
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    setImportStatus(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderSimbriefPreview() {
+  const preview = state.simbriefPreview;
+  const box = $('#sb-preview');
+  if (!box) return;
+  if (!preview) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  const fleet = allFleetAircraft();
+  const matched = preview.aircraft?.fleet_reg;
+  const selectedReg = matched || fleet[0]?.reg || '';
+  const options = fleet.map((ac) =>
+    `<option value="${esc(ac.reg)}"${ac.reg === selectedReg ? ' selected' : ''}>${esc(ac.reg)} · ${esc(ac.type_icao)} · ${esc(ac.airline_iata || ac.airline_icao || '')}</option>`).join('');
+  const orig = preview.origin || {};
+  const dest = preview.dest || {};
+  const altn = preview.alternate;
+  const issues = preview.issues || [];
+  const warnings = preview.warnings || [];
+  const canFile = Boolean(preview.can_file && fleet.length);
+  const origName = airportName(orig.icao, orig.name || '');
+  const destName = airportName(dest.icao, dest.name || '');
+  const altnName = altn ? airportName(altn.icao, altn.name || '') : '';
+
+  box.innerHTML = `
+    <div class="sb-head">
+      <span class="flt">${esc(preview.flight_number || '—')}</span>
+      <span class="route">${esc(orig.iata || orig.icao || '—')} <i>→</i> ${esc(dest.iata || dest.icao || '—')}</span>
+      <span class="muted small">${esc(preview.airline_icao || '')}${preview.callsign ? ` · ${esc(preview.callsign)}` : ''}</span>
+      <span class="badge ${preview.can_file ? 'green' : 'red'}">${preview.can_file ? 'ready to file' : 'cannot file'}</span>
+      ${preview.generated_at ? `<span class="muted small sb-gen">OFP generated ${fmtZulu(preview.generated_at)}</span>` : ''}
+    </div>
+    <div class="sb-grid">
+      <div class="sb-cell"><span>Flight Number (fltnum)</span><strong class="mono">${esc(preview.flight_number || '—')}</strong><small>${esc(preview.callsign || '')}</small></div>
+      <div class="sb-cell"><span>Depart (orig)</span><strong class="mono">${esc(orig.icao || '—')}</strong><small>${esc(origName)}${orig.iata ? ` · ${esc(orig.iata)}` : ''}</small></div>
+      <div class="sb-cell"><span>Arrive (dest)</span><strong class="mono">${esc(dest.icao || '—')}</strong><small>${esc(destName)}${dest.iata ? ` · ${esc(dest.iata)}` : ''}</small></div>
+      <div class="sb-cell"><span>Alternate (altn)</span><strong class="mono">${esc(altn?.icao || '—')}</strong><small>${esc(altnName || 'none')}</small></div>
+      <div class="sb-cell"><span>Departure Date (date)</span><strong class="mono">${esc(preview.date || '—')}</strong><small>origin local</small></div>
+      <div class="sb-cell"><span>EOBT (origin LT)</span><strong class="mono">${esc(preview.etd_local || '—')}</strong><small>${fmtZ(preview.etd_utc)} UTC${preview.std_local && preview.std_local !== preview.etd_local ? ` · STD ${esc(preview.std_local)}` : ''}</small></div>
+      <div class="sb-cell"><span>Block Time (block)</span><strong class="mono">${preview.block_min != null ? `${esc(preview.block_min)}'` : 'auto'}</strong><small>minutes</small></div>
+      <div class="sb-cell"><span>ETA (est_in)</span><strong class="mono">${esc(preview.eta_local || '—')}</strong><small>${fmtZ(preview.eta_utc)} UTC · dest LT</small></div>
+      <div class="sb-cell"><span>SimBrief Aircraft</span><strong class="mono">${esc(preview.aircraft?.reg || '—')}</strong><small>${esc(preview.aircraft?.type_icao || '')}${preview.aircraft?.type_name ? ` · ${esc(preview.aircraft.type_name)}` : ''}</small></div>
+      <div class="sb-cell"><span>Initial Altitude (fl)</span><strong class="mono">${esc(preview.flight_level || '—')}</strong><small>FL / ft</small></div>
+      <div class="sb-cell"><span>Cost Index (civalue)</span><strong class="mono">${esc(preview.cost_index || '—')}</strong><small>CI</small></div>
+      <div class="sb-cell"><span>Passengers (pax)</span><strong class="mono">${preview.pax != null ? esc(preview.pax) : '—'}</strong><small>PAX</small></div>
+      <div class="sb-cell sb-route"><span>Route (route)</span><strong class="mono">${esc(preview.route || '—')}</strong></div>
+      <label class="sb-cell sb-aircraft-select"><span>File with Dispatch airframe (reg)</span>
+        <select id="sb-aircraft">${options}</select>
+        <small>${matched ? `Matched SimBrief registration ${esc(matched)}.` : 'Choose which of your airframes flies this plan.'}</small>
+      </label>
+    </div>
+    ${issues.length ? `<div class="sb-issues">${issues.map((i) => `<div class="sb-warn">✕ ${esc(i)}</div>`).join('')}</div>` : ''}
+    ${warnings.length ? `<div class="sb-issues">${warnings.map((w) => `<div class="sb-note">! ${esc(w)}</div>`).join('')}</div>` : ''}
+    <div class="sb-actions">
+      <button type="button" class="btn primary" id="sb-file-btn"${canFile ? '' : ' disabled'}>File imported plan</button>
+      <button type="button" class="btn ghost" id="sb-edit-btn"${preview.can_file ? '' : ' disabled'}>Edit in manual form</button>
+      <span class="muted small">Files as <b>${esc(preview.flight_number || '')}</b>${preview.block_min != null ? ` · ${esc(preview.block_min)}' block` : ''}. You can still amend it after filing.</span>
+    </div>`;
+  box.classList.remove('hidden');
+}
+
+async function fileImportedPlan() {
+  const preview = state.simbriefPreview;
+  if (!preview) return;
+  const reg = $('#sb-aircraft')?.value;
+  if (!reg) {
+    toast('Select a Dispatch airframe first.');
+    return;
+  }
+  const btn = $('#sb-file-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/flights', {
+      method: 'POST',
+      body: JSON.stringify({ aircraft: reg, ...preview.filing }),
+    });
+    const flight = res.flight;
+    const shifts = res.shifts || [];
+    const coord = flight.coordinated
+      ? ` (coordinated from filed ${fmtZulu(flight.filed_etd_utc)})`
+      : '';
+    toast(
+      `Imported ${flight.flight_number} filed — ETD ${fmtZulu(flight.etd_utc)}, ETA ${fmtZulu(flight.eta_utc)}${coord}`,
+      'ok',
+    );
+    const downstream = shifts.filter((s) => s.flight_id !== flight.id && s.shift_min > 0);
+    if (downstream.length) {
+      const bits = downstream.slice(0, 3).map((s) => `${s.flight_number} ${fmtZulu(s.new_etd_utc)} (+${s.shift_min}')`);
+      const more = downstream.length > 3 ? ` +${downstream.length - 3} more` : '';
+      toast(`ETD revised: ${bits.join(', ')}${more}`, 'ok');
+    }
+    state.simbriefPreview = null;
+    const box = $('#sb-preview');
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    setImportStatus(`Filed ${flight.flight_number} — ${flight.origin.icao} → ${flight.dest.icao}.`);
+    state.selectedId = flight.id;
+    await loadFlights();
+    openFlightInRotation(flight.id);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ---------- current location (home + fleet) ---------- */
+
+function locationSummary(flights) {
+  const sorted = [...flights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+  const live = sorted.find((f) => f.status === 'live');
+  if (live) {
+    const o = live.origin.iata || live.origin.icao;
+    const d = live.dest.iata || live.dest.icao;
+    return {
+      kind: 'live',
+      title: `In flight · ${o} → ${d}`,
+      sub: `${live.flight_number} airborne · ETA ${live.eta_local} ${d} LT (${fmtZulu(live.eta_utc)})`,
+      flight: live,
+    };
+  }
+  const completed = sorted
+    .filter((f) => f.status === 'completed')
+    .sort((a, b) => Date.parse(b.eta_utc) - Date.parse(a.eta_utc));
+  if (completed.length) {
+    const last = completed[0];
+    const arrived = last.track?.in_utc || last.eta_utc;
+    return {
+      kind: 'ground',
+      title: locationLabel(last.dest.icao, last.dest),
+      sub: `After ${last.flight_number} from ${last.origin.iata || last.origin.icao} · on blocks ${last.eta_local} LT (${fmtZulu(arrived)})`,
+      flight: last,
+    };
+  }
+  const upcoming = sorted.find((f) => f.status === 'upcoming');
+  if (upcoming) {
+    return {
+      kind: 'ground',
+      title: locationLabel(upcoming.origin.icao, upcoming.origin),
+      sub: `Next departure ${upcoming.flight_number} · ${upcoming.etd_local} ${upcoming.origin.iata || upcoming.origin.icao} LT (${fmtZulu(upcoming.etd_utc)})`,
+      flight: upcoming,
+    };
+  }
+  const home = state.meta?.home || {};
+  return {
+    kind: 'home',
+    title: locationLabel(home.icao || 'LSZH', home),
+    sub: 'Home base · no flights on file yet',
+    flight: null,
+  };
+}
+
+function isTodayFlight(f) {
+  const today = state.meta?.today;
+  if (!today) return false;
+  if (f.status === 'live') return true;
+  const tzs = new Set([f.origin.tz || 'UTC', state.homeTz || 'UTC', f.dest.tz || 'UTC']);
+  for (const tz of tzs) {
+    if (dateInTz(f.etd_utc, tz) === today || dateInTz(f.eta_utc, tz) === today) return true;
+  }
+  return false;
+}
+
+/* ---------- home page ---------- */
+
+function renderTodayRow(f) {
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const block = Number(f.block_min || 0);
+  const blockText = block ? `${Math.floor(block / 60)}h ${String(block % 60).padStart(2, '0')}m` : '';
+  const tags = [];
+  if (f.coordinated) {
+    const shift = f.turn ? f.turn.shift_min : 0;
+    tags.push(
+      `<span class="today-tag ${toneForDelay(shift)}" title="Coordinated from filed ${esc(f.filed_etd_local)} LT">` +
+      `ETD +${f.turn ? f.turn.shift_min : '?'}'</span>`,
+    );
+  }
+  if (f.flight_level) tags.push(`<span class="today-tag mono">${esc(f.flight_level)}</span>`);
+  if (f.route) tags.push('<span class="today-tag">Route filed</span>');
+
+  return `
+    <article class="today-row ${esc(f.status)}" data-open-flight="${f.id}" tabindex="0" role="button"
+             aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)}">
+      <div class="today-times">
+        <div class="today-time-pair">
+          <div>
+            <strong class="mono">${esc(f.etd_local)}</strong>
+            <small>${esc(orig)} LT</small>
+          </div>
+          <span class="today-arrow" aria-hidden="true">→</span>
+          <div>
+            <span class="mono">${esc(f.eta_local)}</span>
+            <small>${esc(destIata)} LT</small>
+          </div>
+        </div>
+        <small class="today-zulu mono">${fmtZulu(f.etd_utc)} → ${fmtZulu(f.eta_utc)}</small>
+      </div>
+      <div class="today-main">
+        <div class="today-route">
+          <span class="today-flt mono">${esc(f.flight_number)}</span>
+          <span class="today-route-code">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
+          <span class="today-ac">${esc(f.aircraft.reg)} · ${esc(f.aircraft.type_icao)}${f.pilot?.name ? ` · ${esc(f.pilot.name)}` : ''}</span>
+        </div>
+        <div class="today-sub">
+          <span>${esc(f.origin.icao)} → ${esc(f.dest.icao)}</span>
+          ${blockText ? `<span>${blockText} block</span>` : ''}
+          ${tags.join('')}
+        </div>
+      </div>
+      <div class="today-side">
+        <div class="today-chips">
+          <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
+          ${timingChip(f)}
+        </div>
+        <span class="today-open" aria-hidden="true">Open →</span>
+      </div>
+    </article>`;
+}
+
+function initHomeReveal() {
+  const section = document.querySelector('.home-schedule');
+  if (!section || !('IntersectionObserver' in window)) return;
+  section.classList.add('reveal-ready');
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) {
+        section.classList.add('in-view');
+        observer.disconnect();
+      }
+    });
+  }, { threshold: 0.15 });
+  observer.observe(section);
+}
+
+function renderHome() {
+  const meta = state.meta;
+  if (!meta) return;
+  const heroName = $('#hero-name');
+  if (heroName) heroName.textContent = (meta.pilot_name || '').trim() || 'Pilot';
+  const heroHome = $('#hero-home');
+  if (heroHome) heroHome.textContent = meta.home?.icao || 'LSZH';
+  const heroDate = $('#hero-date');
+  if (heroDate) {
+    heroDate.textContent = `${formatDay(meta.today)} · ${meta.home?.iata || 'ZRH'} local`;
+  }
+
+  const flights = state.flights || [];
+  const loc = locationSummary(flights);
+  const heroLoc = $('#hero-location');
+  if (heroLoc) heroLoc.textContent = loc.title;
+  const heroSub = $('#hero-location-sub');
+  if (heroSub) heroSub.textContent = loc.sub;
+
+  const todays = flights
+    .filter(isTodayFlight)
+    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+  const todayLabel = $('#today-label');
+  if (todayLabel) {
+    todayLabel.textContent = meta.today ? `Today · ${formatDay(meta.today)}` : 'Today';
+  }
+
+  const counts = { live: 0, upcoming: 0, completed: 0 };
+  todays.forEach((f) => { if (counts[f.status] !== undefined) counts[f.status] += 1; });
+  const summary = $('#home-summary');
+  if (summary) {
+    summary.innerHTML = todays.length ? [
+      `<span><b>${todays.length}</b>${todays.length === 1 ? 'flight' : 'flights'} today</span>`,
+      counts.live ? `<span class="live"><b>${counts.live}</b>active</span>` : '',
+      counts.upcoming ? `<span><b>${counts.upcoming}</b>scheduled</span>` : '',
+      counts.completed ? `<span><b>${counts.completed}</b>completed</span>` : '',
+    ].join('') : '';
+  }
+
+  const board = $('#home-schedule-board');
+  if (!board) return;
+  if (!flights.length) {
+    board.innerHTML =
+      '<div class="today-empty">' +
+      '<span class="today-empty-title">No flight plans on file yet</span>' +
+      '<span>Import your latest SimBrief OFP on the Flight Plan tab — or file one manually.</span>' +
+      '</div>';
+    return;
+  }
+  if (!todays.length) {
+    const next = [...flights]
+      .filter((f) => f.status === 'upcoming')
+      .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc))[0];
+    const nextText = next
+      ? `Next up: <b>${esc(next.flight_number)}</b> ${esc(next.origin.iata || next.origin.icao)} → ${esc(next.dest.iata || next.dest.icao)} · ${esc(dateInTz(next.etd_utc, next.origin.tz || 'UTC'))} ${esc(next.etd_local)} ${esc(next.origin.iata || next.origin.icao)} LT.`
+      : 'Import or file a flight plan to fill your schedule.';
+    board.innerHTML =
+      '<div class="today-empty">' +
+      '<span class="today-empty-title">No flights scheduled for today</span>' +
+      `<span>${nextText}</span>` +
+      '</div>';
+    return;
+  }
+  board.innerHTML = todays.map(renderTodayRow).join('');
+}
+
+function openFlightInRotation(id) {
+  state.selectedId = Number(id);
+  setTab('rotation');
+  renderChain();
+  renderWatch();
+  requestAnimationFrame(() => {
+    if (window.matchMedia('(max-width: 1000px)').matches) {
+      $('.watch-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+}
+
+/* ---------- airframe rotation chain ---------- */
+
+function pickDefaultFlight(flights) {
+  const live = flights.find((f) => f.status === 'live');
+  if (live) return live.id;
+  const upcoming = flights
+    .filter((f) => f.status === 'upcoming')
+    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+  if (upcoming.length) return upcoming[0].id;
+  if (flights.length) return flights[flights.length - 1].id;
+  return null;
+}
+
+async function loadFlights({ force = false } = {}) {
+  const qs = new URLSearchParams();
+  if (force) qs.set('force_track', 'true');
+  try {
+    const params = qs.toString();
+    const data = await api(`/api/flights${params ? `?${params}` : ''}`);
+    state.flights = data.flights || [];
+    state.tracker = data.tracker || {};
+    state.filingFloor = data.filing_floor || null;
+    loadGsxStatus();
+    const err = state.tracker.error || null;
+    if (err && err !== state.lastTrackerError) toast(`Tracker: ${err}`);
+    state.lastTrackerError = err;
+
+    if (!state.flights.some((f) => f.id === state.selectedId)) {
+      state.selectedId = pickDefaultFlight(state.flights);
+    }
+    renderFormFloor();
+    renderChain();
+    renderWatch();
+    renderHome();
+    renderFleet();
+    updateAircraftAvailability();
+    if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
+      const schedAc = findFleetAircraft(state.scheduleReg);
+      if (schedAc) renderAircraftSchedule(schedAc);
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function selectFlight(id) {
+  state.selectedId = Number(id);
+  renderChain();
+  renderWatch();
+  if (window.matchMedia('(max-width: 1000px)').matches) {
+    $('.watch-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function renderFormFloor() {
+  const hint = $('#form-hint');
+  if (!hint) return;
+  const floor = state.filingFloor;
+  if (!floor) {
+    hint.classList.remove('floor-warning');
+    hint.textContent = DEFAULT_FORM_HINT;
+    return;
+  }
+  const flight = findFlight(floor.flight_id);
+  const local = flight ? ` · ${esc(flight.etd_local)} ${esc(flight.origin.iata || flight.origin.icao)} LT` : '';
+  hint.classList.add('floor-warning');
+  hint.innerHTML =
+    `<b>${esc(floor.flight_number)} is live</b> — new flight plans cannot be filed before its ETD ` +
+    `<span class="mono">${esc(fmtZulu(floor.etd_utc))}</span>${local}.`;
+}
+
+function renderChain() {
+  const board = $('#chain-board');
+  const summary = $('#chain-summary');
+  if (!board || !summary) return;
+  const all = state.flights || [];
+  const visible = state.chainFilter
+    ? all.filter((f) => f.aircraft.reg === state.chainFilter)
+    : all;
+
+  if (!all.length) {
+    summary.innerHTML = '';
+    board.innerHTML =
+      '<div class="empty">No flight plans on file.<br>' +
+      '<span class="muted">Import your latest SimBrief OFP on the Flight Plan tab — or file your first flight plan manually.</span></div>';
+    return;
+  }
+
+  const counts = { live: 0, upcoming: 0, completed: 0, coordinated: 0 };
+  visible.forEach((f) => {
+    if (counts[f.status] !== undefined) counts[f.status] += 1;
+    if (f.coordinated) counts.coordinated += 1;
+  });
+  const sums = [
+    `<span class="sum"><b>${visible.length}</b> ${visible.length === 1 ? 'flight' : 'flights'}</span>`,
+    `<span class="sum live"><b>${counts.live}</b> active</span>`,
+    `<span class="sum"><b>${counts.upcoming}</b> scheduled</span>`,
+    `<span class="sum"><b>${counts.completed}</b> completed</span>`,
+  ];
+  if (counts.coordinated) {
+    sums.push(`<span class="sum warn"><b>${counts.coordinated}</b> ETD coordinated</span>`);
+  }
+  summary.innerHTML = sums.join('');
+
+  if (!visible.length) {
+    board.innerHTML = `<div class="empty">No flight plans for ${esc(state.chainFilter)}.</div>`;
+    return;
+  }
+
+  // One flat, time-ordered list: every flight shows its own operating
+  // aircraft + airline, so no aircraft group header is needed.
+  board.innerHTML = `<div class="chain-rows">${visible.map(renderRow).join('')}</div>`;
+}
+
+/* ---------- slip: flight progression (off-blocks -> on-blocks) with a plane icon ---------- */
+
+// Top-view airliner silhouette pointing right, used on the progress bar.
+const LEG_PLANE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12c-.8-1.1-2.4-1.1-3.4-1.1h-4.2L9.2 3.4C9 3.1 8.6 3 8.2 3H7c-.3 0-.5.3-.4.6l3 7.3H5.4L4.1 8.9c-.11-.15-.3-.2-.5-.2h-.7c-.2 0-.4.2-.3.4l.8 2.9-.8 2.9c-.1.2.1.4.3.4h.7c.2 0 .39-.05.5-.2l1.3-2h4.2l-3 7.3c-.1.3.1.6.4.6h1.2c.4 0 .8-.1 1-.4l5.2-7.5h4.2c1 0 2.6 0 3.4-1.1z" fill="currentColor"/></svg>';
+
+// Great-circle distance in nautical miles between two {lat, lon} points.
+function gcDistanceNm(a, b) {
+  const lat1 = Number(a?.lat), lon1 = Number(a?.lon), lat2 = Number(b?.lat), lon2 = Number(b?.lon);
+  if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) return NaN;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Share of the route already flown, from the tracker's live position (0..1), or NaN when
+// the aircraft position or the airport coordinates are not available.
+function trackedProgress(f, t) {
+  const pos = t && t.position;
+  if (!pos || pos.lat == null || pos.lon == null) return NaN;
+  const total = gcDistanceNm(f.origin, f.dest);
+  const flown = gcDistanceNm(f.origin, pos);
+  if (!Number.isFinite(total) || total < 1 || !Number.isFinite(flown)) return NaN;
+  return Math.min(1, Math.max(0, flown / total));
+}
+
+// Progression take-off -> landing / on-blocks. The bar only starts moving once the aircraft
+// is actually airborne and then follows the tracker's live position along the route (falling
+// back to elapsed time between take-off ATOT = track.off_utc and ETA when no position is
+// available). It stays parked at the start while boarding or taxiing (tracker status or only
+// off-blocks AOBT known), and it is pinned full the moment the tracker reports the aircraft
+// on the ground (ALDT = track.on_utc) — so the plane never keeps sliding after touchdown.
+function legProgress(f) {
+  const t = f.track || {};
+  const status = String(t.status || '').toLowerCase();
+  const nowMs = Date.now();
+  const etdMs = Date.parse(f.etd_utc);
+  const etaMs = Date.parse(f.eta_utc);
+  const outMs = t.out_utc ? Date.parse(t.out_utc) : NaN;   // AOBT (off-blocks)
+  const offMs = t.off_utc ? Date.parse(t.off_utc) : NaN;   // ATOT (airborne)
+  const onMs = t.on_utc ? Date.parse(t.on_utc) : NaN;      // ALDT (landed)
+  const inMs = t.in_utc ? Date.parse(t.in_utc) : NaN;      // AIBT (on-blocks)
+  const blockMs = Math.max(1, Number(f.block_min) || 0) * 60000;
+  const plannedEnd = Number.isFinite(etaMs) ? etaMs : (Number.isFinite(etdMs) ? etdMs + blockMs : NaN);
+  const lastKnown = Number.isFinite(onMs) ? onMs : (Number.isFinite(etdMs) ? etdMs : nowMs);
+  const startRef = Number.isFinite(offMs) ? offMs : lastKnown;
+  const hasTrack = Boolean(t.status) || Number.isFinite(outMs) || Number.isFinite(offMs)
+    || Number.isFinite(onMs) || Number.isFinite(inMs);
+  const completed = f.status === 'completed' || Number.isFinite(inMs);
+  const landed = completed || Number.isFinite(onMs) || ['landed', 'in_block'].includes(status);
+
+  if (completed) {
+    return {
+      p: 1,
+      state: 'done',
+      startMs: startRef,
+      endMs: Number.isFinite(inMs) ? inMs : (Number.isFinite(plannedEnd) ? plannedEnd : nowMs),
+      title: `Flight completed${Number.isFinite(inMs) ? ` — on blocks ${fmtZulu(t.in_utc)}` : ''}`,
+    };
+  }
+  // Touchdown (ALDT) or tracker status "landed": the flying part is over — full bar, parked.
+  if (landed) {
+    const endMs = Number.isFinite(onMs) ? onMs : (Number.isFinite(plannedEnd) ? plannedEnd : nowMs);
+    const when = Number.isFinite(onMs) ? ` at ${fmtZulu(t.on_utc)}` : '';
+    const due = Number.isFinite(etaMs) ? ` · on-blocks due ${fmtZulu(f.eta_utc)}` : '';
+    return {
+      p: 1,
+      state: 'landed',
+      startMs: startRef,
+      endMs: Math.max(endMs, startRef + 1),
+      title: `Landed${when}${due}`,
+    };
+  }
+
+  // Not landed yet: parked at the start until actually airborne.
+  const grounded = ['scheduled', 'boarding', 'taxi'].includes(status);
+  let startMs = NaN;
+  if (Number.isFinite(offMs)) startMs = offMs;                  // actual take-off time
+  else if (grounded || Number.isFinite(outMs)) startMs = NaN;   // on the ground: not airborne yet
+  else if (Number.isFinite(etdMs)) startMs = etdMs;             // no tracker signal: planned off-blocks
+  const airborne = Number.isFinite(offMs) || status === 'airborne' || !hasTrack;
+  if (!Number.isFinite(startMs) || !Number.isFinite(plannedEnd) || plannedEnd <= startMs || !airborne) {
+    let title = 'Flight progression';
+    if (grounded || Number.isFinite(outMs)) {
+      const what = status === 'taxi' ? 'taxiing' : status === 'boarding' ? 'boarding' : 'off-blocks';
+      const when = Number.isFinite(outMs)
+        ? ` ${fmtZulu(t.out_utc)}`
+        : (Number.isFinite(etdMs) ? ` · planned ${fmtZulu(f.etd_utc)}` : '');
+      title = `Not airborne yet — ${what}${when}`;
+    } else if (Number.isFinite(etdMs) && nowMs < etdMs) {
+      const until = Math.max(0, Math.round((startMs - nowMs) / 60000));
+      title = `Not airborne yet — take-off in ${fmtFlightMinutes(until)}`;
+    }
+    return {
+      p: 0,
+      state: 'pre',
+      startMs: Number.isFinite(startMs) ? startMs : nowMs,
+      endMs: Number.isFinite(plannedEnd) && plannedEnd > nowMs ? plannedEnd : nowMs + 1,
+      title,
+    };
+  }
+  const timeP = Math.min(1, Math.max(0, (nowMs - startMs) / (plannedEnd - startMs)));
+  const posP = trackedProgress(f, t);
+  const hasPos = Number.isFinite(posP);
+  const p = hasPos ? posP : timeP;
+  const overdue = nowMs >= plannedEnd;
+  const left = Math.max(0, Math.round((plannedEnd - nowMs) / 60000));
+  const title = overdue
+    ? `In flight — past planned on-blocks ${fmtZulu(f.eta_utc)} (not landed yet)`
+    : `In flight — ${Math.round(p * 100)}% done${hasPos ? ' (tracked position)' : ''} · on-blocks in ${fmtFlightMinutes(left)}`;
+  return { p, state: 'in-air', startMs, endMs: plannedEnd, title, sync: hasPos ? 'pos' : 'time' };
+}
+
+// Keeps the plane gliding along every slip's bar (called once a second from tickCountdowns).
+function updateLegProgress() {
+  const now = Date.now();
+  $$('.leg-progress[data-progress]').forEach((el) => {
+    let p;
+    if (el.dataset.state === 'done' || el.dataset.state === 'landed') {
+      p = 1;
+    } else if (el.dataset.state === 'pre') {
+      p = 0;
+    } else if (el.dataset.sync === 'pos') {
+      return;   // position-based: refreshed with the tracker poll, not by the clock
+    } else {
+      const start = Number(el.dataset.start);
+      const end = Number(el.dataset.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+      p = Math.min(1, Math.max(0, (now - start) / (end - start)));
+    }
+    el.style.setProperty('--p', p.toFixed(4));
+  });
+}
+
+function renderRow(f) {
+  const selected = f.id === state.selectedId;
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code)
+    ? f.timing.code
+    : 'on_time';
+  const timingClass = timingCode.replace('_', '-'); // on-time | delayed | late
+  const blockMin = Math.max(0, Math.round(Number(f.block_min) || 0));
+  const blockLabel = blockMin >= 60 ? fmtFlightMinutes(blockMin) : `${blockMin}m`;
+  const prog = legProgress(f);
+  const gates = f.gates || {};
+  const gateText = (gates.departure || gates.arrival)
+    ? `<span class="leg-gate" title="Gates (entered by the pilot): ${esc(orig)} departure ${esc(gates.departure || '—')} → ${esc(destIata)} arrival ${esc(gates.arrival || '—')}"><i>Gate</i> ${esc(gates.departure || '—')} <em>→</em> ${esc(gates.arrival || '—')}</span>`
+    : '';
+
+  // Clean strip: times | flight + route + aircraft, status/timing (+ gates when set), progression | actions.
+  // Everything else (pilot, release, altitude, remarks, live tracking, GSX ...) is in Flight details on click.
+  return `
+    <article class="leg timing-${timingClass} ${esc(f.status)}${selected ? ' selected' : ''}" data-flight-id="${f.id}"
+             data-timing="${timingCode}"
+             aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(f.timing?.label || timingCode)}">
+      <div class="leg-time" title="ETD ${esc(f.etd_local)} ${esc(orig)} LT (${fmtZ(f.etd_utc)}) · ETA ${esc(f.eta_local)} ${esc(destIata)} LT (${fmtZ(f.eta_utc)})">
+        <strong>${esc(f.etd_local)}</strong>
+        <span class="arr-time">${esc(f.eta_local)}</span>
+        <small class="mono leg-zulu">${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}</small>
+        <small>${esc(blockLabel)} block</small>
+      </div>
+      <div class="leg-main">
+        <div class="leg-head">
+          <span class="flt">${esc(f.flight_number)}</span>
+          <span class="route" title="${esc(f.origin.icao)} → ${esc(f.dest.icao)}">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
+          <span class="leg-op" title="Operating aircraft and airline">
+            <span class="leg-reg mono">${esc(f.aircraft.reg)}</span>
+            <span class="leg-airline">${esc(flightAirlineLabel(f))}</span>
+          </span>
+        </div>
+        <div class="leg-sub">
+          <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
+          ${timingChip(f)}
+          ${gateText}
+          ${f.coordinated ? `<span class="muted small leg-filed" title="Coordinated from filed ${esc(f.filed_etd_local)} LT (${fmtZulu(f.filed_etd_utc)})">filed ${esc(f.filed_etd_local)} LT</span>` : ''}
+        </div>
+        <div class="leg-progress ${prog.state}" data-progress data-start="${prog.startMs}" data-end="${prog.endMs}"
+             data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)}" title="${esc(prog.title)}">
+          <span class="lp-labels"><span>Off-blocks ${esc(f.etd_local)}</span><span>On-blocks ${esc(f.eta_local)}</span></span>
+          <span class="lp-bar">
+            <span class="lp-fill"></span>
+            <span class="lp-dot lp-start"></span>
+            <span class="lp-dot lp-end"></span>
+            <span class="lp-plane">${LEG_PLANE_SVG}</span>
+          </span>
+        </div>
+      </div>
+      <div class="leg-action">
+        <button type="button" class="btn small ghost leg-follow${selected ? ' is-following' : ''}" data-watch="${f.id}">${selected ? 'Following' : 'Follow'}</button>
+        <button type="button" class="btn small ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>
+        <button type="button" class="btn small ghost danger leg-cancel" data-delete="${f.id}" title="Cancel flight plan ${esc(f.flight_number)}" aria-label="Cancel flight plan ${esc(f.flight_number)}">✕</button>
+      </div>
+    </article>`;
+}
+
+/* ---------- flight following ---------- */
+
+/* Flight-detail dropdowns: nested <details> (turnaround services, handling notes, flight
+   plan log) remember their open state across the live re-renders. */
+const DETAIL_DEFAULT_OPEN = {};
+
+function detailOpenAttr(sec, defaultOpen = Boolean(DETAIL_DEFAULT_OPEN[sec])) {
+  const pref = state.detailOpen ? state.detailOpen[sec] : undefined;
+  const open = pref === undefined ? Boolean(defaultOpen) : Boolean(pref);
+  return open ? ' open' : '';
+}
+
+/* ---------- flight release (OFP review & PIC sign-off) ---------- */
+
+function ofpReleaseOffsetMin() {
+  const ms = state.meta?.milestones || [];
+  const ofp = ms.find((m) => m.code === 'OFP');
+  const value = ofp ? Number(ofp.offset_min) : NaN;
+  return Number.isFinite(value) ? value : -60;
+}
+
+function releaseDue(f) {
+  if (!f || f.released) return false;
+  const ms = Date.parse(f.etd_utc) + ofpReleaseOffsetMin() * 60000;
+  return Date.now() >= ms;
+}
+
+function dropChev() {
+  return (
+    '<span class="drop-chev" aria-hidden="true">' +
+    '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M2.5 4.3 6 7.8l3.5-3.5"/></svg></span>'
+  );
+}
+
+function renderTurn(f) {
+  const turn = f.turn;
+  if (!turn) {
+    return `<div class="turn-empty muted small">First flight for <b>${esc(f.aircraft.reg)}</b> — no earlier flight, so your filed off-blocks time is used as entered.</div>`;
+  }
+  const sign = turn.slack_min >= 0 ? '+' : '';
+  const extra = Number(turn.outstation_extra_min || 0);
+  const turnAirport = turn.turn_airport || f.origin.icao;
+  const gapDetail = extra > 0
+    ? `${turn.base_turn_min}' base + ${extra}' outstation buffer at ${esc(turnAirport)} (not a SWISS base)`
+    : `${turn.base_turn_min}' base at home base ${esc(turnAirport)}`;
+  const note = turn.coordinated
+    ? `Your filed time was <b>${turn.shift_min} min too early</b> for the previous flight, so Dispatch moved it to <b>${fmtZ(turn.earliest_push_utc)}</b> (previous landing + ${turn.min_turn} min gap at ${esc(turnAirport)}${extra ? `, incl. +${extra}' outstation` : ''}).`
+    : `There is <b>${sign}${turn.slack_min} min</b> of spare time after the previous flight.`;
+
+  return `
+    <div class="turn-box ${turn.coordinated ? 'warn' : 'ok'}">
+      <div class="turn-grid">
+        <div>
+          <span>Previous lands</span>
+          <strong class="mono">${fmtZ(turn.in_utc)}</strong>
+          <small>${esc(turn.basis_label || turn.basis)}</small>
+        </div>
+        <div>
+          <span>Minimum gap</span>
+          <strong class="mono">${turn.min_turn}'</strong>
+          <small>${gapDetail}</small>
+        </div>
+        <div>
+          <span>Earliest off-blocks</span>
+          <strong class="mono">${fmtZ(turn.earliest_push_utc)}</strong>
+          <small>${fmtTime(turn.earliest_push_utc, f.origin.tz || 'UTC')} ${esc(f.origin.iata || '')} LT</small>
+        </div>
+        <div>
+          <span>Spare time</span>
+          <strong class="mono">${sign}${turn.slack_min}'</strong>
+          <small>after minimum gap</small>
+        </div>
+      </div>
+      <div class="turn-note">${note}</div>
+    </div>`;
+}
+
+function fmtRunway(r) {
+  const pair = r.le_ident && r.he_ident
+    ? `${r.le_ident}/${r.he_ident}`
+    : (r.le_ident || r.he_ident || '—');
+  const bits = [pair];
+  if (r.length_ft) bits.push(`${Number(r.length_ft).toLocaleString('en-US')} ft`);
+  if (r.surface) bits.push(r.surface);
+  return bits.join(' · ');
+}
+
+function renderTurnSection(f) {
+  const ownTurn = f.turn || null;
+  let meta = `first flight for ${f.aircraft?.reg || 'this aircraft'}`;
+  if (ownTurn) {
+    const sign = Number(ownTurn.slack_min) >= 0 ? '+' : '';
+    meta = `after ${ownTurn.from_flight} · ${sign}${ownTurn.slack_min}' spare`;
+  }
+  return `
+    <section class="fcard" data-card="turnaround">
+      <header class="fcard-head">
+        <h4>Turnaround before departure <span class="fsec-airport">${esc(f.origin.iata || f.origin.icao)}</span></h4>
+        <span class="fcard-meta">${esc(meta)}</span>
+      </header>
+      ${renderTurn(f)}
+    </section>`;
+}
+
+function renderArrivalBriefing(f) {
+  const briefing = f.arrival_briefing;
+  if (!briefing) return '';
+  const ap = briefing.airport || {};
+  const turn = briefing.turnaround || {};
+  const icao = ap.icao || f.dest?.icao || '';
+  const isHome = Boolean(turn.is_home_base);
+  const localTime = fmtTime(new Date().toISOString(), ap.tz || f.dest?.tz || 'UTC');
+  const place = [ap.city, ap.country].filter(Boolean).join(', ');
+  const elev = ap.elevation_ft != null
+    ? `${Number(ap.elevation_ft).toLocaleString('en-US')} ft elev`
+    : '';
+  const extra = Number(turn.outstation_extra_min || 0);
+  const turnDetail = extra > 0
+    ? `${turn.base_turn_min} min base + ${extra} min outstation buffer`
+    : `${turn.base_turn_min} min base · home base`;
+  // "Outstation" is airline-speak for any airport that is not one of our home bases.
+  const roleBadge = isHome
+    ? `<span class="badge green" title="SWISS home base (ZRH or GVA): full SWISS ground handling, engineering and crew support, so no extra buffer is added.">HOME BASE</span>`
+    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` · +${extra}′` : ''}</span>`;
+  const roleNote = isHome ? '' : `
+        <div class="ops-role-note"><b>Outstation</b> means ${esc(icao)} is not one of the SWISS home bases (ZRH / GVA), so local handling adds a ${esc(extra)} min buffer to the base turnaround.</div>`;
+  const runways = (briefing.runways || []).map((r) =>
+    `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
+  const cached = state.stationMetar[icao];
+  const plan = briefing.turnaround_plan || null;
+  const basis = plan?.basis || null;
+  const requiredList = briefing.tasks || [];
+  const optionalList = briefing.tasks_as_required || [];
+
+  const nextLine = basis ? `
+      <div class="ops-next">
+        <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
+        ${basis.estimated
+          ? `<strong>${esc(basis.label)}</strong>`
+          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
+      </div>` : '';
+
+  const planTags = plan ? `
+      <div class="ops-tags">
+        <span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>
+        <span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>
+        <span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>
+        <span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>
+        <span class="badge dim" title="${esc(plan.potable_water.detail)}">${esc(plan.potable_water.badge)}</span>
+        <span class="badge dim" title="${esc(plan.fuel.detail)}">${esc(plan.fuel.badge)}</span>
+        <span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>
+      </div>` : '';
+
+  let needsHtml = '';
+  let serviceCount = '';
+  if (plan?.groups?.length) {
+    needsHtml = plan.groups.map((group) => {
+      const items = (group.items || []).map((item) => {
+        const notReq = item.required === false;
+        return `<li class="${notReq ? 'is-not-required' : ''}">
+          <span class="svc-name">${esc(item.name)}${notReq ? ' <em>· not required</em>' : ''}</span>
+          ${item.equipment ? `<span class="svc-equip"><i>Equipment</i> ${esc(item.equipment)}</span>` : ''}
+          ${item.detail ? `<small>${esc(item.detail)}</small>` : ''}
+        </li>`;
+      }).join('');
+      if (!items) return '';
+      return `<div class="ops-task-group ${group.key === 'additional' ? 'ops-task-optional' : ''}">
+        <span class="label">${esc(group.label)}</span>
+        <ul>${items}</ul>
+      </div>`;
+    }).join('');
+    const standardCount = plan.groups[0]?.items?.length || 0;
+    const additionalCount = (plan.groups[1]?.items || []).filter((i) => i.required !== false).length;
+    serviceCount = standardCount
+      ? `${standardCount} standard${additionalCount ? ` · ${additionalCount} additional` : ''}`
+      : `${additionalCount} additional`;
+  } else {
+    const requiredTasks = requiredList.map((t) => `<li><span class="svc-name">${esc(t)}</span></li>`).join('');
+    const optionalTasks = optionalList.map((t) => `<li><span class="svc-name">${esc(t)}</span></li>`).join('');
+    needsHtml = (requiredTasks || optionalTasks) ? `
+      <div class="ops-needs">
+        ${requiredTasks ? `<div class="ops-task-group">
+          <span class="label">Standard services</span>
+          <ul>${requiredTasks}</ul>
+        </div>` : ''}
+        ${optionalTasks ? `<div class="ops-task-group ops-task-optional">
+          <span class="label">Additional services (as required)</span>
+          <ul>${optionalTasks}</ul>
+        </div>` : ''}
+      </div>` : '';
+    serviceCount = requiredList.length
+      ? `${requiredList.length} standard${optionalList.length ? ` · ${optionalList.length} additional` : ''}`
+      : optionalList.length ? `${optionalList.length} additional` : '';
+  }
+
+  const notesList = plan?.notes || briefing.notes || [];
+  const notes = notesList.map((n) => `<div class="ops-note-line">${esc(n)}</div>`).join('');
+  return `
+    <section class="fcard ops-box" data-ops-icao="${esc(icao)}" data-card="arrival">
+      <header class="fcard-head">
+        <h4>Arrival briefing <span class="fsec-airport">${esc(ap.iata || f.dest?.iata || icao)}</span></h4>
+        ${roleBadge}
+        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}${turn.min_turn != null ? ` · ${esc(turn.min_turn)} min turn` : ''}</span>
+      </header>
+      <div class="ops-airport">
+        <strong>${esc(ap.name || f.dest?.name || icao)}</strong>
+        <div class="ops-meta">
+          <span>${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}</span>
+          ${place ? `<span>${esc(place)}</span>` : ''}
+          <span>${esc(localTime)} local</span>
+          ${elev ? `<span>${esc(elev)}</span>` : ''}
+          ${ap.type_label ? `<span>${esc(ap.type_label)}</span>` : ''}
+        </div>
+      </div>
+      ${nextLine}
+      <div class="ops-facts">
+        <div class="ops-fact">
+          <span class="label">Turnaround there</span>
+          <strong class="mono">${turn.min_turn != null ? `${esc(turn.min_turn)} min` : '—'}</strong>
+          <small>${esc(turnDetail)}</small>
+        </div>
+        <div class="ops-fact">
+          <span class="label">Weather · ${esc(icao)} METAR</span>
+          <span class="ops-metar mono">${esc(cached || 'Loading METAR…')}</span>
+        </div>
+      </div>
+      ${roleNote}
+      ${planTags}
+      <div class="ops-runways">
+        <span class="label">Runways</span>
+        <div class="ops-runway-list">${runways || '<span class="muted small">No open runway data on file.</span>'}</div>
+      </div>
+      ${needsHtml ? `
+      <details class="ops-more fdrop" data-sec="services"${detailOpenAttr('services')}>
+        <summary>
+          <span class="ops-more-label">Turnaround services</span>
+          <span class="ops-more-count">${esc(serviceCount)}</span>
+          ${dropChev()}
+        </summary>
+        <div class="ops-more-body">
+          <div class="ops-needs">${needsHtml}</div>
+        </div>
+      </details>` : ''}
+      ${notes ? `<details class="ops-more fdrop" data-sec="notes"${detailOpenAttr('notes')}>
+        <summary>
+          <span class="ops-more-label">Handling notes</span>
+          <span class="ops-more-count">${notesList.length}</span>
+          ${dropChev()}
+        </summary>
+        <div class="ops-more-body ops-notes">${notes}</div>
+      </details>` : ''}
+    </section>`;
+}
+
+async function loadStationMetar(icao) {
+  const code = String(icao || '').trim().toUpperCase();
+  if (!code) return;
+  const box = document.querySelector(`.ops-box[data-ops-icao="${code}"]`);
+  if (!box) return;
+  const el = box.querySelector('.ops-metar');
+  if (state.stationMetar[code]) {
+    if (el) el.textContent = state.stationMetar[code];
+    return;
+  }
+  try {
+    const data = await api(`/api/metar?station=${encodeURIComponent(code)}`);
+    const text = data.raw || data.error || 'METAR unavailable';
+    state.stationMetar[code] = text;
+    const currentEl = document.querySelector(`.ops-box[data-ops-icao="${code}"] .ops-metar`);
+    if (currentEl) {
+      currentEl.textContent = text;
+      currentEl.title = data.error || data.raw || '';
+    }
+  } catch (e) {
+    const currentEl = document.querySelector(`.ops-box[data-ops-icao="${code}"] .ops-metar`);
+    if (currentEl) currentEl.textContent = `METAR unavailable: ${e.message}`;
+  }
+}
+
+function renderTracker(f) {
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const t = f.track || {};
+
+  const pos = t.position || {};
+  const posBits = [];
+  if (pos.lat != null && pos.lon != null) {
+    posBits.push(`${Number(pos.lat).toFixed(2)}, ${Number(pos.lon).toFixed(2)}`);
+  }
+  if (pos.alt_ft != null) posBits.push(`ALT ${Number(pos.alt_ft).toLocaleString('en-US')} ft`);
+  if (pos.on_ground != null) posBits.push(pos.on_ground ? 'ON GROUND' : 'AIRBORNE');
+
+  const known = {
+    AOBT: [t.out_utc, oTz],
+    ATOT: [t.off_utc, oTz],
+    ALDT: [t.on_utc, dTz],
+    AIBT: [t.in_utc, dTz],
+  };
+  const hasTimes = Object.values(known).some(([v]) => v);
+  // An in-block actual wins over the tracker's word (e.g. GSX completed the flight at the
+  // stand while the tracker still only says "landed").
+  const effStatus = t.in_utc ? 'in_block' : t.status;
+  const status = effStatus ? (TRACK_STATUS_LABEL[effStatus] || effStatus) : null;
+  const cls = effStatus === 'in_block'
+    ? 'green'
+    : (effStatus && effStatus !== 'scheduled' ? 'red' : 'dim');
+  const observed = t.updated_at
+    ? `observed ${fmtClockUtc(t.updated_at)}Z`
+    : 'no observation yet';
+
+  // Nothing to show until the tracker has an actual time, a position or a live status.
+  const hasTrack = hasTimes || posBits.length > 0 || (t.status && t.status !== 'scheduled');
+  if (!hasTrack) return '';
+
+  const cells = ['AOBT', 'ATOT', 'ALDT', 'AIBT'].map((code) => {
+    const [raw, tz] = known[code];
+    return `
+        <div class="tk-cell${raw ? '' : ' tk-unknown'}" title="${esc(TRACK_FIELD_TITLES[code] || code)}">
+          <span class="tk-label">${code}</span>
+          <strong class="mono">${raw ? fmtTime(raw, tz) : '—'}</strong>
+          <small class="mono">${raw ? fmtZulu(raw) : '&nbsp;'}</small>
+        </div>`;
+  }).join('');
+
+  return `
+    <section class="fcard tk-card" data-card="tracking">
+      <header class="fcard-head">
+        <h4>Live tracking</h4>
+        <span class="badge ${cls}">${esc(status || 'no signal')}</span>
+        <span class="fcard-meta">${esc(t.source || trackerShortName())} · ${esc(observed)}</span>
+      </header>
+      <div class="tk-grid">${cells}</div>
+      ${posBits.length ? `<div class="tk-pos mono">${esc(posBits.join(' · '))}</div>` : ''}
+    </section>`;
+}
+
+function trackerShortName() {
+  const name = state.tracker?.name || 'elevatex';
+  return name === 'volanta' ? 'Volanta' : (name === 'elevatex' ? 'ElevateX' : name);
+}
+
+/* ---------- GSX ground status (local GSX Remote API, Couatl log fallback) ---------- */
+
+function renderGsx(f) {
+  const g = state.gsx;
+  if (!g || !g.installed) return '';
+  if (f && f.status === 'completed' && !g.available && !g.running) return '';
+  const services = Array.isArray(g.services) ? g.services : [];
+  const active = services.filter((s) => s.active);
+  const phase = g.phase || 'GSX';
+  const badgeCls = active.length ? 'amber' : (g.available ? 'green' : 'dim');
+  const metaBits = [];
+  if (g.available) {
+    metaBits.push(`GSX ${g.running ? 'running' : 'idle'}`);
+    if (g.aircraft) metaBits.push(g.aircraft);
+    if (services.length) metaBits.push(`${services.length} service${services.length === 1 ? '' : 's'}`);
+  } else {
+    metaBits.push(g.running ? 'GSX session running' : 'GSX idle');
+  }
+  const meta = metaBits.join(' · ');
+  const chips = services.map((s) => {
+    const sub = s.progress || s.state_text || '';
+    const statusDetail = String(s.status_text || '').split(/\s*\n\s*/).filter(Boolean).join(' · ');
+    const tip = [s.operator, s.state, statusDetail || s.progress || s.state_text].filter(Boolean).join(' · ');
+    return `
+        <span class="gsx-chip ${s.active ? 'on' : 'done'}" title="${esc(tip)}">
+          <b>${esc(s.name)}</b><em>${esc(s.state)}</em>${sub ? `<small>${esc(sub)}</small>` : ''}
+        </span>`;
+  }).join('');
+  const operators = g.operators && typeof g.operators === 'object' ? g.operators : {};
+  const opBits = [
+    operators.handling ? `Handling ${operators.handling}` : '',
+    operators.fuel ? `Fuel ${operators.fuel}` : '',
+  ].filter(Boolean);
+  // Just the headline (GSX status sentence / running service progress) and the handler line;
+  // the raw statusHtml lines stay in the API payload but are too noisy for the card.
+  const detail = g.detail
+    ? `<div class="gsx-detail">
+        <strong>${esc(g.detail)}</strong>
+        ${opBits.length ? `<small>${esc(opBits.join(' · '))}</small>` : ''}
+        ${!g.available && g.message_time ? `<small class="mono">${esc(g.message_time)}</small>` : ''}
+      </div>`
+    : '';
+  const note = g.note ? `<div class="gsx-note">${esc(g.note)}</div>` : '';
+  return `
+    <section class="fcard gsx-card" data-card="gsx">
+      <header class="fcard-head">
+        <h4>GSX ground status</h4>
+        <span class="badge ${badgeCls}">${esc(phase.toUpperCase())}</span>
+        <span class="fcard-meta">${esc(meta)}</span>
+      </header>
+      <div class="gsx-body">
+        ${detail}
+        ${chips ? `<div class="gsx-services">${chips}</div>` : ''}
+        ${note}
+      </div>
+    </section>`;
+}
+
+function refreshGsxSlot() {
+  const slot = $('#gsx-slot');
+  if (!slot) return;
+  slot.innerHTML = renderGsx(selectedFlight());
+}
+
+async function loadGsxStatus() {
+  if (uiSuspended()) return;
+  try {
+    const data = await api('/api/gsx');
+    const sig = JSON.stringify({ ...data, observed_at: null });
+    state.gsx = data;
+    if (sig !== state.gsxSig) {
+      state.gsxSig = sig;
+      refreshGsxSlot();
+    }
+  } catch {
+    /* GSX status is best-effort */
+  }
+}
+
+function renderEvents(f) {
+  const events = f.events || [];
+  if (!events.length) return '';
+  const items = events.map((e) => `
+    <li>
+      <span class="badge dim">${esc(EVENT_LABEL[e.kind] || e.kind)}</span>
+      <span class="ev-time mono">${fmtClockUtc(e.at_utc)}Z</span>
+      <span class="ev-detail">${esc(e.detail || '')}</span>
+    </li>`).join('');
+  return `
+    <details class="events" data-sec="events"${detailOpenAttr('events')}>
+      <summary>Flight plan log · ${events.length} recent</summary>
+      <ul>${items}</ul>
+    </details>`;
+}
+
+/* ---------- flight release modal (OFP review + PIC signature) ---------- */
+
+function cleanupReleasePdf() {
+  const pdf = state.releasePdf;
+  state.releasePdf = null;
+  if (pdf?.doc) {
+    try { pdf.doc.destroy(); } catch { /* already destroyed */ }
+  }
+}
+
+function closeReleaseModal() {
+  cleanupReleasePdf();
+  sigPad = null;
+  $('#release-modal')?.classList.add('hidden');
+  state.releaseId = null;
+  state.releaseMode = 'release';
+}
+
+// mode: 'release' = OFP review + PIC signature, 'ofp' = read-only in-app OFP viewer.
+function showReviewModal(flightId, mode) {
+  const f = findFlight(flightId);
+  if (!f) return;
+  if (mode === 'release' && f.status === 'completed') {
+    toast('This flight is already completed — a release can no longer be signed.');
+    return;
+  }
+  state.releaseId = f.id;
+  state.releaseMode = mode;
+  sigPad = null;
+  renderReleaseModal(f);
+  if (mode !== 'ofp') signaturePadInit(f);
+  $('#release-modal')?.classList.remove('hidden');
+  loadReleaseBriefing(f);
+  setTimeout(() => {
+    const focusEl = mode === 'ofp'
+      ? $('#release-modal [data-close-release]')
+      : $('#sig-pad');
+    focusEl?.focus();
+  }, 40);
+}
+
+function openReleaseModal(flightId) {
+  showReviewModal(flightId, 'release');
+}
+
+/* Opens the SimBrief OFP / briefing PDF inside Dispatch (never a SimBrief window). */
+function openOfpModal(flightId) {
+  showReviewModal(flightId, 'ofp');
+}
+
+function renderReleaseModal(f) {
+  const body = $('#release-body');
+  if (!body) return;
+  const orig = f.origin.iata || f.origin.icao;
+  const dest = f.dest.iata || f.dest.icao;
+  const pilot = state.meta?.auth?.user?.display_name || state.meta?.pilot_name || '';
+  const now = new Date().toISOString();
+  const facts = [
+    ['Flight', `${f.flight_number}${f.callsign ? ` · ${f.callsign}` : ''}`],
+    ['Route', `${f.origin.icao} → ${f.dest.icao} (${orig} → ${dest})`],
+    ['Aircraft', `${f.aircraft.reg} · ${f.aircraft.type_name || f.aircraft.type_icao}`],
+    ['Off-blocks', `${f.etd_local} ${orig} LT · ${fmtZulu(f.etd_utc)}`],
+    ['On-blocks', `${f.eta_local} ${dest} LT · ${fmtZulu(f.eta_utc)}`],
+    ['Block time', fmtFlightMinutes(f.block_min)],
+  ];
+  if (f.flight_level) facts.push(['Initial altitude', f.flight_level]);
+  if (f.cost_index) facts.push(['Cost index', f.cost_index]);
+  if (f.pax != null) facts.push(['Passengers', f.pax]);
+  if (f.alternate) facts.push(['Alternate', f.alternate]);
+  const releaseGates = f.gates || {};
+  if (releaseGates.departure || releaseGates.arrival) {
+    facts.push(['Gates', `${orig} ${releaseGates.departure || '—'} → ${dest} ${releaseGates.arrival || '—'}`]);
+  }
+  const isOfp = state.releaseMode === 'ofp';
+  const links = [];
+  if (f.simbrief_url) {
+    links.push(`<a class="btn tiny ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate / refresh on SimBrief ↗</a>`);
+  }
+  const linkNote = isOfp
+    ? 'This is the SimBrief OFP briefing. Use the tools to write on it — notes stay on this device.'
+    : 'Review the SimBrief OFP briefing before signing.';
+  const ofpFooter = `
+      <footer class="modal-actions">
+        <button type="button" class="btn ghost" data-close-release>Close</button>
+        ${f.status !== 'completed' ? `<button type="button" class="btn primary" data-release-from-ofp="${f.id}">Review &amp; sign release</button>` : ''}
+      </footer>`;
+  const releaseFooter = `
+      <div class="release-sign-block">
+        <div class="release-sign-step">
+          <div class="release-sign-label"><span class="release-step-no">1</span> Signature — sign below or paste an image</div>
+          <div class="sig-pad" id="sig-pad" tabindex="0" role="img" aria-label="Signature pad: draw with the mouse, pen or finger, or paste a signature image">
+            <canvas id="sig-canvas" width="640" height="160"></canvas>
+            <span class="sig-placeholder" id="sig-placeholder">Sign here — draw with mouse, pen or finger, or paste a signature image (Ctrl+V)</span>
+          </div>
+          <div class="sig-pad-tools">
+            <button type="button" class="btn tiny ghost" data-sig-clear>Clear</button>
+            <button type="button" class="btn tiny ghost" data-sig-paste>Paste image</button>
+            <span class="muted small">Mouse / pen / finger · Ctrl+V pastes a copied signature image</span>
+          </div>
+        </div>
+        <div class="release-sign-step">
+          <label class="release-sign-label" for="release-signature"><span class="release-step-no">2</span> Then enter your name</label>
+          <input id="release-signature" name="signature" type="text" maxlength="80" spellcheck="false" autocomplete="off" autocapitalize="words" placeholder="Sign above first, then enter your full name" value="${f.released ? esc(f.released_by || '') : ''}" aria-describedby="release-sign-hint" required disabled />
+        </div>
+        <div class="release-sign-meta">
+          <span>Date / time (UTC)</span>
+          <strong class="mono">${esc(now.slice(0, 10))} · ${esc(fmtZulu(now))}</strong>
+        </div>
+      </div>
+      <div class="release-sign-hint" id="release-sign-hint">
+        Sign first, then enter your name as Pilot-in-Command${pilot ? ` — signed in as <b>${esc(pilot)}</b>` : ''}. The name must match your pilot profile name.
+      </div>
+      <label class="release-confirm">
+        <input type="checkbox" id="release-confirm" />
+        <span>I have reviewed the SimBrief OFP briefing, weather and flight plan, and accept this flight release as Pilot-in-Command.</span>
+      </label>
+      <div id="release-status" class="release-status small" aria-live="polite"></div>
+      <footer class="modal-actions">
+        <button type="button" class="btn ghost" data-close-release>Cancel</button>
+        <button type="submit" class="btn primary" id="release-submit" disabled>Sign &amp; release</button>
+      </footer>`;
+  body.innerHTML = `
+    <header class="release-head">
+      <div>
+        <span class="page-eyebrow">SWISS Dispatch · ${isOfp ? 'SimBrief operational flight plan' : 'Operational flight plan'}</span>
+        <h2 id="release-title">${isOfp ? 'Operational flight plan' : 'Flight release'} <span class="release-flt">${esc(f.flight_number)}</span></h2>
+      </div>
+      <button type="button" class="btn ghost icon-btn" data-close-release aria-label="${isOfp ? 'Close OFP' : 'Close flight release'}">✕</button>
+    </header>
+    <form id="release-form" class="release-form" autocomplete="off" data-flight-id="${f.id}">
+      <div class="release-sheet">
+        <div class="release-sheet-top">
+          <span>${isOfp ? 'Operational flight plan · SimBrief OFP' : 'Dispatch release · OFP acceptance'}</span>
+          <span class="mono">${esc(f.static_id || '')}</span>
+        </div>
+        <dl class="release-grid">${facts.map(([k, v]) =>
+          `<div><dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd></div>`).join('')}</dl>
+        ${f.route ? `<div class="release-line"><span>Route</span><p class="mono">${esc(f.route)}</p></div>` : ''}
+        ${f.notes ? `<div class="release-line"><span>Remarks</span><p>${esc(f.notes)}</p></div>` : ''}
+      </div>
+      ${(links.length || isOfp) ? `<div class="release-links">${links.join('')}<span class="muted small">${esc(linkNote)}</span></div>` : ''}
+      <div class="release-pdf" id="release-pdf">
+        <div class="release-pdf-head">
+          <div>
+            <span class="label">${isOfp ? 'OFP · SimBrief briefing PDF' : 'SimBrief briefing · full PDF'}</span>
+            <span id="release-pdf-meta" class="muted small">Fetching the SimBrief briefing PDF…</span>
+          </div>
+          <div class="release-pdf-pager">
+            <span id="release-pdf-page" class="mono small">– / –</span>
+          </div>
+        </div>
+        <div class="release-pdf-toolbar" role="toolbar" aria-label="Briefing page and annotation tools">
+          <span class="label">Page</span>
+          <button type="button" class="pdf-tool active" data-pdf-tool="turn" aria-pressed="true" title="Drag the page sideways, use the side arrows or ← / → to turn pages">Turn page</button>
+          <span class="pdf-tool-sep" aria-hidden="true"></span>
+          <span class="label">Write</span>
+          <button type="button" class="pdf-tool" data-pdf-tool="pen" aria-pressed="false">Pen</button>
+          <button type="button" class="pdf-tool" data-pdf-tool="eraser" aria-pressed="false">Erase</button>
+          <button type="button" class="pdf-swatch active" data-pdf-color="#cc0000" style="--sw:#cc0000" title="Red pen" aria-label="Red pen"></button>
+          <button type="button" class="pdf-swatch" data-pdf-color="#1d4ed8" style="--sw:#1d4ed8" title="Blue pen" aria-label="Blue pen"></button>
+          <button type="button" class="pdf-swatch" data-pdf-color="#111827" style="--sw:#111827" title="Black pen" aria-label="Black pen"></button>
+          <button type="button" class="btn tiny ghost" data-pdf-undo>Undo</button>
+          <button type="button" class="btn tiny ghost" data-pdf-clear>Clear page</button>
+          <span class="muted small pdf-hint">Drag the page or use the arrows to turn · notes stay on this device.</span>
+        </div>
+        <div class="release-pdf-viewport" id="release-pdf-viewport">
+          <div class="release-pdf-stage" id="release-pdf-stage">
+            <div id="release-pdf-status" class="release-pdf-status muted small">Loading briefing PDF…</div>
+            <div id="release-pdf-page-wrap" class="release-pdf-page hidden">
+              <div id="release-pdf-sheet" class="release-pdf-sheet">
+                <canvas id="release-pdf-canvas"></canvas>
+                <canvas id="release-pdf-draw" class="release-pdf-draw"></canvas>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="pdf-nav pdf-nav-prev" data-pdf-prev aria-label="Previous page" title="Previous page (←)" disabled>
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M15 4.5 8 12l7 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="pdf-nav pdf-nav-next" data-pdf-next aria-label="Next page" title="Next page (→)" disabled>
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M9 4.5 16 12l-7 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div id="release-pdf-error" class="release-pdf-error small" aria-live="polite"></div>
+      </div>
+      ${isOfp ? ofpFooter : releaseFooter}
+    </form>`;
+  updateReleaseSubmitState();
+}
+
+/* ---------- SimBrief briefing PDF viewer + pen notes ---------- */
+
+const BRIEFING_MARKS_KEY = 'swissDispatch.briefingMarks.v1';
+
+function briefingMarksKey(f) {
+  return String(f?.cloud_id || f?.static_id || f?.id || 'flight');
+}
+
+function loadBriefingMarks() {
+  if (state.briefingMarks) return state.briefingMarks;
+  try {
+    state.briefingMarks = JSON.parse(localStorage.getItem(BRIEFING_MARKS_KEY) || '{}') || {};
+  } catch {
+    state.briefingMarks = {};
+  }
+  return state.briefingMarks;
+}
+
+function saveBriefingMarks() {
+  try {
+    localStorage.setItem(BRIEFING_MARKS_KEY, JSON.stringify(state.briefingMarks || {}));
+  } catch {
+    /* storage may be unavailable/full — annotations still work for this view */
+  }
+}
+
+function briefingPageMarks(f, page) {
+  const marks = loadBriefingMarks();
+  const key = briefingMarksKey(f);
+  marks[key] = marks[key] || {};
+  marks[key][page] = marks[key][page] || [];
+  return marks[key][page];
+}
+
+async function loadReleaseBriefing(f) {
+  cleanupReleasePdf();
+  const pdf = {
+    flightId: f.id,
+    flight: f,
+    doc: null,
+    page: 0,
+    total: 0,
+    tool: 'turn',
+    color: '#cc0000',
+    loading: true,
+    error: null,
+    activeStroke: null,
+    drag: null,
+    turning: false,
+  };
+  state.releasePdf = pdf;
+  const meta = $('#release-pdf-meta');
+  const status = $('#release-pdf-status');
+  const errEl = $('#release-pdf-error');
+  if (errEl) errEl.textContent = '';
+  updatePdfNav();
+  syncPdfToolUi();
+  try {
+    const info = await api(`/api/flights/${f.id}/briefing`);
+    if (state.releasePdf !== pdf) return;
+    if (meta) {
+      if (info.source === 'flight') {
+        meta.textContent = `This flight's SimBrief briefing · ${info.label || ''}`;
+        meta.classList.remove('warn');
+      } else if (info.matches) {
+        meta.textContent = `Latest SimBrief briefing · ${info.label || ''}`;
+        meta.classList.remove('warn');
+      } else {
+        meta.textContent = `Latest SimBrief briefing (${info.label || 'unknown route'}) — check it matches ${f.origin.icao} → ${f.dest.icao}`;
+        meta.classList.add('warn');
+      }
+    }
+    if (!window.pdfjsLib) throw new Error('The PDF viewer library did not load (refresh the page).');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/static/vendor/pdf.worker.min.js';
+    const resp = await fetch(info.pdf_url, { cache: 'no-store' });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const data = await resp.json();
+        detail = data.detail || detail;
+      } catch { /* not JSON */ }
+      throw new Error(detail);
+    }
+    const bytes = await resp.arrayBuffer();
+    if (state.releasePdf !== pdf) return;
+    const doc = await window.pdfjsLib.getDocument({ data: bytes }).promise;
+    if (state.releasePdf !== pdf) {
+      try { doc.destroy(); } catch { /* ignore */ }
+      return;
+    }
+    pdf.doc = doc;
+    pdf.total = doc.numPages;
+    pdf.loading = false;
+    if (status) status.classList.add('hidden');
+    await renderReleasePdfPage(1);
+  } catch (e) {
+    if (state.releasePdf !== pdf) return;
+    pdf.loading = false;
+    pdf.error = e.message || String(e);
+    if (status) {
+      status.classList.remove('hidden');
+      status.textContent = 'SimBrief briefing PDF unavailable.';
+    }
+    if (meta) meta.textContent = 'SimBrief briefing PDF unavailable';
+    if (errEl) {
+      errEl.textContent = `${pdf.error} You can still review the sheet on this page.`;
+    }
+    updatePdfNav();
+  }
+}
+
+async function renderReleasePdfPage(pageNumber) {
+  const pdf = state.releasePdf;
+  if (!pdf?.doc || !pdf.flight) return;
+  const pageNum = Math.min(Math.max(1, pageNumber), pdf.total);
+  pdf.page = pageNum;
+  const stage = $('#release-pdf-stage');
+  const wrap = $('#release-pdf-page-wrap');
+  const canvas = $('#release-pdf-canvas');
+  const overlay = $('#release-pdf-draw');
+  updatePdfNav();
+  try {
+    const page = await pdf.doc.getPage(pageNum);
+    if (state.releasePdf !== pdf || pdf.page !== pageNum) return;
+    const base = page.getViewport({ scale: 1 });
+    // Leave room for the side arrows (stage padding) and the scrollbar.
+    const stageCs = stage ? getComputedStyle(stage) : null;
+    const padX = stageCs ? (parseFloat(stageCs.paddingLeft) || 0) + (parseFloat(stageCs.paddingRight) || 0) : 24;
+    const maxWidth = Math.max(240, Math.min(760, (stage?.clientWidth || 700) - padX - 4));
+    const cssScale = maxWidth / base.width;
+    const cssW = Math.round(base.width * cssScale);
+    const cssH = Math.round(base.height * cssScale);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const viewport = page.getViewport({ scale: cssScale * dpr });
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    overlay.width = viewport.width;
+    overlay.height = viewport.height;
+    overlay.style.width = `${cssW}px`;
+    overlay.style.height = `${cssH}px`;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    if (state.releasePdf !== pdf || pdf.page !== pageNum) return;
+    wrap.classList.remove('hidden');
+    if (stage) stage.scrollTop = 0;
+    pdf.activeStroke = null;
+    redrawReleaseAnnotations();
+    attachReleaseDrawHandlers();
+    syncPdfToolUi();
+    attachReleaseTurnHandlers();
+  } catch (e) {
+    const errEl = $('#release-pdf-error');
+    if (errEl) errEl.textContent = `Could not render briefing page: ${e.message || e}`;
+  }
+}
+
+/* ---------- briefing page turning: side arrows, drag/swipe, ← / → keys ---------- */
+
+function updatePdfNav() {
+  const pdf = state.releasePdf;
+  const ready = Boolean(pdf?.doc && pdf.total);
+  const prev = $('#release-modal [data-pdf-prev]');
+  const next = $('#release-modal [data-pdf-next]');
+  if (prev) prev.disabled = !ready || pdf.page <= 1;
+  if (next) next.disabled = !ready || pdf.page >= pdf.total;
+  const label = $('#release-pdf-page');
+  if (label) label.textContent = ready ? `${pdf.page} / ${pdf.total}` : '– / –';
+  $('#release-modal')?.classList.toggle('pdf-ready', ready);
+}
+
+// Keeps the toolbar buttons, the ink overlay and the drag layer in sync with pdf.tool.
+function syncPdfToolUi() {
+  const pdf = state.releasePdf;
+  if (!pdf) return;
+  const modal = $('#release-modal');
+  if (!modal) return;
+  $$('[data-pdf-tool]', modal).forEach((b) => {
+    const on = b.dataset.pdfTool === pdf.tool;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const overlay = $('#release-pdf-draw');
+  if (overlay) {
+    overlay.classList.toggle('erasing', pdf.tool === 'eraser');
+    overlay.style.pointerEvents = pdf.tool === 'turn' ? 'none' : '';
+  }
+  const sheet = $('#release-pdf-sheet');
+  if (sheet) {
+    sheet.classList.toggle('can-turn', pdf.tool === 'turn');
+    sheet.classList.toggle('can-draw', pdf.tool !== 'turn');
+  }
+}
+
+function setPdfTool(tool) {
+  const pdf = state.releasePdf;
+  if (!pdf) return;
+  pdf.tool = tool === 'eraser' ? 'eraser' : tool === 'pen' ? 'pen' : 'turn';
+  if (pdf.tool !== 'turn' && pdf.drag) cancelPdfDrag();
+  syncPdfToolUi();
+}
+
+// Clears any drag offset / transition left on the page sheet.
+function resetPdfSheetStyles() {
+  const sheet = $('#release-pdf-sheet');
+  if (!sheet) return;
+  sheet.classList.remove('dragging');
+  sheet.style.transition = '';
+  sheet.style.transform = '';
+  sheet.style.opacity = '';
+}
+
+function cancelPdfDrag() {
+  const pdf = state.releasePdf;
+  const sheet = $('#release-pdf-sheet');
+  if (pdf) {
+    const d = pdf.drag;
+    pdf.drag = null;
+    if (d?.pointerId != null) {
+      try { sheet?.releasePointerCapture(d.pointerId); } catch { /* ignore */ }
+    }
+  }
+  resetPdfSheetStyles();
+}
+
+// Resolves when a slide animation ends, or after a short fallback. Background tabs
+// throttle animations, which would otherwise leave anim.finished pending forever.
+function waitPdfAnim(anim, fallbackMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, fallbackMs);
+    try { anim.finished.then(done, done); } catch { done(); }
+  });
+}
+
+// Slide the current sheet out, render the next/previous page, then slide it in.
+async function turnPdfPage(dir) {
+  const pdf = state.releasePdf;
+  if (!pdf?.doc || pdf.turning) return;
+  const target = pdf.page + dir;
+  if (target < 1 || target > pdf.total) return;
+  const sheet = $('#release-pdf-sheet');
+  // Skip the slide when the tab is hidden or reduced motion is requested; just swap the page.
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  const canAnimate = Boolean(sheet && !document.hidden && !reduceMotion && typeof sheet.animate === 'function');
+  if (!canAnimate) {
+    pdf.turning = true;
+    try {
+      if (pdf.drag) cancelPdfDrag();
+      resetPdfSheetStyles(); // drop the drag offset before swapping pages
+      await renderReleasePdfPage(target);
+    } finally {
+      pdf.turning = false;
+    }
+    return;
+  }
+  pdf.turning = true;
+  if (pdf.drag) cancelPdfDrag();
+  try {
+    if (sheet) {
+      const cs = getComputedStyle(sheet);
+      const w = sheet.getBoundingClientRect().width || 600;
+      const fromTransform = cs.transform && cs.transform !== 'none' ? cs.transform : 'translateX(0px)';
+      const out = sheet.animate(
+        [
+          { transform: fromTransform, opacity: cs.opacity || '1' },
+          { transform: `translateX(${-dir * (w * 0.55 + 80)}px)`, opacity: '0.1' },
+        ],
+        { duration: 150, easing: 'cubic-bezier(0.5, 0, 0.9, 0.55)', fill: 'forwards' },
+      );
+      await waitPdfAnim(out, 230);
+      sheet.style.transition = 'none';
+      sheet.style.transform = '';
+      sheet.style.opacity = '';
+      out.cancel();
+      await renderReleasePdfPage(target);
+      const inn = sheet.animate(
+        [
+          { transform: `translateX(${dir * (w * 0.35 + 60)}px)`, opacity: '0.1' },
+          { transform: 'translateX(0px)', opacity: '1' },
+        ],
+        { duration: 210, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+      );
+      await waitPdfAnim(inn, 300);
+      inn.cancel();
+      sheet.style.transition = '';
+    } else {
+      await renderReleasePdfPage(target);
+    }
+  } finally {
+    pdf.turning = false;
+  }
+}
+
+// Horizontal drag / swipe on the page (Turn page tool) with edge resistance.
+function attachReleaseTurnHandlers() {
+  const pdf = state.releasePdf;
+  const wrap = $('#release-pdf-page-wrap');
+  const sheet = $('#release-pdf-sheet');
+  if (!pdf || !wrap || !sheet) return;
+  sheet.draggable = false;
+  wrap.onpointerdown = (ev) => {
+    const cur = state.releasePdf;
+    if (!cur || cur !== pdf || cur.tool !== 'turn' || !cur.doc || cur.turning) return;
+    if (ev.button != null && ev.button !== 0) return;
+    cur.drag = { pointerId: ev.pointerId, startX: ev.clientX, startY: ev.clientY, dx: 0, shift: 0, active: false, cancelled: false };
+    try { sheet.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+  };
+  wrap.onpointermove = (ev) => {
+    const cur = state.releasePdf;
+    const d = cur?.drag;
+    if (!cur || cur !== pdf || !d || d.pointerId !== ev.pointerId || d.cancelled) return;
+    const dx = ev.clientX - d.startX;
+    const dy = ev.clientY - d.startY;
+    if (!d.active) {
+      // A mostly vertical gesture is a scroll, not a page turn.
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { d.cancelled = true; return; }
+      if (Math.abs(dx) < 6) return;
+      d.active = true;
+      sheet.classList.add('dragging');
+    }
+    ev.preventDefault();
+    const atStart = cur.page <= 1 && dx > 0;
+    const atEnd = cur.page >= cur.total && dx < 0;
+    const shift = (atStart || atEnd) ? dx * 0.22 : dx;
+    d.dx = dx;
+    d.shift = shift;
+    const w = sheet.offsetWidth || 600;
+    sheet.style.transition = 'none';
+    sheet.style.transform = `translateX(${shift}px)`;
+    sheet.style.opacity = String(Math.max(0.45, 1 - (Math.abs(shift) / w) * 0.55));
+  };
+  const finish = (ev) => {
+    const cur = state.releasePdf;
+    const d = cur?.drag;
+    if (!cur || cur !== pdf || !d) return;
+    if (ev?.pointerId != null && d.pointerId !== ev.pointerId) return;
+    cur.drag = null;
+    try { if (ev?.pointerId != null) sheet.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+    if (!d.active) return;
+    sheet.classList.remove('dragging');
+    const w = sheet.offsetWidth || 600;
+    const threshold = Math.max(54, w * 0.16);
+    const wantNext = d.dx <= -threshold && cur.page < cur.total;
+    const wantPrev = d.dx >= threshold && cur.page > 1;
+    if ((wantNext || wantPrev) && !ev?.type?.includes('cancel')) {
+      turnPdfPage(wantNext ? 1 : -1);
+      return;
+    }
+    // Not far enough (or no page in that direction): spring back.
+    sheet.style.transition = 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease';
+    sheet.style.transform = '';
+    sheet.style.opacity = '';
+  };
+  wrap.onpointerup = finish;
+  wrap.onpointercancel = finish;
+}
+
+function drawReleaseStroke(ctx, stroke, overlay) {
+  const pts = stroke.points || [];
+  if (!pts.length) return;
+  const w = overlay.width;
+  const h = overlay.height;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = stroke.color || '#cc0000';
+  const dprScale = overlay.width / Math.max(1, overlay.clientWidth || 1);
+  ctx.lineWidth = Math.max(1.2, (stroke.width || 2.6) * dprScale);
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
+  if (pts.length === 1) {
+    ctx.lineTo(pts[0][0] * w + 0.1, pts[0][1] * h + 0.1);
+  } else {
+    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function redrawReleaseAnnotations() {
+  const pdf = state.releasePdf;
+  const overlay = $('#release-pdf-draw');
+  if (!pdf || !overlay) return;
+  const ctx = overlay.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  briefingPageMarks(pdf.flight, pdf.page).forEach((stroke) => drawReleaseStroke(ctx, stroke, overlay));
+}
+
+function attachReleaseDrawHandlers() {
+  const pdf = state.releasePdf;
+  const overlay = $('#release-pdf-draw');
+  if (!pdf || !overlay) return;
+  overlay.style.touchAction = 'none';
+  overlay.classList.toggle('erasing', pdf.tool === 'eraser');
+  const point = (ev) => {
+    const rect = overlay.getBoundingClientRect();
+    return [
+      Math.min(1, Math.max(0, (ev.clientX - rect.left) / (rect.width || 1))),
+      Math.min(1, Math.max(0, (ev.clientY - rect.top) / (rect.height || 1))),
+    ];
+  };
+  const eraseAt = (x, y) => {
+    const strokes = briefingPageMarks(pdf.flight, pdf.page);
+    let changed = false;
+    for (let i = strokes.length - 1; i >= 0; i -= 1) {
+      if ((strokes[i].points || []).some(([px, py]) => Math.hypot(px - x, py - y) < 0.03)) {
+        strokes.splice(i, 1);
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveBriefingMarks();
+      redrawReleaseAnnotations();
+    }
+  };
+  overlay.onpointerdown = (ev) => {
+    const current = state.releasePdf;
+    if (!current || current !== pdf) return;
+    if (ev.button != null && ev.button !== 0) return;
+    ev.preventDefault();
+    try { overlay.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    const [x, y] = point(ev);
+    if (current.tool === 'eraser') {
+      overlay.dataset.erasing = '1';
+      eraseAt(x, y);
+      return;
+    }
+    const stroke = { color: current.color, width: 2.6, points: [[x, y]] };
+    briefingPageMarks(pdf.flight, pdf.page).push(stroke);
+    current.activeStroke = stroke;
+    redrawReleaseAnnotations();
+  };
+  overlay.onpointermove = (ev) => {
+    const current = state.releasePdf;
+    if (!current || current !== pdf) return;
+    if (current.tool === 'eraser') {
+      if (overlay.dataset.erasing !== '1') return;
+      ev.preventDefault();
+      const [x, y] = point(ev);
+      eraseAt(x, y);
+      return;
+    }
+    const stroke = current.activeStroke;
+    if (!stroke) return;
+    ev.preventDefault();
+    const [x, y] = point(ev);
+    const pts = stroke.points;
+    const last = pts[pts.length - 1];
+    if (last && Math.hypot(x - last[0], y - last[1]) < 0.0012) return;
+    pts.push([x, y]);
+    // Draw just the new segment for smooth feedback; stored points are redrawn on page change.
+    const ctx = overlay.getContext('2d');
+    const dprScale = overlay.width / Math.max(1, overlay.clientWidth || 1);
+    ctx.save();
+    ctx.strokeStyle = stroke.color || '#cc0000';
+    ctx.lineWidth = Math.max(1.2, (stroke.width || 2.6) * dprScale);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(last[0] * overlay.width, last[1] * overlay.height);
+    ctx.lineTo(x * overlay.width, y * overlay.height);
+    ctx.stroke();
+    ctx.restore();
+  };
+  const endStroke = (ev) => {
+    const current = state.releasePdf;
+    if (!current || current !== pdf) return;
+    if (pdf.activeStroke) {
+      pdf.activeStroke = null;
+      saveBriefingMarks();
+    }
+    delete overlay.dataset.erasing;
+    try { if (ev?.pointerId != null) overlay.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+  };
+  overlay.onpointerup = endStroke;
+  overlay.onpointercancel = endStroke;
+  overlay.onpointerleave = (ev) => {
+    if (ev && ev.buttons === 0) endStroke(ev);
+  };
+}
+
+/* ---------- flight release sign-off: PIC name is mandatory and must match the pilot ---------- */
+
+function releasePicName() {
+  return String(state.meta?.auth?.user?.display_name || state.meta?.pilot_name || '').trim();
+}
+
+function normalizePicName(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+/* ---------- release signature pad: sign first (draw or paste), then type your name ---------- */
+
+let sigPad = null; // { canvas, ctx, hasInk, drawing, lastX, lastY }
+
+function signaturePadHasInk() {
+  return Boolean(sigPad && sigPad.hasInk);
+}
+
+function signaturePadClear(silent = false) {
+  if (!sigPad) return;
+  sigPad.ctx.clearRect(0, 0, sigPad.canvas.width, sigPad.canvas.height);
+  sigPad.hasInk = false;
+  sigPad.drawing = false;
+  $('#sig-placeholder')?.classList.remove('hidden');
+  if (!silent) updateReleaseSubmitState();
+}
+
+function signaturePadDrawImage(dataUrl, silent = false) {
+  if (!sigPad) return;
+  const canvas = sigPad.canvas;
+  const img = new Image();
+  img.onload = () => {
+    if (!sigPad || sigPad.canvas !== canvas) return;
+    const ctx = sigPad.ctx;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const maxW = canvas.width * 0.92;
+    const maxH = canvas.height * 0.88;
+    const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+    const w = Math.max(1, img.width * scale);
+    const h = Math.max(1, img.height * scale);
+    ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    sigPad.hasInk = true;
+    $('#sig-placeholder')?.classList.add('hidden');
+    if (!silent) updateReleaseSubmitState();
+  };
+  img.onerror = () => {
+    if (!silent) toast('Could not read that image as a signature — try a PNG or JPEG.');
+  };
+  img.src = dataUrl;
+}
+
+function signaturePadDataUrl() {
+  if (!sigPad || !sigPad.hasInk) return '';
+  return sigPad.canvas.toDataURL('image/png');
+}
+
+function signaturePadInit(f) {
+  const canvas = $('#sig-canvas');
+  if (!canvas) {
+    sigPad = null;
+    return;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#111111';
+  ctx.fillStyle = '#111111';
+  ctx.lineWidth = 2.6;
+  sigPad = { canvas, ctx, hasInk: Boolean(f?.released && f?.release_signature), drawing: false, lastX: 0, lastY: 0 };
+  const pos = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    return [
+      (ev.clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
+      (ev.clientY - rect.top) * (canvas.height / Math.max(1, rect.height)),
+    ];
+  };
+  const start = (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    ev.preventDefault();
+    sigPad.drawing = true;
+    [sigPad.lastX, sigPad.lastY] = pos(ev);
+    ctx.beginPath();
+    ctx.arc(sigPad.lastX, sigPad.lastY, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    try { canvas.setPointerCapture(ev.pointerId); } catch { /* not capturable */ }
+    sigPad.hasInk = true;
+    $('#sig-placeholder')?.classList.add('hidden');
+    updateReleaseSubmitState();
+  };
+  const move = (ev) => {
+    if (!sigPad?.drawing) return;
+    ev.preventDefault();
+    const [x, y] = pos(ev);
+    ctx.beginPath();
+    ctx.moveTo(sigPad.lastX, sigPad.lastY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    sigPad.lastX = x;
+    sigPad.lastY = y;
+  };
+  const end = (ev) => {
+    if (!sigPad?.drawing) return;
+    sigPad.drawing = false;
+    try { canvas.releasePointerCapture(ev.pointerId); } catch { /* not captured */ }
+    updateReleaseSubmitState();
+  };
+  canvas.addEventListener('pointerdown', start);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  // A signature on file for an already-released flight is loaded as the starting ink.
+  if (f?.released && f?.release_signature) {
+    signaturePadDrawImage(f.release_signature, true);
+  } else if (sigPad.hasInk) {
+    sigPad.hasInk = false;
+  }
+}
+
+function signaturePadHandlePaste(ev) {
+  const items = ev.clipboardData?.items || [];
+  for (const item of items) {
+    if (item.kind === 'file' && /^image\//.test(item.type)) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      ev.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => signaturePadDrawImage(String(reader.result || ''));
+      reader.readAsDataURL(file);
+      return;
+    }
+  }
+}
+
+async function signaturePadPasteFromClipboard() {
+  try {
+    if (!navigator.clipboard?.read) {
+      toast('Press Ctrl+V on the signature box to paste a signature image.', 'ok');
+      return;
+    }
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const type = item.types.find((t) => /^image\/(png|jpeg|webp)$/.test(t));
+      if (!type) continue;
+      const blob = await item.getType(type);
+      const reader = new FileReader();
+      reader.onload = () => signaturePadDrawImage(String(reader.result || ''));
+      reader.readAsDataURL(blob);
+      return;
+    }
+    toast('No image on the clipboard — copy a signature image first, or draw it above.');
+  } catch {
+    toast('Clipboard image access was blocked — press Ctrl+V on the signature box to paste.', 'ok');
+  }
+}
+
+function releaseFormState() {
+  const input = $('#release-signature');
+  const name = normalizePicName(input?.value);
+  const pic = normalizePicName(releasePicName());
+  const signed = signaturePadHasInk();
+  const hasName = name.length >= 2;
+  const matches = !pic || name.toLowerCase() === pic.toLowerCase();
+  const confirmed = Boolean($('#release-confirm')?.checked);
+  return { pic, name, signed, hasName, matches, confirmed, valid: signed && hasName && matches && confirmed };
+}
+
+// Order: 1) sign (draw or paste), 2) type your name (enabled once signed), 3) tick the review box.
+function updateReleaseSubmitState() {
+  const btn = $('#release-submit');
+  if (!btn) return; // read-only OFP mode has no signing form
+  const st = releaseFormState();
+  const status = $('#release-status');
+  const input = $('#release-signature');
+  if (input) {
+    input.disabled = !st.signed;
+    input.placeholder = st.signed ? 'Enter your full name' : 'Sign above first, then enter your full name';
+  }
+  const mismatch = st.signed && st.hasName && !st.matches;
+  input?.classList.toggle('is-invalid', mismatch);
+  $('#sig-pad')?.classList.toggle('is-signed', st.signed);
+  if (status && !btn.dataset.busy) {
+    status.classList.remove('error', 'ok');
+    if (!st.signed) {
+      status.textContent = 'Please sign first — draw your signature in the box above or paste a signature image (Ctrl+V).';
+    } else if (mismatch) {
+      status.textContent = `Please enter your name exactly as it appears on your pilot profile (${st.pic}).`;
+      status.classList.add('error');
+    } else if (!st.hasName) {
+      status.textContent = st.pic
+        ? `Signature captured — now enter your name as Pilot-in-Command: ${st.pic}.`
+        : 'Signature captured — now enter your name as Pilot-in-Command.';
+    } else if (!st.confirmed) {
+      status.textContent = 'Please tick the confirmation box to enable signing.';
+    } else {
+      status.textContent = 'Ready to sign the release.';
+      status.classList.add('ok');
+    }
+  }
+  btn.disabled = Boolean(btn.dataset.busy) || !st.valid;
+}
+
+async function submitReleaseForm(ev) {
+  ev.preventDefault();
+  if (state.releaseMode === 'ofp') return; // the read-only OFP viewer never signs.
+  const form = ev.currentTarget;
+  const fid = Number(form.dataset.flightId || state.releaseId);
+  const status = $('#release-status');
+  const st = releaseFormState();
+  const fail = (msg, focusSel) => {
+    if (status) {
+      status.classList.remove('ok');
+      status.classList.add('error');
+      status.textContent = msg;
+    }
+    $(focusSel)?.focus();
+  };
+  if (!st.signed) {
+    fail('Please sign first — draw your signature in the box or paste a signature image (Ctrl+V).', '#sig-pad');
+    return;
+  }
+  if (!st.hasName) {
+    fail('Please enter your name as Pilot-in-Command after signing.', '#release-signature');
+    return;
+  }
+  if (!st.matches) {
+    fail(`Please enter your name exactly as it appears on your pilot profile (${st.pic}).`, '#release-signature');
+    return;
+  }
+  if (!st.confirmed) {
+    fail('Please tick the confirmation box to confirm you have reviewed the OFP before signing.', '#release-confirm');
+    return;
+  }
+  const btn = $('#release-submit');
+  if (btn) {
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+  }
+  if (status) {
+    status.classList.remove('error', 'ok');
+    status.textContent = 'Signing flight release…';
+  }
+  try {
+    const data = await api(`/api/flights/${fid}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ signature: st.name, signature_image: signaturePadDataUrl() }),
+    });
+    const flight = data.flight || {};
+    closeReleaseModal();
+    await loadFlights();
+    toast(`${flight.flight_number || 'Flight'} released — signed by PIC ${flight.released_by || st.name}`, 'ok');
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+  } catch (e) {
+    if (btn) delete btn.dataset.busy;
+    updateReleaseSubmitState();
+    if (status) {
+      status.classList.remove('ok');
+      status.classList.add('error');
+      status.textContent = e.message;
+    }
+  }
+}
+
+async function voidRelease(flightId) {
+  const f = findFlight(flightId);
+  if (!f) return;
+  const ok = window.confirm(
+    `Void the flight release for ${f.flight_number}? It will need to be reviewed and signed again.`,
+  );
+  if (!ok) return;
+  try {
+    const data = await api(`/api/flights/${flightId}/release`, { method: 'DELETE' });
+    await loadFlights();
+    toast(`${f.flight_number} release voided — sign again before off-blocks`);
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function renderGatesSection(f) {
+  const g = f.gates || {};
+  const dep = g.departure || '';
+  const arr = g.arrival || '';
+  const orig = f.origin.iata || f.origin.icao;
+  const dest = f.dest.iata || f.dest.icao;
+  return `
+    <section class="fcard gates-box" data-card="gates">
+      <header class="fcard-head">
+        <h4>Gates</h4>
+        <span class="fcard-meta gate-summary">${esc(orig)} <b>${esc(dep || '—')}</b> <i>→</i> ${esc(dest)} <b>${esc(arr || '—')}</b></span>
+      </header>
+      <div class="gates-body">
+        <form class="gates-form" id="gates-form" data-flight-id="${f.id}" autocomplete="off">
+          <label class="gate-field"><span>Departure gate / stand · ${esc(orig)}</span>
+            <input name="dep_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. A48" value="${esc(dep)}" />
+          </label>
+          <label class="gate-field"><span>Arrival gate / stand · ${esc(dest)}</span>
+            <input name="arr_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. B12" value="${esc(arr)}" />
+          </label>
+          <div class="gates-actions">
+            <button type="submit" class="btn small primary" data-gates-save>Save gates</button>
+          </div>
+        </form>
+        <div id="gates-status" class="release-status small" aria-live="polite"></div>
+      </div>
+    </section>`;
+}
+
+async function saveFlightGates(ev) {
+  ev.preventDefault();
+  const form = ev.target?.elements ? ev.target : $('#gates-form');
+  if (!form?.elements) return;
+  const fid = Number(form.dataset.flightId || state.selectedId);
+  const dep = String(form.elements.dep_gate.value || '').trim();
+  const arr = String(form.elements.arr_gate.value || '').trim();
+  const status = $('#gates-status');
+  const btn = form.querySelector('[data-gates-save]');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api(`/api/flights/${fid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ dep_gate: dep, arr_gate: arr }),
+    });
+    await loadFlights();
+    const st = $('#gates-status');
+    if (st) {
+      st.classList.remove('error');
+      st.classList.add('ok');
+      st.textContent = 'Gates saved.';
+    }
+    toast(`${data.flight?.flight_number || 'Flight'} gates saved`, 'ok');
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+  } catch (e) {
+    const st = $('#gates-status');
+    if (st) {
+      st.classList.remove('ok');
+      st.classList.add('error');
+      st.textContent = e.message;
+    }
+  } finally {
+    const again = $('#gates-form [data-gates-save]');
+    if (again) again.disabled = false;
+  }
+}
+
+/* ---------- actual flight phase: On stand -> Pushback -> Taxi -> Takeoff -> Airborne ->
+   Landing -> Taxi -> At stand ---------- */
+
+const FLIGHT_PHASES = [
+  ['on_stand', 'ON STAND'],
+  ['pushback', 'PUSHBACK'],
+  ['taxi_out', 'TAXI'],
+  ['takeoff', 'TAKEOFF'],
+  ['airborne', 'AIRBORNE'],
+  ['landing', 'LANDING'],
+  ['taxi_in', 'TAXI'],
+  ['at_stand', 'AT STAND'],
+];
+const TAKEOFF_PHASE_MS = 4 * 60000;     // first minutes after ATOT read as Takeoff
+const LANDING_ROLLOUT_MS = 2 * 60000;   // without GSX, Landing shows for the first 2 min after ALDT
+
+// GSX's headline folded into the phase words we need (pushback / taxi / air / landing /
+// blocks / stand). Only a live GSX answer counts.
+function gsxPhaseKind() {
+  const g = state.gsx;
+  if (!g || !g.available) return '';
+  const p = String(g.phase || '').trim().toLowerCase();
+  if (!p) return '';
+  if (p === 'pushback' || p === 'push-back') return 'pushback';
+  if (p === 'taxiing' || p === 'taxi') return 'taxi';
+  if (p === 'airborne' || p === 'departing' || p === 'cruising') return 'air';
+  if (p === 'landing') return 'landing';
+  if (p === 'on blocks') return 'blocks';
+  if (['on stand', 'boarding', 'deboarding', 'refueling', 'catering', 'cleaning', 'lavatory',
+       'water', 'de-icing', 'services completed', 'gsx ready', 'gpu', 'jetway', 'stairs'].includes(p)) return 'stand';
+  return '';
+}
+
+// Actual phase of the flight. The tracker actuals (AOBT/ATOT/ALDT/AIBT) and live status
+// drive it; GSX's phase is what tells Pushback from plain Taxi, Taxi-in from Landing and
+// At stand once the aircraft is parked. Time-only windows cover Takeoff (the first minutes
+// after ATOT) and, without GSX, the Landing rollout right after ALDT.
+function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsxKind }) {
+  const g = gsxKind || '';
+  const track = String(trackStatus || '').toLowerCase();
+  if (status === 'completed' || Number.isFinite(inMs) || track === 'in_block') return 'at_stand';
+  if (Number.isFinite(onMs) || track === 'landed' || g === 'blocks') {
+    if (g === 'taxi') return 'taxi_in';
+    if (g === 'stand' || g === 'blocks') return 'at_stand';
+    if (Number.isFinite(onMs) && nowMs - onMs < LANDING_ROLLOUT_MS) return 'landing';
+    return 'taxi_in';
+  }
+  if (g === 'landing') return 'landing';
+  if (Number.isFinite(offMs) || track === 'airborne' || g === 'air') {
+    if (Number.isFinite(offMs) && nowMs - offMs < TAKEOFF_PHASE_MS) return 'takeoff';
+    return 'airborne';
+  }
+  if (g === 'pushback') return 'pushback';
+  if (Number.isFinite(outMs) || track === 'taxi' || g === 'taxi') return 'taxi_out';
+  return 'on_stand';
+}
+
+function phaseLabel(key) {
+  return (FLIGHT_PHASES.find(([k]) => k === key) || FLIGHT_PHASES[0])[1];
+}
+
+function setDetailTab(key) {
+  const tabs = ['live', 'flight', 'arrival', 'release'];
+  state.detailTab = tabs.includes(key) ? key : 'live';
+  $$('#watch-body [data-watch-tab]').forEach((btn) => {
+    const on = btn.dataset.watchTab === state.detailTab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $$('#watch-body [data-watch-panel]').forEach((panel) => {
+    panel.hidden = panel.dataset.watchPanel !== state.detailTab;
+  });
+}
+
+function renderWatch() {
+  const f = selectedFlight();
+  const tracker = state.tracker || {};
+  const trackerName = tracker.name || 'elevatex';
+  const badge = $('#watch-badge');
+  const timingEl = $('#watch-timing');
+  const banner = $('#watch-banner');
+  const body = $('#watch-body');
+  if (!body || !banner || !badge) return;
+
+  // The banner only carries tracker problems; the tracker name/time live in the
+  // Live tracking card so the top of Flight details stays calm.
+  banner.innerHTML = tracker.error
+    ? `<span class="badge red">tracker · ${esc(trackerName)}</span><span class="tracker-error">${esc(tracker.error)}</span>`
+    : '';
+
+  if (!f) {
+    badge.className = 'badge dim';
+    badge.textContent = 'no flight plan';
+    if (timingEl) timingEl.innerHTML = '';
+    body.innerHTML =
+      '<div class="empty">No flight plan on file.<br>' +
+      '<span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>';
+    return;
+  }
+
+  badge.className = `chip ${esc(f.status)}`;
+  badge.textContent = STATUS_LABEL[f.status] || f.status;
+  if (timingEl) timingEl.innerHTML = timingChip(f);
+
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const t = f.track || {};
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const watchTimingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code)
+    ? f.timing.code
+    : 'on_time';
+  const watchTimingClass = watchTimingCode.replace('_', '-');
+
+  const watchEtd = Date.parse(f.etd_utc);
+  const watchEta = Date.parse(f.eta_utc);
+  const watchOff = t.off_utc ? Date.parse(t.off_utc) : NaN;   // ATOT (take-off)
+  const watchOn = t.on_utc ? Date.parse(t.on_utc) : NaN;      // ALDT (landing)
+  const watchIn = t.in_utc ? Date.parse(t.in_utc) : NaN;      // AIBT (on blocks)
+  const watchBlockMin = Math.max(1, Number(f.block_min) || 0);
+  const taxiOutMin = Math.min(15, Math.max(5, Math.round(watchBlockMin * 0.3)));
+  const taxiInMin = Math.min(10, Math.max(3, Math.round(watchBlockMin * 0.2)));
+  const takeoffMs = Number.isFinite(watchOff) ? watchOff : watchEtd + taxiOutMin * 60000;
+  const landingMs = Number.isFinite(watchOn) ? watchOn : watchEta - taxiInMin * 60000;
+  const onBlocksMs = Number.isFinite(watchIn) ? watchIn : watchEta;
+  const milestoneItem = (code, label, atMs, offsetMin, actualMs, actualCode) => {
+    const atIso = new Date(atMs).toISOString();
+    const isActual = Number.isFinite(actualMs);
+    const actualNote = isActual && actualCode ? ` · ${actualCode} ${fmtZulu(atIso)}` : '';
+    return `
+      <li class="milestone" data-at="${atMs}" data-code="${esc(code)}" data-label="${esc(label)}" title="${fmtZulu(atIso)} UTC${actualNote}">
+        <span class="dot"></span>
+        <span class="ms-time mono">${fmtTime(atIso, oTz)}</span>
+        <span class="ms-label">${esc(label)}${isActual && actualCode ? ` <em class="ms-actual">${esc(actualCode)}</em>` : ''}</span>
+        <span class="ms-off mono">${offsetMin >= 0 ? '+' : ''}${offsetMin}'</span>
+      </li>`;
+  };
+  const preMilestones = (f.milestones || []).map((m) => {
+    const offset = Number(m.offset_min);
+    return milestoneItem(m.code || '', m.label, watchEtd + offset * 60000, offset, NaN, '');
+  }).join('');
+  // The timeline continues after pushback: take-off, landing and on-blocks. The times use the
+  // tracker's actual ATOT/ALDT/AIBT as soon as they are known, otherwise taxi-out/in estimates.
+  const postMilestones = [
+    ['TAKEOFF', 'Take-off', takeoffMs, Math.round((takeoffMs - watchEtd) / 60000), watchOff, 'ATOT'],
+    ['LANDING', 'Landing', landingMs, Math.round((landingMs - watchEtd) / 60000), watchOn, 'ALDT'],
+    ['ONBLOCK', 'On blocks', onBlocksMs, Math.round((onBlocksMs - watchEtd) / 60000), watchIn, 'AIBT'],
+  ].sort((a, b) => a[2] - b[2]);
+  const milestones = preMilestones + postMilestones.map(([code, label, atMs, offsetMin, actualMs, actualCode]) =>
+    milestoneItem(code, label, atMs, offsetMin, actualMs, actualCode)).join('');
+
+  const links = [];
+  if (f.ofp_url) {
+    links.push(`<button type="button" class="btn small primary" data-ofp-open="${f.id}" title="Open the SimBrief OFP and briefing PDF inside Dispatch">Open OFP</button>`);
+  } else {
+    links.push('<span class="muted small">Set your SimBrief Pilot ID in Settings to open the OFP.</span>');
+  }
+  if (f.simbrief_url) {
+    links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
+  }
+
+  const planBits = [];
+  if (f.flight_level) planBits.push(['Initial altitude', f.flight_level]);
+  if (f.cost_index) planBits.push(['Cost index', f.cost_index]);
+  if (f.pax != null) planBits.push(['Passengers', f.pax]);
+  if (f.alternate) planBits.push(['Alternate', f.alternate]);
+
+  const planMetaBits = [];
+  if (f.flight_level) planMetaBits.push(f.flight_level);
+  if (f.cost_index) planMetaBits.push(`CI ${f.cost_index}`);
+  if (f.pax != null) planMetaBits.push(`${f.pax} pax`);
+  if (f.alternate) planMetaBits.push(`ALT ${f.alternate}`);
+  const planMeta = planMetaBits.length ? planMetaBits.join(' · ') : 'Route & remarks';
+  const planCard = (planBits.length || f.route || f.notes) ? `
+      <section class="fcard" data-card="flightplan">
+        <header class="fcard-head">
+          <h4>Flight plan</h4>
+          <span class="fcard-meta">${esc(planMeta)}</span>
+        </header>
+        ${planBits.length ? `<dl class="detail-grid">${planBits.map(([k, v]) =>
+          `<div><dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd></div>`).join('')}</dl>` : ''}
+        ${f.route ? `<div class="route-line"><span class="label">Route · ${esc(f.origin.icao)} → ${esc(f.dest.icao)}</span><span class="mono">${esc(f.route)}</span></div>` : ''}
+        ${f.notes ? `<div class="note-line"><span class="note-ico">✎</span><span><b>Remarks</b> · ${esc(f.notes)}</span></div>` : ''}
+      </section>` : '';
+
+  // ---- Flight release card --------------------------------------------------
+  const releaseDueNow = !f.released && releaseDue(f) && f.status !== 'completed';
+  let releaseTag = '';
+  let releaseMeta = '';
+  let releaseBody = '';
+  if (f.released) {
+    releaseTag = '<span class="badge green">RELEASED</span>';
+    releaseMeta = `PIC ${esc(f.released_by)} · ${fmtZ(f.released_at_utc)}`;
+    releaseBody = `
+      <div class="release-box signed">
+        <div class="release-sign-line">
+          ${f.release_signature ? `<img class="release-sign-img" src="${esc(f.release_signature)}" alt="Signature of ${esc(f.released_by)}" title="Signature drawn / pasted by ${esc(f.released_by)}" />` : ''}
+          <div class="release-sign-name">${esc(f.released_by)}</div>
+          <div class="release-sign-role">Pilot-in-Command signature</div>
+        </div>
+        <div class="release-signed-meta">
+          <span class="muted small">Signed ${esc(fmtZ(f.released_at_utc))} · ${esc(dateInTz(f.released_at_utc, oTz))}</span>
+        </div>
+        <div class="release-actions">
+          <button type="button" class="btn small primary" data-release-open="${f.id}">View release</button>
+          ${f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-release-void="${f.id}">Void</button>` : ''}
+        </div>
+      </div>`;
+  } else if (f.status === 'completed') {
+    releaseTag = '<span class="badge dim">NOT RELEASED</span>';
+    releaseMeta = 'No release was signed';
+    releaseBody = `<p class="release-text muted small">No flight release was signed for this flight.</p>`;
+  } else {
+    releaseTag = releaseDueNow
+      ? '<span class="badge red">RELEASE DUE</span>'
+      : '<span class="badge dim">PENDING</span>';
+    releaseMeta = 'Review OFP & sign as PIC';
+    releaseBody = `
+      <div class="release-box">
+        <p class="release-text muted small">The flight release is your signed acceptance of the SimBrief OFP briefing. Review the OFP, then sign as Pilot-in-Command before off-blocks.</p>
+        <div class="release-actions">
+          <button type="button" class="btn small primary" data-release-open="${f.id}">Review &amp; sign release</button>
+        </div>
+      </div>`;
+  }
+  const releaseCard = `
+      <section class="fcard release-card" data-card="release">
+        <header class="fcard-head">
+          <h4>Flight release</h4>
+          ${releaseTag}
+          <span class="fcard-meta">${releaseMeta}</span>
+        </header>
+        ${releaseBody}
+      </section>`;
+
+  const acType = f.aircraft.type_name || f.aircraft.type_icao || '';
+
+  // ---- Tabbed detail area: Live | Flight | Arrival | Release ----------------
+  const trackingCard = renderTracker(f);
+  const gsxHtml = renderGsx(f);
+  const liveEmpty = !trackingCard && !gsxHtml;
+  const livePanel = `
+      ${trackingCard}
+      <div id="gsx-slot" class="gsx-slot">${gsxHtml}</div>
+      ${liveEmpty ? '<div class="wd-empty">No live data yet — tracking actuals and GSX ground status appear here once the flight is moving.</div>' : ''}`;
+
+  const timelineCard = `
+      <section class="fcard" data-card="timeline">
+        <header class="fcard-head">
+          <h4>Timeline</h4>
+          <span class="fcard-meta">${milestones ? `${((f.milestones?.length || 0) + 3)} steps · ${esc(orig)} time` : 'no milestones'}</span>
+        </header>
+        <ul class="milestones">${milestones}</ul>
+        ${f.recalc_note ? `<div class="note-line"><span class="note-ico">↻</span><span>${esc(f.recalc_note)}</span></div>` : ''}
+      </section>`;
+
+  const flightPanel = `
+      ${renderGatesSection(f)}
+      ${timelineCard}
+      ${planCard}
+      <div class="watch-links">${links.join('')}</div>
+      ${renderEvents(f)}`;
+
+  const arrivalPanel = `
+      ${renderTurnSection(f)}
+      ${renderArrivalBriefing(f)}`;
+
+  const initialPhase = flightPhase({
+    status: f.status,
+    trackStatus: t.status,
+    outMs: t.out_utc ? Date.parse(t.out_utc) : NaN,
+    offMs: watchOff,
+    onMs: watchOn,
+    inMs: watchIn,
+    nowMs: Date.now(),
+    gsxKind: gsxPhaseKind(),
+  });
+  const initialPhaseIdx = Math.max(0, FLIGHT_PHASES.findIndex(([k]) => k === initialPhase));
+  const phaseRail = FLIGHT_PHASES.map(([key, label], idx) =>
+    `<span class="cd-phase${idx < initialPhaseIdx ? ' done' : ''}${idx === initialPhaseIdx ? ' current' : ''}" data-phase-step="${idx}" data-phase-key="${key}">${esc(label)}</span>`).join('');
+  // A completed flight no longer counts: the card simply reads COMPLETED / DONE.
+  const isDone = f.status === 'completed';
+
+  const detailTabs = ['live', 'flight', 'arrival', 'release'];
+  const detailTab = detailTabs.includes(state.detailTab) ? state.detailTab : 'live';
+  const tabBtn = (key, label, extra = '') => `
+        <button type="button" class="wd-tab${detailTab === key ? ' active' : ''}" role="tab" id="wd-tab-${key}"
+                data-watch-tab="${key}" aria-controls="wd-panel-${key}" aria-selected="${detailTab === key ? 'true' : 'false'}">${label}${extra}</button>`;
+  const tabPanel = (key, html) => `
+      <div class="wd-panel" id="wd-panel-${key}" role="tabpanel" aria-labelledby="wd-tab-${key}" data-watch-panel="${key}"${detailTab === key ? '' : ' hidden'}>
+        ${html}
+      </div>`;
+
+  body.innerHTML = `
+    <article class="watch-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
+             data-in="${esc(t.in_utc || '')}" data-out="${esc(t.out_utc || '')}" data-off="${esc(t.off_utc || '')}"
+             data-on="${esc(t.on_utc || '')}" data-track="${esc(t.status || '')}" data-tz="${esc(oTz)}"
+             data-status="${esc(f.status)}" data-released="${f.released ? '1' : '0'}">
+      <header class="watch-head">
+        <div class="watch-title">
+          <div class="watch-ident">
+            <span class="flt">${esc(f.flight_number)}</span>
+            <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
+          </div>
+          <div class="watch-sub">
+            <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
+            <span>${esc(acType)}</span>
+            <span>· Pilot ${esc(flightPilotName(f))}</span>
+          </div>
+        </div>
+        <div class="watch-btns">
+          <button type="button" class="btn tiny ghost" data-edit-watch="${f.id}">Amend</button>
+          <button type="button" class="btn tiny ghost danger" data-delete-watch="${f.id}">Cancel</button>
+        </div>
+      </header>
+
+      <div class="watch-cd timing-${watchTimingClass}">
+        <div class="cd-main">
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : 'OFF-BLOCKS IN'}</span>
+          <strong class="cd mono${isDone ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : '--:--:--'}</strong>
+        </div>
+        <div class="cd-next">
+          <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : 'STATUS'}</span>
+          <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : esc(phaseLabel(initialPhase))}</span>
+        </div>
+        <div class="cd-times">
+          <div>
+            <span>Off-blocks · ${esc(orig)}</span>
+            <strong class="mono">${esc(f.etd_local)} <small>LT</small></strong>
+            <small class="mono">${fmtZulu(f.etd_utc)} · ${esc(dateInTz(f.etd_utc, oTz))}</small>
+            ${f.coordinated ? `<em>filed ${esc(f.filed_etd_local)} LT</em>` : ''}
+          </div>
+          <div>
+            <span>On-blocks · ${esc(destIata)}</span>
+            <strong class="mono">${esc(f.eta_local)} <small>LT</small></strong>
+            <small class="mono">${fmtZulu(f.eta_utc)} · ${esc(dateInTz(f.eta_utc, dTz))}</small>
+          </div>
+          <div>
+            <span>Block time</span>
+            <strong class="mono">${esc(fmtFlightMinutes(f.block_min))}</strong>
+            <small>${esc(f.origin.icao)} → ${esc(f.dest.icao)}</small>
+          </div>
+        </div>
+        <div class="cd-phases" aria-hidden="true">${phaseRail}</div>
+      </div>
+
+      <nav class="wd-tabs" role="tablist" aria-label="Flight details sections">
+        ${tabBtn('live', 'Live')}
+        ${tabBtn('flight', 'Flight')}
+        ${tabBtn('arrival', 'Arrival')}
+        ${tabBtn('release', 'Release', releaseDueNow ? '<i class="wd-dot" title="Release due"></i>' : '')}
+      </nav>
+
+      ${tabPanel('live', livePanel)}
+      ${tabPanel('flight', flightPanel)}
+      ${tabPanel('arrival', arrivalPanel)}
+      ${tabPanel('release', releaseCard)}
+    </article>`;
+  loadStationMetar(f.arrival_briefing?.airport?.icao || f.dest?.icao);
+  tickCountdowns();
+}
+
+function tickCountdowns() {
+  if (uiSuspended()) return;
+  const now = Date.now();
+  $$('.watch-card').forEach((card) => {
+    const etd = Date.parse(card.dataset.etd);
+    const eta = Date.parse(card.dataset.eta);
+    const inUtc = card.dataset.in ? Date.parse(card.dataset.in) : null;
+    const outUtc = card.dataset.out ? Date.parse(card.dataset.out) : NaN;   // AOBT (off-blocks)
+    const offUtc = card.dataset.off ? Date.parse(card.dataset.off) : NaN;   // ATOT (take-off)
+    const onUtc = card.dataset.on ? Date.parse(card.dataset.on) : NaN;      // ALDT (landing)
+    const trackStatus = String(card.dataset.track || '').toLowerCase();
+    const flightStatus = String(card.dataset.status || '');
+    const released = card.dataset.released === '1';
+    const completed = flightStatus === 'completed' || Boolean(inUtc);
+    const leftBlocks = completed || Number.isFinite(outUtc) || Number.isFinite(offUtc)
+      || ['airborne', 'landed', 'in_block'].includes(trackStatus);
+    const airborne = Number.isFinite(offUtc) || ['airborne', 'landed', 'in_block'].includes(trackStatus);
+    const cdEl = card.querySelector('[data-countdown]');
+    const labelEl = card.querySelector('[data-cd-label]');
+
+    // A completed flight stops counting up: the card reads STATUS · COMPLETED / PROGRESS · DONE.
+    if (cdEl) {
+      cdEl.classList.toggle('is-text', completed);
+      if (completed) cdEl.textContent = 'COMPLETED';
+      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) cdEl.textContent = fmtDur(etd - now);
+      else if (now < eta) cdEl.textContent = fmtDur(eta - now);
+      else cdEl.textContent = `+${fmtDur(now - eta)}`;
+    }
+    if (labelEl) {
+      if (completed) labelEl.textContent = 'STATUS';
+      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
+      else if (now < eta) labelEl.textContent = 'ON-BLOCKS IN';
+      else labelEl.textContent = 'ETA OVERDUE';
+    }
+
+    // Milestones are never struck out just because the clock passed them: the OFP one is
+    // done when the release is signed, the ground ones only once the aircraft actually moved
+    // (off-blocks / take-off reported by the tracker), and the post-departure ones from the
+    // actual take-off / landing / on-blocks times (or when the flight is completed).
+    const landed = completed || Number.isFinite(onUtc);
+    let nextFound = false;
+    $$('.milestone', card).forEach((li) => {
+      const code = li.dataset.code || '';
+      let done;
+      if (code === 'OFP') done = completed || released;
+      else if (code === 'TAKEOFF') done = completed || airborne;
+      else if (code === 'LANDING') done = landed;
+      else if (code === 'ONBLOCK') done = completed;
+      else done = completed || leftBlocks;   // GSX boarding, Boarding, Doors closed, Pushback
+      li.classList.toggle('done', done);
+      const isNext = !done && !nextFound;
+      if (isNext) nextFound = true;
+      li.classList.toggle('next', isNext);
+    });
+
+    // The countdown card shows the ACTUAL phase of the flight (not the next milestone):
+    // On stand -> Pushback -> Taxi -> Takeoff -> Airborne -> Landing -> Taxi -> At stand.
+    const phase = completed ? 'at_stand' : flightPhase({
+      status: flightStatus,
+      trackStatus,
+      outMs: outUtc,
+      offMs: offUtc,
+      onMs: onUtc,
+      inMs: inUtc == null ? NaN : inUtc,
+      nowMs: now,
+      gsxKind: gsxPhaseKind(),
+    });
+    const phaseEl = card.querySelector('[data-phase-label]');
+    if (phaseEl) phaseEl.textContent = completed ? 'DONE' : phaseLabel(phase);
+    const phaseCaption = card.querySelector('[data-phase-caption]');
+    if (phaseCaption) phaseCaption.textContent = completed ? 'PROGRESS' : 'STATUS';
+    const phaseIdx = Math.max(0, FLIGHT_PHASES.findIndex(([k]) => k === phase));
+    $$('[data-phase-step]', card).forEach((stepEl) => {
+      const i = Number(stepEl.dataset.phaseStep);
+      stepEl.classList.toggle('done', completed ? i < FLIGHT_PHASES.length - 1 : i < phaseIdx);
+      stepEl.classList.toggle('current', i === phaseIdx);
+    });
+  });
+  updateLegProgress();
+}
+
+/* ---------- fleet ---------- */
+
+const FLEET_PLANE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.6 13.4 4 11.7V9.1l6.6 1.3V5.1a1.4 1.4 0 0 1 2.8 0v5.3L20 9.1v2.6l-6.6 1.7v3.2l2.1 1.5v1.2L12 18.2l-3.5 1.1v-1.2l2.1-1.5z"/></svg>';
+
+function fmtFlightMinutes(minutes) {
+  const total = Math.max(0, Math.round(Number(minutes) || 0));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+function fmtNm(value) {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  return `${n.toLocaleString('en-US')} nm`;
+}
+
+function fmtFuelKg(value) {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  if (n >= 100000) {
+    return `${(n / 1000).toLocaleString('en-US', { maximumFractionDigits: 1 })} t`;
+  }
+  return `${n.toLocaleString('en-US')} kg`;
+}
+
+function regFlightStats(regFlights) {
+  let totalMin = 0;
+  let totalNm = 0;
+  let totalFuel = 0;
+  for (const f of regFlights) {
+    totalMin += Number(f.block_min) || 0;
+    totalNm += Number(f.distance_nm) || 0;
+    totalFuel += Number(f.fuel_burn_kg) || 0;
+  }
+  return { totalMin, totalNm, totalFuel };
+}
+
+function renderFleet() {
+  const board = $('#fleet-board');
+  const summaryEl = $('#fleet-summary');
+  const airlineFiltersEl = $('#fleet-airline-filters');
+  if (!board) return;
+  const airlines = fleetAirlines();
+  const fleet = allFleetAircraft();
+  const countEl = $('#fleet-count');
+
+  if (!fleet.length) {
+    if (countEl) countEl.textContent = '0 aircraft · register your first airframe to get started';
+    if (summaryEl) summaryEl.innerHTML = '';
+    if (airlineFiltersEl) airlineFiltersEl.innerHTML = '';
+    board.innerHTML = '<div class="empty">No airframes in your fleet yet. Use <strong>+ Register airframe</strong> above to add your first aircraft.</div>';
+    if (state.fleetQuery && $('#fleet-search')) $('#fleet-search').value = '';
+    return;
+  }
+
+  const flights = state.flights || [];
+  const cards = fleet.map((ac) => {
+    const regFlights = flights.filter((f) => f.aircraft.reg === ac.reg);
+    const loc = locationSummary(regFlights);
+    const sorted = [...regFlights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+    const live = sorted.find((f) => f.status === 'live') || null;
+    const upcoming = sorted.find((f) => f.status === 'upcoming') || null;
+    const completed = sorted
+      .filter((f) => f.status === 'completed')
+      .sort((a, b) => Date.parse(b.eta_utc) - Date.parse(a.eta_utc));
+    const last = completed[0] || null;
+    const todayCount = regFlights.filter(isTodayFlight).length;
+    const stats = regFlightStats(regFlights);
+    const category = String(ac.category || 'medium').toLowerCase();
+    const extra = OUTSTATION_EXTRA[category] || 10;
+    const minTurnText = ac.min_turn != null ? `${ac.min_turn}'` : '—';
+    const fuelFlow = Number(regFlights[0]?.fuel_flow_kg_h) || 0;
+    const fuelHint = fuelFlow
+      ? `Estimated: block time × typical ${ac.type_icao || 'aircraft'} fuel flow (${fuelFlow} kg/h). Not a flight-plan figure.`
+      : 'Estimated from block time and typical fuel flow for this aircraft type. Not a flight-plan figure.';
+
+    let chip;
+    let stateKey;
+    if (live) {
+      chip = '<span class="chip live">IN FLIGHT</span>';
+      stateKey = 'live';
+    } else if (upcoming) {
+      chip = '<span class="chip upcoming">SCHEDULED</span>';
+      stateKey = 'scheduled';
+    } else if (last) {
+      chip = '<span class="chip completed">ON STAND</span>';
+      stateKey = 'ground';
+    } else {
+      chip = '<span class="badge dim">IDLE</span>';
+      stateKey = 'idle';
+    }
+
+    let nextMain = '—';
+    let nextSub = 'Nothing scheduled';
+    if (upcoming) {
+      const orig = upcoming.origin.iata || upcoming.origin.icao;
+      const dest = upcoming.dest.iata || upcoming.dest.icao;
+      nextMain = `${esc(upcoming.flight_number)} · ${esc(upcoming.etd_local)} ${esc(orig)} → ${esc(dest)}`;
+      nextSub = `${esc(upcoming.eta_local)} ${esc(dest)} LT · ${esc(dateInTz(upcoming.etd_utc, upcoming.origin.tz || 'UTC'))}`;
+    } else if (live) {
+      const orig = live.origin.iata || live.origin.icao;
+      const dest = live.dest.iata || live.dest.icao;
+      nextMain = `${esc(live.flight_number)} · ${esc(orig)} → ${esc(dest)}`;
+      nextSub = `ETA ${esc(live.eta_local)} ${esc(dest)} LT`;
+    } else if (last) {
+      nextSub = `Last flight ${esc(last.flight_number)}`;
+    }
+
+    const baseSet = new Set((state.homeBases || ['LSZH', 'LSGG']).map((b) => String(b).toUpperCase()));
+    const baseReturnFlight = sorted.find((f) =>
+      (f.status === 'live' || f.status === 'upcoming') && baseSet.has(String(f.dest?.icao || '').toUpperCase()));
+    let baseReturn = '';
+    if (baseReturnFlight) {
+      const baseCode = baseReturnFlight.dest.iata || baseReturnFlight.dest.icao;
+      const baseDate = shortDateInTz(baseReturnFlight.eta_utc, baseReturnFlight.dest.tz || 'UTC');
+      baseReturn = `Back ${baseCode} ${baseReturnFlight.eta_local} LT${baseDate ? ` · ${baseDate}` : ''}`;
+    }
+    const locSub = loc.kind === 'home' ? 'Home base · ZRH / GVA' : loc.sub;
+    const timingFlight = live || upcoming;
+    const pilotName = timingFlight?.pilot?.name || last?.pilot?.name || '';
+    const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${ac.photo_thumb_url ? `<img src="${esc(ac.photo_thumb_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}</span>`;
+    return {
+      stateKey,
+      airlineIcao: ac.airline_icao,
+      airlineName: ac.airline_name,
+      search: [
+        ac.reg, ac.type_icao, ac.type_name, ac.msn,
+        ac.manufacturer, ac.model, ac.operator, ac.owner, ac.icao24,
+        ac.airline_name, ac.airline_icao, ac.airline_iata,
+      ].filter(Boolean).join(' ').toLowerCase(),
+      html: `
+        <article class="fleet-row ${stateKey === 'live' ? 'is-live' : ''}" data-fleet-reg="${esc(ac.reg)}" tabindex="0" aria-label="Open airframe profile for ${esc(ac.reg)}">
+          ${thumb}
+          <div class="fleet-row-content">
+            <div class="fleet-row-top">
+              <div class="fleet-row-id-text">
+                <span class="fleet-reg mono">${esc(ac.reg)}</span>
+                <span class="fleet-model">${esc(ac.type_name || ac.type_icao)}</span>
+                <span class="fleet-code mono">${esc(ac.type_icao)}${ac.msn ? ` · MSN ${esc(ac.msn)}` : ''}</span>
+              </div>
+              <div class="fleet-row-status">${chip}${timingFlight ? timingChip(timingFlight) : ''}</div>
+              <div class="fleet-row-loc">
+                <span class="label">Location</span>
+                <strong>${esc(loc.title)}</strong>
+                <small>${esc(locSub)}</small>
+              </div>
+              <div class="fleet-row-next">
+                <span class="label">Next flight</span>
+                <strong class="mono">${nextMain}</strong>
+                <small>${nextSub}</small>
+                ${pilotName ? `<small class="fleet-pilot">Pilot · ${esc(pilotName)}</small>` : ''}
+                ${baseReturn ? `<small class="fleet-base-return">↩ ${esc(baseReturn)}</small>` : ''}
+              </div>
+              <div class="fleet-row-actions">
+                <button type="button" class="btn tiny ghost" data-fleet-profile="${esc(ac.reg)}" title="Open profile for ${esc(ac.reg)}">Profile</button>
+                <button type="button" class="btn tiny ghost" data-fleet-schedule="${esc(ac.reg)}" title="Open aircraft schedule for ${esc(ac.reg)}">Schedule</button>
+                <button type="button" class="btn tiny ghost" data-fleet-rotation="${esc(ac.reg)}" title="View flights for ${esc(ac.reg)}">Flights</button>
+                <button type="button" class="btn tiny ghost" data-fleet-file="${esc(ac.reg)}" title="File a flight with ${esc(ac.reg)}">File flight</button>
+              </div>
+            </div>
+            <div class="fleet-row-stats">
+              <div>
+                <span class="label">Total flight time</span>
+                <strong class="mono">${esc(fmtFlightMinutes(stats.totalMin))}</strong>
+                <small>${regFlights.length} ${regFlights.length === 1 ? 'flight' : 'flights'} · ${todayCount} today</small>
+              </div>
+              <div>
+                <span class="label">Total distance</span>
+                <strong class="mono">${esc(fmtNm(stats.totalNm))}</strong>
+                <small>great-circle total</small>
+              </div>
+              <div>
+                <span class="label">Est. fuel burn</span>
+                <strong class="mono" title="${esc(fuelHint)}">${esc(fmtFuelKg(stats.totalFuel))}</strong>
+                <small>block-time estimate</small>
+              </div>
+              <div>
+                <span class="label">Min gap</span>
+                <strong class="mono">${esc(minTurnText)}</strong>
+                <small title="Outstation = any airport other than the SWISS home bases ZRH / GVA">+${extra}' at outstations (non-base)</small>
+              </div>
+            </div>
+          </div>
+        </article>`,
+    };
+  });
+
+  const liveCount = cards.filter((c) => c.stateKey === 'live').length;
+  const schedCount = cards.filter((c) => c.stateKey === 'scheduled').length;
+  const groundCount = cards.filter((c) => c.stateKey === 'ground').length;
+  const idleCount = cards.filter((c) => c.stateKey === 'idle').length;
+  const airlineCounts = {};
+  airlines.forEach((al) => { airlineCounts[al.icao] = 0; });
+  cards.forEach((c) => { airlineCounts[c.airlineIcao] = (airlineCounts[c.airlineIcao] || 0) + 1; });
+
+  const fleetStats = regFlightStats(flights);
+  if (countEl) {
+    const airlineParts = airlines.map((al) => `${airlineDisplayName(al)} ${airlineCounts[al.icao] || 0}`);
+    countEl.textContent = `${fleet.length} aircraft · ${airlineParts.join(' · ')}`;
+  }
+  if (summaryEl) {
+    summaryEl.innerHTML = `
+      <div class="fleet-kpi"><span>Fleet</span><strong class="mono">${fleet.length}</strong><small>aircraft</small></div>
+      <div class="fleet-kpi live"><span>In flight</span><strong class="mono">${liveCount}</strong><small>airborne</small></div>
+      <div class="fleet-kpi"><span>Scheduled</span><strong class="mono">${schedCount}</strong><small>next flights</small></div>
+      <div class="fleet-kpi"><span>On stand</span><strong class="mono">${groundCount}</strong><small>grounded</small></div>
+      <div class="fleet-kpi"><span>Idle</span><strong class="mono">${idleCount}</strong><small>no flights</small></div>
+      <div class="fleet-kpi total"><span>Total flight time</span><strong class="mono">${esc(fmtFlightMinutes(fleetStats.totalMin))}</strong><small>${flights.length} filed ${flights.length === 1 ? 'flight' : 'flights'}</small></div>
+      <div class="fleet-kpi total"><span>Total distance</span><strong class="mono">${esc(fmtNm(fleetStats.totalNm))}</strong><small>great-circle total</small></div>
+      <div class="fleet-kpi total"><span>Est. fuel burn</span><strong class="mono" title="Estimated from block time and typical fuel flow for each aircraft type — not a flight-plan figure.">${esc(fmtFuelKg(fleetStats.totalFuel))}</strong><small>block-time estimate</small></div>`;
+  }
+
+  if (airlineFiltersEl) {
+    const airlineDefs = [
+      ['all', 'All airlines', fleet.length],
+      ...airlines.map((al) => [al.icao, airlineDisplayName(al), airlineCounts[al.icao] || 0]),
+    ];
+    airlineFiltersEl.innerHTML = airlineDefs.map(([key, label, count]) =>
+      `<button type="button" class="fleet-filter airline-filter${state.fleetAirline === key ? ' active' : ''}" data-fleet-airline-filter="${esc(key)}" aria-pressed="${state.fleetAirline === key}">${esc(label)} <span>${count}</span></button>`).join('');
+  }
+
+  const query = (state.fleetQuery || '').trim().toLowerCase();
+  const visible = cards.filter((c) => {
+    if (state.fleetAirline !== 'all' && c.airlineIcao !== state.fleetAirline) return false;
+    if (query && !c.search.includes(query)) return false;
+    return true;
+  });
+
+  if (!visible.length) {
+    const msg = query
+      ? `No aircraft match “${esc(state.fleetQuery.trim())}”.`
+      : 'No aircraft match the selected airline filter.';
+    board.innerHTML = `<div class="empty">${msg}</div>`;
+    return;
+  }
+
+  const html = [];
+  airlines.forEach((al) => {
+    const airlineCards = visible.filter((c) => c.airlineIcao === al.icao);
+    if (!airlineCards.length) return;
+    html.push(`
+      <section class="fleet-airline airline-${esc(String(al.icao).toLowerCase())}" aria-label="${esc(al.name)} fleet">
+        <header class="fleet-airline-head">
+          <div class="fleet-airline-title">
+            <span class="airline-dot" aria-hidden="true"></span>
+            <div>
+              <h2>${esc(airlineDisplayName(al))}</h2>
+              <span class="fleet-airline-sub">${esc(al.name)} · ${esc(al.iata || '')} ${esc(al.icao)}</span>
+            </div>
+          </div>
+          <span class="fleet-airline-count">${airlineCards.length} ${airlineCards.length === 1 ? 'aircraft' : 'aircraft'}</span>
+        </header>
+        <div class="fleet-rows">${airlineCards.map((c) => c.html).join('')}</div>
+      </section>`);
+  });
+  board.innerHTML = html.join('');
+}
+
+/* ---------- airframe profile & registration ---------- */
+
+function airframePhotoHtml(ac) {
+  const src = ac.photo_url || ac.photo_thumb_url || '';
+  const creditText = ac.photo_credit ? `Photo: ${ac.photo_credit}` : '';
+  const credit = src && creditText
+    ? (ac.photo_page_url
+      ? `<a class="airframe-photo-credit" href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">${esc(creditText)}</a>`
+      : `<span class="airframe-photo-credit">${esc(creditText)}</span>`)
+    : '';
+  return `<figure class="airframe-photo">
+    <span class="airframe-photo-empty">${FLEET_PLANE_SVG}<span>${src ? 'No photo' : 'No photo yet'}</span></span>
+    ${src ? `<img src="${esc(src)}" alt="${esc(ac.reg || '')} ${esc(ac.type_name || '')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}
+    ${credit}
+  </figure>`;
+}
+
+function specTile(label, value, cls = '') {
+  const text = value != null && String(value).trim() ? String(value) : '—';
+  const valueClass = cls.includes('mono') ? 'mono' : '';
+  return `<div class="airframe-spec ${cls}"><span>${esc(label)}</span><strong class="${valueClass}">${esc(text)}</strong></div>`;
+}
+
+function airframeSpecTiles(ac) {
+  const hex = ac.icao24 ? String(ac.icao24).toUpperCase() : null;
+  return [
+    specTile('Manufacturer', ac.manufacturer),
+    specTile('Model / variant', ac.model),
+    specTile('ICAO type', ac.type_icao, 'mono'),
+    specTile('MSN', ac.msn, 'mono'),
+    specTile('ICAO24 hex', hex, 'mono'),
+    specTile('Aircraft class', ac.aircraft_type, 'mono'),
+    specTile('Engines', ac.engines, 'wide'),
+    specTile('Built', ac.built),
+    specTile('First flight', ac.first_flight),
+    specTile('Registered', ac.registered),
+    specTile('Country', ac.country),
+    specTile('Line number', ac.line_number, 'mono'),
+    specTile('Owner', ac.owner, 'wide'),
+    specTile('Operator', ac.operator, 'wide'),
+  ].join('');
+}
+
+function airframeFleetStatus(regFlights) {
+  const sorted = [...regFlights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+  const live = sorted.find((f) => f.status === 'live');
+  if (live) return { label: 'IN FLIGHT', cls: 'red' };
+  const upcoming = sorted.find((f) => f.status === 'upcoming');
+  if (upcoming) return { label: 'SCHEDULED', cls: 'dim' };
+  if (sorted.some((f) => f.status === 'completed')) return { label: 'ON STAND', cls: 'green' };
+  return { label: 'IDLE', cls: 'dim' };
+}
+
+function airframeLinksHtml(ac) {
+  return [
+    ac.airfleets_url ? `<a href="${esc(ac.airfleets_url)}" target="_blank" rel="noopener">Airfleets profile ↗</a>` : '',
+    ac.photo_page_url ? `<a href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">Photo on Planespotters ↗</a>` : '',
+  ].filter(Boolean).join('');
+}
+
+function renderAirframeProfile(ac) {
+  const body = $('#airframe-modal-body');
+  if (!body || !ac) return;
+  const reg = ac.reg;
+  const flights = (state.flights || []).filter((f) => f.aircraft.reg === reg);
+  const status = airframeFleetStatus(flights);
+  const stats = regFlightStats(flights);
+  const profileBases = new Set((state.homeBases || ['LSZH', 'LSGG']).map((b) => String(b).toUpperCase()));
+  const profileReturn = [...flights]
+    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc))
+    .find((f) => (f.status === 'live' || f.status === 'upcoming') && profileBases.has(String(f.dest?.icao || '').toUpperCase()));
+  const category = String(ac.category || ac.suggested_category || 'medium').toLowerCase();
+  const extra = OUTSTATION_EXTRA[category] || 10;
+  const ageText = ac.age_years != null ? `${ac.age_years} yrs` : '—';
+  const minTurn = ac.min_turn != null ? ac.min_turn : (ac.suggested_min_turn || 45);
+  const fuelFlow = Number(flights[0]?.fuel_flow_kg_h) || 0;
+  const fuelTitle = fuelFlow
+    ? `Estimated from block time × typical ${ac.type_icao || category} fuel flow (${fuelFlow} kg/h). Not a flight-plan figure.`
+    : 'Estimated from block time and typical fuel flow for this aircraft type. Not a flight-plan figure.';
+  const opLine = [ac.operator, ac.country].filter(Boolean).join(' · ') || 'Operator not recorded';
+  const links = airframeLinksHtml(ac);
+  const source = ac.profile_source || 'Local fleet entry';
+  const refreshed = ac.profile_updated_at ? ` · refreshed ${fmtZulu(ac.profile_updated_at)}` : '';
+  const refreshing = state.profileHydrating ? 'Refreshing…' : 'Refresh data';
+  body.innerHTML = `
+    <header class="airframe-modal-head">
+      <div>
+        <span class="page-eyebrow">SWISS · Airframe profile</span>
+        <h2 id="airframe-modal-title">${esc(reg)} <span class="airframe-title-type">${esc(ac.type_name || ac.type_icao || '')}</span></h2>
+      </div>
+      <button type="button" class="btn ghost icon-btn" data-close-airframe aria-label="Close airframe profile">✕</button>
+    </header>
+    <div class="airframe-profile-body">
+      <div class="airframe-profile-top">
+        ${airframePhotoHtml(ac)}
+        <div class="airframe-identity">
+          <div class="airframe-badges">
+            <span class="badge ${status.cls}">${status.label}</span>
+            ${ac.operator_icao ? `<span class="badge dim">${esc(ac.operator_icao)}</span>` : ''}
+            ${ac.msn ? `<span class="badge dim">MSN ${esc(ac.msn)}</span>` : ''}
+            ${profileReturn ? `<span class="badge green">↩ BACK ${esc(profileReturn.dest.iata || profileReturn.dest.icao)} ${esc(profileReturn.eta_local)} LT</span>` : ''}
+          </div>
+          <p class="airframe-type-line">${esc(ac.type_name || ac.type_icao || 'Unknown aircraft')}</p>
+          <p class="airframe-op-line">${esc(opLine)}</p>
+          <div class="airframe-quick">
+            <div><span>Age</span><strong>${esc(ageText)}</strong></div>
+            <div><span>Total time</span><strong>${esc(fmtFlightMinutes(stats.totalMin))}</strong></div>
+            <div><span>Distance</span><strong>${esc(fmtNm(stats.totalNm))}</strong></div>
+            <div><span>Fuel est.</span><strong title="${esc(fuelTitle)}">${esc(fmtFuelKg(stats.totalFuel))}</strong></div>
+            <div><span>Flights</span><strong>${flights.length}</strong></div>
+            <div><span>Min gap</span><strong>${esc(String(minTurn))}'</strong></div>
+          </div>
+          <div class="airframe-links">${links || '<span class="muted small">No external profile links yet</span>'}</div>
+        </div>
+      </div>
+      <div class="airframe-specs">${airframeSpecTiles(ac)}</div>
+      <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
+        <div class="airframe-form-head">
+          <strong>Fleet settings</strong>
+          <span class="muted small">Turnaround limits and remarks used by Dispatch</span>
+        </div>
+        <div class="airframe-form-grid">
+          <label>Minimum gap at base (min)
+            <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(minTurn))}" />
+          </label>
+          <label title="Extra minutes added at any airport that is not a SWISS home base (ZRH / GVA)">Outstation buffer (non-base)
+            <input class="outstation-extra" type="text" value="+${extra} min" disabled />
+          </label>
+          <label class="field-wide">Dispatcher notes
+            <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. Based ZRH, hangar 3; preferred short-haul frame">${esc(ac.notes || '')}</textarea>
+          </label>
+        </div>
+        <div class="airframe-form-actions">
+          <span class="muted small">Data: ${esc(source)}${esc(refreshed)}</span>
+          <div>
+            <button type="button" class="btn ghost" data-airframe-refresh ${state.profileHydrating ? 'disabled' : ''}>${refreshing}</button>
+            <button type="submit" class="btn primary">Save settings</button>
+          </div>
+        </div>
+      </form>
+      <div class="airframe-modal-actions">
+        <button type="button" class="btn ghost danger" data-airframe-delete>Remove from fleet</button>
+        <div>
+          <button type="button" class="btn ghost" data-airframe-schedule>Schedule</button>
+          <button type="button" class="btn ghost" data-airframe-flights>View flights</button>
+          <button type="button" class="btn ghost" data-airframe-file>File flight</button>
+          <button type="button" class="btn ghost" data-close-airframe>Close</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function closeAirframeProfile() {
+  const modal = $('#airframe-modal');
+  if (modal) modal.classList.add('hidden');
+  state.profileReg = null;
+}
+
+/* ---------- individual aircraft schedule ---------- */
+
+function closeAircraftSchedule() {
+  $('#schedule-modal')?.classList.add('hidden');
+  state.scheduleReg = null;
+}
+
+function openAircraftSchedule(reg) {
+  const ac = findFleetAircraft(reg);
+  if (!ac) {
+    toast(`Unknown registration: ${reg}`);
+    return;
+  }
+  state.scheduleReg = ac.reg;
+  renderAircraftSchedule(ac);
+  $('#schedule-modal')?.classList.remove('hidden');
+  const body = $('#schedule-body');
+  if (body) body.scrollTop = 0;
+}
+
+function renderAircraftSchedule(ac) {
+  const body = $('#schedule-body');
+  if (!body) return;
+  const flights = (state.flights || [])
+    .filter((f) => f.aircraft?.reg === ac.reg)
+    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc) || a.id - b.id);
+  const airlineName = ac.airline_name || ac.operator || 'Aircraft';
+  const days = new Map();
+  flights.forEach((f) => {
+    const key = dateInTz(f.etd_utc, f.origin.tz || 'UTC');
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(f);
+  });
+  let html = `
+    <header class="schedule-head">
+      <div>
+        <span class="page-eyebrow">${esc(airlineName)} · Aircraft schedule</span>
+        <h2 id="schedule-title">${esc(ac.reg)} <span class="schedule-type">${esc(ac.type_name || ac.type_icao || '')}</span></h2>
+      </div>
+      <button type="button" class="btn ghost icon-btn" data-close-schedule aria-label="Close aircraft schedule">✕</button>
+    </header>
+    <div class="schedule-body">
+      <p class="schedule-intro">Every flight locks ${esc(ac.reg)} from off-blocks to in-block. Another flight overlapping a locked block cannot be filed on this aircraft. Ground gaps show the minimum turnaround applied by Dispatch.</p>`;
+  if (!flights.length) {
+    html += `<div class="empty schedule-empty">No flights planned for ${esc(ac.reg)} yet — the aircraft is available.</div>`;
+  } else {
+    [...days.entries()].forEach(([day, dayFlights]) => {
+      html += `<section class="schedule-day">
+        <header class="schedule-day-head"><span>${esc(formatDay(day) || day)}</span><span>${dayFlights.length} flight${dayFlights.length === 1 ? '' : 's'}</span></header>`;
+      dayFlights.forEach((f) => {
+        const orig = f.origin.iata || f.origin.icao;
+        const dest = f.dest.iata || f.dest.icao;
+        const statusLabel = f.status === 'live' ? 'IN FLIGHT' : f.status === 'completed' ? 'COMPLETED' : 'SCHEDULED';
+        const statusCls = f.status === 'live' ? 'red' : f.status === 'completed' ? 'green' : 'dim';
+        const pilot = flightPilotName(f) ? ` · Pilot ${esc(flightPilotName(f))}` : '';
+        const coord = f.coordinated ? ` · ETD coordinated from ${esc(f.filed_etd_local)} LT` : '';
+        html += `
+          <article class="schedule-item ${esc(f.status || 'upcoming')}">
+            <div class="schedule-time">
+              <strong class="mono">${esc(f.etd_local)}</strong>
+              <span>${esc(orig)} LT</span>
+              <small class="mono">${esc(fmtZulu(f.etd_utc))}</small>
+            </div>
+            <div class="schedule-main">
+              <div class="schedule-line">
+                <span class="flt mono">${esc(f.flight_number)}</span>
+                <span class="route">${esc(orig)} → ${esc(dest)}</span>
+                <span class="badge ${statusCls}">${statusLabel}</span>
+                ${timingChip(f)}
+              </div>
+              <div class="schedule-meta">ETA ${esc(f.eta_local)} ${esc(dest)} LT (${esc(fmtZulu(f.eta_utc))}) · ${esc(String(f.block_min))}' block${pilot}${coord}</div>
+              ${f.notes ? `<div class="schedule-meta">RMK · ${esc(f.notes)}</div>` : ''}
+            </div>
+          </article>`;
+        const iv = flightLockInterval(f);
+        const next = flights[flights.indexOf(f) + 1];
+        if (!iv) return;
+        const arrivalTurn = Number(f.arrival_briefing?.turnaround?.min_turn) || 0;
+        if (next) {
+          const gapMin = Math.round((Date.parse(next.etd_utc) - iv.end) / 60000);
+          const req = next.turn ? Number(next.turn.min_turn) : arrivalTurn;
+          const where = next.origin.iata || next.origin.icao;
+          const reqText = req ? ` · min ${req}' ${next.turn?.is_home_base ? 'home base' : 'outstation'} turnaround` : '';
+          const slack = next.turn ? ` · slack ${esc(String(next.turn.slack_min))}'` : '';
+          html += `<div class="schedule-gap ${gapMin >= req ? 'lock-free' : ''}"><strong>${gapMin} min on ground at ${esc(where)}</strong>${esc(reqText)}${slack}</div>`;
+        } else if (arrivalTurn) {
+          const earliest = new Date(iv.end + arrivalTurn * 60000).toISOString().slice(11, 16);
+          const role = f.arrival_briefing?.turnaround?.is_home_base ? 'home base' : 'outstation';
+          html += `<div class="schedule-gap"><strong>Earliest next off-blocks ${earliest}Z</strong> · ${arrivalTurn}' ${role} turnaround at ${esc(dest)}</div>`;
+        }
+      });
+      html += '</section>';
+    });
+  }
+  html += `
+      <div class="schedule-actions">
+        <span class="muted small">Aircraft schedules are shared across all pilots.</span>
+        <div>
+          <button type="button" class="btn ghost" data-schedule-file="${esc(ac.reg)}">File flight with ${esc(ac.reg)}</button>
+          <button type="button" class="btn ghost" data-close-schedule>Close</button>
+        </div>
+      </div>
+    </div>`;
+  body.innerHTML = html;
+}
+
+function openAirframeProfile(reg) {
+  const ac = findFleetAircraft(reg);
+  if (!ac) {
+    toast(`Unknown registration: ${reg}`);
+    return;
+  }
+  state.profileReg = ac.reg;
+  renderAirframeProfile(ac);
+  $('#airframe-modal')?.classList.remove('hidden');
+  if (!ac.profile_updated_at && !state.profileHydrating) {
+    hydrateAirframeProfile(ac.reg, false);
+  }
+}
+
+async function hydrateAirframeProfile(reg, force = false) {
+  if (state.profileHydrating) return;
+  state.profileHydrating = true;
+  const btn = $('#airframe-profile-form [data-airframe-refresh]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Refreshing…'; }
+  try {
+    const data = await api(`/api/airframes/lookup?reg=${encodeURIComponent(reg)}${force ? '&force=true' : ''}`);
+    await refreshMeta();
+    refreshFleetSelects();
+    renderFleet();
+    if (state.profileReg === reg && !$('#airframe-modal')?.classList.contains('hidden')) {
+      const updated = findFleetAircraft(reg);
+      if (updated) renderAirframeProfile(updated);
+    }
+    if (force) {
+      toast(data.airframe?.photo_url ? 'Airframe data and photo refreshed' : 'Airframe data refreshed', 'ok');
+    }
+  } catch (e) {
+    if (force) toast(e.message);
+  } finally {
+    state.profileHydrating = false;
+    const liveBtn = $('#airframe-profile-form [data-airframe-refresh]');
+    if (liveBtn) { liveBtn.disabled = false; liveBtn.textContent = 'Refresh data'; }
+  }
+}
+
+async function saveAirframeProfile(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const reg = form?.dataset?.reg;
+  if (!reg) return;
+  const fd = new FormData(form);
+  const payload = {
+    notes: String(fd.get('notes') || ''),
+  };
+  const turn = String(fd.get('min_turn') || '').trim();
+  if (turn !== '') payload.min_turn = Number(turn);
+  const btn = form.querySelector('button[type="submit"]');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api(`/api/aircraft/${encodeURIComponent(reg)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    await refreshMeta();
+    refreshFleetSelects();
+    await loadFlights();
+    renderFleet();
+    const updated = findFleetAircraft(reg);
+    if (updated && state.profileReg === reg) renderAirframeProfile(updated);
+    const shifts = Array.isArray(data.shifts) ? data.shifts.length : 0;
+    toast(
+      shifts
+        ? `Saved — ${shifts} downstream flight${shifts === 1 ? '' : 's'} recalculated`
+        : 'Airframe settings saved',
+      'ok',
+    );
+  } catch (e) {
+    toast(e.message);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function removeAirframeFromFleet(reg) {
+  if (!window.confirm(`Remove ${reg} from your SWISS fleet?\n\nFiled flights on this airframe must be cancelled first.`)) return;
+  try {
+    await api(`/api/aircraft/${encodeURIComponent(reg)}`, { method: 'DELETE' });
+    closeAirframeProfile();
+    await refreshMeta();
+    refreshFleetSelects();
+    renderFleet();
+    toast(`${reg} removed from the fleet`, 'ok');
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function openFleetFlights(reg) {
+  closeAirframeProfile();
+  state.chainFilter = reg;
+  const filter = $('#chain-filter');
+  if (filter) filter.value = reg;
+  const regFlights = (state.flights || []).filter((f) => f.aircraft.reg === reg);
+  const pick = regFlights.find((f) => f.status === 'live')
+    || regFlights.find((f) => f.status === 'upcoming')
+    || regFlights[regFlights.length - 1];
+  if (pick) state.selectedId = pick.id;
+  setTab('rotation');
+  renderChain();
+  renderWatch();
+}
+
+function openFleetFile(reg) {
+  closeAirframeProfile();
+  setTab('flightplan');
+  resetForm({ aircraft: reg });
+  requestAnimationFrame(() => {
+    $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#f-flight-number')?.focus({ preventScroll: true });
+  });
+}
+
+/* ---------- register airframe modal ---------- */
+
+function setRegisterStatus(text, isError = false) {
+  const el = $('#airframe-register-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('error', !!isError);
+}
+
+function openRegisterModal() {
+  const modal = $('#register-modal');
+  if (!modal) return;
+  state.registerResults = [];
+  state.registerPreview = null;
+  state.registerManual = false;
+  state.registerBusy = false;
+  state.registerSeq += 1;
+  if (state.registerSearchTimer) {
+    clearTimeout(state.registerSearchTimer);
+    state.registerSearchTimer = null;
+  }
+  const input = $('#airframe-search-input');
+  if (input) input.value = '';
+  const results = $('#airframe-search-results');
+  if (results) results.innerHTML = '';
+  const preview = $('#airframe-preview');
+  if (preview) preview.innerHTML = '';
+  setRegisterStatus('');
+  modal.classList.remove('hidden');
+  setTimeout(() => input?.focus(), 30);
+}
+
+function closeRegisterModal() {
+  const modal = $('#register-modal');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  state.registerSeq += 1;
+  state.registerResults = [];
+  state.registerPreview = null;
+  state.registerManual = false;
+  state.registerBusy = false;
+}
+
+function renderAirframeSearchResults() {
+  const host = $('#airframe-search-results');
+  if (!host) return;
+  host.innerHTML = state.registerResults.map((a) => `
+    <button type="button" class="airframe-result" role="option" data-airframe-pick="${esc(a.reg)}">
+      <span class="airframe-result-reg">${esc(a.reg)}</span>
+      <span class="airframe-result-main">
+        <strong>${esc(a.type_name || a.type_icao || 'Unknown type')}${a.msn ? ` · MSN ${esc(a.msn)}` : ''}</strong>
+        <small>${esc([a.operator, a.built ? `built ${String(a.built).slice(0, 4)}` : '', a.type_icao].filter(Boolean).join(' · ') || 'No operator recorded')}</small>
+      </span>
+      <span class="airframe-result-side">${a.in_fleet ? '<span class="badge green">IN FLEET</span>' : '<span class="badge dim">SELECT</span>'}</span>
+    </button>`).join('');
+}
+
+async function searchAirframesLocal(query) {
+  const q = String(query || '').trim();
+  const resultsEl = $('#airframe-search-results');
+  if (!resultsEl) return;
+  if (!q) {
+    state.registerResults = [];
+    resultsEl.innerHTML = '';
+    return;
+  }
+  const seq = ++state.registerSeq;
+  let data;
+  try {
+    data = await api(`/api/airframes/search?q=${encodeURIComponent(q)}&limit=10`);
+  } catch (e) {
+    if (seq === state.registerSeq) setRegisterStatus(e.message, true);
+    return;
+  }
+  if (seq !== state.registerSeq) return;
+  state.registerResults = data.airframes || [];
+  renderAirframeSearchResults();
+  if (state.registerResults.length) setRegisterStatus('');
+  else setRegisterStatus(`No local matches for “${q}”. Press Enter or click Look up to search online.`);
+}
+
+async function lookupAirframeRegistration(value) {
+  const reg = String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!reg || state.registerBusy) return;
+  const seq = ++state.registerSeq;
+  state.registerManual = false;
+  state.registerPreview = null;
+  const previewEl = $('#airframe-preview');
+  if (previewEl) previewEl.innerHTML = '';
+  setRegisterStatus(`Looking up ${reg}…`);
+  const btn = $('#airframe-lookup-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Looking up…'; }
+  try {
+    const data = await api(`/api/airframes/lookup?reg=${encodeURIComponent(reg)}`);
+    if (seq !== state.registerSeq) return;
+    state.registerPreview = data.airframe;
+    setRegisterStatus('');
+    renderAirframePreview();
+  } catch (e) {
+    if (seq !== state.registerSeq) return;
+    state.registerPreview = { notFound: true, reg, error: e.message };
+    state.registerManual = false;
+    setRegisterStatus(e.message, true);
+    renderAirframePreview();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Look up'; }
+  }
+}
+
+function renderAirframePreview() {
+  const host = $('#airframe-preview');
+  if (!host) return;
+  const preview = state.registerPreview;
+  if (!preview) {
+    host.innerHTML = '';
+    return;
+  }
+  if (preview.notFound) {
+    if (state.registerManual) {
+      renderManualAirframeForm(preview.reg || '');
+      return;
+    }
+    host.innerHTML = `
+      <div class="airframe-preview-card">
+        <div class="airframe-preview-actions">
+          <span class="muted small">No aircraft matched <strong class="mono">${esc(preview.reg || '')}</strong> in the database or online lookup.</span>
+          <div><button type="button" class="btn ghost" data-register-manual="${esc(preview.reg || '')}">Register manually</button></div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const ac = preview;
+  const inFleet = !!ac.in_fleet;
+  const category = ac.suggested_category || 'medium';
+  const extra = OUTSTATION_EXTRA[category] || 10;
+  const links = airframeLinksHtml(ac);
+  const source = ac.profile_source || 'Local database';
+  const opLine = [ac.operator, ac.country].filter(Boolean).join(' · ') || 'Operator not recorded';
+  host.innerHTML = `
+    <div class="airframe-preview-card">
+      <div class="airframe-preview-top">
+        ${airframePhotoHtml(ac)}
+        <div class="airframe-identity">
+          <div class="airframe-badges">
+            ${inFleet ? '<span class="badge green">ALREADY IN FLEET</span>' : '<span class="badge dim">READY TO REGISTER</span>'}
+            ${ac.operator_icao ? `<span class="badge dim">${esc(ac.operator_icao)}</span>` : ''}
+            ${ac.age_years != null ? `<span class="badge dim">${ac.age_years} yrs</span>` : ''}
+          </div>
+          <p class="airframe-type-line">${esc(ac.type_name || ac.type_icao || 'Unknown aircraft')}</p>
+          <p class="airframe-op-line">${esc(opLine)}</p>
+          <div class="airframe-links">${links || '<span class="muted small">No external profile links yet</span>'}</div>
+        </div>
+      </div>
+      <div class="airframe-specs">${airframeSpecTiles(ac)}</div>
+      ${inFleet ? `
+        <div class="airframe-preview-actions">
+          <span class="muted small"><strong class="mono">${esc(ac.reg)}</strong> is already registered in your fleet.</span>
+          <div><button type="button" class="btn primary" data-open-fleet-profile="${esc(ac.reg)}">Open profile</button></div>
+        </div>` : `
+        <form id="register-preview-form" class="airframe-preview-form" data-reg="${esc(ac.reg)}" autocomplete="off">
+          <label>Minimum gap at base (min)
+            <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(ac.suggested_min_turn || 45))}" />
+          </label>
+          <label title="Extra minutes added at any airport that is not a SWISS home base (ZRH / GVA)">Outstation buffer (non-base)
+            <input class="outstation-extra" type="text" value="+${extra} min" disabled />
+          </label>
+          <label class="field-wide">Dispatcher notes (optional)
+            <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. First A220 for short SWISS rotations"></textarea>
+          </label>
+          <div class="field-wide airframe-preview-actions">
+            <span class="muted small">Data: ${esc(source)}${ac.profile_updated_at ? ` · refreshed ${esc(fmtZulu(ac.profile_updated_at))}` : ''}</span>
+            <div><button type="submit" class="btn primary" id="register-confirm-btn">Register ${esc(ac.reg)}</button></div>
+          </div>
+        </form>`}
+    </div>`;
+}
+
+function renderManualAirframeForm(reg) {
+  const host = $('#airframe-preview');
+  if (!host) return;
+  host.innerHTML = `
+    <form id="register-manual-form" class="airframe-manual-form" autocomplete="off">
+      <label>Registration
+        <input name="reg" type="text" value="${esc(reg || '')}" placeholder="HB-…" required maxlength="10" spellcheck="false" />
+      </label>
+      <label>ICAO type code (required)
+        <input name="type_icao" type="text" placeholder="e.g. A320" required maxlength="8" spellcheck="false" />
+      </label>
+      <label>Type name
+        <input name="type_name" type="text" placeholder="e.g. Airbus A320-214" maxlength="60" />
+      </label>
+      <label>Manufacturer
+        <input name="manufacturer" type="text" placeholder="e.g. Airbus" maxlength="60" />
+      </label>
+      <label>Model / variant
+        <input name="model" type="text" placeholder="e.g. A320-214" maxlength="60" />
+      </label>
+      <label>MSN
+        <input name="msn" type="text" placeholder="e.g. 545" maxlength="20" spellcheck="false" />
+      </label>
+      <label>Minimum gap at base (min)
+        <input name="min_turn" type="number" min="10" max="240" step="1" value="45" />
+      </label>
+      <label title="Extra minutes added at any airport that is not a SWISS home base (ZRH / GVA)">Outstation buffer (non-base)
+        <input class="outstation-extra" type="text" value="+10 min" disabled />
+      </label>
+      <label class="field-wide">Dispatcher notes (optional)
+        <textarea name="notes" rows="2" maxlength="500" placeholder="Optional remarks"></textarea>
+      </label>
+      <div class="field-wide airframe-preview-actions">
+        <span class="muted small">Manual airframes are saved to the local database. You can refresh data online later from the profile card.</span>
+        <div><button type="submit" class="btn primary" id="register-manual-submit">Register manually</button></div>
+      </div>
+    </form>`;
+}
+
+async function submitAirframeRegistration(payload, btn) {
+  if (state.registerBusy) return;
+  state.registerBusy = true;
+  if (btn) btn.disabled = true;
+  setRegisterStatus('Registering airframe…');
+  try {
+    const data = await api('/api/aircraft', { method: 'POST', body: JSON.stringify(payload) });
+    state.registerBusy = false;
+    await refreshMeta();
+    refreshFleetSelects();
+    renderFleet();
+    closeRegisterModal();
+    const ac = data.aircraft || {};
+    toast(`${ac.reg} registered · ${ac.type_name || ac.type_icao}`, 'ok');
+    openAirframeProfile(ac.reg);
+  } catch (e) {
+    state.registerBusy = false;
+    setRegisterStatus(e.message, true);
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ---------- dispatcher assistant ---------- */
+
+const ASSISTANT_STORAGE_KEY = 'dispatch.assistant.v1';
+
+function assistantWelcomeMessage() {
+  return {
+    role: 'assistant',
+    local: true,
+    content: "Hi! I'm your Dispatcher Assistant. I can help you plan flights, organise your day, explain delays and turnarounds, or answer questions about your fleet and schedule. What would you like to do?",
+  };
+}
+
+function loadAssistant() {
+  if (state.assistantLoaded) return;
+  state.assistantLoaded = true;
+  try {
+    const raw = localStorage.getItem(ASSISTANT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        state.assistantMessages = parsed
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .slice(-40);
+      }
+    }
+  } catch { /* storage unavailable */ }
+  if (!state.assistantMessages.length) state.assistantMessages = [assistantWelcomeMessage()];
+}
+
+function saveAssistant() {
+  try {
+    const saved = state.assistantMessages
+      .filter((m) => !m.error && !m.local && (m.role === 'user' || m.role === 'assistant'))
+      .slice(-40);
+    localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify(saved));
+  } catch { /* storage unavailable */ }
+}
+
+function formatAssistantText(text) {
+  return esc(text)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\n/g, '<br>');
+}
+
+function renderAssistant() {
+  const host = $('#assistant-messages');
+  if (!host) return;
+  loadAssistant();
+  const modelEl = $('#assistant-model');
+  if (modelEl) modelEl.textContent = state.assistantModel || state.meta?.assistant_model || 'NVIDIA NIM';
+  const bubbles = state.assistantMessages.map((m) => {
+    const role = m.role === 'user' ? 'user' : 'assistant';
+    const who = role === 'user' ? 'You' : 'Assistant';
+    const actions = Array.isArray(m.actions) ? m.actions : [];
+    const actionsHtml = actions.length
+      ? `<ul class="assistant-actions">${actions.map((action) =>
+        `<li class="${action.ok ? 'ok' : 'fail'}"><span aria-hidden="true">${action.ok ? '✓' : '✕'}</span>${esc(action.detail || action.name || 'Action')}</li>`).join('')}</ul>`
+      : '';
+    return `
+      <div class="assistant-msg ${role}${m.error ? ' error' : ''}">
+        <span class="assistant-msg-who">${who}</span>
+        <div class="assistant-bubble">${formatAssistantText(m.content)}${actionsHtml}</div>
+      </div>`;
+  });
+  if (state.assistantBusy) {
+    bubbles.push(`
+      <div class="assistant-msg assistant typing">
+        <span class="assistant-msg-who">Assistant</span>
+        <div class="assistant-bubble"><span class="assistant-dots"><i></i><i></i><i></i></span> Thinking…</div>
+      </div>`);
+  }
+  host.innerHTML = bubbles.join('');
+  host.scrollTop = host.scrollHeight;
+  const sendBtn = $('#assistant-send');
+  if (sendBtn) sendBtn.disabled = state.assistantBusy;
+}
+
+function autoGrowAssistantInput() {
+  const input = $('#assistant-input');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+}
+
+async function sendAssistantMessage(preset = null) {
+  const input = $('#assistant-input');
+  if (!input) return;
+  const content = String(preset != null ? preset : input.value).trim();
+  if (!content || state.assistantBusy) return;
+  loadAssistant();
+  state.assistantMessages.push({ role: 'user', content });
+  if (preset == null) input.value = '';
+  autoGrowAssistantInput();
+  state.assistantBusy = true;
+  saveAssistant();
+  renderAssistant();
+  try {
+    const history = state.assistantMessages
+      .filter((m) => !m.error && !m.local && (m.role === 'user' || m.role === 'assistant'))
+      .slice(-24)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const data = await api('/api/assistant/chat', {
+      method: 'POST',
+      body: JSON.stringify({ messages: history }),
+    });
+    state.assistantMessages.push({
+      role: 'assistant',
+      content: data.reply || '',
+      actions: Array.isArray(data.actions) ? data.actions : [],
+    });
+    if (data.model) {
+      state.assistantModel = data.model;
+      const modelEl = $('#assistant-model');
+      if (modelEl) modelEl.textContent = data.model;
+    }
+    if (data.changed) {
+      // The assistant filed/amended/deleted flights or changed settings/aircraft:
+      // refresh everything so the rest of the app matches the new state.
+      try {
+        await refreshMeta();
+        refreshFleetSelects();
+        await refreshSettingsCache();
+        await loadFlights({ force: true });
+        renderChain();
+        renderWatch();
+        renderHome();
+        renderFleet();
+      } catch { /* non-fatal: next Refresh will resync */ }
+    }
+  } catch (e) {
+    state.assistantMessages.push({ role: 'assistant', content: e.message, error: true });
+  } finally {
+    state.assistantBusy = false;
+    saveAssistant();
+    renderAssistant();
+    input.focus();
+  }
+}
+
+function clearAssistantChat() {
+  state.assistantMessages = [assistantWelcomeMessage()];
+  state.assistantBusy = false;
+  saveAssistant();
+  renderAssistant();
+  $('#assistant-input')?.focus();
+}
+
+/* ---------- auto-update pill (GET /api/update, POST /api/update/apply) ---------- */
+
+function renderUpdatePill() {
+  const u = state.update;
+  const pill = $('#update-pill');
+  const text = $('#update-pill-text');
+  if (!pill || !text) return;
+  if (!u || !u.configured) {
+    pill.classList.add('hidden');
+    return;
+  }
+  if (u.ready) {
+    pill.classList.remove('hidden');
+    pill.classList.add('ready');
+    pill.disabled = false;
+    const notes = u.notes ? `\n${u.notes}` : '';
+    pill.title = `SWISS Dispatch ${u.version} has been downloaded and will be installed when Dispatch restarts.${notes}`;
+    text.textContent = `Restart to update v${u.version}`;
+  } else if (u.available || u.downloading || u.checking) {
+    pill.classList.remove('hidden', 'ready');
+    pill.disabled = true;
+    text.textContent = u.version ? `Downloading update v${u.version}...` : 'Checking for updates...';
+    pill.title = 'SWISS Dispatch downloads updates in the background.';
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
+async function refreshUpdateStatus(force = false) {
+  try {
+    const data = force
+      ? await api('/api/update/check', { method: 'POST' })
+      : await api('/api/update');
+    state.update = data;
+    renderUpdatePill();
+    return data;
+  } catch (e) {
+    return null;   // updates are best-effort; never disturb the app
+  }
+}
+
+async function installUpdate() {
+  const u = state.update;
+  if (!u || !u.ready) return;
+  const pill = $('#update-pill');
+  const text = $('#update-pill-text');
+  if (pill) pill.disabled = true;
+  if (text) text.textContent = 'Restarting...';
+  toast(`Restarting SWISS Dispatch ${u.version}...`);
+  try {
+    await api('/api/update/apply', { method: 'POST' });
+  } catch (e) {
+    toast(e.message);
+    refreshUpdateStatus(true);
+  }
+}
+
+/* ---------- polling & settings ---------- */
+
+async function poll() {
+  if (!state.appStarted || state.polling || uiSuspended()) return;
+  state.polling = true;
+  try {
+    await loadFlights();
+  } catch (e) {
+    /* transient errors are surfaced by loadFlights / the next successful poll */
+  } finally {
+    state.polling = false;
+  }
+}
+
+// Poll every 30 s only while a flight is actually moving, otherwise every 60 s.
+let pollTimer = null;
+
+function livePollingActive() {
+  return (state.flights || []).some((f) => {
+    if (f.status === 'completed') return false;
+    const trackStatus = f.track && f.track.status;
+    return f.status === 'live' || trackStatus === 'airborne' || trackStatus === 'landed';
+  });
+}
+
+function schedulePoll(delay = null) {
+  if (pollTimer) clearTimeout(pollTimer);
+  const wait = delay != null ? delay : (livePollingActive() ? 30000 : 60000);
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    await poll();
+    schedulePoll();
+  }, wait);
+}
+
+async function refreshMeta() {
+  state.meta = await api('/api/meta');
+  applyMetaToChrome();
+}
+
+async function openSettings() {
+  const modal = $('#settings-modal');
+  const form = $('#settings-form');
+  const status = $('#settings-status');
+  let data;
+  try {
+    data = await api('/api/settings');
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  const values = data.values || {};
+  const effective = data.effective || {};
+  const env = data.env_defaults || {};
+  const configured = data.configured || {};
+  const stored = data.stored_secrets || {};
+  const f = form.elements;
+
+  f.pilot_name.value = values.pilot_name || '';
+  f.pilot_name.placeholder = env.pilot_name ? `default: ${env.pilot_name}` : 'e.g. Alex';
+  f.simbrief_user.value = values.simbrief_user || '';
+  f.elevatex_user_id.value = values.elevatex_user_id || '';
+  f.elevatex_url.value = values.elevatex_url || '';
+  f.elevatex_api_key.value = '';
+  f.tracker.value = (data.tracker || state.meta?.tracker) === 'volanta' ? 'volanta' : 'elevatex';
+  f.volanta_username.value = values.volanta_username || '';
+  f.volanta_api_token.value = '';
+  f.nvidia_model.value = values.nvidia_model || '';
+  f.nvidia_api_key.value = '';
+
+  f.simbrief_user.placeholder = env.simbrief_user ? `env: ${env.simbrief_user}` : 'e.g. 123456';
+  f.elevatex_user_id.placeholder = env.elevatex_user_id
+    ? `env: ${env.elevatex_user_id}` : 'your ElevateX user ID / username';
+  f.elevatex_url.placeholder = env.elevatex_url || 'https://api.elevatex.app/live/elvtx-traffic.json';
+  f.elevatex_api_key.placeholder = configured.elevatex_api_key
+    ? (stored.elevatex_api_key ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
+    : 'not set (optional)';
+  f.volanta_username.placeholder = env.volanta_username
+    ? `env: ${env.volanta_username}` : 'your Volanta username';
+  f.volanta_api_token.placeholder = configured.volanta_api_token
+    ? (stored.volanta_api_token ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
+    : 'not set (optional)';
+  form.dataset.envVolanta = env.volanta_username ? '1' : '';
+  toggleTrackerSettings();
+  f.nvidia_model.placeholder = `default: ${env.nvidia_model || 'meta/llama-3.3-70b-instruct'}`;
+  f.nvidia_api_key.placeholder = configured.nvidia_api_key
+    ? (stored.nvidia_api_key ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
+    : 'nvapi-…';
+  $$('[data-clear-secret]', form).forEach((btn) => {
+    btn.classList.toggle('hidden', !stored[btn.dataset.clearSecret]);
+  });
+
+  const auth = state.meta?.auth || {};
+  const profileFieldset = $('#settings-profile-fieldset');
+  if (profileFieldset) {
+    const signedIn = !!(auth.configured && auth.authenticated && auth.user);
+    profileFieldset.classList.toggle('hidden', !signedIn);
+    if (signedIn) {
+      $('#settings-profile-name').textContent = auth.user.display_name || 'Pilot';
+      $('#settings-profile-email').textContent = auth.user.email || '';
+      f.pilot_name.value = auth.user.display_name || f.pilot_name.value;
+    }
+  }
+
+  status.textContent = '';
+  status.classList.remove('error');
+  modal.classList.remove('hidden');
+  if (f.tracker.value === 'volanta') f.volanta_username.focus();
+  else f.elevatex_user_id.focus();
+}
+
+function toggleTrackerSettings() {
+  const select = $('#settings-tracker');
+  const value = select?.value === 'volanta' ? 'volanta' : 'elevatex';
+  $('#tracker-elevatex')?.classList.toggle('hidden', value !== 'elevatex');
+  $('#tracker-volanta')?.classList.toggle('hidden', value !== 'volanta');
+}
+
+function closeSettings() {
+  $('#settings-modal').classList.add('hidden');
+}
+
+async function saveSettings(ev) {
+  ev.preventDefault();
+  const form = $('#settings-form');
+  const f = form.elements;
+  const status = $('#settings-status');
+  const tracker = f.tracker.value === 'volanta' ? 'volanta' : 'elevatex';
+  const volantaUsername = f.volanta_username.value.trim().replace(/^@+/, '');
+  if (tracker === 'volanta' && !volantaUsername && form.dataset.envVolanta !== '1') {
+    status.textContent = 'Enter your Volanta username to use Volanta tracking.';
+    status.classList.add('error');
+    f.volanta_username.focus();
+    return;
+  }
+  const payload = {
+    tracker,
+    pilot_name: f.pilot_name.value.trim(),
+    simbrief_user: f.simbrief_user.value.trim(),
+    elevatex_user_id: f.elevatex_user_id.value.trim(),
+    elevatex_url: f.elevatex_url.value.trim(),
+    volanta_username: volantaUsername,
+    nvidia_model: f.nvidia_model.value.trim(),
+  };
+  const key = f.elevatex_api_key.value.trim();
+  if (key) payload.elevatex_api_key = key;
+  const volantaToken = f.volanta_api_token.value.trim();
+  if (volantaToken) payload.volanta_api_token = volantaToken;
+  const nvidiaKey = f.nvidia_api_key.value.trim();
+  if (nvidiaKey) payload.nvidia_api_key = nvidiaKey;
+
+  status.textContent = 'Saving…';
+  status.classList.remove('error');
+  try {
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) });
+  } catch (e) {
+    status.textContent = e.message;
+    status.classList.add('error');
+    toast(e.message);
+    return;
+  }
+  try {
+    await refreshMeta();
+    await refreshSettingsCache();
+  } catch (e) {
+    toast(e.message);
+  }
+  closeSettings();
+  toast('Settings saved', 'ok');
+  await loadFlights({ force: true });
+}
+
+async function clearSavedSecret(key) {
+  try {
+    await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ [key]: '' }) });
+    await refreshMeta();
+    await refreshSettingsCache();
+    toast('Saved key cleared', 'ok');
+    await openSettings();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/* ---------- pilot auth (Supabase profiles) ---------- */
+
+function setAuthStatus(text, isError = false, isOk = false) {
+  const el = $('#auth-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('error', !!isError);
+  el.classList.toggle('ok', !!isOk);
+}
+
+/* ---------- pilot profile modal: SWISS identity card (photo, full name, age, SimBrief ID) ---------- */
+
+let profilePhotoDraft = null; // null = unchanged, string = new data URL, '' = photo removed
+let profileCardFlipped = false; // identity card front/back state
+
+function initialsFromName(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'P';
+  const first = parts[0][0] || '';
+  const last = parts.length > 1 ? parts[parts.length - 1][0] : '';
+  return `${first}${last}`.toUpperCase() || 'P';
+}
+
+function profileAge(dob) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dob || '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const birth = new Date(year, month - 1, day);
+  if (Number.isNaN(birth.getTime()) || birth > today) return null;
+  let age = today.getFullYear() - year;
+  if (today.getMonth() < month - 1 || (today.getMonth() === month - 1 && today.getDate() < day)) age -= 1;
+  return age >= 0 && age <= 130 ? age : null;
+}
+
+const PROFILE_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function profileDobLabel(dob) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dob || '').trim());
+  if (!m) return '';
+  const month = PROFILE_MONTHS[Number(m[2]) - 1] || m[2];
+  return `${String(Number(m[3])).padStart(2, '0')} ${month} ${m[1]}`;
+}
+
+function currentProfile() {
+  const meta = state.meta || {};
+  const p = meta.profile || {};
+  const user = meta.auth?.configured && meta.auth?.authenticated ? meta.auth.user : null;
+  const display = String(p.display_name || user?.display_name || meta.pilot_name || 'Pilot').trim() || 'Pilot';
+  return {
+    signed_in: Boolean(p.signed_in ?? user),
+    id: p.id || user?.id || '',
+    email: p.email || user?.email || '',
+    display_name: display,
+    full_name: String(p.full_name || user?.full_name || display).trim(),
+    date_of_birth: p.date_of_birth || user?.date_of_birth || '',
+    simbrief_user: p.simbrief_user || user?.simbrief_user || '',
+    photo: p.photo || '',
+    home_bases: p.home_bases || meta.home_bases || ['LSZH', 'LSGG'],
+  };
+}
+
+function idCardDigits(p) {
+  return String(p.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'LOCAL';
+}
+
+function idCardValidThru() {
+  const now = new Date();
+  const year = now.getFullYear() + 2;
+  return `${String(now.getMonth() + 1).padStart(2, '0')}/${String(year).slice(-2)}`;
+}
+
+// Machine-readable-zone style name: SURNAME<<GIVEN<NAMES, A-Z and '<' only.
+function mrzName(fullName) {
+  const parts = String(fullName || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z ]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'PILOT';
+  if (parts.length === 1) return parts[0];
+  return `${parts[parts.length - 1]}<<${parts.slice(0, -1).join('<')}`;
+}
+
+function mrzPad(text, length = 44) {
+  const clean = String(text || '').toUpperCase().replace(/[^A-Z0-9<]/g, '<');
+  return (clean + '<'.repeat(length)).slice(0, length);
+}
+
+function profileCardHtml() {
+  const p = currentProfile();
+  const photo = profilePhotoDraft != null ? profilePhotoDraft : p.photo;
+  const name = p.full_name || p.display_name || 'Pilot';
+  const age = profileAge(p.date_of_birth);
+  const dobLabel = profileDobLabel(p.date_of_birth);
+  const homeBases = (p.home_bases || []).join(' / ') || 'LSZH / LSGG';
+  const digits = idCardDigits(p);
+  const cardNo = `CH-${digits}`;
+  const validThru = idCardValidThru();
+  const simbrief = p.simbrief_user || '';
+  const dobDigits = (p.date_of_birth || '').replace(/-/g, '').slice(2);
+  const mrzLine1 = mrzPad(`IDCHEDISPATCH<<${mrzName(name)}`);
+  const mrzLine2 = mrzPad(`${digits}<${simbrief ? `SIM${simbrief}` : ''}<<CH${dobDigits || ''}<<${validThru.replace('/', '')}`);
+  // Long names step down in size (and clamp to two lines) so they never collide with the data grid.
+  const nameClass = name.length > 34 ? ' is-xlong' : name.length > 21 ? ' is-long' : '';
+  return `
+    <section class="id-card${profileCardFlipped ? ' flipped' : ''}" id="id-card" aria-label="SWISS pilot identity card" title="Click to flip the card">
+      <div class="id-card-inner">
+        <div class="id-face id-front">
+          <svg class="idf-deco" viewBox="0 0 520 330" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M226 -8 L548 -8 L548 204 C 432 170, 322 96, 226 -8 Z" fill="#cc0000"/>
+            <path d="M312 -8 L548 -8 L548 128 C 472 102, 386 56, 312 -8 Z" fill="#990000" opacity="0.5"/>
+          </svg>
+          <header class="idf-head">
+            <img class="idf-logo" src="/static/swiss-logo-official.svg" alt="SWISS" />
+            <div class="idf-head-right">
+              <span class="idf-doc">Crew identification card</span>
+              <span class="idf-doc-sub">Swiss International Air Lines Ltd</span>
+            </div>
+          </header>
+          <div class="idf-body">
+            <figure class="idf-photo${photo ? '' : ' is-empty'}">
+              ${photo ? `<img src="${esc(photo)}" alt="Pilot photo" />` : `<span class="idf-photo-initials" aria-hidden="true">${esc(initialsFromName(name))}</span>`}
+              <span class="idf-holo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.85"/></svg></span>
+            </figure>
+            <div class="idf-info">
+              <span class="idf-role">Pilot · Flight Dispatch</span>
+              <strong class="idf-name${nameClass}" title="${esc(name)}">${esc(name)}</strong>
+              <dl class="idf-facts">
+                <div><dt>Date of birth</dt><dd class="mono">${dobLabel ? esc(dobLabel.toUpperCase()) : '—'}</dd></div>
+                <div><dt>Age</dt><dd>${age != null ? `${age} years` : '—'}</dd></div>
+                <div><dt>Pilot ID · SimBrief</dt><dd class="mono">${simbrief ? esc(simbrief) : 'Not set'}</dd></div>
+                <div><dt>Home base</dt><dd>${esc(homeBases)}</dd></div>
+              </dl>
+            </div>
+          </div>
+          <footer class="idf-foot">
+            <span class="idf-barcode" aria-hidden="true"></span>
+            <span class="idf-cardno mono">${esc(cardNo)}</span>
+            <span class="idf-valid">Valid thru <b class="mono">${esc(validThru)}</b></span>
+          </footer>
+          <div class="idf-mrz" aria-hidden="true"><span>${esc(mrzLine1)}</span><span>${esc(mrzLine2)}</span></div>
+        </div>
+        <div class="id-face id-back" aria-hidden="true">
+          <div class="idb-top"><span>SWISS Dispatch · Crew ID</span><span class="mono">${esc(cardNo)}</span></div>
+          <div class="idb-mag"></div>
+          <div class="idb-body">
+            <div class="idb-sign-row">
+              <div class="idb-sign">
+                <span class="idb-sign-name">${esc(name)}</span>
+                <span class="idb-sign-label">Pilot signature</span>
+              </div>
+              <div class="idb-holo"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.9"/></svg></div>
+            </div>
+            <div class="idb-fine">
+              <p>This card is the property of Swiss International Air Lines Ltd. and must be surrendered on request.</p>
+              <p>Issued by SWISS Dispatch · Operations Control · Zurich (LSZH) / Geneva (LSGG)</p>
+              <p>Pilot ID (SimBrief) <b class="mono">${simbrief ? esc(simbrief) : '—'}</b> · Home base <b>${esc(homeBases)}</b> · Valid thru <b class="mono">${esc(validThru)}</b></p>
+              <p><b>For flight simulation use only</b> — not valid for real-world travel or identification.</p>
+            </div>
+            <div class="idb-code-row">
+              <span class="idb-barcode" aria-hidden="true"></span>
+              <span class="idb-code mono">${esc(mrzLine2.slice(0, 22))}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div class="id-card-tools">
+      <span class="muted small">SWISS pilot identity card · click the card to flip</span>
+      <button type="button" class="btn tiny ghost" data-card-flip aria-pressed="${profileCardFlipped ? 'true' : 'false'}">${profileCardFlipped ? 'Show front' : 'Flip card'}</button>
+    </div>`;
+}
+
+function refreshProfileCard() {
+  const slot = $('#profile-card-slot');
+  if (slot) slot.innerHTML = profileCardHtml();
+  const p = currentProfile();
+  const photo = profilePhotoDraft != null ? profilePhotoDraft : p.photo;
+  const removeBtn = $('#profile-photo-remove');
+  if (removeBtn) removeBtn.disabled = !photo;
+}
+
+function renderProfileModal() {
+  const wrap = $('#profile-body');
+  if (!wrap) return;
+  const p = currentProfile();
+  const photo = profilePhotoDraft != null ? profilePhotoDraft : p.photo;
+  const today = new Date().toISOString().slice(0, 10);
+  wrap.innerHTML = `
+    <header class="release-head profile-head">
+      <div>
+        <span class="page-eyebrow">SWISS Dispatch · Pilot profile</span>
+        <h2 id="profile-title">My profile</h2>
+      </div>
+      <button type="button" class="btn ghost icon-btn" data-close-profile aria-label="Close profile">✕</button>
+    </header>
+    <div class="profile-scroll">
+      <div id="profile-card-slot">${profileCardHtml()}</div>
+      <form id="profile-form" class="profile-form" autocomplete="off">
+        <div class="profile-photo-row">
+          <label class="btn small ghost profile-upload-btn">Upload photo
+            <input type="file" id="profile-photo-input" accept="image/png,image/jpeg,image/webp" hidden />
+          </label>
+          <button type="button" class="btn small ghost" id="profile-photo-remove"${photo ? '' : ' disabled'}>Remove photo</button>
+          <span class="muted small">JPG, PNG or WebP — resized automatically and kept on this device.</span>
+        </div>
+        <div class="profile-grid">
+          <label>Full name
+            <input name="full_name" type="text" maxlength="80" autocomplete="name" spellcheck="false" placeholder="e.g. Alex Muster" value="${esc(p.full_name || '')}" required />
+          </label>
+          <label>Date of birth
+            <input name="date_of_birth" type="date" autocomplete="bday" max="${today}" value="${esc(p.date_of_birth || '')}" required />
+          </label>
+          <label>SimBrief Pilot ID
+            <input name="simbrief_user" type="text" inputmode="numeric" maxlength="15" autocomplete="off" spellcheck="false" placeholder="e.g. 123456" value="${esc(p.simbrief_user || '')}" />
+          </label>
+        </div>
+        <div class="profile-account">
+          ${p.signed_in
+            ? `<span class="muted small">Signed in as <b>${esc(p.email || p.display_name)}</b> · shared pilot profile</span>`
+            : '<span class="muted small">Local profile on this device (not signed in to a shared pilot account).</span>'}
+        </div>
+        <div id="profile-status" class="release-status small" aria-live="polite"></div>
+        <footer class="modal-actions profile-actions">
+          ${p.signed_in ? '<button type="button" class="btn ghost danger" id="profile-signout">Sign out</button>' : ''}
+          <span class="profile-actions-spacer"></span>
+          <button type="button" class="btn ghost" id="profile-settings-open">Settings &amp; API keys</button>
+          <button type="submit" class="btn primary" id="profile-save">Save profile</button>
+        </footer>
+      </form>
+    </div>`;
+}
+
+function closeProfile() {
+  $('#profile-modal')?.classList.add('hidden');
+  profilePhotoDraft = null;
+}
+
+async function openProfile() {
+  profilePhotoDraft = null;
+  profileCardFlipped = false;
+  renderProfileModal();
+  $('#profile-modal')?.classList.remove('hidden');
+  try {
+    await refreshMeta();
+    // Update the card (never the form the pilot may already be typing in).
+    if (!$('#profile-modal')?.classList.contains('hidden')) refreshProfileCard();
+    applyMetaToChrome();
+  } catch (e) { /* keep the already-rendered profile */ }
+  // Focus the first field without scrolling the identity card out of view.
+  setTimeout(() => $('#profile-form [name="full_name"]')?.focus({ preventScroll: true }), 40);
+}
+
+// Reads an image file, downscales it to a small square-ish JPEG data URL for the ID card.
+function readProfilePhoto(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) { reject(new Error('No file selected.')); return; }
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { reject(new Error('Choose a JPG, PNG or WebP image.')); return; }
+    if (file.size > 12 * 1024 * 1024) { reject(new Error('That image is too large (maximum 12 MB).')); return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 480;
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        URL.revokeObjectURL(url);
+        resolve(dataUrl);
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image.')); };
+    img.src = url;
+  });
+}
+
+async function saveProfileForm(ev) {
+  ev.preventDefault();
+  const form = ev.target?.elements ? ev.target : $('#profile-form');
+  if (!form?.elements) return;
+  const status = $('#profile-status');
+  const fullName = String(form.elements.full_name.value || '').replace(/\s+/g, ' ').trim();
+  const dob = String(form.elements.date_of_birth.value || '').trim();
+  const simbrief = String(form.elements.simbrief_user.value || '').trim();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const fail = (msg, el) => {
+    if (status) {
+      status.classList.remove('ok');
+      status.classList.add('error');
+      status.textContent = msg;
+    }
+    el?.focus();
+  };
+  if (fullName.length < 2) { fail('Please enter your full name.', form.elements.full_name); return; }
+  if (!dob) { fail('Please enter your date of birth.', form.elements.date_of_birth); return; }
+  if (dob > todayIso) { fail('Date of birth cannot be in the future.', form.elements.date_of_birth); return; }
+  if (simbrief && !/^\d{1,15}$/.test(simbrief)) { fail('SimBrief Pilot ID must be numeric (e.g. 123456).', form.elements.simbrief_user); return; }
+  const payload = { full_name: fullName, date_of_birth: dob, simbrief_user: simbrief };
+  if (profilePhotoDraft != null) payload.photo = profilePhotoDraft;
+  const btn = $('#profile-save');
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.classList.remove('error', 'ok');
+    status.textContent = 'Saving profile…';
+  }
+  try {
+    const res = await api('/api/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) });
+    profilePhotoDraft = null;
+    if (res.profile) state.meta = { ...(state.meta || {}), profile: res.profile };
+    applyMetaToChrome();
+    renderProfileModal();
+    const savedStatus = $('#profile-status');
+    if (savedStatus) {
+      savedStatus.classList.remove('error');
+      savedStatus.classList.add('ok');
+      savedStatus.textContent = 'Profile saved.';
+    }
+    toast('Pilot profile saved', 'ok');
+    try {
+      await refreshMeta();
+      await refreshSettingsCache?.();
+    } catch (e) { /* non-fatal: local profile is already saved */ }
+    if (!$('#profile-modal')?.classList.contains('hidden')) refreshProfileCard();
+    applyMetaToChrome();
+    loadFlights({ force: true }).catch(() => {});
+  } catch (e) {
+    if (status) {
+      status.classList.remove('ok');
+      status.classList.add('error');
+      status.textContent = e.message;
+    }
+  } finally {
+    if ($('#profile-save')) $('#profile-save').disabled = false;
+  }
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode === 'signup' ? 'signup' : 'login';
+  $$('.auth-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.authMode === state.authMode));
+  const signup = state.authMode === 'signup';
+  $('#auth-title').textContent = signup ? 'Create your pilot profile' : 'Sign in to Dispatch';
+  $('#auth-sub').textContent = signup
+    ? 'Register with your full name, date of birth, email and password to join the shared SWISS / Edelweiss / Helvetic fleet.'
+    : 'Sign in with your pilot email and password to fly on the shared SWISS / Edelweiss / Helvetic fleet.';
+  $('#auth-submit').textContent = signup ? 'Create profile' : 'Sign in';
+  // Registration asks for full name + date of birth so the identity card is accurate.
+  $('#auth-identity-fields')?.classList.toggle('hidden', !signup);
+  const full = $('#auth-form [name="full_name"]');
+  const dob = $('#auth-form [name="date_of_birth"]');
+  if (full) full.required = signup;
+  if (dob) {
+    dob.required = signup;
+    dob.max = new Date().toISOString().slice(0, 10);
+  }
+  const pass = $('#auth-form [name="password"]');
+  if (pass) pass.autocomplete = signup ? 'new-password' : 'current-password';
+  setAuthStatus('');
+}
+
+function showAuthScreen() {
+  const screen = $('#auth-screen');
+  if (!screen) return;
+  screen.classList.remove('hidden');
+  setAuthMode('login');
+  setTimeout(() => $('#auth-form [name="email"]')?.focus(), 40);
+}
+
+async function enterAppAfterAuth() {
+  $('#auth-screen')?.classList.add('hidden');
+  setAuthStatus('');
+  $('#auth-form')?.reset();
+  await refreshMeta();
+  applyMetaToChrome();
+  populateStatic();
+  refreshFleetSelects();
+  await startAppData();
+}
+
+async function submitAuthForm(ev) {
+  ev.preventDefault();
+  if (state.authBusy) return;
+  const form = ev.currentTarget;
+  const fd = new FormData(form);
+  const email = String(fd.get('email') || '').trim().toLowerCase();
+  const password = String(fd.get('password') || '');
+  const fullName = String(fd.get('full_name') || '').replace(/\s+/g, ' ').trim();
+  const dateOfBirth = String(fd.get('date_of_birth') || '').trim();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (state.authMode === 'signup') {
+    if (fullName.length < 2) {
+      setAuthStatus('Please enter your full name.', true);
+      form.elements.full_name?.focus();
+      return;
+    }
+    if (!dateOfBirth) {
+      setAuthStatus('Please enter your date of birth.', true);
+      form.elements.date_of_birth?.focus();
+      return;
+    }
+    if (dateOfBirth > todayIso) {
+      setAuthStatus('Date of birth cannot be in the future.', true);
+      form.elements.date_of_birth?.focus();
+      return;
+    }
+  }
+  state.authBusy = true;
+  const btn = $('#auth-submit');
+  if (btn) btn.disabled = true;
+  setAuthStatus(state.authMode === 'signup' ? 'Creating your pilot profile…' : 'Signing in…');
+  try {
+    if (state.authMode === 'signup') {
+      const res = await api('/api/auth/signup', {
+        method: 'POST',
+        body: JSON.stringify({ email, password, full_name: fullName, date_of_birth: dateOfBirth }),
+      });
+      if (res.needs_confirmation) {
+        setAuthMode('login');
+        form.elements.email.value = email;
+        setAuthStatus(res.message || 'Account created — check your email to confirm, then sign in.', false, true);
+        return;
+      }
+    } else {
+      await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+    }
+    setAuthStatus('Loading your fleet…', false, true);
+    await enterAppAfterAuth();
+    const name = state.meta?.auth?.user?.display_name || state.meta?.pilot_name || 'pilot';
+    toast(`Signed in as ${name}`, 'ok');
+  } catch (e) {
+    setAuthStatus(e.message, true);
+  } finally {
+    state.authBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function signOutPilot() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  closeSettings();
+  closeProfile();
+  closeAirframeProfile();
+  closeAircraftSchedule();
+  closeReleaseModal();
+  closeRegisterModal();
+  state.appStarted = false;
+  state.flights = [];
+  state.selectedId = null;
+  try {
+    await refreshMeta();
+  } catch (e) {
+    toast(e.message);
+  }
+  applyMetaToChrome();
+  populateStatic();
+  refreshFleetSelects();
+  renderFleet();
+  renderHome();
+  renderChain();
+  renderWatch();
+  showAuthScreen();
+  toast('Signed out', 'ok');
+}
+
+async function startAppData() {
+  if (state.appStarted) return;
+  state.appStarted = true;
+  const hashTab = (window.location.hash || '').replace('#', '').toLowerCase();
+  state.activeTab = TAB_IDS.includes(hashTab) ? hashTab : 'home';
+  setTab(state.activeTab, { push: false });
+  if (!state.homeRevealInit) {
+    state.homeRevealInit = true;
+    initHomeReveal();
+  }
+  await Promise.all([refreshSettingsCache(), loadFlights({ force: true }), loadMetar()]);
+  refreshUpdateStatus().catch(() => {});
+}
+
+/* ---------- wiring ---------- */
+
+function bindEvents() {
+  $$('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setTab(btn.dataset.tab));
+  });
+  $$('[data-goto]').forEach((btn) => {
+    btn.addEventListener('click', () => setTab(btn.dataset.goto));
+  });
+
+  $('#home-schedule-board').addEventListener('click', (ev) => {
+    const row = ev.target.closest('[data-open-flight]');
+    if (row) openFlightInRotation(row.dataset.openFlight);
+  });
+  $('#home-schedule-board').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const row = ev.target.closest('[data-open-flight]');
+    if (!row) return;
+    ev.preventDefault();
+    openFlightInRotation(row.dataset.openFlight);
+  });
+
+  $('#fleet-board').addEventListener('click', (ev) => {
+    const schedule = ev.target.closest('[data-fleet-schedule]');
+    if (schedule) {
+      openAircraftSchedule(schedule.dataset.fleetSchedule);
+      return;
+    }
+    const profile = ev.target.closest('[data-fleet-profile]');
+    if (profile) {
+      openAirframeProfile(profile.dataset.fleetProfile);
+      return;
+    }
+    const rot = ev.target.closest('[data-fleet-rotation]');
+    if (rot) {
+      openFleetFlights(rot.dataset.fleetRotation);
+      return;
+    }
+    const file = ev.target.closest('[data-fleet-file]');
+    if (file) {
+      openFleetFile(file.dataset.fleetFile);
+      return;
+    }
+    const row = ev.target.closest('.fleet-row');
+    if (row && !ev.target.closest('button')) openAirframeProfile(row.dataset.fleetReg);
+  });
+  $('#fleet-board').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.target.closest('button')) return;
+    const row = ev.target.closest('.fleet-row');
+    if (!row) return;
+    ev.preventDefault();
+    openAirframeProfile(row.dataset.fleetReg);
+  });
+
+  $('#fleet-add').addEventListener('click', openRegisterModal);
+  $('#fleet-airline-filters').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-fleet-airline-filter]');
+    if (!btn) return;
+    state.fleetAirline = btn.dataset.fleetAirlineFilter;
+    renderFleet();
+  });
+  $('#fleet-search').addEventListener('input', (ev) => {
+    state.fleetQuery = ev.target.value;
+    renderFleet();
+  });
+
+  /* ----- airframe profile modal ----- */
+  $('#airframe-modal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      closeAirframeProfile();
+      return;
+    }
+    if (ev.target.closest('[data-close-airframe]')) {
+      closeAirframeProfile();
+      return;
+    }
+    if (ev.target.closest('[data-airframe-refresh]')) {
+      const reg = state.profileReg;
+      if (reg) hydrateAirframeProfile(reg, true);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-delete]')) {
+      const reg = state.profileReg;
+      if (reg) removeAirframeFromFleet(reg);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-flights]')) {
+      const reg = state.profileReg;
+      if (reg) openFleetFlights(reg);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-file]')) {
+      const reg = state.profileReg;
+      if (reg) openFleetFile(reg);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-schedule]')) {
+      const reg = state.profileReg;
+      if (reg) {
+        closeAirframeProfile();
+        openAircraftSchedule(reg);
+      }
+    }
+  });
+  $('#schedule-modal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      closeAircraftSchedule();
+      return;
+    }
+    if (ev.target.closest('[data-close-schedule]')) {
+      closeAircraftSchedule();
+      return;
+    }
+    const file = ev.target.closest('[data-schedule-file]');
+    if (file) {
+      const reg = file.dataset.scheduleFile;
+      closeAircraftSchedule();
+      openFleetFile(reg);
+    }
+  });
+  $('#airframe-modal').addEventListener('submit', (ev) => {
+    if (ev.target && ev.target.id === 'airframe-profile-form') saveAirframeProfile(ev);
+  });
+  /* ----- register airframe modal ----- */
+  $('#register-close').addEventListener('click', closeRegisterModal);
+  $('#register-search-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const input = $('#airframe-search-input');
+    const value = String(input?.value || '').trim();
+    if (!value) {
+      input?.focus();
+      return;
+    }
+    const exact = state.registerResults.find((a) =>
+      a.reg.toUpperCase() === value.toUpperCase()
+      || (a.msn && String(a.msn) === value));
+    if (exact) {
+      lookupAirframeRegistration(exact.reg);
+      return;
+    }
+    const compact = value.toUpperCase().replace(/\s+/g, '');
+    const prefixMatch = state.registerResults.some((a) => a.reg.toUpperCase().startsWith(compact));
+    const registrationLike = compact.includes('-')
+      || /^HB[A-Z0-9]{3,5}$/.test(compact)
+      || /^N\d/.test(compact);
+    if (registrationLike && !prefixMatch) {
+      lookupAirframeRegistration(value);
+      return;
+    }
+    if (state.registerResults.length) {
+      lookupAirframeRegistration(state.registerResults[0].reg);
+      return;
+    }
+    if (compact.length >= 3 && compact.length <= 10) {
+      lookupAirframeRegistration(value);
+      return;
+    }
+    setRegisterStatus('Type a registration (e.g. HB-JLQ), MSN, type or operator to search.', true);
+  });
+  $('#airframe-search-input').addEventListener('input', (ev) => {
+    const q = ev.target.value;
+    state.registerSeq += 1;
+    state.registerManual = false;
+    state.registerPreview = null;
+    const preview = $('#airframe-preview');
+    if (preview) preview.innerHTML = '';
+    setRegisterStatus('');
+    if (state.registerSearchTimer) clearTimeout(state.registerSearchTimer);
+    state.registerSearchTimer = setTimeout(() => searchAirframesLocal(q), 160);
+  });
+  $('#register-modal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      closeRegisterModal();
+      return;
+    }
+    const pick = ev.target.closest('[data-airframe-pick]');
+    if (pick) {
+      lookupAirframeRegistration(pick.dataset.airframePick);
+      return;
+    }
+    const manual = ev.target.closest('[data-register-manual]');
+    if (manual) {
+      const reg = manual.dataset.registerManual || '';
+      state.registerPreview = { notFound: true, reg };
+      state.registerManual = true;
+      setRegisterStatus('');
+      renderAirframePreview();
+      setTimeout(() => $('#register-manual-form [name="type_icao"]')?.focus(), 20);
+      return;
+    }
+    const openProfile = ev.target.closest('[data-open-fleet-profile]');
+    if (openProfile) {
+      const reg = openProfile.dataset.openFleetProfile;
+      closeRegisterModal();
+      openAirframeProfile(reg);
+    }
+  });
+  $('#register-modal').addEventListener('submit', (ev) => {
+    const form = ev.target;
+    if (!form || form.id === 'register-search-form') return;
+    ev.preventDefault();
+    const fd = new FormData(form);
+    if (form.id === 'register-preview-form') {
+      const payload = {
+        reg: form.dataset.reg,
+        notes: String(fd.get('notes') || '').trim(),
+        skip_lookup: true,
+      };
+      const turn = String(fd.get('min_turn') || '').trim();
+      if (turn !== '') payload.min_turn = Number(turn);
+      submitAirframeRegistration(payload, form.querySelector('button[type="submit"]'));
+    } else if (form.id === 'register-manual-form') {
+      const payload = {
+        reg: String(fd.get('reg') || '').trim(),
+        type_icao: String(fd.get('type_icao') || '').trim().toUpperCase(),
+        type_name: String(fd.get('type_name') || '').trim() || null,
+        manufacturer: String(fd.get('manufacturer') || '').trim() || null,
+        model: String(fd.get('model') || '').trim() || null,
+        msn: String(fd.get('msn') || '').trim() || null,
+        notes: String(fd.get('notes') || '').trim(),
+        skip_lookup: true,
+      };
+      const turn = String(fd.get('min_turn') || '').trim();
+      if (turn !== '') payload.min_turn = Number(turn);
+      submitAirframeRegistration(payload, form.querySelector('button[type="submit"]'));
+    }
+  });
+  // Turnaround classification (light / medium / heavy) is kept in Dispatch's
+  // logic only; the fleet forms no longer expose category selectors.
+
+  $('#assistant-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    sendAssistantMessage();
+  });
+  $('#assistant-input').addEventListener('input', autoGrowAssistantInput);
+  $('#assistant-input').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      sendAssistantMessage();
+    }
+  });
+  $('#assistant-clear').addEventListener('click', clearAssistantChat);
+  $('#assistant-suggestions').addEventListener('click', (ev) => {
+    const chip = ev.target.closest('[data-assistant-prompt]');
+    if (chip) sendAssistantMessage(chip.dataset.assistantPrompt);
+  });
+
+  $('#flight-form').addEventListener('submit', submitFlight);
+  $('#flight-form').addEventListener('reset', (ev) => ev.preventDefault());
+  $('#f-aircraft').addEventListener('change', () => {
+    updateTypeField();
+    updateAircraftAvailability();
+  });
+  $('#f-block-h').addEventListener('input', updateAircraftAvailability);
+  $('#f-block-m').addEventListener('input', updateAircraftAvailability);
+  $('#f-block-h').addEventListener('change', updateAircraftAvailability);
+  $('#f-block-m').addEventListener('change', updateAircraftAvailability);
+  $('#f-flight-number').addEventListener('input', updateCallsignPlaceholder);
+  AIRPORT_PICKERS.forEach(bindAirportPicker);
+  $('#f-date').addEventListener('input', updateEtdHint);
+  $('#f-date').addEventListener('change', updateEtdHint);
+  $('#f-etd').addEventListener('input', updateEtdHint);
+  $('#f-etd').addEventListener('change', updateEtdHint);
+  $('#f-cancel').addEventListener('click', () => resetForm());
+
+  $('#sb-import-btn').addEventListener('click', importFromSimbrief);
+  $('#sb-pilot').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      importFromSimbrief();
+    }
+  });
+  $('#sb-preview').addEventListener('click', (ev) => {
+    if (ev.target.closest('#sb-file-btn')) {
+      fileImportedPlan();
+      return;
+    }
+    if (ev.target.closest('#sb-edit-btn')) {
+      const preview = state.simbriefPreview;
+      if (preview) {
+        fillManualFromImport(preview);
+        toast('Imported plan loaded into the manual form', 'ok');
+      }
+    }
+  });
+
+  $('#chain-filter').addEventListener('change', (ev) => {
+    state.chainFilter = ev.target.value;
+    renderChain();
+  });
+
+  const board = $('#chain-board');
+  board.addEventListener('click', (ev) => {
+    const edit = ev.target.closest('[data-edit]');
+    if (edit) {
+      const flight = findFlight(edit.dataset.edit);
+      if (flight) startEdit(flight);
+      return;
+    }
+    const del = ev.target.closest('[data-delete]');
+    if (del) {
+      const flight = findFlight(del.dataset.delete);
+      if (flight) removeFlight(flight);
+      return;
+    }
+    const watch = ev.target.closest('[data-watch]');
+    if (watch) {
+      selectFlight(Number(watch.dataset.watch));
+      return;
+    }
+    const row = ev.target.closest('[data-flight-id]');
+    if (row) selectFlight(Number(row.dataset.flightId));
+  });
+
+  $('#watch-body').addEventListener('click', (ev) => {
+    const watchTab = ev.target.closest('[data-watch-tab]');
+    if (watchTab) {
+      setDetailTab(watchTab.dataset.watchTab);
+      return;
+    }
+    const edit = ev.target.closest('[data-edit-watch]');
+    if (edit) {
+      const flight = findFlight(edit.dataset.editWatch);
+      if (flight) startEdit(flight);
+      return;
+    }
+    const del = ev.target.closest('[data-delete-watch]');
+    if (del) {
+      const flight = findFlight(del.dataset.deleteWatch);
+      if (flight) removeFlight(flight);
+      return;
+    }
+    const relOpen = ev.target.closest('[data-release-open]');
+    if (relOpen) {
+      openReleaseModal(Number(relOpen.dataset.releaseOpen));
+      return;
+    }
+    const ofpOpen = ev.target.closest('[data-ofp-open]');
+    if (ofpOpen) {
+      openOfpModal(Number(ofpOpen.dataset.ofpOpen));
+      return;
+    }
+    const relVoid = ev.target.closest('[data-release-void]');
+    if (relVoid) voidRelease(Number(relVoid.dataset.releaseVoid));
+  });
+  $('#watch-body').addEventListener('submit', (ev) => {
+    if (ev.target?.id === 'gates-form') saveFlightGates(ev);
+  });
+  // <details> toggle does not bubble; capture it so dropdown state survives
+  // the periodic flight-list re-renders.
+  $('#watch-body').addEventListener('toggle', (ev) => {
+    const target = ev.target;
+    if (target?.matches?.('details[data-sec]')) {
+      state.detailOpen[target.dataset.sec] = target.open;
+    }
+  }, true);
+
+  $('#theme-toggle')?.addEventListener('click', toggleTheme);
+  $('#update-pill')?.addEventListener('click', installUpdate);
+  $('#refresh').addEventListener('click', async () => {
+    try {
+      await refreshMeta();
+      refreshFleetSelects();
+    } catch (e) {
+      toast(e.message);
+    }
+    await Promise.all([loadFlights({ force: true }), loadMetar({ force: true })]);
+    if (state.profileReg && !$('#airframe-modal').classList.contains('hidden')) {
+      const ac = findFleetAircraft(state.profileReg);
+      if (ac) renderAirframeProfile(ac);
+    }
+  });
+
+  $$('.auth-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setAuthMode(btn.dataset.authMode));
+  });
+  $('#auth-form')?.addEventListener('submit', submitAuthForm);
+  $('#pilot-chip')?.addEventListener('click', openProfile);
+  $('#signout-btn')?.addEventListener('click', signOutPilot);
+
+  // Profile modal (SWISS identity card + edit form)
+  $('#profile-modal')?.addEventListener('click', async (ev) => {
+    if (ev.target === ev.currentTarget || ev.target.closest('[data-close-profile]')) {
+      closeProfile();
+      return;
+    }
+    if (ev.target.closest('#profile-settings-open')) {
+      closeProfile();
+      openSettings();
+      return;
+    }
+    if (ev.target.closest('#profile-signout')) {
+      await signOutPilot();
+      return;
+    }
+    if (ev.target.closest('[data-card-flip]') || ev.target.closest('.id-card')) {
+      profileCardFlipped = !profileCardFlipped;
+      $('#id-card')?.classList.toggle('flipped', profileCardFlipped);
+      const flipBtn = $('#profile-modal [data-card-flip]');
+      if (flipBtn) {
+        flipBtn.textContent = profileCardFlipped ? 'Show front' : 'Flip card';
+        flipBtn.setAttribute('aria-pressed', profileCardFlipped ? 'true' : 'false');
+      }
+      return;
+    }
+    if (ev.target.closest('#profile-photo-remove')) {
+      profilePhotoDraft = '';
+      refreshProfileCard();
+      const st = $('#profile-status');
+      if (st) {
+        st.classList.remove('error', 'ok');
+        st.textContent = 'Photo removed — click Save profile to keep this change.';
+      }
+    }
+  });
+  $('#profile-modal')?.addEventListener('submit', (ev) => {
+    if (ev.target?.id === 'profile-form') saveProfileForm(ev);
+  });
+  $('#profile-modal')?.addEventListener('change', async (ev) => {
+    if (ev.target?.id !== 'profile-photo-input') return;
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const st = $('#profile-status');
+    try {
+      profilePhotoDraft = await readProfilePhoto(file);
+      refreshProfileCard();
+      if (st) {
+        st.classList.remove('error', 'ok');
+        st.textContent = 'Photo ready — click Save profile to keep this change.';
+      }
+    } catch (e) {
+      if (st) {
+        st.classList.remove('ok');
+        st.classList.add('error');
+        st.textContent = e.message;
+      }
+    }
+    ev.target.value = '';
+  });
+
+  $('#settings-open').addEventListener('click', openSettings);
+  $('#settings-close').addEventListener('click', closeSettings);
+  $('#settings-cancel').addEventListener('click', closeSettings);
+  $('#settings-form').addEventListener('submit', saveSettings);
+  $('#settings-tracker')?.addEventListener('change', toggleTrackerSettings);
+  $('#settings-form').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-clear-secret]');
+    if (btn) clearSavedSecret(btn.dataset.clearSecret);
+  });
+  $('#settings-modal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeSettings();
+  });
+  $('#release-modal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) {
+      closeReleaseModal();
+      return;
+    }
+    if (ev.target.closest('[data-close-release]')) {
+      closeReleaseModal();
+      return;
+    }
+    const fromOfp = ev.target.closest('[data-release-from-ofp]');
+    if (fromOfp) {
+      openReleaseModal(Number(fromOfp.dataset.releaseFromOfp));
+      return;
+    }
+    if (ev.target.closest('[data-sig-clear]')) {
+      signaturePadClear();
+      return;
+    }
+    if (ev.target.closest('[data-sig-paste]')) {
+      signaturePadPasteFromClipboard();
+      return;
+    }
+    const pdf = state.releasePdf;
+    const prevPage = ev.target.closest('[data-pdf-prev]');
+    if (prevPage) {
+      if (pdf?.doc) turnPdfPage(-1);
+      return;
+    }
+    const nextPage = ev.target.closest('[data-pdf-next]');
+    if (nextPage) {
+      if (pdf?.doc) turnPdfPage(1);
+      return;
+    }
+    const toolBtn = ev.target.closest('[data-pdf-tool]');
+    if (toolBtn && pdf) {
+      setPdfTool(toolBtn.dataset.pdfTool);
+      return;
+    }
+    const swatch = ev.target.closest('[data-pdf-color]');
+    if (swatch && pdf) {
+      pdf.color = swatch.dataset.pdfColor || '#cc0000';
+      $$('[data-pdf-color]', ev.currentTarget).forEach((b) => b.classList.toggle('active', b === swatch));
+      // Choosing a colour always returns to the pen.
+      if (pdf.tool !== 'pen') setPdfTool('pen');
+      return;
+    }
+    const undoBtn = ev.target.closest('[data-pdf-undo]');
+    if (undoBtn && pdf) {
+      const strokes = briefingPageMarks(pdf.flight, pdf.page);
+      if (strokes.length) {
+        strokes.pop();
+        saveBriefingMarks();
+        redrawReleaseAnnotations();
+      }
+      return;
+    }
+    const clearBtn = ev.target.closest('[data-pdf-clear]');
+    if (clearBtn && pdf) {
+      if (!window.confirm('Clear your notes on this briefing page?')) return;
+      const marks = loadBriefingMarks();
+      const key = briefingMarksKey(pdf.flight);
+      marks[key] = marks[key] || {};
+      marks[key][pdf.page] = [];
+      saveBriefingMarks();
+      redrawReleaseAnnotations();
+    }
+  });
+  $('#release-modal').addEventListener('submit', (ev) => {
+    if (ev.target?.id === 'release-form') submitReleaseForm(ev);
+  });
+  // Live validation: the PIC name field and review checkbox gate the Sign & release button.
+  $('#release-modal').addEventListener('input', (ev) => {
+    if (ev.target?.id === 'release-signature') updateReleaseSubmitState();
+  });
+  $('#release-modal').addEventListener('change', (ev) => {
+    if (ev.target?.id === 'release-confirm') updateReleaseSubmitState();
+  });
+  // Pasting a copied signature image into the signing form puts it on the signature pad.
+  $('#release-modal').addEventListener('paste', (ev) => {
+    if (ev.target?.closest?.('#release-form') && sigPad) signaturePadHandlePaste(ev);
+  });
+  document.addEventListener('keydown', (ev) => {
+    // ← / → turn the briefing page while the OFP / release viewer is open.
+    if ((ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && !$('#release-modal').classList.contains('hidden')) {
+      const tag = ev.target?.tagName || '';
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+      if (state.releasePdf?.doc) {
+        ev.preventDefault();
+        turnPdfPage(ev.key === 'ArrowRight' ? 1 : -1);
+      }
+      return;
+    }
+    if (ev.key !== 'Escape') return;
+    if (!$('#release-modal').classList.contains('hidden')) {
+      closeReleaseModal();
+      return;
+    }
+    if (!$('#profile-modal').classList.contains('hidden')) {
+      closeProfile();
+      return;
+    }
+    if (!$('#settings-modal').classList.contains('hidden')) {
+      closeSettings();
+      return;
+    }
+    if (!$('#airframe-modal').classList.contains('hidden')) {
+      closeAirframeProfile();
+      return;
+    }
+    if (!$('#schedule-modal').classList.contains('hidden')) {
+      closeAircraftSchedule();
+      return;
+    }
+    if (!$('#register-modal').classList.contains('hidden')) closeRegisterModal();
+  });
+}
+
+async function init() {
+  try {
+    state.meta = await api('/api/meta');
+  } catch (e) {
+    document.body.insertAdjacentHTML(
+      'afterbegin',
+      `<div class="fatal">Cannot reach the API: ${esc(e.message)}</div>`,
+    );
+    return;
+  }
+  applyTheme(currentTheme(), false);
+  applyMetaToChrome();
+  populateStatic();
+  updateFormMode();
+  bindEvents();
+  loadAssistant();
+  syncSuspendedUi();
+  updateClocks();
+  setInterval(updateClocks, 1000);
+  setInterval(tickCountdowns, 1000);
+  schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
+  setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
+  // GSX ground status: refresh every 5 s while the window is visible (backend caches).
+  setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 5000);
+  // Auto-update state (the server checks GitHub every few hours): cheap local read.
+  setTimeout(() => { refreshUpdateStatus(); }, 4000);
+  setInterval(() => { if (!uiSuspended()) refreshUpdateStatus(); }, 15000);
+
+  const auth = state.meta?.auth || {};
+  if (auth.configured && !auth.authenticated) {
+    showAuthScreen();
+    return;
+  }
+  await startAppData();
+  loadGsxStatus().catch(() => {});
+}
+
+init();

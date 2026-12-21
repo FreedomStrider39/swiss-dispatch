@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#cc0000" />
+  <title>SWISS Dispatch</title>
+  <link rel="icon" type="image/svg+xml" href="/static/swiss-mark-official.svg" />
+  <script>
+    /* Apply the saved (or system) colour theme before the first paint. */
+    (function () {
+      try {
+        var saved = localStorage.getItem('dispatch_theme');
+        var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (dark) document.documentElement.dataset.theme = 'dark';
+      } catch (e) { /* storage blocked: stay light */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-logo">
+          <img src="/static/swiss-logo-official.svg" alt="SWISS" />
+        </span>
+        <div class="brand-text">
+          <h1>Dispatch</h1>
+        </div>
+      </div>
+
+      <div class="weather-tab" id="weather-tab" aria-label="LSZH weather">
+        <span class="weather-icon" id="weather-icon" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none"><g class="wi-ray" stroke-width="3.4" stroke-linecap="round"><path d="M32 6.5v6"/><path d="M32 51.5v6"/><path d="M6.5 32h6"/><path d="M51.5 32h6"/><path d="M14 14l4.3 4.3"/><path d="M45.7 45.7 50 50"/><path d="M50 14l-4.3 4.3"/><path d="M18.3 45.7 14 50"/></g><circle class="wi-sun" cx="32" cy="32" r="12"/><circle class="wi-sun-core" cx="32" cy="32" r="7.5" opacity=".55"/></svg>
+        </span>
+        <span class="weather-main">
+          <span class="weather-temp" id="weather-temp">--°C</span>
+          <span class="weather-cond" id="weather-cond">LSZH · Loading…</span>
+        </span>
+        <span class="weather-detail-slot" id="weather-detail-slot" aria-hidden="true">
+          <span class="weather-detail"><span class="weather-detail-k">Weather</span><span class="weather-detail-v">Loading…</span></span>
+        </span>
+      </div>
+
+      <div class="clocks" aria-label="Clocks">
+        <div class="clock">
+          <span class="label">UTC</span>
+          <strong id="clock-utc">--:--:--</strong>
+        </div>
+        <div class="clock">
+          <span class="label" id="clock-local-label">LOCAL</span>
+          <strong id="clock-local">--:--:--</strong>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <span id="pilot-chip" class="pilot-chip hidden" role="status" title="Signed-in pilot"></span>
+        <button type="button" id="update-pill" class="update-pill hidden" title="Software update" aria-live="polite">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="m7.5 9.5 4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/></svg>
+          <span id="update-pill-text">Update</span>
+        </button>
+        <button type="button" id="theme-toggle" class="btn ghost icon-btn" title="Dark mode" aria-label="Switch to dark mode" aria-pressed="false">
+          <svg class="theme-ico theme-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
+          <svg class="theme-ico theme-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+        </button>
+        <button type="button" id="settings-open" class="btn ghost icon-btn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.65a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.47.5.83 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button type="button" id="refresh" class="btn ghost icon-btn" title="Refresh" aria-label="Refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <nav class="mainnav" aria-label="Primary">
+      <div class="mainnav-inner" role="tablist" aria-label="Dispatch sections">
+        <button type="button" class="nav-tab active" role="tab" id="nav-home" data-tab="home" aria-controls="tab-home" aria-selected="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg>
+          Home
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-flightplan" data-tab="flightplan" aria-controls="tab-flightplan" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="M9 15h6"/></svg>
+          Flight Plan
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-rotation" data-tab="rotation" aria-controls="tab-rotation" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          Flights
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-fleet" data-tab="fleet" aria-controls="tab-fleet" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>
+          Fleet
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-assistant" data-tab="assistant" aria-controls="tab-assistant" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>
+          Assistant
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="app-main">
+    <!-- ============================== HOME ============================== -->
+    <section id="tab-home" class="tab-panel active" role="tabpanel" aria-labelledby="nav-home">
+      <section class="hero" aria-label="Welcome">
+        <div class="hero-inner">
+          <div class="hero-left">
+            <span class="hero-eyebrow">SWISS Operations Control · <span id="hero-home">LSZH</span></span>
+            <h2 class="hero-welcome">Welcome, <span id="hero-name">Pilot</span></h2>
+            <div class="hero-rule" aria-hidden="true"></div>
+            <div class="hero-location">
+              <span class="hero-loc-label">Current location</span>
+              <strong id="hero-location">LSZH · Zurich (ZRH)</strong>
+              <span id="hero-location-sub" class="hero-loc-sub">Home base</span>
+            </div>
+          </div>
+          <div class="hero-side">
+            <div class="hero-date" id="hero-date"></div>
+            <div class="hero-side-actions">
+              <button type="button" class="btn primary small" data-goto="flightplan">Import from SimBrief</button>
+              <button type="button" class="btn ghost-light small" data-goto="rotation">View flights</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="home-wrap">
+        <section class="home-schedule" aria-labelledby="today-title">
+          <div class="today-head">
+            <div>
+              <span class="today-eyebrow" id="today-label">Today</span>
+              <h2 id="today-title">Today's flights</h2>
+            </div>
+            <div class="today-actions">
+              <button type="button" class="btn primary" data-goto="flightplan">Import / file flight</button>
+              <button type="button" class="btn ghost" data-goto="fleet">View fleet</button>
+            </div>
+          </div>
+          <div id="home-summary" class="today-summary"></div>
+          <div id="home-schedule-board" class="today-list"><div class="empty">Loading…</div></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ============================ FLIGHT PLAN ============================ -->
+    <section id="tab-flightplan" class="tab-panel" role="tabpanel" aria-labelledby="nav-flightplan">
+      <div class="page-wrap">
+        <section class="panel import-panel" id="import-panel" aria-labelledby="import-title">
+          <div class="import-head">
+            <div class="import-title">
+              <h2 id="import-title">Import from SimBrief <span class="badge red">preferred</span></h2>
+              <p>Pull your latest OFP and file it in one step — every SimBrief “New Flight” parameter is mapped automatically.</p>
+            </div>
+            <div class="import-controls">
+              <input type="text" id="sb-pilot" aria-label="SimBrief Pilot ID or username" spellcheck="false" autocomplete="off" placeholder="SimBrief Pilot ID / username" />
+              <button type="button" id="sb-import-btn" class="btn primary">Import latest OFP</button>
+              <a class="btn ghost" href="https://dispatch.simbrief.com" target="_blank" rel="noopener">Open SimBrief ↗</a>
+            </div>
+          </div>
+          <div id="sb-status" class="import-status small" role="status"></div>
+          <div id="sb-preview" class="sb-preview hidden" aria-live="polite"></div>
+        </section>
+
+        <section class="panel file-panel" id="file-panel" aria-labelledby="file-title">
+          <div class="panel-head">
+            <h2 id="file-title">File flight plan</h2>
+            <span id="file-mode" class="badge dim">manual filing</span>
+            <span class="head-note muted small">SimBrief “New Flight” form parameters</span>
+          </div>
+          <form id="flight-form" class="flight-form" autocomplete="off">
+            <section class="sb-section">
+              <div class="sb-section-head"><h3>Flight Info</h3></div>
+              <div class="form-grid">
+                <div class="field">
+                  <span class="field-label">Airline <span class="unit">(ICAO)</span></span>
+                  <span class="static-input" id="f-airline" title="SWISS International Air Lines">SWR</span>
+                </div>
+                <label class="field">Flight Number <span class="unit">(fltnum)</span>
+                  <input name="flight_number" id="f-flight-number" type="text" placeholder="0000" maxlength="8" spellcheck="false" required />
+                </label>
+                <div class="field">
+                  <label class="field-label" for="f-origin-search">Depart <span class="unit">(orig)</span></label>
+                  <div class="airport-picker" data-airport-picker="origin">
+                    <input type="hidden" name="origin" id="f-origin" />
+                    <input type="text" class="airport-search" id="f-origin-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-origin-suggest" aria-expanded="false" />
+                    <div class="airport-suggest" id="f-origin-suggest" role="listbox" hidden></div>
+                    <small class="airport-picked" id="f-origin-picked"></small>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-dest-search">Arrive <span class="unit">(dest)</span></label>
+                  <div class="airport-picker" data-airport-picker="dest">
+                    <input type="hidden" name="dest" id="f-dest" />
+                    <input type="text" class="airport-search" id="f-dest-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-dest-suggest" aria-expanded="false" />
+                    <div class="airport-suggest" id="f-dest-suggest" role="listbox" hidden></div>
+                    <small class="airport-picked" id="f-dest-picked"></small>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-alternate-search">Alternate <span class="unit">(altn)</span></label>
+                  <div class="airport-picker" data-airport-picker="alternate">
+                    <input type="hidden" name="alternate" id="f-alternate" />
+                    <input type="text" class="airport-search" id="f-alternate-search" placeholder="optional — ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-alternate-suggest" aria-expanded="false" />
+                    <div class="airport-suggest" id="f-alternate-suggest" role="listbox" hidden></div>
+                    <small class="airport-picked" id="f-alternate-picked"></small>
+                  </div>
+                </div>
+                <div class="field field-span3">
+                  <span class="field-label">Departure Time · EOBT <span class="unit">(origin LT)</span></span>
+                  <div class="datetime-row">
+                    <input type="date" name="date" id="f-date" aria-label="Departure date" required />
+                    <input type="time" name="etd_local" id="f-etd" aria-label="Departure time EOBT, origin local" required />
+                    <span class="tz-tag" id="f-origin-tz" title="Times are origin-local">origin LT</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="sb-section">
+              <div class="sb-section-head"><h3>Aircraft Info</h3></div>
+              <div class="form-grid">
+                <label class="field">Aircraft <span class="unit">(type / reg)</span>
+                  <select name="aircraft" id="f-aircraft" required></select>
+                  <small id="f-aircraft-lock" class="aircraft-lock-note" aria-live="polite"></small>
+                </label>
+                <div class="field">
+                  <span class="field-label">Aircraft Type <span class="unit">(type)</span></span>
+                  <span class="static-input" id="f-type">—</span>
+                </div>
+                <div class="field">
+                  <span class="field-label">Registration <span class="unit">(reg)</span></span>
+                  <span class="static-input" id="f-reg">—</span>
+                </div>
+                <label class="field">ATC Callsign <span class="unit">(callsign)</span>
+                  <input data-sb="callsign" id="f-callsign" type="text" maxlength="12" placeholder="SWR1022" spellcheck="false" />
+                </label>
+                <label class="field">Climb Profile <span class="unit">(climb)</span>
+                  <input data-sb="climb" type="text" maxlength="24" placeholder="250/300/78" spellcheck="false" />
+                </label>
+                <label class="field">Cruise Profile <span class="unit">(cruisemode)</span>
+                  <select data-sb="cruisemode">
+                    <option value="">Default</option>
+                    <option value="LRC">LRC</option>
+                    <option value="CI">CI</option>
+                    <option value="MACH">Mach</option>
+                  </select>
+                </label>
+                <label class="field">Cost Index <span class="unit">(civalue)</span>
+                  <input name="cost_index" id="f-ci" type="text" maxlength="8" placeholder="AUTO" spellcheck="false" />
+                </label>
+                <label class="field">Descent Profile <span class="unit">(descent)</span>
+                  <input data-sb="descent" type="text" maxlength="24" placeholder="84/280/250" spellcheck="false" />
+                </label>
+                <label class="field">Fuel Factor <span class="unit">(fuelfactor)</span>
+                  <select data-sb="fuelfactor" id="f-fuelfactor">
+                    <option value="">Default</option>
+                  </select>
+                </label>
+                <label class="field">Fin Number <span class="unit">(fin)</span>
+                  <input data-sb="fin" type="text" maxlength="12" placeholder="999" spellcheck="false" />
+                </label>
+                <label class="field">SELCAL <span class="unit">(selcal)</span>
+                  <input data-sb="selcal" type="text" maxlength="8" placeholder="ABCD" spellcheck="false" />
+                </label>
+                <label class="field">Mode-S Code <span class="unit">(hexcode)</span>
+                  <input data-sb="hexcode" type="text" maxlength="8" placeholder="ZZZZZZ" spellcheck="false" />
+                </label>
+                <label class="field">ICAO Equipment Builder <span class="unit">(equipment)</span>
+                  <input data-sb="equipment" type="text" maxlength="40" placeholder="SDFGHRWY" spellcheck="false" />
+                </label>
+                <label class="field">Transponder Builder <span class="unit">(transponder)</span>
+                  <input data-sb="transponder" type="text" maxlength="12" placeholder="LB1" spellcheck="false" />
+                </label>
+                <label class="field">PBN Capability Builder <span class="unit">(pbn)</span>
+                  <input data-sb="pbn" type="text" maxlength="40" placeholder="A1B1C1D1L1O1S1" spellcheck="false" />
+                </label>
+                <label class="field">Extra FPL Info (Item 18) <span class="unit">(extrarmk)</span>
+                  <input data-sb="extrarmk" type="text" maxlength="120" placeholder="DAT/V RMK/SIMBRIEF" spellcheck="false" />
+                </label>
+              </div>
+            </section>
+
+            <details class="sb-details">
+              <summary>Selections <span class="summary-note">OFP layout, units, maps, taxi times, flight rules</span></summary>
+              <div class="form-grid">
+                <label class="field">OFP Layout <span class="unit">(planformat)</span>
+                  <select data-sb="planformat">
+                    <option value="">Default</option>
+                    <option value="LIDO">LIDO</option>
+                    <option value="PDF">PDF</option>
+                    <option value="PLAIN">Plain text</option>
+                  </select>
+                </label>
+                <label class="field">Units <span class="unit">(pounds)</span>
+                  <select data-sb="pounds">
+                    <option value="">Default</option>
+                    <option value="0">Kilograms</option>
+                    <option value="1">Pounds</option>
+                  </select>
+                </label>
+                <label class="field">Flight Maps <span class="unit">(maps)</span>
+                  <select data-sb="maps">
+                    <option value="">Default</option>
+                    <option value="1">Detailed</option>
+                    <option value="0.5">Route Only</option>
+                    <option value="0">Simple</option>
+                    <option value="-1">None</option>
+                  </select>
+                </label>
+                <label class="field">Alternates Count <span class="unit">(altncount)</span>
+                  <select data-sb="altncount">
+                    <option value="">Default</option>
+                    <option value="0">None</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                  </select>
+                </label>
+                <label class="field">Taxi Out <span class="unit">(taxiout, min)</span>
+                  <input data-sb="taxiout" type="number" min="0" max="180" step="1" placeholder="20" />
+                </label>
+                <label class="field">Taxi In <span class="unit">(taxiin, min)</span>
+                  <input data-sb="taxiin" type="number" min="0" max="180" step="1" placeholder="8" />
+                </label>
+                <label class="field">Flight Rules <span class="unit">(flightrules)</span>
+                  <select data-sb="flightrules">
+                    <option value="">Default</option>
+                    <option value="i">IFR</option>
+                    <option value="v">VFR</option>
+                    <option value="y">IFR to VFR</option>
+                    <option value="z">VFR to IFR</option>
+                  </select>
+                </label>
+                <label class="field">Type of Flight <span class="unit">(flighttype)</span>
+                  <select data-sb="flighttype">
+                    <option value="">Default</option>
+                    <option value="s">Scheduled</option>
+                    <option value="n">Non-scheduled</option>
+                    <option value="g">General Aviation</option>
+                    <option value="m">Military</option>
+                    <option value="x">Training</option>
+                  </select>
+                </label>
+                <div class="field field-wide">
+                  <span class="field-label">OFP Options</span>
+                  <div class="check-row">
+                    <label class="check"><input type="checkbox" data-sb="navlog" /> Navlog</label>
+                    <label class="check"><input type="checkbox" data-sb="etops" /> ETOPS</label>
+                    <label class="check"><input type="checkbox" data-sb="stepclimbs" /> Stepclimbs</label>
+                    <label class="check"><input type="checkbox" data-sb="tlr" /> Runway analysis (TLR)</label>
+                    <label class="check"><input type="checkbox" data-sb="notams" /> NOTAMs</label>
+                    <label class="check"><input type="checkbox" data-sb="firnot" /> FIR NOTAMs</label>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="sb-details">
+              <summary>Optional Entries <span class="summary-note">Scheduled block time, runways, altitude, passengers, weights</span></summary>
+              <div class="form-grid">
+                <div class="field">
+                  <span class="field-label">Scheduled Block Time <span class="unit">(stehour : stemin)</span></span>
+                  <div class="time-pair">
+                    <input type="number" id="f-block-h" min="0" max="48" step="1" placeholder="0" aria-label="Scheduled block time hours" />
+                    <span>:</span>
+                    <input type="number" id="f-block-m" min="0" max="59" step="1" placeholder="00" aria-label="Scheduled block time minutes" />
+                  </div>
+                </div>
+                <label class="field">Departure Runway <span class="unit">(origrwy)</span>
+                  <select data-sb="origrwy" data-runway="orig" id="f-origrwy">
+                    <option value="">AUTO</option>
+                  </select>
+                </label>
+                <label class="field">Arrival Runway <span class="unit">(destrwy)</span>
+                  <select data-sb="destrwy" data-runway="dest" id="f-destrwy">
+                    <option value="">AUTO</option>
+                  </select>
+                </label>
+                <label class="field">Altitude <span class="unit">(fl, ft)</span>
+                  <input name="flight_level" id="f-fl" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                </label>
+                <label class="field">Passengers <span class="unit">(pax)</span>
+                  <input name="pax" id="f-pax" type="number" min="0" max="999" step="1" placeholder="AUTO" />
+                </label>
+                <label class="field">Freight <span class="unit">(cargo)</span>
+                  <input data-sb="cargo" type="text" maxlength="12" placeholder="NONE" spellcheck="false" />
+                </label>
+                <label class="field">Payload <span class="unit">(manualpayload)</span>
+                  <input data-sb="manualpayload" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                </label>
+                <label class="field">Zero Fuel Weight · ZFW <span class="unit">(manualzfw)</span>
+                  <input data-sb="manualzfw" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                </label>
+              </div>
+            </details>
+
+            <details class="sb-details">
+              <summary>Fuel Planning <span class="summary-note">Contingency, reserve, taxi, extra and tankering fuel</span></summary>
+              <div class="form-grid">
+                <label class="field">Contingency Fuel <span class="unit">(contpct)</span>
+                  <select data-sb="contpct" id="f-contpct">
+                    <option value="">Default</option>
+                  </select>
+                </label>
+                <label class="field">Reserve Fuel <span class="unit">(resvrule)</span>
+                  <select data-sb="resvrule">
+                    <option value="">Default</option>
+                    <option value="auto">Auto</option>
+                    <option value="0">None</option>
+                    <option value="faa">FAA (Auto)</option>
+                    <option value="45/0">FAA (Domestic)</option>
+                    <option value="30/0.10">FAA (Flag)</option>
+                    <option value="b043">FAA (B043)</option>
+                    <option value="b343">FAA (B343)</option>
+                    <option value="15">15 Minutes</option>
+                    <option value="30">30 Minutes</option>
+                    <option value="35">35 Minutes</option>
+                    <option value="40">40 Minutes</option>
+                    <option value="45">45 Minutes</option>
+                    <option value="60">60 Minutes</option>
+                    <option value="75">75 Minutes</option>
+                    <option value="90">90 Minutes</option>
+                    <option value="105">105 Minutes</option>
+                    <option value="120">120 Minutes</option>
+                  </select>
+                </label>
+                <label class="field">Taxi Fuel <span class="unit">(taxifuel)</span>
+                  <input data-sb="taxifuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                </label>
+                <label class="field">Extra Fuel Type <span class="unit">(addedfuel_label)</span>
+                  <select data-sb="addedfuel_label">
+                    <option value="">Default</option>
+                    <option value="extra">EXTRA</option>
+                    <option value="acf90">ACF90</option>
+                    <option value="acf99">ACF99</option>
+                    <option value="addnl">ADDNL</option>
+                    <option value="apu">APU</option>
+                    <option value="cont">CONT</option>
+                    <option value="hold">HOLD</option>
+                    <option value="naifr">NAIFR</option>
+                    <option value="opn">OPN</option>
+                  </select>
+                </label>
+                <label class="field">Block Fuel · FOB <span class="unit">(minfob)</span>
+                  <span class="field-inline">
+                    <input data-sb="minfob" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                    <select data-sb="minfob_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">Arrival Fuel · FOD <span class="unit">(minfod)</span>
+                  <span class="field-inline">
+                    <input data-sb="minfod" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
+                    <select data-sb="minfod_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">MEL Fuel <span class="unit">(melfuel)</span>
+                  <span class="field-inline">
+                    <input data-sb="melfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <select data-sb="melfuel_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">ATC Fuel <span class="unit">(atcfuel)</span>
+                  <span class="field-inline">
+                    <input data-sb="atcfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <select data-sb="atcfuel_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">WXX Fuel <span class="unit">(wxxfuel)</span>
+                  <span class="field-inline">
+                    <input data-sb="wxxfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <select data-sb="wxxfuel_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">Extra Fuel <span class="unit">(addedfuel)</span>
+                  <span class="field-inline">
+                    <input data-sb="addedfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <select data-sb="addedfuel_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="field">Tankering <span class="unit">(tankering)</span>
+                  <span class="field-inline">
+                    <input data-sb="tankering" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <select data-sb="tankering_units" class="unit-select">
+                      <option value="">Default</option>
+                      <option value="wgt">KG</option>
+                      <option value="min">Min</option>
+                      <option value="fod">FOD</option>
+                    </select>
+                  </span>
+                </label>
+              </div>
+            </details>
+
+            <details class="sb-details">
+              <summary>Text Entries <span class="summary-note">Pilot ID, crew names, dispatcher and remarks</span></summary>
+              <div class="form-grid">
+                <label class="field">Pilot ID <span class="unit">(pid)</span>
+                  <input data-sb="pid" type="text" maxlength="12" placeholder="000000" spellcheck="false" />
+                </label>
+                <label class="field">Captain Name <span class="unit">(cpt)</span>
+                  <input data-sb="cpt" type="text" maxlength="40" placeholder="Default" spellcheck="false" />
+                </label>
+                <label class="field">First Officer Name <span class="unit">(fo)</span>
+                  <input data-sb="fo" type="text" maxlength="40" placeholder="Random" spellcheck="false" />
+                </label>
+                <label class="field">Dispatcher Name <span class="unit">(dxname)</span>
+                  <input data-sb="dxname" type="text" maxlength="40" placeholder="Random" spellcheck="false" />
+                </label>
+                <label class="field field-wide">Dispatcher Remarks <span class="unit">(manualrmk)</span>
+                  <textarea name="notes" id="f-notes" rows="2" maxlength="200" placeholder="CUSTOM DISPATCH REMARKS,&#10;SEPARATE EACH REMARK WITH A NEW LINE"></textarea>
+                </label>
+              </div>
+            </details>
+
+            <section class="sb-section">
+              <div class="sb-section-head"><h3>Route</h3></div>
+              <div class="form-grid">
+                <label class="field field-wide">Selected Route <span class="unit">(route)</span>
+                  <textarea name="route" id="f-route" class="mono" rows="2" maxlength="600" placeholder="ENTER YOUR ROUTE HERE" spellcheck="false"></textarea>
+                </label>
+              </div>
+            </section>
+
+            <div class="form-actions">
+              <button type="submit" id="f-submit" class="btn primary">File flight plan</button>
+              <button type="button" id="f-cancel" class="btn ghost hidden">Cancel amendment</button>
+              <span id="form-hint" class="hint">Departure Time (EOBT) is origin local (LT). Off-blocks coordinate automatically after the inbound flight + minimum turnaround.</span>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <!-- ============================== ROTATION ============================== -->
+    <section id="tab-rotation" class="tab-panel" role="tabpanel" aria-labelledby="nav-rotation">
+      <div class="grid">
+        <div class="col-main">
+          <section class="panel chain-panel" aria-labelledby="chain-title">
+            <div class="panel-head">
+              <h2 id="chain-title">All flights</h2>
+              <div class="chain-tools">
+                <label class="mini" for="chain-filter">Registration
+                  <select id="chain-filter">
+                    <option value="">All aircraft</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <p class="section-note muted small">Every flight filed by every pilot in the shared fleet, sorted by time — each row shows the operating aircraft, airline and pilot. When two flights use the same aircraft, Dispatch automatically keeps enough time between them for the turnaround plus any delay from the inbound flight (at least the minimum gap, for example 35 minutes).</p>
+            <p class="timing-legend small">Timing: <span class="tl on-time">On time (under 15 min)</span> · <span class="tl delayed">Delayed (15–44 min)</span> · <span class="tl late">Late (45+ min)</span></p>
+            <div id="chain-summary" class="summary"></div>
+            <div id="chain-board" class="board"><div class="empty">Loading…</div></div>
+          </section>
+        </div>
+
+        <aside class="panel watch-panel" aria-labelledby="watch-title">
+          <div class="panel-head">
+            <h2 id="watch-title">Flight details</h2>
+            <span id="watch-badge" class="badge dim">no flight</span>
+            <span id="watch-timing"></span>
+          </div>
+          <div id="watch-banner" class="watch-banner"></div>
+          <div id="watch-body">
+            <div class="empty">No flight plan on file.<br><span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================================ FLEET ================================ -->
+    <section id="tab-fleet" class="tab-panel" role="tabpanel" aria-labelledby="nav-fleet">
+      <div class="page-wrap fleet-wrap">
+        <header class="fleet-header">
+          <div>
+            <span class="page-eyebrow">SWISS · Fleet</span>
+            <h1 id="fleet-title">Fleet</h1>
+            <p id="fleet-count" class="page-sub">Loading fleet…</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" id="fleet-add" class="btn primary">+ Register airframe</button>
+            <button type="button" class="btn ghost" data-goto="flightplan">File flight plan</button>
+          </div>
+        </header>
+
+        <div id="fleet-summary" class="fleet-kpis"></div>
+
+        <div class="fleet-toolbar">
+          <div class="fleet-filter-groups">
+            <div id="fleet-airline-filters" class="fleet-filters" role="group" aria-label="Filter fleet by airline"></div>
+          </div>
+          <input id="fleet-search" class="fleet-search" type="search" placeholder="Search registration, type, MSN or operator…" aria-label="Search fleet" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <div id="fleet-board" class="fleet-groups"><div class="empty">Loading…</div></div>
+      </div>
+    </section>
+
+    <!-- ============================== ASSISTANT ============================== -->
+    <section id="tab-assistant" class="tab-panel" role="tabpanel" aria-labelledby="nav-assistant">
+      <div class="page-wrap assistant-wrap">
+        <header class="fleet-header">
+          <div>
+            <span class="page-eyebrow">SWISS · Dispatcher Assistant</span>
+            <h1>Assistant</h1>
+            <p class="page-sub">Plan flights, organise your day, or ask anything about your schedule, delays and turnarounds.</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" id="assistant-clear" class="btn ghost">Clear chat</button>
+          </div>
+        </header>
+
+        <section class="panel assistant-panel" aria-label="Chat with the dispatcher assistant">
+          <div class="assistant-top">
+            <div class="assistant-id">
+              <span class="assistant-avatar" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M4.2 7.5l2.6 1.5"/><path d="M17.2 15l2.6 1.5"/><path d="M4.2 16.5l2.6-1.5"/><path d="M17.2 9l2.6-1.5"/><circle cx="12" cy="12" r="3"/></svg>
+              </span>
+              <div>
+                <strong>Dispatcher Assistant</strong>
+              </div>
+            </div>
+            <span class="badge dim" id="assistant-model">NVIDIA NIM</span>
+          </div>
+
+          <div id="assistant-messages" class="assistant-messages" aria-live="polite"></div>
+
+          <div id="assistant-suggestions" class="assistant-suggestions" aria-label="Suggested prompts">
+            <button type="button" class="assistant-chip" data-assistant-prompt="Plan tomorrow's flying for me">Plan tomorrow's flying</button>
+            <button type="button" class="assistant-chip" data-assistant-prompt="What should I do next and why?">What should I do next?</button>
+            <button type="button" class="assistant-chip" data-assistant-prompt="Explain my delays and turnarounds today">Explain my delays</button>
+            <button type="button" class="assistant-chip" data-assistant-prompt="Suggest a short rotation for HB-IJB using airports I have">Suggest a rotation</button>
+          </div>
+
+          <form id="assistant-form" class="assistant-form" autocomplete="off">
+            <textarea id="assistant-input" rows="1" maxlength="2000" placeholder="Message the dispatcher assistant… (Shift+Enter for a new line)" aria-label="Message the dispatcher assistant"></textarea>
+            <button type="submit" id="assistant-send" class="btn primary">Send</button>
+          </form>
+          <p class="assistant-foot muted small">The assistant can file, amend and cancel flights, and change settings or aircraft gaps when you ask. It never changes API keys.</p>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-logo">
+        <img src="/static/swiss-logo-official.svg" alt="SWISS - Swiss International Air Lines" />
+      </span>
+      <div class="footer-text">
+        <strong>SWISS Dispatch</strong>
+        <p>Personal OCC-style dispatch for SWISS sim flying — manual or SimBrief-imported flight plan filing with automatic turnaround coordination. All times UTC (Z) unless marked local (LT). Not affiliated with or endorsed by Swiss International Air Lines.</p>
+      </div>
+    </div>
+  </footer>
+
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="settings-title">Settings</h2>
+          <p class="muted small">IDs and keys are stored locally in <code>dispatch.db</code>. Leave a field blank to use <code>.env</code> or the default.</p>
+        </div>
+        <button type="button" id="settings-close" class="btn ghost icon-btn" aria-label="Close settings">✕</button>
+      </header>
+      <form id="settings-form" class="settings-form" autocomplete="off">
+        <fieldset id="settings-profile-fieldset" class="hidden">
+          <legend>Pilot profile · Supabase</legend>
+          <div class="auth-profile-row">
+            <div>
+              <strong id="settings-profile-name">—</strong>
+              <small id="settings-profile-email" class="muted"></small>
+            </div>
+            <button type="button" id="signout-btn" class="btn small ghost danger">Sign out</button>
+          </div>
+          <small class="muted">Flights you file are tagged with your pilot profile and shared with all pilots in the fleet. Click your name in the top bar to open your pilot identity card and edit your full name, date of birth, photo and SimBrief Pilot ID.</small>
+        </fieldset>
+
+        <fieldset>
+          <legend>Pilot</legend>
+          <label>Display name
+            <input name="pilot_name" type="text" maxlength="40" spellcheck="false" placeholder="e.g. Alex" />
+            <small class="muted">Shown on the Home page as “Welcome, …”. Defaults to your computer user name.</small>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>SimBrief · import &amp; OFP</legend>
+          <label>SimBrief Pilot ID
+            <input name="simbrief_user" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456" />
+            <small class="muted">Used to import your latest SimBrief OFP on the Flight Plan tab and for the OFP fetch link.</small>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Dispatcher Assistant · NVIDIA NIM</legend>
+          <label>NVIDIA API key
+            <span class="key-row">
+              <input name="nvidia_api_key" type="password" autocomplete="new-password" placeholder="nvapi-…" />
+              <button type="button" class="btn tiny ghost hidden" data-clear-secret="nvidia_api_key">Clear saved</button>
+            </span>
+            <small class="muted">Create an API key at <code>build.nvidia.com</code>. Stored locally in <code>dispatch.db</code> and never sent back to the browser.</small>
+          </label>
+          <label>Model
+            <input name="nvidia_model" type="text" spellcheck="false" placeholder="meta/llama-3.3-70b-instruct" />
+            <small class="muted">Any NVIDIA NIM chat model ID available to your key (default <code>meta/llama-3.3-70b-instruct</code>).</small>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Flight tracking</legend>
+          <small class="muted">Choose which tracker follows your own sim flight. It reports actual times (AOBT, ATOT, ALDT, AIBT), position and status; an actual in-block revises the next flight's ETD automatically.</small>
+          <label>Tracker
+            <select name="tracker" id="settings-tracker">
+              <option value="elevatex">ElevateX · public live feed</option>
+              <option value="volanta">Volanta · logbook + live feed</option>
+            </select>
+          </label>
+          <div id="tracker-elevatex" class="tracker-fields">
+            <div class="field-row">
+              <label>ElevateX user ID or username
+                <input name="elevatex_user_id" type="text" spellcheck="false" placeholder="your ElevateX user ID / username" />
+              </label>
+              <label>Feed URL
+                <input name="elevatex_url" type="url" spellcheck="false" placeholder="https://api.elevatex.app/live/elvtx-traffic.json" />
+              </label>
+            </div>
+            <label><span class="label-text">Feed API key <span class="muted">(optional)</span></span>
+              <span class="key-row">
+                <input name="elevatex_api_key" type="password" autocomplete="new-password" placeholder="not set" />
+                <button type="button" class="btn tiny ghost hidden" data-clear-secret="elevatex_api_key">Clear saved</button>
+              </span>
+              <small class="muted">The public live feed needs no key; only set one if you point the feed URL at a protected endpoint.</small>
+            </label>
+          </div>
+          <div id="tracker-volanta" class="tracker-fields hidden">
+            <div class="field-row">
+              <label>Volanta username
+                <input name="volanta_username" type="text" spellcheck="false" autocomplete="off" placeholder="your Volanta username" />
+              </label>
+            </div>
+            <label><span class="label-text">Volanta API token <span class="muted">(optional — only for private profiles)</span></span>
+              <span class="key-row">
+                <input name="volanta_api_token" type="password" autocomplete="new-password" placeholder="not set" />
+                <button type="button" class="btn tiny ghost hidden" data-clear-secret="volanta_api_token">Clear saved</button>
+              </span>
+              <small class="muted">Uses Volanta's public profile, recent-flight logbook and live feed — no password needed. Your Volanta logbook supplies exact block times when a flight completes; the live feed supplies position and flight phase while you fly. If your Volanta flight history is private, paste a bearer token from a Volanta web request.</small>
+            </label>
+          </div>
+        </fieldset>
+
+        <div id="settings-status" class="settings-status small"></div>
+        <footer class="modal-actions">
+          <button type="button" id="settings-cancel" class="btn ghost">Cancel</button>
+          <button type="submit" class="btn primary">Save settings</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <div id="airframe-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="airframe-modal-title">
+    <div class="modal-card airframe-card">
+      <div id="airframe-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="register-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="register-title">
+    <div class="modal-card register-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="register-title">Register airframe</h2>
+          <p class="muted small">Search the Swiss airframe database by registration, MSN, type or operator — then pick the exact aircraft to add to your SWISS fleet.</p>
+        </div>
+        <button type="button" id="register-close" class="btn ghost icon-btn" aria-label="Close register airframe">✕</button>
+      </header>
+      <form id="register-search-form" class="airframe-search-form" autocomplete="off">
+        <div class="airframe-search-row">
+          <input id="airframe-search-input" type="search" placeholder="Registration, MSN, type or operator — e.g. HB-JLQ or 4673" aria-label="Search airframes" spellcheck="false" />
+          <button type="submit" id="airframe-lookup-btn" class="btn primary">Look up</button>
+        </div>
+        <p class="muted small airframe-search-hint">The local database answers instantly. Press Enter to look up a registration online for a photo and fresh operator data.</p>
+      </form>
+      <div id="airframe-search-results" class="airframe-search-results" role="listbox" aria-label="Airframe search results"></div>
+      <div id="airframe-register-status" class="airframe-register-status small" aria-live="polite"></div>
+      <div id="airframe-preview" class="airframe-preview"></div>
+    </div>
+  </div>
+
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/static/swiss-logo-official.svg" alt="SWISS" />
+        <span>SWISS Dispatch</span>
+      </div>
+      <span class="page-eyebrow">SWISS · Pilot profile</span>
+      <h1 id="auth-title">Sign in to Dispatch</h1>
+      <p class="auth-sub" id="auth-sub">Sign in with your pilot email and password to fly on the shared SWISS / Edelweiss / Helvetic fleet.</p>
+      <div class="auth-tabs" role="tablist" aria-label="Pilot account">
+        <button type="button" class="auth-tab active" id="auth-tab-login" data-auth-mode="login">Sign in</button>
+        <button type="button" class="auth-tab" id="auth-tab-signup" data-auth-mode="signup">Create profile</button>
+      </div>
+      <form id="auth-form" class="auth-form" autocomplete="on">
+        <div id="auth-identity-fields" class="auth-identity hidden">
+          <label>Full name
+            <input name="full_name" type="text" maxlength="80" autocomplete="name" placeholder="e.g. Alex Muster" spellcheck="false" />
+          </label>
+          <label>Date of birth
+            <input name="date_of_birth" type="date" autocomplete="bday" />
+          </label>
+        </div>
+        <label>Email
+          <input name="email" type="email" autocomplete="email" required placeholder="pilot@example.com" spellcheck="false" />
+        </label>
+        <label>Password
+          <input name="password" type="password" autocomplete="current-password" required minlength="6" placeholder="At least 6 characters" />
+        </label>
+        <div id="auth-status" class="auth-status small" role="alert"></div>
+        <button type="submit" id="auth-submit" class="btn primary auth-submit">Sign in</button>
+      </form>
+      <p class="auth-note muted small">Open sign-up for now — Discord verification will be added so only SWISS virtual pilots from the Discord can join.</p>
+    </div>
+  </div>
+
+  <div id="schedule-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="schedule-title">
+    <div class="modal-card schedule-card">
+      <div id="schedule-body"></div>
+    </div>
+  </div>
+
+  <div id="release-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="release-title">
+    <div class="modal-card release-card">
+      <div id="release-body"></div>
+    </div>
+  </div>
+
+  <div id="profile-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+    <div class="modal-card profile-card">
+      <div id="profile-body"></div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/static/vendor/pdf.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
