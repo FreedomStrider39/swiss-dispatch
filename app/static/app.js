@@ -2289,7 +2289,7 @@ function renderRow(f) {
         </div>
         <div class="leg-progress ${prog.state}" data-progress data-start="${prog.startMs}" data-end="${prog.endMs}"
              data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)}" title="${esc(prog.title)}">
-          <span class="lp-labels"><span>Off-blocks ${esc(f.etd_local)}</span><span>On-blocks ${esc(f.eta_local)}</span></span>
+          <span class="lp-labels"><span title="Estimated off-blocks (ETD)">Est. off-blocks ${esc(f.etd_local)}</span><span title="Estimated on-blocks (ETA)">Est. on-blocks ${esc(f.eta_local)}</span></span>
           <span class="lp-bar">
             <span class="lp-fill"></span>
             <span class="lp-dot lp-start"></span>
@@ -3211,9 +3211,9 @@ function renderReleaseModal(f) {
     ['Flight', `${f.flight_number}${f.callsign ? ` · ${f.callsign}` : ''}`],
     ['Route', `${f.origin.icao} → ${f.dest.icao} (${orig} → ${dest})`],
     ['Aircraft', `${f.aircraft.reg} · ${f.aircraft.type_name || f.aircraft.type_icao}`],
-    ['Off-blocks', `${f.etd_local} ${orig} LT · ${fmtZulu(f.etd_utc)}`],
-    ['On-blocks', `${f.eta_local} ${dest} LT · ${fmtZulu(f.eta_utc)}`],
-    ['Block time', fmtFlightMinutes(f.block_min)],
+    ['Estimated off-blocks', `${f.etd_local} ${orig} LT · ${fmtZulu(f.etd_utc)}`],
+    ['Estimated on-blocks', `${f.eta_local} ${dest} LT · ${fmtZulu(f.eta_utc)}`],
+    ['Estimated block time', fmtFlightMinutes(f.block_min)],
   ];
   if (f.flight_level) facts.push(['Initial altitude', f.flight_level]);
   if (f.cost_index) facts.push(['Cost index', f.cost_index]);
@@ -4644,7 +4644,7 @@ function renderWatch() {
 
       <div class="watch-cd timing-${watchTimingClass}">
         <div class="cd-main">
-          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : 'OFF-BLOCKS IN'}</span>
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : 'EST. OFF-BLOCKS IN'}</span>
           <strong class="cd mono${isDone ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : '--:--:--'}</strong>
         </div>
         <div class="cd-next">
@@ -4653,19 +4653,19 @@ function renderWatch() {
         </div>
         <div class="cd-times">
           <div>
-            <span>Off-blocks · ${esc(orig)}</span>
+            <span title="Estimated off-blocks (ETD) from the filed plan">Est. off-blocks · ${esc(orig)}</span>
             <strong class="mono">${esc(f.etd_local)} <small>LT</small></strong>
             <small class="mono">${fmtZulu(f.etd_utc)} · ${esc(dateInTz(f.etd_utc, oTz))}</small>
             ${f.coordinated ? `<em>filed ${esc(f.filed_etd_local)} LT</em>` : ''}
           </div>
           <div>
-            <span>On-blocks · ${esc(destIata)}</span>
+            <span title="Estimated on-blocks (ETA) from the filed plan">Est. on-blocks · ${esc(destIata)}</span>
             <strong class="mono">${esc(f.eta_local)} <small>LT</small></strong>
             <small class="mono">${fmtZulu(f.eta_utc)} · ${esc(dateInTz(f.eta_utc, dTz))}</small>
             <em class="cd-live-eta" data-eta-live${liveEtaActive ? '' : ' hidden'}>${esc(liveEtaHtml)}</em>
           </div>
           <div>
-            <span>Block time</span>
+            <span title="Estimated block time from the filed plan">Est. block time</span>
             <strong class="mono">${esc(fmtFlightMinutes(f.block_min))}</strong>
             <small>${esc(f.origin.icao)} → ${esc(f.dest.icao)}</small>
           </div>
@@ -4720,9 +4720,9 @@ function tickCountdowns() {
     }
     if (labelEl) {
       if (completed) labelEl.textContent = 'STATUS';
-      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
-      else if (now < eta) labelEl.textContent = 'ON-BLOCKS IN';
-      else labelEl.textContent = 'ETA OVERDUE';
+      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'EST. OFF-BLOCKS IN';
+      else if (now < eta) labelEl.textContent = 'EST. ON-BLOCKS IN';
+      else labelEl.textContent = 'EST. ON-BLOCKS OVERDUE';
     }
 
     // Milestones are never struck out just because the clock passed them: the OFP one is

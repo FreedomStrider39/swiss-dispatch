@@ -516,7 +516,13 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **Flight details layout**: selecting a flight shows its identity (flight number, route, aircraft,
   pilot, Amend / Cancel, and a blue **MY FLIGHT** tag when the flight is yours), the countdown
   card (countdown, actual flight phase in `STATUS` with the On stand → … → At stand rail,
-  off-blocks / on-blocks with the live ETA line / block time) and then tabs:
+  estimated off-blocks / estimated on-blocks with the live ETA line / estimated block time) and
+  then tabs: the off-blocks / on-blocks times are always labelled **Est. off-blocks** (ETD),
+  **Est. on-blocks** (ETA) and **Est. block time** on the slip's progression labels, the
+  countdown card (`EST. OFF-BLOCKS IN`, `EST. ON-BLOCKS IN`, `EST. ON-BLOCKS OVERDUE`), the
+  Live forecast (`ESTIMATED ON-BLOCKS`) and the release sheet (`Estimated off-blocks`,
+  `Estimated on-blocks`, `Estimated block time`) — the tracker actuals stay AOBT / ATOT / ALDT /
+  AIBT.
   - **My flight** — *only for the pilot who owns the flight* (matched on the signed-in account
     id = flight owner; in single-pilot local mode every flight is yours). It carries the private
     working detail: *Turnaround before departure* at the origin (previous landing, minimum gap,
