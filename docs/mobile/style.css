@@ -90,7 +90,7 @@ input:focus { border-color: var(--red); }
 .countdown { font-family: Consolas, monospace; font-size: 30px; font-weight: 800; letter-spacing: 0.01em; line-height: 1.1; }
 .countdown-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .progress-track { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; margin: 13px 0 6px; }
-.progress-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #cc0000, #ff5a5d); }
+.progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width 1.15s cubic-bezier(.22, .8, .3, 1), background .6s ease; will-change: width; }
 .progress-meta { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

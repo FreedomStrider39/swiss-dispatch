@@ -7,7 +7,7 @@ const TAB_IDS = ['home', 'rotation', 'myflight', 'myschedule', 'flightplan', 'fl
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
-  live: 'ACTIVE',
+  live: 'LIVE',
   completed: 'COMPLETED',
   cancelled: 'CANCELLED',
 };
@@ -171,7 +171,9 @@ const state = {
   gsx: null,
   gsxSig: '',
   gsxGateSyncing: false,
-  gsxGateApplied: {},
+  gsxGateApplied: (() => {
+    try { return JSON.parse(localStorage.getItem('lx_gsx_gate_applied') || '{}') || {}; } catch { return {}; }
+  })(),
   mfHoldUntil: 0,
   selectedId: null,
   chainFilter: '',
@@ -2405,7 +2407,7 @@ function renderChain() {
     `<button type="button" class="sum sum-btn${cls ? ` ${cls}` : ''}${statusFilter === key ? ' active' : ''}" data-chain-status="${key}" aria-pressed="${statusFilter === key ? 'true' : 'false'}" title="Show ${label} flights"><b>${count}</b> ${label}</button>`;
   const sums = [
     chip('all', regFiltered.length === 1 ? 'flight' : 'flights', regFiltered.length, 'sum-total'),
-    chip('live', 'active', counts.live, 'live'),
+    chip('live', 'live', counts.live, 'live'),
     chip('upcoming', 'scheduled', counts.upcoming),
     chip('completed', 'completed', counts.completed),
   ];
@@ -3737,6 +3739,11 @@ function gsxRecentArrival(f, now = Date.now()) {
   return now - at >= -3600000 && now - at <= 24 * 3600000;
 }
 
+function markGsxGateApplied(slotKey, appliedKey) {
+  state.gsxGateApplied[slotKey] = appliedKey;
+  try { localStorage.setItem('lx_gsx_gate_applied', JSON.stringify(state.gsxGateApplied)); } catch { /* ignore */ }
+}
+
 // Auto-apply the GSX-selected gate to the relevant live/upcoming flight, and to the
 // most recent completed arrival at GSX's current airport (so the arrival gate is also
 // filled straight from GSX once the flight has landed and GSX is at the stand). It never
@@ -3769,7 +3776,7 @@ async function syncGateFromGsx() {
     const appliedKey = `${info.airport}:${info.gate.toUpperCase()}`;
     const current = String((f.gates || {})[info.side] || '').trim();
     if (current.toUpperCase() === info.gate.toUpperCase()) {
-      state.gsxGateApplied[slotKey] = appliedKey;
+      markGsxGateApplied(slotKey, appliedKey);
       continue;
     }
     // Only react when GSX actually selects a new gate; a manual save after that stays put
@@ -3779,7 +3786,7 @@ async function syncGateFromGsx() {
     try {
       const payload = info.side === 'departure' ? { dep_gate: info.gate } : { arr_gate: info.gate };
       const res = await api(`/api/flights/${f.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
-      state.gsxGateApplied[slotKey] = appliedKey;
+      markGsxGateApplied(slotKey, appliedKey);
       await loadFlights();
       toast(`${f.flight_number} ${info.side === 'departure' ? 'departure' : 'arrival'} gate set from GSX: ${info.gate}`, 'ok');
       if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
@@ -4854,6 +4861,12 @@ async function saveFlightGates(ev) {
       method: 'PATCH',
       body: JSON.stringify({ dep_gate: dep, arr_gate: arr }),
     });
+    // A manual gate correction overrides the current GSX default readout; it stays until
+    // GSX selects a different stand (persisted across restarts).
+    if (gateFlight) {
+      const gsxInfo = gsxGateForFlight(gateFlight);
+      if (gsxInfo) markGsxGateApplied(`${gateFlight.id}:${gsxInfo.side}`, `${gsxInfo.airport}:${gsxInfo.gate.toUpperCase()}`);
+    }
     await loadFlights();
     state.mfHoldUntil = 0;
     if (state.activeTab === 'myflight') {
@@ -5924,10 +5937,12 @@ function preflightGuideSteps(f) {
       tip: 'Step 2 of 6 - Review then sign the flight release as Pilot-in-Command: draw or paste your signature first, then type your name exactly as on your profile. Do this before boarding closes / off-blocks (the release is due at the OFP review milestone, normally 60 min before ETD). Amending flight details afterwards voids the release.',
     },
     {
-      title: 'Set the gates',
-      hint: gatesReady ? `Gate ${depGate} -> ${arrGate}` : (gatesPartial ? 'One gate saved - add the other if known.' : 'Enter the departure and arrival gate / stand.'),
+      title: 'Confirm gates (GSX default)',
+      hint: gatesReady
+        ? `GSX default gates ${depGate} -> ${arrGate}`
+        : (gatesPartial ? `GSX read one gate (${depGate || arrGate}) - the other is filled when GSX selects it.` : 'Gates fill automatically from the stand selected in GSX.'),
       done: gatesReady,
-      tip: 'Step 3 of 6 - Enter your departure gate / stand and, if known, the arrival gate / stand. Saving gates is an ops setting and never voids the signed release.',
+      tip: 'Step 3 of 6 - Gates default straight from GSX: the stand you select in GSX fills your departure gate at the origin and your arrival gate at the destination. You only need to correct a gate if GSX picked the wrong stand - type the correct stand and press Save gates. A manual correction stays until GSX selects a different stand. Saving gates never voids the signed release.',
     },
     {
       title: 'Check turnaround & services',
@@ -6334,7 +6349,7 @@ function renderMySchedulePage() {
       </div>
     </header>
     ${!mine.length ? '<div class="empty">No flights of your own yet.<br><span class="muted">File a flight plan — it appears here and on the Flights tracker.</span></div>' : `
-      ${liveList.length ? section('Active now', `${liveList.length} live`, liveList, '') : ''}
+      ${liveList.length ? section('Live now', `${liveList.length} live`, liveList, '') : ''}
       ${section('Upcoming', `${upcoming.length} scheduled`, upcoming, 'No upcoming flights. Use “+ File a flight” to plan the next one.')}
       ${section('Completed', `${done.length} completed`, done, 'No completed flights yet.')}
       ${cancelled.length ? section('Cancelled', `${cancelled.length} cancelled`, cancelled, '') : ''}`}`;
@@ -10016,7 +10031,7 @@ function liveMapRowHtml(a) {
   const tz = f.origin?.tz || 'UTC';
   const dep = f.etd_utc ? showTime(f.etd_utc, tz) : '';
   const subParts = [a.reg, a.type].filter(Boolean).join(' \u00b7 ');
-  const statusTxt = a.status === 'live' ? 'ACTIVE' : a.status === 'completed' ? 'DONE' : 'SCHED';
+  const statusTxt = a.status === 'live' ? 'LIVE' : a.status === 'completed' ? 'DONE' : 'SCHED';
   const delay = Number(f.timing?.delay_min || 0);
   const suffix = a.timing === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
   return `

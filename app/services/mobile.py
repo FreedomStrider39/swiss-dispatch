@@ -48,6 +48,7 @@ VAPID_PUBLIC_KEY = "mobile_vapid_public_key"
 STATE_ROW_KEY = "mobile_state_row_id"
 PROFILE_ROW_KEY = "mobile_profile_row_id"
 PROFILE_HASH_KEY = "mobile_profile_hash"
+TIMING_MARKS_KEY = "mobile_timing_marks"
 NOTIFIED_KEY = "mobile_notified"
 WORKER_SECONDS = 4.0
 SUBS_REFRESH_SECONDS = 15.0
@@ -675,6 +676,55 @@ def _profile_info(conn) -> dict:
     }
 
 
+def apply_timing_marks(conn, snapshot: dict) -> None:
+    """Record where along the route the timing code changed (on time -> delayed -> late).
+
+    The mobile progress bar uses these marks to fade from the timing colour up to the
+    point the flight became delayed/late, then continue in orange/red from there.
+    """
+    flights = snapshot.get("flights") if isinstance(snapshot, dict) else None
+    if not isinstance(flights, list):
+        return
+    raw = _setting_json(conn, TIMING_MARKS_KEY, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    next_map: dict[str, list[dict]] = {}
+    for f in flights:
+        status = f.get("status")
+        if status == "cancelled":
+            continue
+        code = str((f.get("timing") or {}).get("code") or "on_time")
+        track = f.get("track") or {}
+        anchor = track.get("off_utc") or f.get("etd_utc") or ""
+        key = f"{f.get('id')}:{anchor}"
+        prog = max(0.0, min(1.0, _num(f.get("progress")) if math.isfinite(_num(f.get("progress"))) else 0.0))
+        marks = raw.get(key) if isinstance(raw.get(key), list) else []
+        clean_marks = []
+        for m in marks:
+            if not isinstance(m, dict) or not isinstance(m.get("code"), str):
+                continue
+            at = _num(m.get("at"))
+            if not math.isfinite(at):
+                continue
+            clean_marks.append({"at": max(0.0, min(1.0, at)), "code": m["code"]})
+        clean_marks.sort(key=lambda m: m["at"])
+        if not clean_marks:
+            clean_marks = [{"at": 0.0, "code": code}]
+        elif clean_marks[-1]["code"] != code:
+            last_at = clean_marks[-1]["at"]
+            at = max(prog, last_at)
+            new_mark = {"at": round(at, 4), "code": code}
+            if len(clean_marks) > 1 and at - last_at < 0.002:
+                clean_marks[-1] = new_mark
+            else:
+                clean_marks.append(new_mark)
+        # Never show a transition beyond the currently flown portion when progress is 0.
+        next_map[key] = clean_marks
+        f["timing_marks"] = clean_marks
+    if next_map != raw:
+        _save_json(conn, TIMING_MARKS_KEY, next_map)
+
+
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
@@ -1279,6 +1329,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             await _refresh_news(client)
         items = flights_service.list_flights(conn, now)
         snapshot = build_snapshot(conn, items, gsx_data, now)
+        apply_timing_marks(conn, snapshot)
         profile_full = _profile_info(conn)
         profile_hash = snapshot.get("profile_hash") or ""
         desktop_uid = snapshot.get("desktop_user_id")

@@ -62,9 +62,11 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
-  gate/stand selected in GSX is read straight from GSX and applied automatically to the
-  matching departure gate before flight and the arrival gate after landing — even once the
-  flight has moved to Completed.
+  gate/stand selected in GSX is read straight from GSX and used as the **default gate** for
+  the matching departure before flight and arrival after landing — even once the flight has
+  moved to Completed. A wrong GSX gate can be corrected manually in My flight; the manual
+  correction is remembered across restarts until GSX selects a different stand. The
+  pre-flight checklist step now reads “Confirm gates (GSX default)”.
 - **Home live map** — active flights only, each drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
   (`#E60005`) planes that glide forward continuously along that route, synced to the live
@@ -133,9 +135,12 @@ Live features:
   desktop profile. The old Live/now status pill is gone.
 - **Home tab** — SWISS welcome hero with the desktop welcome photo, live flight card with
   countdown, **route strip drawn from the real SimBrief OFP curve** (departure always left,
-  arrival right, red flown portion and plane on the line), ETA/TOD forecast, altitude/ground
-  speed/remaining distance, gates, GSX phase and gate, next-up card and simulator controls.
-  Duplicate ACTIVE/NOW chips removed so each flight shows one status + timing chip.
+  arrival right, coloured flown portion and smoothly animated plane on the line), ETA/TOD
+  forecast, altitude/ground speed/remaining distance, gates, GSX phase and gate, next-up card
+  and simulator controls. Duplicate ACTIVE/NOW chips removed; live flights are labelled
+  **LIVE**. The progress bar is timing-coloured: it starts green/blue and **fades into orange
+  (delayed) or red (late) from the exact point on the route where the timing changed**, even
+  if the flight took off early and slipped mid-air. Width and colour changes are animated.
 - **Schedule** — a clean **Scheduled** view (Active now + Upcoming grouped by day) and a
   separate **Completed flights** category (completed and cancelled flights). A flight that
   has been flown disappears from Scheduled and moves to Completed flights automatically.
@@ -188,7 +193,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.4 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.5 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

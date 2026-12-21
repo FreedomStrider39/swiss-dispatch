@@ -220,3 +220,39 @@ def test_mobile_extra_notification_kinds():
     assert ev8 is not None and ev8[1]["kind"] == "landing" and ev8[1]["title"] == "Landed at GVA"
     ev9 = mobile._event_for_flight(landed, now, {ev8[0]: "sent"})
     assert ev9 is not None and ev9[1]["kind"] == "landing" and ev9[1]["title"].startswith("On blocks")
+
+
+def test_mobile_timing_marks_for_progress_bar():
+    from app.db import session
+
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.TIMING_MARKS_KEY,))
+    snap = {"flights": [{
+        "id": 99, "status": "live", "progress": 0.2,
+        "timing": {"code": "on_time"},
+        "track": {"off_utc": "2026-12-21T10:00:00Z"},
+    }]}
+    with session() as conn:
+        mobile.apply_timing_marks(conn, snap)
+        conn.commit()
+    marks = snap["flights"][0]["timing_marks"]
+    assert marks == [{"at": 0.0, "code": "on_time"}]
+    # Mid-air delay begins at 55% of the route.
+    snap["flights"][0]["progress"] = 0.55
+    snap["flights"][0]["timing"]["code"] = "delayed"
+    with session() as conn:
+        mobile.apply_timing_marks(conn, snap)
+        conn.commit()
+    marks = snap["flights"][0]["timing_marks"]
+    assert marks[-1] == {"at": 0.55, "code": "delayed"}
+    # Later becomes late at 80%.
+    snap["flights"][0]["progress"] = 0.8
+    snap["flights"][0]["timing"]["code"] = "late"
+    with session() as conn:
+        mobile.apply_timing_marks(conn, snap)
+        conn.commit()
+    marks = snap["flights"][0]["timing_marks"]
+    assert [m["code"] for m in marks] == ["on_time", "delayed", "late"]
+    assert marks[-1]["at"] == 0.8
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.TIMING_MARKS_KEY,))
