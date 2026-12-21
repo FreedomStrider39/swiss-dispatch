@@ -133,12 +133,12 @@ WebView2 profile live in `%LOCALAPPDATA%\SWISSDispatch`, outside the exe).
   `updates\pending.json`. Nothing is replaced while Dispatch is running.
 - The top bar then shows a green **`Restart to update vX.Y.Z`** pill (amber
   `Downloading update vX.Y.Z...` while it downloads). Clicking it calls `POST /api/update/apply`:
-  a tiny `cmd` helper waits for Dispatch to exit, renames the old exe to `SWISS Dispatch.exe.old`,
-  moves the downloaded exe in its place and starts it again with the same launch arguments plus
-  `--after-update` (which skips the "already running" check while the old port is released).
-  PyInstaller's one-file bootloader keeps the exe locked for a moment after the app exits, so
-  the helper retries the file moves for up to ~30 s (restoring/relaunching the old exe if it
-  still cannot swap) before giving up.
+  the running process renames its own exe to `SWISS Dispatch.exe.old` (Windows allows renaming a
+  running exe), moves the downloaded exe to the exe's path, starts that new exe with the same
+  launch arguments plus `--after-update` (it waits for the old instance's port to be released,
+  then serves) and exits; the new instance deletes the `.old` file at startup. There is no
+  external helper script. If the folder is not writable (e.g. Program Files) the request returns
+  a clear error (HTTP 400) and the app keeps running; the pending download stays ready.
 - **Closing and reopening Dispatch also applies the update** (`desktop.py` calls
   `updater.apply_pending_update()` before starting the server, starts the new exe and exits).
   Versions are compared numerically (`0.10.0` > `0.9.9`); a pending file that is not newer than

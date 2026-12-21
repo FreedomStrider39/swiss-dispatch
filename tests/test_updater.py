@@ -220,28 +220,81 @@ def test_apply_pending_update_never_downgrades(update_env, monkeypatch):
     assert updater.pending_update() is None
 
 
-def test_restart_script_waits_swaps_and_relaunches(tmp_path):
-    exe = tmp_path / "SWISS Dispatch.exe"
-    new = tmp_path / "updates" / "SWISS Dispatch 9.9.9.exe"
-    script = updater.build_restart_script(exe, new, pid=4321)
-    assert 'tasklist /FI "PID eq 4321"' in script
-    assert ":wait" in script
-    assert 'move /y "%EXE%" "%OLD%"' in script
-    assert 'move /y "%NEW%" "%EXE%"' in script
-    assert 'start "" "%EXE%" --after-update\n' in script
-    assert script.index(":wait") < script.index(":retry") < script.index('move /y "%EXE%"')
-    assert script.index('move /y "%NEW%" "%EXE%"') < script.index('start "" "%EXE%"')
-    # PyInstaller's one-file bootloader holds the exe for a moment after the child exits:
-    # the moves must be retried (and the old exe restored / relaunched if they keep failing).
-    assert "set /a tries+=1" in script and "if %tries% GEQ 30 goto giveup" in script
-    assert "goto retry" in script and ":giveup" in script
-    assert 'if not exist "%EXE%" move /y "%OLD%" "%EXE%"' in script
-    # No blank lines (cmd would tolerate them, but keep the script compact).
-    assert "\n\n" not in script
-    # Launch arguments survive the restart (headless/port flags), never duplicated --after-update.
-    with_args = updater.build_restart_script(exe, new, pid=7, args=["--no-browser", "--port", "8163", "--after-update"])
-    assert 'start "" "%EXE%" --after-update --no-browser --port 8163\n' in with_args
-    assert with_args.count("--after-update") == 1
+def _pending_release(update_env, version="9.9.9", payload=b"MZ" + b"n" * 200):
+    folder = update_env / "runtime" / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / f"SWISS Dispatch {version}.exe"
+    source.write_bytes(payload)
+    (folder / "pending.json").write_text(json.dumps({
+        "version": version, "file": str(source), "size": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(), "notes": "test",
+    }), encoding="utf-8")
+    return payload, source
+
+
+def test_install_and_restart_swaps_in_process_and_launches_new_exe(update_env, monkeypatch):
+    payload, _source = _pending_release(update_env)
+    exe = update_env / "app" / "SWISS Dispatch.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"old-running-exe")
+    spawned = []
+    timers = []
+
+    def fake_popen(cmd, **kwargs):
+        spawned.append((cmd, kwargs))
+        return object()
+
+    class FakeTimer:
+        def __init__(self, delay, fn):
+            timers.append((delay, fn))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(updater.threading, "Timer", FakeTimer)
+    monkeypatch.setattr(updater.sys, "argv", ["SWISS Dispatch.exe", "--no-browser", "--port", "8163"])
+
+    result = updater.install_and_restart(exe_path=exe)
+    assert result == {"ok": True, "restarting": True, "version": "9.9.9"}
+    # The exe was swapped in place right away; the previous build is kept as .old.
+    assert exe.read_bytes() == payload
+    assert exe.with_name(exe.name + ".old").read_bytes() == b"old-running-exe"
+    assert updater.pending_update() is None
+    # The new exe (same path) is started detached with the launch args + --after-update once.
+    assert len(spawned) == 1
+    cmd, kwargs = spawned[0]
+    assert cmd == [str(exe), "--no-browser", "--port", "8163", "--after-update"]
+    assert kwargs["close_fds"] is True and kwargs["cwd"] == str(exe.parent)
+    # PyInstaller bootloader markers must not leak into the restarted exe (it would reuse the
+    # dying instance's _MEI extraction instead of unpacking its own).
+    assert "_PYI_ARCHIVE_FILE" not in kwargs["env"] and "_MEIPASS2" not in kwargs["env"]
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", r"C:\tmp\old.pyz")
+    monkeypatch.setenv("_PYI_PARENT_PROCESS_LEVEL", "1")
+    monkeypatch.setenv("DISPATCH_UPDATE_FEED", "http://example.test/feed")
+    env = updater._clean_child_env()
+    assert "_PYI_ARCHIVE_FILE" not in env and "_PYI_PARENT_PROCESS_LEVEL" not in env
+    assert env.get("DISPATCH_UPDATE_FEED") == "http://example.test/feed"
+    assert len(timers) == 1 and timers[0][0] == 0.7
+    json.dumps(cmd)   # paths with spaces stay a single argv entry
+
+
+def test_install_and_restart_errors(update_env, monkeypatch):
+    # No pending download -> clean error, nothing started.
+    exe = update_env / "SWISS Dispatch.exe"
+    exe.write_bytes(b"current")
+    with pytest.raises(updater.UpdateError) as exc:
+        updater.install_and_restart(exe_path=exe)
+    assert "No downloaded update" in str(exc.value)
+
+    # Swap impossible (e.g. read-only folder): clean error and the pending stays for later.
+    _payload, source = _pending_release(update_env)
+    monkeypatch.setattr(updater, "swap_in_update", lambda a, b: False)
+    with pytest.raises(updater.UpdateError) as exc:
+        updater.install_and_restart(exe_path=exe)
+    assert "Could not replace" in str(exc.value)
+    assert exe.read_bytes() == b"current" and source.exists()
+    assert updater.pending_update() is not None
 
 
 def test_pending_for_the_running_or_older_version_is_not_offered(update_env, monkeypatch):
@@ -271,7 +324,7 @@ def test_pending_for_the_running_or_older_version_is_not_offered(update_env, mon
 
 
 def test_api_update_endpoints(update_env, monkeypatch):
-    monkeypatch.setenv("DISPATCH_UPDATE_FEED", "")
+    monkeypatch.setenv("DISPATCH_UPDATE_FEED", "off")
     with TestClient(app) as client:
         health = client.get("/api/health").json()
         assert health["version"] == app_version()

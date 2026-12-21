@@ -15,7 +15,8 @@ How it works
 * Restarting (or simply closing and reopening Dispatch) swaps the exe on disk: the old file is
   renamed to ``.old`` while it is still running, the downloaded exe is moved in its place and
   the new version starts. User data (database, .env, WebView2 profile) lives outside the exe
-  and is never touched.
+  and is never touched. No external helper script is involved: the running process performs the
+  swap itself and starts the new exe with ``--after-update``.
 """
 from __future__ import annotations
 
@@ -86,7 +87,10 @@ def is_newer(candidate, current) -> bool:
 
 def feed_base() -> str:
     """Base URL serving ``latest.json`` + the exe (empty when auto-update is not configured)."""
-    explicit = os.getenv("DISPATCH_UPDATE_FEED", "").strip().rstrip("/")
+    explicit = os.getenv("DISPATCH_UPDATE_FEED", "").strip()
+    if explicit.lower() in ("off", "none", "0", "disabled", "false"):
+        return ""   # explicit kill-switch (tests, local debugging)
+    explicit = explicit.rstrip("/")
     if explicit:
         return explicit if explicit.startswith(("http://", "https://")) else ""
     repo = (os.getenv("DISPATCH_UPDATE_REPO", "").strip().strip("/") or build_repo())
@@ -313,6 +317,23 @@ def status(refresh: bool = False) -> dict:
 
 # ---------- install ---------------------------------------------------------------------
 
+def _clean_child_env() -> dict:
+    """Environment for the restarted exe without PyInstaller's internal bootloader variables.
+
+    A frozen one-file app exports ``_PYI_*`` / ``_MEIPASS2`` markers so its own bootloader child
+    reuses the extracted ``_MEI`` folder. A *new* exe launched with those still set would attach
+    to the dying instance's extraction (deleted at exit) instead of unpacking its own, so the
+    restarted copy must start with a clean environment.
+    """
+    env = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper.startswith("_PYI") or upper in ("_MEIPASS2", "LD_LIBRARY_PATH"):
+            continue
+        env[key] = value
+    return env
+
+
 def cleanup_old_exe() -> None:
     """Best-effort removal of the previous exe left behind by an update swap."""
     if not getattr(sys, "frozen", False):
@@ -379,77 +400,15 @@ def apply_pending_update(exe_path: str | Path | None = None) -> bool:
     return True
 
 
-def _cmd_arg(value: str) -> str:
-    text = str(value)
-    if text and not any(ch in text for ch in ' \t"&|<>^'):
-        return text
-    return '"' + text.replace('"', '""') + '"'
-
-
-def build_restart_script(
-    exe_path: Path, source_path: Path, pid: int | None = None, args: list[str] | None = None
-) -> str:
-    """The tiny cmd script that swaps the exe after this process has exited and restarts it.
-
-    A PyInstaller one-file exe runs as a bootloader parent + child process: after the child
-    exits, the parent still holds the exe for a moment while it cleans up its temp folder, so
-    the moves are retried for up to ~30 s until Windows lets go of the file. If the swap
-    keeps failing, the existing exe is simply started again.
-    """
-    pid = pid or os.getpid()
-    exe = exe_path.resolve()
-    source = source_path.resolve()
-    old = exe.with_name(exe.name + ".old")
-    extra = " ".join(_cmd_arg(a) for a in (args or []) if a != "--after-update")
-    launch = 'start "" "%EXE%" --after-update' + (f" {extra}" if extra else "")
-    launch_plain = 'start "" "%EXE%"' + (f" {extra}" if extra else "")
-    lines = [
-        "@echo off",
-        "setlocal",
-        f'set "EXE={exe}"',
-        f'set "NEW={source}"',
-        f'set "OLD={old}"',
-        "set tries=0",
-        ":wait",
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul',
-        "if not errorlevel 1 (",
-        "  ping -n 2 127.0.0.1 >nul",
-        "  goto wait",
-        ")",
-        "ping -n 2 127.0.0.1 >nul",
-        ":retry",
-        "set /a tries+=1",
-        'if exist "%OLD%" del /f /q "%OLD%" >nul 2>&1',
-        'move /y "%EXE%" "%OLD%" >nul 2>&1',
-        'if exist "%OLD%" goto first_ok',
-        "if %tries% GEQ 30 goto giveup",
-        "ping -n 2 127.0.0.1 >nul",
-        "goto retry",
-        ":first_ok",
-        'move /y "%NEW%" "%EXE%" >nul 2>&1',
-        'if not exist "%NEW%" goto swapped',
-        'if not exist "%EXE%" move /y "%OLD%" "%EXE%" >nul 2>&1',
-        "if %tries% GEQ 30 goto giveup",
-        "ping -n 2 127.0.0.1 >nul",
-        "goto retry",
-        ":swapped",
-        launch,
-        "ping -n 4 127.0.0.1 >nul",
-        'del /f /q "%OLD%" >nul 2>&1',
-        'del /f /q "%~f0" >nul 2>&1',
-        "exit /b 0",
-        ":giveup",
-        'if exist "%OLD%" if not exist "%EXE%" move /y "%OLD%" "%EXE%" >nul 2>&1',
-        f'if exist "%EXE%" {launch_plain}',
-        'del /f /q "%~f0" >nul 2>&1',
-        "exit /b 0",
-        "",
-    ]
-    return "\n".join(lines)
-
-
 def install_and_restart(exe_path: str | Path | None = None) -> dict:
-    """Apply the downloaded update and restart Dispatch (packaged exe only)."""
+    """Swap the downloaded exe in immediately and restart Dispatch (packaged exe only).
+
+    No external helper script: Windows lets a running exe be renamed, so this process renames
+    itself to ``<exe>.old``, moves the downloaded build to its own path, starts that new exe
+    with ``--after-update`` (it waits for this instance's port to be released) and then exits.
+    The old ``.old`` file is deleted by the new instance at startup. If the exe's folder is not
+    writable (e.g. Program Files) the swap fails cleanly and the app keeps running.
+    """
     frozen = bool(getattr(sys, "frozen", False))
     if not frozen and exe_path is None:
         raise UpdateError("Auto-update restart is only available in the packaged SWISS Dispatch.exe.")
@@ -462,25 +421,31 @@ def install_and_restart(exe_path: str | Path | None = None) -> dict:
     exe = Path(exe_path or sys.executable)
     if exe.suffix.lower() != ".exe" or not exe.is_file():
         raise UpdateError("Auto-update restart is only available in the packaged SWISS Dispatch.exe.")
-    folder = updates_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    script = folder / "apply_update.cmd"
-    script.write_text(
-        build_restart_script(exe, Path(pending["file"]), args=list(sys.argv[1:])),
-        encoding="ascii", errors="replace",
-    )
+    if not swap_in_update(exe, pending["file"]):
+        raise UpdateError(
+            "Could not replace the running exe — move SWISS Dispatch.exe to a writable folder "
+            "(for example your user folder) and try again."
+        )
+    clear_pending()
+    args = [a for a in sys.argv[1:] if a != "--after-update"] + ["--after-update"]
     creation = 0
     if os.name == "nt":
         creation = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(script)],
-        creationflags=creation,
-        close_fds=True,
-    )
-    # The cmd helper has every path hard-coded: the pending marker can go now so the new
-    # version starts clean. Give the HTTP response a moment to reach the UI, then stop this
-    # instance; the helper waits for this PID to disappear before swapping the exe.
-    clear_pending()
+    try:
+        subprocess.Popen(
+            [str(exe), *args],
+            creationflags=creation,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=str(exe.parent),
+            env=_clean_child_env(),
+        )
+    except OSError as exc:
+        raise UpdateError(f"The update is installed, but the restart failed: {exc}") from exc
+    # Give the HTTP response a moment to reach the UI, then stop this (old) instance so the
+    # new exe's --after-update port wait finishes and it starts serving.
     threading.Timer(0.7, lambda: os._exit(0)).start()
     return {"ok": True, "restarting": True, "version": pending["version"]}
 

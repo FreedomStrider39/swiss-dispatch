@@ -23,9 +23,10 @@ os.environ["SUPABASE_ANON_KEY"] = ""
 os.environ["SUPABASE_SERVICE_ROLE_KEY"] = ""
 # Keep tests off the host PC's real GSX/Couatl files and Remote API socket.
 os.environ["DISPATCH_GSX_DIR"] = os.path.join(_tmp, "no-gsx")
-# Auto-update stays off in tests (no real release feed is contacted).
+# Auto-update stays off in tests (no real release feed is contacted, even if a local
+# release build left app/_build_info.py behind with a repo baked in).
 os.environ["DISPATCH_UPDATE_REPO"] = ""
-os.environ["DISPATCH_UPDATE_FEED"] = ""
+os.environ["DISPATCH_UPDATE_FEED"] = "off"
 
 _RUNTIME_OVERRIDE_KEYS = (
     "tracker",
