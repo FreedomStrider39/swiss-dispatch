@@ -8914,6 +8914,9 @@ const LIVE_MAP = {
   routesLayer: null,
   markersLayer: null,
   selectedLayer: null,
+  sync: {}, // per-flight animation anchors for continuously advancing Home-map planes
+  animRaf: 0,
+  animTs: 0,
 };
 
 // Same vector tile source and black flavour as the ElevateX public map (map.elevatex.app).
@@ -8961,6 +8964,14 @@ function liveMapGreatCircle(lat1, lon1, lat2, lon2, steps = 64) {
   return pts;
 }
 
+function liveMapPolylineLengthNm(points) {
+  let nm = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    nm += liveMapDistanceNm(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]);
+  }
+  return nm;
+}
+
 function liveMapCurveAt(points, frac) {
   if (!Array.isArray(points) || points.length < 2) return null;
   const f = Math.max(0, Math.min(1, Number(frac) || 0));
@@ -8997,7 +9008,10 @@ function liveMapNearestCurveFrac(points, lat, lon) {
 function liveMapBearing(lat1, lon1, lat2, lon2) {
   const toRad = Math.PI / 180;
   const p1 = lat1 * toRad, p2 = lat2 * toRad;
-  const dl = (lon2 - lon1) * toRad;
+  let dlon = lon2 - lon1;
+  if (dlon > 180) dlon -= 360;
+  if (dlon < -180) dlon += 360;
+  const dl = dlon * toRad;
   const y = Math.sin(dl) * Math.cos(p2);
   const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
   return (Math.atan2(y, x) / toRad + 360) % 360;
@@ -9011,14 +9025,27 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
   const dLat = Number.isFinite(Number(d.lat)) ? Number(d.lat) : null;
   const dLon = Number.isFinite(Number(d.lon)) ? Number(d.lon) : null;
   if (oLat == null || oLon == null) return null;
-  const totalNm = dLat != null && dLon != null ? liveMapDistanceNm(oLat, oLon, dLat, dLon) : 0;
   const pLat = Number(pos.lat), pLon = Number(pos.lon);
   const hasPos = Number.isFinite(pLat) && Number.isFinite(pLon);
-  // The visible route curve (IFE-style great circle). The plane always sits exactly on
-  // this curve even if the tracker position is slightly off-route.
-  const routeCurve = dLat != null && dLon != null
-    ? liveMapGreatCircle(oLat, oLon, dLat, dLon, 96)
-    : [];
+  // Home map: the real SimBrief OFP navlog route when the flight has one (no waypoint
+  // labels or dots here - just the white route line). Only fall back to a great circle
+  // when a flight genuinely has no OFP navlog stored.
+  const ofpPts = flightMapRoutePoints({
+    ref: f,
+    origin: { lat: oLat, lon: oLon, iata: o.iata || null, icao: o.icao || null },
+    dest: dLat != null && dLon != null
+      ? { lat: dLat, lon: dLon, iata: d.iata || null, icao: d.icao || null }
+      : null,
+  }, { allowFallback: false });
+  let routeCurve = ofpPts
+    .map((p) => [Number(p.lat), Number(p.lon)])
+    .filter(([la, lo]) => Number.isFinite(la) && Number.isFinite(lo));
+  const routeHasOfp = routeCurve.length > 1;
+  if (!routeHasOfp && dLat != null && dLon != null) {
+    routeCurve = liveMapGreatCircle(oLat, oLon, dLat, dLon, 96);
+  }
+  const gcNm = dLat != null && dLon != null ? liveMapDistanceNm(oLat, oLon, dLat, dLon) : 0;
+  const totalNm = routeCurve.length > 1 ? liveMapPolylineLengthNm(routeCurve) : gcNm;
   let lat = oLat, lon = oLon, frac = 0, heading = 0, airborne = false;
 
   if (f.status === 'completed') {
@@ -9070,8 +9097,9 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     lat: Math.round(lat * 100000) / 100000,
     lon: Math.round(lon * 100000) / 100000,
     heading: Number.isFinite(heading) ? Math.round(heading * 10) / 10 : 0,
-    frac: Math.round(frac * 1000) / 1000,
+    frac,
     totalNm,
+    routeHasOfp,
     airborne,
     curve: routeCurve,
     origin: { icao: o.icao || null, iata: o.iata || null, name: o.name || null, city: o.city || null, lat: oLat, lon: oLon },
@@ -9082,6 +9110,155 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     gs_kt: Number.isFinite(Number(pos.gs_kt)) ? Number(pos.gs_kt) : null,
     vertical_fpm: Number.isFinite(Number(pos.vs_fpm)) ? Number(pos.vs_fpm) : null,
   };
+}
+
+const LIVE_MAP_MAX_LIVE_FRAC = 0.998;
+// Never let an active plane freeze on the Home map: if the tracker goes quiet, keep
+// creeping forward at 2.5% of the route per hour (full route in ~40 hours).
+const LIVE_MAP_MIN_FRAC_RATE = 0.025 / 3600000;
+const LIVE_MAP_FRESH_MS = 20000;
+
+function liveMapCurveHeading(points, frac) {
+  if (!Array.isArray(points) || points.length < 2) return 0;
+  const f = Math.max(0, Math.min(1, Number(frac) || 0));
+  const a = liveMapCurveAt(points, Math.max(0, f - 0.004));
+  const b = liveMapCurveAt(points, Math.min(1, f + 0.004));
+  if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return 0;
+  return liveMapBearing(a[0], a[1], b[0], b[1]);
+}
+
+function liveMapPlaceAircraft(a) {
+  if (!a || !Array.isArray(a.curve) || a.curve.length < 2) return;
+  const f = Math.max(0, Math.min(1, Number(a.frac) || 0));
+  const [lat, lon] = liveMapCurveAt(a.curve, f);
+  a.lat = lat;
+  a.lon = lon;
+  a.heading = Math.round(liveMapCurveHeading(a.curve, f) * 10) / 10;
+  for (const marker of [a._marker, a._selectedMarker]) {
+    if (!marker) continue;
+    marker.setLatLng([lat, lon]);
+    const svg = marker.getElement()?.querySelector('svg');
+    if (svg) svg.style.transform = `rotate(${a.heading}deg)`;
+  }
+  if (a._selectedHalo) a._selectedHalo.setLatLng([lat, lon]);
+}
+
+// Anchor each active plane to the live tracker position, then let it advance
+// continuously along the route between polls. Position is monotonic forward: a
+// backwards tracker jitter can never pull the icon backwards.
+function liveMapPrepareAnimation(records, now) {
+  const prevSync = LIVE_MAP.sync || {};
+  const nextSync = {};
+  for (const a of records) {
+    if (a.status !== 'live' || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
+    const track = a.ref?.track || {};
+    const target = Math.max(0, Math.min(1, Number(a.frac) || 0));
+    const routeNm = Math.max(1, Number(a.totalNm) || 1);
+    const dataAt = Date.parse(track.updated_at || '');
+    const dataAge = Number.isFinite(dataAt) ? now - dataAt : Infinity;
+    const pos = track.position || {};
+    const hasPos = Number.isFinite(Number(pos.lat)) && Number.isFinite(Number(pos.lon));
+    const fresh = hasPos && Number.isFinite(dataAt)
+      && dataAge >= -2000 && dataAge <= LIVE_MAP_FRESH_MS;
+    const gs = Number(a.gs_kt);
+    let rate = LIVE_MAP_MIN_FRAC_RATE;
+    if (fresh && Number.isFinite(gs) && gs > 1) {
+      rate = Math.max(rate, (gs / 3600) / routeNm / 1000);
+    } else if (hasPos && (!fresh || (Number.isFinite(gs) && gs <= 1))) {
+      // Parked/taxiing or a quiet tracker: keep the icon creeping forwards slowly.
+      rate = LIVE_MAP_MIN_FRAC_RATE;
+    } else {
+      // No tracker position (or tracker gives no ground speed): follow elapsed schedule.
+      const etaMs = Date.parse(a.ref?.eta_utc || '');
+      const remainingMs = etaMs - now;
+      const remainingFrac = Math.max(0, LIVE_MAP_MAX_LIVE_FRAC - target);
+      if (remainingMs > 1000 && remainingFrac > 0) {
+        rate = Math.max(rate, remainingFrac / remainingMs);
+      }
+    }
+
+    const prev = prevSync[a.flightId];
+    let frac = target;
+    let syncAt = now;
+    if (fresh) {
+      const synced = Math.min(LIVE_MAP_MAX_LIVE_FRAC, target + rate * Math.max(0, dataAge));
+      if (prev && Number.isFinite(prev.frac)) {
+        const predicted = Math.min(
+          LIVE_MAP_MAX_LIVE_FRAC,
+          prev.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, prev.rate || 0) * Math.max(0, now - prev.at),
+        );
+        if (predicted > synced) {
+          // We are slightly ahead of the latest tracker sample: creep at the floor rate
+          // until fresh data catches up, never jumping backwards.
+          frac = predicted;
+          rate = LIVE_MAP_MIN_FRAC_RATE;
+        } else {
+          frac = synced;
+        }
+      } else {
+        frac = synced;
+      }
+    } else if (prev && Number.isFinite(prev.frac)) {
+      const predicted = Math.min(
+        LIVE_MAP_MAX_LIVE_FRAC,
+        prev.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, prev.rate || 0) * Math.max(0, now - prev.at),
+      );
+      if (hasPos) {
+        // Tracker sample is stale: keep moving slowly from where we were, never backwards.
+        frac = predicted;
+        rate = LIVE_MAP_MIN_FRAC_RATE;
+      } else {
+        // No tracker position at all: elapsed-time schedule is the anchor.
+        frac = Math.max(predicted, target);
+      }
+    }
+    frac = Math.max(0, Math.min(LIVE_MAP_MAX_LIVE_FRAC, frac));
+    nextSync[a.flightId] = { frac, at: syncAt, rate };
+    a.frac = frac;
+    liveMapPlaceAircraft(a);
+  }
+  LIVE_MAP.sync = nextSync;
+}
+
+function liveMapAnimationTick(ts) {
+  LIVE_MAP.animRaf = 0;
+  if (uiSuspended() || state.activeTab !== 'home' || !LIVE_MAP.map) return;
+  if (ts - LIVE_MAP.animTs < 40) {
+    LIVE_MAP.animRaf = requestAnimationFrame(liveMapAnimationTick);
+    return;
+  }
+  LIVE_MAP.animTs = ts;
+  const now = Date.now();
+  let anyLive = false;
+  for (const a of LIVE_MAP.flights) {
+    if (a.status !== 'live') continue;
+    anyLive = true;
+    const cache = LIVE_MAP.sync[a.flightId];
+    if (!cache || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
+    const dt = Math.max(0, now - cache.at);
+    if (dt <= 0) continue;
+    const next = Math.min(
+      LIVE_MAP_MAX_LIVE_FRAC,
+      cache.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, cache.rate || 0) * dt,
+    );
+    cache.at = now;
+    if (next > cache.frac) cache.frac = next;
+    if (Math.abs(cache.frac - a.frac) > 1e-12) {
+      a.frac = cache.frac;
+      liveMapPlaceAircraft(a);
+    }
+  }
+  if (anyLive && state.activeTab === 'home' && !uiSuspended()) {
+    LIVE_MAP.animRaf = requestAnimationFrame(liveMapAnimationTick);
+  }
+}
+
+function ensureLiveMapAnimation() {
+  if (LIVE_MAP.animRaf) return;
+  if (uiSuspended() || state.activeTab !== 'home' || !LIVE_MAP.map) return;
+  if (!LIVE_MAP.flights.some((a) => a.status === 'live')) return;
+  LIVE_MAP.animTs = 0;
+  LIVE_MAP.animRaf = requestAnimationFrame(liveMapAnimationTick);
 }
 
 function liveMapFiltered() {
@@ -9513,6 +9690,10 @@ function redrawFlightMapWaypoints() {
 
 function drawFlightMapSelection() {
   redrawFlightMapWaypoints();
+  for (const x of LIVE_MAP.flights) {
+    x._selectedMarker = null;
+    x._selectedHalo = null;
+  }
   const map = LIVE_MAP.map;
   if (!map || !LIVE_MAP.selectedLayer) return;
   const layer = LIVE_MAP.selectedLayer;
@@ -9560,10 +9741,10 @@ function drawFlightMapSelection() {
     });
   }
 
-  L.circleMarker([a.lat, a.lon], {
+  a._selectedHalo = L.circleMarker([a.lat, a.lon], {
     radius: 17, color: '#ffffff', weight: 1.5, opacity: 0.55, fill: false, interactive: false,
   }).addTo(layer);
-  L.marker([a.lat, a.lon], {
+  a._selectedMarker = L.marker([a.lat, a.lon], {
     icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
     interactive: false,
     zIndexOffset: 2000,
@@ -9574,6 +9755,11 @@ function redrawFlightMap() {
   const map = ensureFlightMap();
   if (!map) return;
   const flights = liveMapFiltered();
+  for (const x of LIVE_MAP.flights) {
+    x._marker = null;
+    x._selectedMarker = null;
+    x._selectedHalo = null;
+  }
   LIVE_MAP.markersLayer.clearLayers();
   for (const a of flights) {
     const live = a.status === 'live';
@@ -9589,6 +9775,7 @@ function redrawFlightMap() {
     });
     marker.on('click', () => liveMapPick(a.id, { center: false }));
     marker.addTo(LIVE_MAP.markersLayer);
+    a._marker = marker;
   }
   drawFlightMapSelection();
   const selected = LIVE_MAP.selectedId ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId) : null;
@@ -9796,6 +9983,7 @@ function refreshLiveMapAfterFlights() {
     .map((f) => liveMapRecordFromFlight(f, now))
     .filter(Boolean);
   LIVE_MAP.builtAt = now;
+  liveMapPrepareAnimation(LIVE_MAP.flights, now);
   if (LIVE_MAP.selectedId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.selectedId)) {
     LIVE_MAP.selectedId = null;
   }
@@ -9812,6 +10000,7 @@ function refreshLiveMapAfterFlights() {
   renderLiveMapSide();
   updateLiveMapChrome();
   redrawFlightMap();
+  ensureLiveMapAnimation();
 }
 
 function liveMapPick(id, { center = false } = {}) {
