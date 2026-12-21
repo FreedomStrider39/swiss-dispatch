@@ -187,9 +187,6 @@ const state = {
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
   myFlightId: null,     // selected flight on the My flight page
-  nimReviews: {},       // flight id -> latest NVIDIA NIM forecast review
-  nimFetchAt: {},       // flight id -> last review request timestamp
-  nimPending: {},       // flight id -> request in flight
   metarData: {},        // icao -> full /api/metar?station= payload
   metarPending: {},     // icao -> true while the station weather is being fetched
   releaseId: null,
@@ -2302,11 +2299,6 @@ async function loadFlights({ force = false } = {}) {
     const params = qs.toString();
     const data = await api(`/api/flights${params ? `?${params}` : ''}`);
     state.flights = data.flights || [];
-    // NIM reviews are computed in the background; the UI just picks up the latest results.
-    state.nimReviews = state.nimReviews || {};
-    for (const nf of state.flights) {
-      if (nf && nf.nim_forecast_review) state.nimReviews[nf.id] = nf.nim_forecast_review;
-    }
     state.tracker = data.tracker || {};
     state.filingFloor = data.filing_floor || null;
     refreshToday();
@@ -3403,35 +3395,6 @@ function _windAdjustedSeconds(fixes, startNm, endNm, opts) {
   return totalSec;
 }
 
-function _applyNimReviewToForecast(f, fc, nowMs) {
-  const review = f && state.nimReviews ? state.nimReviews[f.id] : null;
-  if (!review) return fc;
-  const out = { ...fc, aiReview: review, aiAssisted: false };
-  if (out.completed || out.etaSource !== 'live') return out;
-  const conf = String(review.confidence || 'low').toLowerCase();
-  const factor = conf === 'high' ? 1 : (conf === 'medium' ? 0.75 : 0);
-  let eta = Number(review.eta_adjustment_min) || 0;
-  let tod = Number(review.tod_adjustment_min) || 0;
-  eta = Math.max(-6, Math.min(6, eta)) * factor;
-  tod = Math.max(-4, Math.min(4, tod)) * factor;
-  if (Math.abs(eta) < 0.25) eta = 0;
-  if (Math.abs(tod) < 0.25) tod = 0;
-  if (eta && Number.isFinite(out.etaMs)) {
-    out.etaMs = Math.max(nowMs + 30000, out.etaMs + eta * 60000);
-    out.eteMin = Math.max(0, (out.etaMs - nowMs) / 60000);
-    if (Number.isFinite(out.taxiInMin)) out.landingMs = out.etaMs - out.taxiInMin * 60000;
-    out.aiEtaAdjustmentMin = Math.round(eta * 100) / 100;
-    out.aiAssisted = true;
-  }
-  if (tod && Number.isFinite(out.todMs) && !out.todPassed) {
-    out.todMs = Math.max(nowMs + 30000, out.todMs + tod * 60000);
-    out.todInMin = Math.max(0, (out.todMs - nowMs) / 60000);
-    out.aiTodAdjustmentMin = Math.round(tod * 100) / 100;
-    out.aiAssisted = true;
-  }
-  return out;
-}
-
 function flightForecast(f, nowMs = Date.now()) {
   const t = (f && f.track) || {};
   const pos = t.position || {};
@@ -3676,7 +3639,7 @@ function flightForecast(f, nowMs = Date.now()) {
     stage: String(nextFix.st || ''),
     simWind,
   };
-  return _applyNimReviewToForecast(f, result, nowMs);
+  return result;
 }
 
 // Forecast time in the selected mode (Zulu → "0941Z", LT → "04:41 LT").
@@ -3693,17 +3656,6 @@ function _forecastRel(ms, nowMs) {
   const m = Math.floor((abs % 3600000) / 60000);
   const txt = `${h}h ${String(m).padStart(2, '0')}m`;
   return diff >= 0 ? `in ${txt}` : `${txt} ago`;
-}
-
-function _nimAdjText(fc) {
-  const parts = [];
-  if (Number.isFinite(fc.aiEtaAdjustmentMin) && Math.abs(fc.aiEtaAdjustmentMin) >= 0.05) {
-    parts.push(`ETA ${fc.aiEtaAdjustmentMin > 0 ? '+' : ''}${fc.aiEtaAdjustmentMin.toFixed(1)} min`);
-  }
-  if (Number.isFinite(fc.aiTodAdjustmentMin) && Math.abs(fc.aiTodAdjustmentMin) >= 0.05) {
-    parts.push(`TOD ${fc.aiTodAdjustmentMin > 0 ? '+' : ''}${fc.aiTodAdjustmentMin.toFixed(1)} min`);
-  }
-  return parts.join(' · ');
 }
 
 function renderForecastCard(f) {
@@ -3770,11 +3722,6 @@ function renderForecastCard(f) {
           ${todBlock}
         </div>
       </div>
-      ${fc.aiReview ? `<div class="fc-ai-review">
-        <span class="badge ${fc.aiReview.confidence === 'high' ? 'green' : 'blue'}">NIM ${esc(fc.aiReview.confidence || 'review')}</span>
-        <span class="fc-ai-text">${esc(fc.aiReview.summary || 'Forecast reviewed by NVIDIA NIM.')}</span>
-        ${fc.aiAssisted ? `<em class="mono">${esc(_nimAdjText(fc))}</em>` : ''}
-      </div>` : ''}
       <div class="fc-notes">
         ${windBits.length ? `<span class="fc-wind mono">${esc(windBits.join(' · '))}</span>` : ''}
         ${fc.hasPlan && Number.isFinite(fc.remainingNm)

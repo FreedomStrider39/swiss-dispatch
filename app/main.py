@@ -22,7 +22,6 @@ from .services import cloud as cloud_service
 from .services import flights as flights_service
 from .services import metar as metar_service
 from .services import mobile as mobile_service
-from .services import nim_forecast as nim_forecast_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
@@ -66,11 +65,7 @@ async def lifespan(app: FastAPI):
     # Mobile companion: publishes live state to Supabase, reads phone commands and
     # sends Web Push alerts while Supabase service_role is configured.
     mobile_service.start_background()
-    # NVIDIA NIM forecast reviewer: refreshes bounded ETA/TOD reviews in the background
-    # for live flights, independent of the mobile relay, so the UI only displays results.
-    nim_forecast_service.start_background()
     yield
-    nim_forecast_service.stop_background()
     mobile_service.stop_background()
 
 
@@ -787,20 +782,6 @@ async def get_flights(
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
         items = flights_service.list_flights(conn, clock, reg)
-        # Attach the latest background NIM review (never wait for NIM here).
-        now_ms = clock.timestamp() * 1000.0
-        for item in items:
-            if item.get("status") == "live" and item.get("ofp_plan"):
-                try:
-                    nim_forecast_service.ensure_review(conn, item, clock)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    review = nim_forecast_service.cached_review(item, now_ms)
-                    if review:
-                        item["nim_forecast_review"] = review
-                except Exception:  # noqa: BLE001
-                    pass
         floor = flights_service.live_floor(conn, clock)
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
@@ -889,22 +870,6 @@ def get_one_flight(flight_id: int, at: str | None = None) -> dict:
     try:
         with session() as conn:
             return flights_service.flight_payload(conn, flight_id, clock)
-    except LookupError as exc:
-        raise _http(exc) from exc
-
-
-@app.post("/api/flights/{flight_id}/forecast-nim")
-async def get_forecast_nim(flight_id: int, at: str | None = None) -> dict:
-    """Ask NVIDIA NIM to review the deterministic ETA/TOD forecast (bounded advisory)."""
-    clock = _clock(at)
-    try:
-        with session() as conn:
-            flight = flights_service.flight_payload(conn, flight_id, clock)
-            try:
-                review = await nim_forecast_service.review_flight(conn, flight, clock)
-            except nim_forecast_service.NimForecastError as exc:
-                return {"ok": False, "detail": str(exc)}
-            return {"ok": True, "review": review}
     except LookupError as exc:
         raise _http(exc) from exc
 
