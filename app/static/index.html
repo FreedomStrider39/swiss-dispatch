@@ -851,6 +851,27 @@
           </div>
         </fieldset>
 
+        <fieldset id="mobile-fieldset">
+          <legend>Mobile companion · installable PWA</legend>
+          <small class="muted">Monitor your flights and schedule on your phone, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. The phone app uses your Supabase account and syncs through the relay while Dispatch is running.</small>
+          <div class="mobile-pair-grid">
+            <div>
+              <span class="label-text">Pairing code</span>
+              <code id="mobile-pair-code" class="mobile-pair-code">…</code>
+            </div>
+            <div>
+              <span class="label-text">Mobile app link</span>
+              <a id="mobile-pair-link" class="mobile-pair-link" href="#" target="_blank" rel="noopener">Open mobile companion ↗</a>
+            </div>
+          </div>
+          <div class="mobile-actions">
+            <button type="button" id="mobile-copy-link" class="btn tiny ghost">Copy link</button>
+            <button type="button" id="mobile-test-push" class="btn tiny ghost">Send test notification</button>
+            <button type="button" id="mobile-reset-pair" class="btn tiny ghost danger">New pairing code</button>
+          </div>
+          <small id="mobile-pair-status" class="muted">Loading mobile companion status…</small>
+        </fieldset>
+
         <div id="settings-status" class="settings-status small"></div>
         <footer class="modal-actions">
           <button type="button" id="settings-cancel" class="btn ghost">Cancel</button>

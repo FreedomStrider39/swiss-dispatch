@@ -7695,6 +7695,30 @@ async function refreshMeta() {
   applyMetaToChrome();
 }
 
+async function loadMobileInfo() {
+  const codeEl = $('#mobile-pair-code');
+  const linkEl = $('#mobile-pair-link');
+  const statusEl = $('#mobile-pair-status');
+  if (!codeEl || !statusEl) return;
+  try {
+    const info = await api('/api/mobile/info');
+    codeEl.textContent = info.token || 'N/A';
+    if (linkEl) linkEl.href = info.pwa_url || '#';
+    const parts = [];
+    parts.push(info.configured
+      ? `Relay configured · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
+      : 'Relay not configured: add SUPABASE_SERVICE_ROLE_KEY to .env');
+    if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
+    if (info.last_event) parts.push(info.last_event);
+    if (info.last_error) parts.push(`error: ${info.last_error}`);
+    statusEl.textContent = parts.join(' · ');
+    statusEl.classList.toggle('error', !info.configured || Boolean(info.last_error));
+  } catch (e) {
+    statusEl.textContent = e.message;
+    statusEl.classList.add('error');
+  }
+}
+
 async function openSettings() {
   const modal = $('#settings-modal');
   const form = $('#settings-form');
@@ -7739,6 +7763,7 @@ async function openSettings() {
     : 'not set (optional)';
   form.dataset.envVolanta = env.volanta_username ? '1' : '';
   toggleTrackerSettings();
+  loadMobileInfo();
   f.nvidia_model.placeholder = `default: ${env.nvidia_model || 'meta/llama-3.3-70b-instruct'}`;
   f.nvidia_api_key.placeholder = configured.nvidia_api_key
     ? (stored.nvidia_api_key ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
@@ -8899,6 +8924,36 @@ function bindEvents() {
   });
 
   $('#settings-open').addEventListener('click', openSettings);
+  $('#mobile-copy-link')?.addEventListener('click', async () => {
+    const link = $('#mobile-pair-link')?.href || '';
+    try {
+      await navigator.clipboard.writeText(link);
+      toast('Mobile companion link copied', 'ok');
+    } catch {
+      toast('Could not copy the link - select it manually', 'error');
+    }
+  });
+  $('#mobile-test-push')?.addEventListener('click', async () => {
+    const statusEl = $('#mobile-pair-status');
+    try {
+      const res = await api('/api/mobile/test-push', { method: 'POST' });
+      toast(res.detail || 'Test notification sent', res.ok ? 'ok' : 'error');
+      if (statusEl) statusEl.textContent = res.detail || '';
+      loadMobileInfo();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+  $('#mobile-reset-pair')?.addEventListener('click', async () => {
+    if (!window.confirm('Generate a new pairing code? Phones already paired will need to pair again.')) return;
+    try {
+      await api('/api/mobile/pair/reset', { method: 'POST' });
+      toast('New pairing code generated', 'ok');
+      loadMobileInfo();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
   $('#settings-close').addEventListener('click', closeSettings);
   $('#settings-cancel').addEventListener('click', closeSettings);
   $('#settings-form').addEventListener('submit', saveSettings);

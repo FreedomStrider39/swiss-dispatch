@@ -82,6 +82,12 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   the old time struck through in grey with the new time beside it.
 - **My schedule** — agenda order with Active now / Upcoming / Completed / Cancelled, amend,
   soft cancel/restore and timing-coloured bars.
+- **Mobile companion (installable PWA)** — monitor your active flight, schedule and all
+  flights from your phone, anywhere in the world. Live alerts arrive via Web Push:
+  departure reminders at 60 / 30 / 10 minutes, **10 NM before TOD**, and a **TOD reached
+  wake-up alarm**. Pause or resume MSFS at TOD straight from the phone via SimConnect.
+  The phone syncs through Supabase while Dispatch is running on the PC — no home Wi-Fi or
+  port forwarding required.
 - **Fleet & profiles** — SWISS / Edelweiss / Helvetic fleet with photos, specs and airframe
   profile cards; shared pilot profiles, fleet and flights through Supabase (local SQLite
   otherwise); optional NVIDIA NIM Dispatcher Assistant.
@@ -107,6 +113,38 @@ The app runs as a separate window and does **not** hook MSFS or use SimConnect, 
 minimal impact on sim FPS. When minimized it pauses its timers/polling; live polling is every
 3 s while a flight is active, and GSX polling pauses entirely during cruise.
 
+## Mobile companion (PWA)
+
+**Open on your phone:** <https://freedomstrider39.github.io/swiss-dispatch/mobile/>
+
+1. On the desktop open **Settings → Mobile companion**, copy the pairing link/code.
+2. On your phone open the link (or the URL above), sign in with the **same Supabase pilot
+   account** used on the desktop, and enter the pairing code if it was not in the link.
+3. Install it: Android Chrome **⋮ → Install app / Add to Home screen**; iPhone Safari
+   **Share → Add to Home Screen** (iOS 16.4+ is required for Web Push).
+4. In the mobile app open **Alerts** and tap **Enable phone notifications**. Use **Send test
+   notification** to confirm the push path works.
+
+Live features:
+- **Live tab** — active or next upcoming flight, countdown, route progress, ETA/TOD forecast,
+  altitude/ground speed/remaining distance, gates, GSX phase and gate.
+- **Schedule / Flights** — your active-now, upcoming, completed and cancelled flights plus
+  every flight known to Dispatch, with search and status filters.
+- **Alerts & wake-up alarm** — departure reminders (60/30/10 min before ETD), **10 NM before
+  TOD**, **TOD reached** wake-up alert, and a test notification button. Each alert type has
+  its own toggle.
+- **MSFS remote control** — **Pause MSFS** / **Resume MSFS** from the phone, including a
+  one-tap “Pause MSFS at TOD” action on the Live tab. Uses the bundled SimConnect helper;
+  MSFS and Dispatch must be running on the PC.
+- **Always connected** — the phone talks to Supabase (pilot login + `flight_events` relay),
+  so it works on cellular or any Wi-Fi. The desktop publishes live state every few seconds
+  and sends Web Push notifications. No local network access to the PC is needed.
+
+Requirements: `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in `.env`
+(already used by the desktop cloud sync) and the existing `supabase/schema.sql` — no schema
+change is needed; the companion reuses `flight_events` as its relay mailbox. Alerts only
+fire while the desktop Dispatch app is running and online. PWA files live in `docs/mobile/`.
+
 ## Run from source
 
 ```powershell
@@ -124,7 +162,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.11.5 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.0 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

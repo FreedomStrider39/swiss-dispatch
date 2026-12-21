@@ -22,6 +22,7 @@
     </a>
     <nav aria-label="Main navigation">
       <a href="#features">Features</a>
+      <a href="#mobile">Mobile app</a>
       <a href="#download">Download</a>
       <a href="#install">Install</a>
       <a href="https://github.com/FreedomStrider39/swiss-dispatch" target="_blank" rel="noopener">GitHub ↗</a>
@@ -99,10 +100,30 @@
           <p>Only your active or next upcoming flight appears on My flight, with full route text, combined fading weather, arrival/departure briefings with ILS/LOC frequencies, a labels-toggle route map and a collapsible turnaround/services dropdown.</p>
         </article>
         <article class="card">
+          <span class="ico">📱</span>
+          <h3>Mobile companion PWA</h3>
+          <p>Install the phone app from your browser: live flight monitoring, schedules and all flights, plus Web Push alerts for departure (60/30/10 min), 10 NM before TOD and TOD reached. Pause or resume MSFS at TOD from your phone. Works anywhere via Supabase — no home Wi-Fi needed.</p>
+        </article>
+        <article class="card">
           <span class="ico">🛩</span>
           <h3>Fleet &amp; profiles</h3>
           <p>SWISS, Edelweiss and Helvetic fleet database with airframe photos, specs and profile cards; shared pilot profiles and fleet sync through Supabase; optional Dispatcher Assistant.</p>
         </article>
+      </div>
+    </section>
+
+    <section id="mobile" class="section download">
+      <div class="download-box">
+        <div>
+          <span class="eyebrow">MOBILE COMPANION · INSTALLABLE PWA</span>
+          <h2>LX Dispatch in your pocket</h2>
+          <p>Open the mobile app on your phone, sign in with your Supabase pilot account, then enter the pairing code from <em>Settings → Mobile companion</em> in the desktop app. Add it to your home screen, enable notifications and get live departure and TOD wake-up alerts while you are away from the PC.</p>
+          <div class="cta-row">
+            <a class="btn primary" href="mobile/">Open LX Dispatch Mobile</a>
+            <a class="btn ghost" href="https://github.com/FreedomStrider39/swiss-dispatch#mobile-companion-pwa" target="_blank" rel="noopener">Mobile setup guide ↗</a>
+          </div>
+          <p class="small">Android Chrome: Install app · iPhone Safari: Share → Add to Home Screen (iOS 16.4+ for push). Desktop app must be running for live data and alerts.</p>
+        </div>
       </div>
     </section>
 
@@ -150,6 +171,7 @@
           <li>Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 (included with Windows/Edge).</li>
           <li>A SimBrief account / Pilot ID for OFP import and prefilled flight-plan requests.</li>
           <li>ElevateX or Volanta account for live tracking (optional).</li>
+          <li>Supabase pilot account for the mobile companion PWA (optional, desktop must be online for live data/alerts).</li>
           <li>FSDreamTeam GSX Pro on the same PC for live ground-service states (optional).</li>
           <li>Microsoft Flight Simulator (2020 or 2024) to fly the plans.</li>
         </ul>

@@ -1,0 +1,1063 @@
+"""Mobile companion (installable PWA) relay, live state publisher and Web Push.
+
+The phone PWA (docs/mobile, hosted on GitHub Pages) never talks to the desktop PC
+directly. Instead it exchanges a small amount of data through Supabase using the
+existing ``public.flight_events`` table as a mailbox:
+
+  * ``mobile_state_<pair-token>``  one row kept updated by this desktop backend with the
+    live flights, schedules, GSX gate/phase and the Web Push VAPID public key.
+  * ``mobile_push_<token>_<device>`` rows created by the phone with its Web Push
+    subscription and notification preferences.
+  * ``mobile_cmd_<token>`` rows created by the phone for commands such as ``pause`` /
+    ``resume`` MSFS at TOD and ``test_push``.
+
+The local backend uses the Supabase service_role key from .env for the relay (the phone
+signs in with its normal pilot account and reads/writes via RLS). When the service key is
+not configured the companion is simply inactive; the rest of Dispatch is unaffected.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import math
+import secrets
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+from .. import config
+from ..db import row, rows, session, set_setting
+from . import cloud as cloud_service
+from . import flights as flights_service
+from .times import iso, now_utc, parse_iso
+from ..tracking import gsx as gsx_service
+from ..tracking.base import TrackerError
+from ..tracking.service import apply_gsx_in_block, poll_tracker
+
+PWA_URL = "https://freedomstrider39.github.io/swiss-dispatch/mobile/"
+TOKEN_KEY = "mobile_pair_token"
+VAPID_PRIVATE_KEY = "mobile_vapid_private_pem"
+VAPID_PUBLIC_KEY = "mobile_vapid_public_key"
+STATE_ROW_KEY = "mobile_state_row_id"
+NOTIFIED_KEY = "mobile_notified"
+WORKER_SECONDS = 4.0
+SUBS_REFRESH_SECONDS = 15.0
+TRACKER_INTERVAL = 3.0
+STATE_KIND_PREFIX = "mobile_state_"
+PUSH_KIND_PREFIX = "mobile_push_"
+CMD_KIND_PREFIX = "mobile_cmd_"
+
+_runtime: dict[str, Any] = {
+    "task": None,
+    "last_sync": None,
+    "last_error": "",
+    "devices": 0,
+    "last_event": "",
+    "last_command": "",
+}
+_subs: list[dict] = []
+_subs_at: float = 0.0
+_track_at: dict[str, float] = {}
+
+
+def relay_configured() -> bool:
+    return bool(config.SUPABASE_URL and config.SUPABASE_SERVICE_ROLE_KEY)
+
+
+def enabled() -> bool:
+    return relay_configured()
+
+
+def _setting(conn, key: str) -> str:
+    found = row(conn, "SELECT value FROM settings WHERE key = ?", (key,))
+    return str(found["value"]) if found and found.get("value") is not None else ""
+
+
+def _setting_json(conn, key: str, default: Any) -> Any:
+    raw = _setting(conn, key)
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return default
+
+
+def _save_json(conn, key: str, value: Any) -> None:
+    set_setting(conn, key, json.dumps(value, separators=(",", ":")))
+
+
+def get_pair_token(conn) -> str:
+    token = _setting(conn, TOKEN_KEY)
+    if not token or len(token) < 8:
+        token = secrets.token_urlsafe(12)
+        set_setting(conn, TOKEN_KEY, token)
+    return token
+
+
+def reset_pair_token(conn) -> str:
+    token = secrets.token_urlsafe(12)
+    set_setting(conn, TOKEN_KEY, token)
+    set_setting(conn, STATE_ROW_KEY, "")
+    _subs.clear()
+    _subs_at = 0.0
+    return token
+
+
+def ensure_vapid(conn) -> tuple[str, str]:
+    """Return (private_pem, public_key_base64url); generate and persist on first use."""
+    private_pem = _setting(conn, VAPID_PRIVATE_KEY)
+    public_b64 = _setting(conn, VAPID_PUBLIC_KEY)
+    if private_pem and public_b64:
+        return private_pem, public_b64
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from py_vapid import Vapid
+
+        vapid = Vapid()
+        vapid.generate_keys()
+        private_pem = vapid.private_pem().decode("utf-8")
+        raw_pub = vapid.public_key.public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        public_b64 = base64.urlsafe_b64encode(raw_pub).rstrip(b"=").decode("ascii")
+    except Exception:  # pragma: no cover - dependency missing in an old install
+        return "", ""
+    set_setting(conn, VAPID_PRIVATE_KEY, private_pem)
+    set_setting(conn, VAPID_PUBLIC_KEY, public_b64)
+    return private_pem, public_b64
+
+
+def pairing_info(conn) -> dict:
+    token = get_pair_token(conn)
+    _, public_b64 = ensure_vapid(conn)
+    return {
+        "configured": relay_configured(),
+        "token": token,
+        "pwa_url": f"{PWA_URL}#pair={token}",
+        "vapid_public_key": public_b64,
+        "devices": int(_runtime.get("devices") or 0),
+        "last_sync": _runtime.get("last_sync"),
+        "last_error": _runtime.get("last_error") or "",
+        "last_event": _runtime.get("last_event") or "",
+        "last_command": _runtime.get("last_command") or "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Small helpers + Python port of the live ETA / TOD forecast
+# ---------------------------------------------------------------------------
+
+def _num(value: Any) -> float:
+    try:
+        out = float(value)
+        return out if math.isfinite(out) else float("nan")
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _ms(value: Any) -> float:
+    if not value:
+        return float("nan")
+    try:
+        dt = parse_iso(str(value))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp() * 1000.0
+    except Exception:
+        return float("nan")
+
+
+def _iso_from_ms(ms: float) -> str | None:
+    if not math.isfinite(ms):
+        return None
+    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _leg_projection(lat: float, lon: float, a: dict, b: dict) -> dict:
+    kx = math.cos(((float(a["lat"]) + float(b["lat"])) / 2.0) * math.pi / 180.0) * 60.04
+    ky = 60.04
+    ax = (float(b["lon"]) - float(a["lon"])) * kx
+    ay = (float(b["lat"]) - float(a["lat"])) * ky
+    px = (lon - float(a["lon"])) * kx
+    py = (lat - float(a["lat"])) * ky
+    len2 = ax * ax + ay * ay
+    t = (px * ax + py * ay) / len2 if len2 > 0 else 0.0
+    t = max(0.0, min(1.0, t))
+    dx = px - t * ax
+    dy = py - t * ay
+    return {"t": t, "cross": math.sqrt(dx * dx + dy * dy)}
+
+
+def _plan_at(fixes: list[dict], key: str, d_nm: float) -> float:
+    if not fixes or not math.isfinite(d_nm):
+        return float("nan")
+    if d_nm <= _num(fixes[0].get("d")):
+        return _num(fixes[0].get(key))
+    prev = fixes[0]
+    for cur in fixes[1:]:
+        if _num(cur.get("d")) >= d_nm:
+            span = _num(cur.get("d")) - _num(prev.get("d"))
+            frac = (d_nm - _num(prev.get("d"))) / span if span > 0 else 0.0
+            va, vb = _num(prev.get(key)), _num(cur.get(key))
+            fa, fb = math.isfinite(va), math.isfinite(vb)
+            if not fa and not fb:
+                return float("nan")
+            if not fa:
+                return vb
+            if not fb:
+                return va
+            return va + frac * (vb - va)
+        prev = cur
+    return _num(fixes[-1].get(key))
+
+
+def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
+    """Port of the desktop's wind-aware ETA/TOD forecast (used for mobile + alerts)."""
+    now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
+    t = f.get("track") or {}
+    pos = t.get("position") or {}
+    plan = f.get("ofp_plan") or {}
+    fixes = plan.get("fixes") if isinstance(plan.get("fixes"), list) else []
+    off_ms = _ms(t.get("off_utc"))
+    on_ms = _ms(t.get("on_utc"))
+    in_ms = _ms(t.get("in_utc"))
+    track_status = str(t.get("status") or "").lower()
+    completed = (
+        f.get("status") == "completed"
+        or math.isfinite(in_ms)
+        or math.isfinite(on_ms)
+        or track_status in ("landed", "in_block")
+    )
+    eta_planned_ms = _ms(f.get("eta_utc"))
+    est_in_ms = _ms(pos.get("est_in_utc"))
+    est_on_ms = _ms(pos.get("est_on_utc"))
+    lat, lon = _num(pos.get("lat")), _num(pos.get("lon"))
+    gs_live = _num(pos.get("gs_kt"))
+    alt_ft = _num(pos.get("alt_ft"))
+    has_pos = math.isfinite(lat) and math.isfinite(lon)
+    airborne = (
+        math.isfinite(off_ms)
+        or track_status == "airborne"
+        or (math.isfinite(alt_ft) and pos.get("on_ground") in (0, "0", False))
+    )
+
+    out = {
+        "completed": bool(completed),
+        "airborne": bool(airborne),
+        "hasPlan": len(fixes) > 1,
+        "plannedEtaMs": eta_planned_ms,
+        "estInMs": est_in_ms,
+        "estOnMs": est_on_ms,
+        "gsLive": gs_live,
+        "altFt": alt_ft,
+        "etaMs": float("nan"),
+        "etaSource": "",
+        "todMs": float("nan"),
+        "todSource": "",
+        "todPassed": False,
+        "todIdent": "",
+        "todDistNm": float("nan"),
+        "distToTodNm": float("nan"),
+        "alongNm": float("nan"),
+        "remainingNm": float("nan"),
+        "flownNm": float("nan"),
+        "totalNm": float("nan"),
+        "eteMin": float("nan"),
+        "todInMin": float("nan"),
+        "gsPlan": float("nan"),
+        "gsRatio": 1.0,
+        "stage": "",
+        "landingMs": float("nan"),
+        "taxiInMin": float("nan"),
+    }
+    if completed:
+        actual = in_ms if math.isfinite(in_ms) else (on_ms if math.isfinite(on_ms) else eta_planned_ms)
+        out.update({"etaMs": actual, "etaSource": "actual"})
+        return out
+
+    if len(fixes) < 2:
+        out["etaMs"] = est_in_ms if (airborne and math.isfinite(est_in_ms)) else eta_planned_ms
+        out["etaSource"] = "tracker" if (airborne and math.isfinite(est_in_ms)) else "plan"
+        if airborne and math.isfinite(alt_ft) and math.isfinite(gs_live) and gs_live > 80:
+            elev = _num(((f.get("arrival_briefing") or {}).get("airport") or {}).get("elevation_ft"))
+            dest_elev = elev if math.isfinite(elev) else 0.0
+            to_descend = max(0.0, alt_ft - dest_elev)
+            dist = max(20.0, (to_descend / 1000.0) * 3.0 + 8.0)
+            if to_descend > 4000:
+                out["todMs"] = now_ms + (dist / gs_live) * 3600000.0
+                out["todSource"] = "rule"
+                out["todDistNm"] = dist
+                out["distToTodNm"] = dist
+                if now_ms >= out["todMs"]:
+                    out["todPassed"] = True
+                    out["todMs"] = now_ms
+                    out["todSource"] = "passed"
+                    out["distToTodNm"] = 0.0
+        return out
+
+    last = fixes[-1]
+    total_nm = _num(last.get("d"))
+    total_s = _num(last.get("t"))
+    planned_off_ms = _ms(plan.get("off_utc"))
+    ref_off_ms = off_ms if math.isfinite(off_ms) else planned_off_ms
+    tod_idx = plan.get("tod") if isinstance(plan.get("tod"), int) else next(
+        (i for i, x in enumerate(fixes) if str(x.get("st") or "").upper() == "TOD" or str(x.get("id") or "").upper() == "TOD"),
+        -1,
+    )
+    if not (isinstance(tod_idx, int) and tod_idx > 0):
+        tod_idx = -1
+
+    along_nm = float("nan")
+    if has_pos and airborne:
+        best = None
+        for i in range(1, len(fixes)):
+            a, b = fixes[i - 1], fixes[i]
+            try:
+                al, ao, bl, bo = _num(a.get("lat")), _num(a.get("lon")), _num(b.get("lat")), _num(b.get("lon"))
+            except Exception:
+                continue
+            if not all(math.isfinite(v) for v in (al, ao, bl, bo)):
+                continue
+            pr = _leg_projection(lat, lon, {"lat": al, "lon": ao}, {"lat": bl, "lon": bo})
+            if best is None or pr["cross"] < best["cross"]:
+                best = {**pr, "i": i}
+        if best and best["cross"] <= 220:
+            a, b = fixes[best["i"] - 1], fixes[best["i"]]
+            along_nm = _num(a.get("d")) + best["t"] * (_num(b.get("d")) - _num(a.get("d")))
+    elapsed_s = (now_ms - off_ms) / 1000.0 if math.isfinite(off_ms) else float("nan")
+    using_live = airborne and (math.isfinite(along_nm) or math.isfinite(elapsed_s))
+    if not math.isfinite(along_nm):
+        if math.isfinite(elapsed_s):
+            plan_elapsed_s = max(0.0, min(total_s, elapsed_s))
+        else:
+            plan_elapsed_s = max(0.0, min(total_s, (now_ms - ref_off_ms) / 1000.0)) if math.isfinite(ref_off_ms) else 0.0
+        along_nm = 0.0
+        for i in range(1, len(fixes)):
+            a, b = fixes[i - 1], fixes[i]
+            if _num(b.get("t")) >= plan_elapsed_s:
+                span = _num(b.get("t")) - _num(a.get("t"))
+                frac = (plan_elapsed_s - _num(a.get("t"))) / span if span > 0 else 0.0
+                along_nm = _num(a.get("d")) + frac * (_num(b.get("d")) - _num(a.get("d")))
+                break
+            along_nm = _num(b.get("d"))
+    else:
+        plan_elapsed_s = _plan_at(fixes, "t", along_nm)
+    along_nm = max(0.0, min(total_nm, along_nm)) if math.isfinite(total_nm) else 0.0
+
+    gs_plan_now = _plan_at(fixes, "gs", along_nm)
+    tod_d_nm = _num(fixes[tod_idx].get("d")) if tod_idx > 0 else float("nan")
+    before_tod = along_nm < tod_d_nm if math.isfinite(tod_d_nm) else True
+    live_ok = (
+        math.isfinite(gs_live) and gs_live > 90 and math.isfinite(gs_plan_now) and gs_plan_now > 90
+    )
+    gs_ratio = max(0.7, min(1.4, gs_live / gs_plan_now)) if live_ok else 1.0
+    cruise_scale = gs_ratio if before_tod else 1 + (gs_ratio - 1) * 0.3
+
+    taxi_in_s = _num(plan.get("taxi_in_s"))
+    if not math.isfinite(taxi_in_s):
+        p_in, p_on = _ms(plan.get("in_utc")), _ms(plan.get("on_utc"))
+        taxi_in_s = max(0.0, (p_in - p_on) / 1000.0) if math.isfinite(p_in) and math.isfinite(p_on) else 0.0
+    taxi_in_s = max(0.0, taxi_in_s)
+
+    eta_ms = tod_ms = float("nan")
+    tod_source = ""
+    tod_passed = False
+    tod_in_min = float("nan")
+    tod_dist_nm = float("nan")
+    if using_live:
+        rem_plan_s = max(0.0, total_s - plan_elapsed_s)
+        eta_ms = now_ms + (rem_plan_s / cruise_scale) * 1000.0 + taxi_in_s * 1000.0
+        out["etaSource"] = "live"
+        if tod_idx > 0:
+            tod_dist_nm = tod_d_nm
+            if along_nm >= tod_d_nm - 0.5:
+                tod_passed = True
+                tod_ms = now_ms
+                tod_source = "passed"
+            else:
+                rem_to_tod_s = max(0.0, _num(fixes[tod_idx].get("t")) - plan_elapsed_s)
+                to_tod_s = rem_to_tod_s / cruise_scale
+                tod_ms = now_ms + to_tod_s * 1000.0
+                tod_source = "live"
+                tod_in_min = to_tod_s / 60.0
+    else:
+        eta_ms = ref_off_ms + total_s * 1000.0 + taxi_in_s * 1000.0 if math.isfinite(ref_off_ms) else eta_planned_ms
+        out["etaSource"] = "plan"
+        if tod_idx > 0:
+            tod_dist_nm = tod_d_nm
+            tod_ms = ref_off_ms + _num(fixes[tod_idx].get("t")) * 1000.0 if math.isfinite(ref_off_ms) else float("nan")
+            tod_source = "plan"
+            tod_in_min = max(0.0, (tod_ms - now_ms) / 60000.0) if math.isfinite(tod_ms) else float("nan")
+
+    dist_to_tod = float("nan")
+    if tod_idx > 0 and math.isfinite(tod_d_nm):
+        dist_to_tod = 0.0 if tod_passed else max(0.0, tod_d_nm - along_nm)
+    next_fix = next((x for x in fixes if _num(x.get("d")) > along_nm), last)
+    out.update({
+        "etaMs": eta_ms,
+        "etaSource": out.get("etaSource") or "",
+        "todMs": tod_ms,
+        "todSource": tod_source,
+        "todPassed": bool(tod_passed),
+        "todInMin": tod_in_min,
+        "todDistNm": tod_dist_nm,
+        "distToTodNm": dist_to_tod,
+        "todIdent": str(fixes[tod_idx].get("id") or "TOD") if tod_idx > 0 else "",
+        "alongNm": along_nm,
+        "remainingNm": max(0.0, total_nm - along_nm),
+        "flownNm": along_nm,
+        "totalNm": total_nm,
+        "eteMin": max(0.0, (eta_ms - now_ms) / 60000.0) if math.isfinite(eta_ms) else float("nan"),
+        "gsPlan": gs_plan_now,
+        "gsRatio": gs_ratio,
+        "stage": str(next_fix.get("st") or ""),
+        "landingMs": eta_ms - taxi_in_s * 1000.0 if math.isfinite(eta_ms) else float("nan"),
+        "taxiInMin": taxi_in_s / 60.0,
+    })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Mobile snapshot payloads
+# ---------------------------------------------------------------------------
+
+def mobile_flight(f: dict, now_ms: float) -> dict:
+    fc = flight_forecast(f, now_ms)
+    t = f.get("track") or {}
+    status = f.get("status")
+    total_nm = _num(fc.get("totalNm"))
+    along_nm = _num(fc.get("alongNm"))
+    if status == "completed":
+        progress = 1.0
+    elif (
+        status == "live"
+        and fc.get("airborne")
+        and math.isfinite(total_nm)
+        and total_nm > 0
+        and math.isfinite(along_nm)
+    ):
+        progress = max(0.0, min(1.0, along_nm / total_nm))
+    elif status == "upcoming":
+        progress = 0.0
+    else:
+        progress = 0.0
+    return _clean({
+        "id": f.get("id"),
+        "flight_number": f.get("flight_number"),
+        "callsign": f.get("callsign"),
+        "status": status,
+        "timing": f.get("timing"),
+        "origin": {
+            "icao": (f.get("origin") or {}).get("icao"),
+            "iata": (f.get("origin") or {}).get("iata"),
+            "name": (f.get("origin") or {}).get("name"),
+            "city": (f.get("origin") or {}).get("city"),
+            "tz": (f.get("origin") or {}).get("tz"),
+        },
+        "dest": {
+            "icao": (f.get("dest") or {}).get("icao"),
+            "iata": (f.get("dest") or {}).get("iata"),
+            "name": (f.get("dest") or {}).get("name"),
+            "city": (f.get("dest") or {}).get("city"),
+            "tz": (f.get("dest") or {}).get("tz"),
+        },
+        "aircraft": f.get("aircraft"),
+        "gates": f.get("gates"),
+        "etd_utc": f.get("etd_utc"),
+        "eta_utc": f.get("eta_utc"),
+        "filed_etd_utc": f.get("filed_etd_utc"),
+        "filed_eta_utc": f.get("filed_eta_utc"),
+        "block_min": f.get("block_min"),
+        "route": f.get("route"),
+        "alternate": f.get("alternate"),
+        "flight_level": f.get("flight_level"),
+        "released": f.get("released"),
+        "pilot": f.get("pilot"),
+        "simbrief_url": f.get("simbrief_url"),
+        "track": {
+            "status": t.get("status"),
+            "source": t.get("source"),
+            "updated_at": t.get("updated_at"),
+            "out_utc": t.get("out_utc"),
+            "off_utc": t.get("off_utc"),
+            "on_utc": t.get("on_utc"),
+            "in_utc": t.get("in_utc"),
+            "position": t.get("position") or {},
+        },
+        "forecast": fc,
+        "progress": progress,
+        "updated_at": f.get("updated_at"),
+    })
+
+
+def _own_uid(conn) -> str | None:
+    return _setting(conn, "cloud_user_id") or None
+
+
+def _pilot_name(conn) -> str:
+    return (
+        _setting(conn, "pilot_name")
+        or _setting(conn, "profile_full_name")
+        or _setting(conn, "cloud_display_name")
+        or "Pilot"
+    )
+
+
+def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> dict:
+    now_ms = now.timestamp() * 1000.0
+    _, public_b64 = ensure_vapid(conn)
+    token = get_pair_token(conn)
+    gsx = gsx or {}
+    return _clean({
+        "v": 1,
+        "updated_at": iso(now),
+        "relay_configured": relay_configured(),
+        "pair_token_hint": token[:4],
+        "desktop_user_id": _own_uid(conn),
+        "pilot_name": _pilot_name(conn),
+        "vapid_public_key": public_b64,
+        "flights": [mobile_flight(f, now_ms) for f in items],
+        "gsx": {
+            "available": bool(gsx.get("available")),
+            "phase": gsx.get("phase") or "",
+            "detail": gsx.get("detail") or "",
+            "gate": gsx.get("gate") or "",
+            "airport": (gsx.get("airport") or {}).get("icao") if isinstance(gsx.get("airport"), dict) else "",
+        },
+    })
+
+
+# ---------------------------------------------------------------------------
+# Supabase relay over REST (service_role key)
+# ---------------------------------------------------------------------------
+
+def _headers() -> dict:
+    key = config.SUPABASE_SERVICE_ROLE_KEY
+    return {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def _rest(path: str) -> str:
+    return f"{config.SUPABASE_URL.rstrip('/')}/rest/v1/{path.lstrip('/')}"
+
+
+async def _publish_state(client: httpx.AsyncClient, token: str, snapshot: dict) -> None:
+    detail = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
+    row_id = None
+    with session() as conn:
+        raw_id = _setting(conn, STATE_ROW_KEY)
+        if raw_id.isdigit():
+            row_id = int(raw_id)
+    kind = f"{STATE_KIND_PREFIX}{token}"
+    headers = {**_headers(), "Prefer": "return=representation"}
+    now_iso = iso(now_utc())
+    if row_id is not None:
+        res = await client.patch(
+            _rest(f"flight_events?id=eq.{row_id}"),
+            headers=headers,
+            json={"detail": detail, "at_utc": now_iso},
+        )
+        res.raise_for_status()
+        if res.json():
+            _runtime["devices"] = int(_runtime.get("devices") or 0)
+            return
+    res = await client.post(
+        _rest("flight_events"),
+        headers=headers,
+        json={"kind": kind, "detail": detail, "at_utc": now_iso},
+    )
+    res.raise_for_status()
+    created = res.json()
+    if isinstance(created, list) and created:
+        new_id = created[0].get("id")
+        if new_id is not None:
+            with session() as conn:
+                set_setting(conn, STATE_ROW_KEY, str(new_id))
+
+
+async def _fetch_subscriptions(client: httpx.AsyncClient, token: str) -> list[dict]:
+    res = await client.get(
+        _rest(f"flight_events?kind=like.{PUSH_KIND_PREFIX}{token}_*&select=id,kind,detail&limit=100"),
+        headers=_headers(),
+    )
+    res.raise_for_status()
+    out: list[dict] = []
+    for item in res.json() if isinstance(res.json(), list) else []:
+        try:
+            detail = json.loads(item.get("detail") or "{}")
+        except ValueError:
+            continue
+        sub = detail.get("subscription") if isinstance(detail, dict) else None
+        if not isinstance(sub, dict) or not sub.get("endpoint"):
+            continue
+        if detail.get("token") and detail.get("token") != token:
+            continue
+        prefs = detail.get("prefs") if isinstance(detail.get("prefs"), dict) else {}
+        out.append({
+            "id": item.get("id"),
+            "subscription": sub,
+            "prefs": prefs,
+            "label": detail.get("label") or "",
+        })
+    _runtime["devices"] = len(out)
+    return out
+
+
+async def _delete_event(client: httpx.AsyncClient, row_id: Any) -> None:
+    if row_id is None:
+        return
+    try:
+        await client.delete(_rest(f"flight_events?id=eq.{row_id}"), headers=_headers())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _fetch_commands(client: httpx.AsyncClient, token: str) -> list[dict]:
+    res = await client.get(
+        _rest(f"flight_events?kind=eq.{CMD_KIND_PREFIX}{token}&select=id,detail&order=id.asc&limit=25"),
+        headers=_headers(),
+    )
+    res.raise_for_status()
+    data = res.json()
+    out: list[dict] = []
+    if isinstance(data, list):
+        for item in data:
+            try:
+                detail = json.loads(item.get("detail") or "{}")
+            except ValueError:
+                continue
+            if isinstance(detail, dict):
+                out.append({"id": item.get("id"), "detail": detail})
+    return out
+
+
+async def _update_command(client: httpx.AsyncClient, row_id: Any, detail: dict) -> None:
+    if row_id is None:
+        return
+    try:
+        await client.patch(
+            _rest(f"flight_events?id=eq.{row_id}"),
+            headers=_headers(),
+            json={"detail": json.dumps(detail, separators=(",", ":"), ensure_ascii=False)},
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------------------
+# SimConnect pause / resume
+# ---------------------------------------------------------------------------
+
+def set_sim_pause(paused: bool) -> tuple[bool, str]:
+    try:
+        from SimConnect import AircraftEvents, SimConnect
+    except Exception as exc:  # noqa: BLE001
+        return False, f"SimConnect helper unavailable: {exc}"
+    sm = None
+    try:
+        sm = SimConnect()
+        events = AircraftEvents(sm)
+        event = events.find("PAUSE_ON" if paused else "PAUSE_OFF")
+        if event is None:
+            return False, "Pause event not available in SimConnect"
+        event()
+        time.sleep(0.15)
+        return True, "MSFS paused" if paused else "MSFS resumed"
+    except ConnectionError:
+        return False, "MSFS is not running"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"SimConnect error: {exc}"
+    finally:
+        if sm is not None:
+            try:
+                sm.exit()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Web Push delivery
+# ---------------------------------------------------------------------------
+
+def _send_push_sync(subscription: dict, payload: dict, private_pem: str) -> tuple[bool, Any]:
+    try:
+        from pywebpush import WebPushException, webpush
+
+        try:
+            webpush(
+                subscription_info=subscription,
+                data=json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+                vapid_private_key=private_pem,
+                vapid_claims={"sub": "mailto:dispatch@swiss-dispatch.local"},
+                ttl=900,
+                timeout=12,
+            )
+            return True, None
+        except WebPushException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            return False, status
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+
+
+async def _send_push(
+    client: httpx.AsyncClient,
+    sub: dict,
+    payload: dict,
+    private_pem: str,
+) -> bool:
+    if not private_pem:
+        return False
+    ok, err = await asyncio.to_thread(_send_push_sync, sub["subscription"], payload, private_pem)
+    if ok:
+        return True
+    if err in (404, 410):
+        await _delete_event(client, sub.get("id"))
+    return False
+
+
+def _sub_accepts(sub: dict, kind: str) -> bool:
+    if kind == "test":
+        return True
+    prefs = sub.get("prefs") if isinstance(sub.get("prefs"), dict) else {}
+    if kind in prefs and prefs.get(kind) is False:
+        return False
+    return True
+
+
+async def _broadcast(
+    client: httpx.AsyncClient,
+    subs: list[dict],
+    payload: dict,
+    private_pem: str,
+) -> int:
+    kind = str(payload.get("kind") or "")
+    sent = 0
+    for sub in list(subs):
+        if not _sub_accepts(sub, kind):
+            continue
+        if await _send_push(client, sub, payload, private_pem):
+            sent += 1
+    return sent
+
+
+# ---------------------------------------------------------------------------
+# Notification rules (departure reminders + 10 NM before TOD + TOD reached)
+# ---------------------------------------------------------------------------
+
+def _hhmm_z(value: Any) -> str:
+    ms = _ms(value)
+    if not math.isfinite(ms):
+        return "N/A"
+    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%MZ")
+
+
+def _event_for_flight(f: dict, now_ms: float, notified: dict) -> tuple[str, dict] | None:
+    """Return (dedupe-key, notification-payload) for the next alert due, if any."""
+    fid = f.get("id")
+    flt = f.get("flight_number") or "Flight"
+    origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
+    dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
+    status = f.get("status")
+    track = f.get("track") or {}
+    fc = f.get("forecast") or {}
+    if status in ("cancelled", "completed"):
+        return None
+    off_utc = track.get("off_utc")
+
+    # 1) Departure reminders: largest applicable threshold (60 / 30 / 10 min).
+    if status in ("upcoming", "live") and not off_utc:
+        etd_ms = _ms(f.get("etd_utc"))
+        if math.isfinite(etd_ms):
+            mins = (etd_ms - now_ms) / 60000.0
+            threshold = next((t for t in (10, 30, 60) if 0 <= mins <= t), None)
+            if threshold is not None:
+                key = f"{fid}:dep{threshold}:{iso(parse_iso(f.get('etd_utc')))}"
+                if not notified.get(key):
+                    dep_gate = (f.get("gates") or {}).get("departure")
+                    when = _hhmm_z(f.get("etd_utc"))
+                    gate_txt = f" - Gate {dep_gate}" if dep_gate else ""
+                    return key, {
+                        "kind": "departure",
+                        "title": f"Departure in {max(0, round(mins))} min",
+                        "body": f"{flt} {origin} -> {dest} - ETD {when}{gate_txt}",
+                        "tag": f"{fid}:dep{threshold}",
+                        "url": f"./?flight={fid}",
+                        "flight_id": fid,
+                    }
+    # 2) TOD alerts only once airborne during a live flight.
+    if status == "live" and fc.get("airborne") and not fc.get("completed"):
+        tod_ms = _num(fc.get("todMs"))
+        dist = _num(fc.get("distToTodNm"))
+        passed = bool(fc.get("todPassed"))
+        anchor = off_utc or f.get("etd_utc") or ""
+        if passed or (math.isfinite(dist) and dist <= 0.5 and math.isfinite(tod_ms)):
+            key = f"{fid}:tod:{anchor}"
+            if not notified.get(key):
+                when = _hhmm_z(tod_ms)
+                return key, {
+                    "kind": "tod",
+                    "title": "TOD reached - start descent",
+                    "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to pause MSFS.",
+                    "tag": f"{fid}:tod",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                    "requireInteraction": True,
+                }
+        elif math.isfinite(dist) and dist <= 10 and math.isfinite(tod_ms):
+            key = f"{fid}:tod10:{anchor}"
+            if not notified.get(key):
+                when = _hhmm_z(tod_ms)
+                return key, {
+                    "kind": "tod10",
+                    "title": "10 NM from TOD",
+                    "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to open and pause MSFS.",
+                    "tag": f"{fid}:tod10",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                }
+    return None
+
+
+def due_notifications(
+    conn,
+    snapshot_flights: list[dict],
+    now_ms: float,
+    desktop_user_id: str | None,
+) -> tuple[list[tuple[str, dict]], dict]:
+    notified = _setting_json(conn, NOTIFIED_KEY, {})
+    if not isinstance(notified, dict):
+        notified = {}
+    due: list[tuple[str, dict]] = []
+    for f in snapshot_flights:
+        pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
+        if desktop_user_id and pilot and pilot != desktop_user_id:
+            continue
+        event = _event_for_flight(f, now_ms, notified)
+        if event:
+            due.append(event)
+    # Keep the dedupe map bounded (recent events only).
+    if len(notified) > 400:
+        notified = dict(list(notified.items())[-250:])
+    return due, notified
+
+
+# ---------------------------------------------------------------------------
+# Worker cycle
+# ---------------------------------------------------------------------------
+
+async def _tracker_targets(conn, now: datetime) -> list[dict]:
+    now_ms = now.timestamp() * 1000.0
+    targets = []
+    for ac in rows(
+        conn,
+        "SELECT DISTINCT ac.* FROM aircraft ac JOIN flight f ON f.aircraft_id = ac.id "
+        "WHERE LOWER(COALESCE(f.track_status, '')) NOT IN ('cancelled')",
+    ):
+        targets.append(ac)
+    return targets
+
+
+async def _poll_live_trackers(conn, now: datetime) -> None:
+    now_ms = now.timestamp() * 1000.0
+    items = flights_service.list_flights(conn, now)
+    by_reg: dict[str, dict] = {}
+    for f in items:
+        status = f.get("status")
+        if status in ("completed", "cancelled"):
+            continue
+        etd_ms = _ms(f.get("etd_utc"))
+        near = math.isfinite(etd_ms) and (now_ms >= etd_ms - 25 * 60000 and now_ms <= etd_ms + 90 * 60000)
+        gsx_busy = False
+        if status == "live" or near or gsx_busy:
+            reg = (f.get("aircraft") or {}).get("reg")
+            if reg:
+                by_reg[reg] = f
+    for reg, f in by_reg.items():
+        ac = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
+        if not ac:
+            continue
+        mono = time.monotonic()
+        if mono - _track_at.get(str(ac["id"]), 0.0) < TRACKER_INTERVAL:
+            continue
+        try:
+            await poll_tracker(conn, ac, now)
+            _track_at[str(ac["id"])] = mono
+        except TrackerError:
+            _track_at[str(ac["id"])] = mono
+
+
+async def _cycle(client: httpx.AsyncClient) -> None:
+    global _subs, _subs_at
+    now = now_utc()
+    gsx_data = None
+    with session() as conn:
+        token = get_pair_token(conn)
+        private_pem, _ = ensure_vapid(conn)
+        try:
+            await _poll_live_trackers(conn, now)
+        except Exception:  # noqa: BLE001 - tracking is best effort
+            pass
+        try:
+            gsx_data = await gsx_service.get_gsx_status(now)
+        except Exception:  # noqa: BLE001
+            gsx_data = None
+        if gsx_data and gsx_data.get("available"):
+            try:
+                aircraft = rows(conn, "SELECT DISTINCT ac.* FROM aircraft ac JOIN flight f ON f.aircraft_id = ac.id")
+                for ac in aircraft:
+                    try:
+                        apply_gsx_in_block(conn, ac, gsx_data, now)
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001
+                pass
+        items = flights_service.list_flights(conn, now)
+        snapshot = build_snapshot(conn, items, gsx_data, now)
+        desktop_uid = snapshot.get("desktop_user_id")
+        # Local notification rules use the same snapshot fields the phone sees.
+        due, notified = due_notifications(conn, snapshot.get("flights") or [], now.timestamp() * 1000.0, desktop_uid)
+        notified_before = dict(notified)
+
+    await _publish_state(client, token, snapshot)
+
+    # Subscriptions are refreshed periodically (and once at worker start).
+    if not _subs or time.monotonic() - _subs_at > SUBS_REFRESH_SECONDS:
+        try:
+            _subs = await _fetch_subscriptions(client, token)
+            _subs_at = time.monotonic()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Phone -> desktop commands.
+    try:
+        commands = await _fetch_commands(client, token)
+    except Exception:  # noqa: BLE001
+        commands = []
+    for cmd in commands:
+        detail = cmd.get("detail") or {}
+        if str(detail.get("token") or "") != token:
+            continue
+        status = str(detail.get("status") or "pending")
+        if status in ("done", "error"):
+            continue
+        action = str(detail.get("command") or "").lower()
+        ok, message = False, "Unknown command"
+        if action in ("pause", "resume"):
+            ok, message = await asyncio.to_thread(set_sim_pause, action == "pause")
+        elif action == "test_push":
+            payload = {
+                "kind": "test",
+                "title": "SWISS Dispatch test",
+                "body": "Mobile notifications are working. TOD and departure alerts will arrive here.",
+                "tag": "lx-test",
+                "url": "./",
+            }
+            sent = await _broadcast(client, _subs, payload, private_pem)
+            ok = sent > 0
+            message = f"Test notification sent to {sent} device(s)" if ok else "No subscribed phone accepted the notification"
+        detail = {
+            **detail,
+            "status": "done" if ok else "error",
+            "result": message,
+            "done_at": iso(now_utc()),
+        }
+        await _update_command(client, cmd.get("id"), detail)
+        _runtime["last_command"] = message
+
+    # Notification rules -> Web Push to every subscribed device that wants this kind.
+    notified_changed = False
+    for key, payload in due:
+        sent = await _broadcast(client, _subs, payload, private_pem)
+        if sent > 0:
+            notified[key] = iso(now_utc())
+            notified_changed = True
+            _runtime["last_event"] = f"{payload.get('title')} -> {sent} device(s)"
+    if notified_changed or notified != notified_before:
+        with session() as conn:
+            _save_json(conn, NOTIFIED_KEY, notified)
+
+
+async def _worker_loop() -> None:
+    await asyncio.sleep(1.5)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        while True:
+            try:
+                await _cycle(client)
+                _runtime["last_sync"] = iso(now_utc())
+                _runtime["last_error"] = ""
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _runtime["last_error"] = f"{type(exc).__name__}: {exc}"[:240]
+            await asyncio.sleep(WORKER_SECONDS)
+
+
+def start_background() -> bool:
+    if not enabled():
+        return False
+    if _runtime.get("task") is not None and not _runtime["task"].done():
+        return False
+    try:
+        _runtime["task"] = asyncio.create_task(_worker_loop(), name="mobile-companion")
+        return True
+    except RuntimeError:
+        return False
+
+
+def stop_background() -> None:
+    task = _runtime.get("task")
+    if task is not None and not task.done():
+        task.cancel()
+    _runtime["task"] = None
+
+
+async def send_test_push() -> dict:
+    if not relay_configured():
+        return {"ok": False, "detail": "Supabase service_role key is not configured in .env."}
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        with session() as conn:
+            token = get_pair_token(conn)
+            private_pem, _ = ensure_vapid(conn)
+        try:
+            subs = await _fetch_subscriptions(client, token)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "detail": f"Relay error: {exc}"}
+        if not subs:
+            return {"ok": False, "detail": "No phone is subscribed yet. Open the mobile app, pair it and enable notifications first."}
+        payload = {
+            "kind": "test",
+            "title": "SWISS Dispatch test",
+            "body": "Mobile notifications are working. TOD and departure alerts will arrive here.",
+            "tag": "lx-test",
+            "url": "./",
+        }
+        sent = await _broadcast(client, subs, payload, private_pem)
+        return {
+            "ok": sent > 0,
+            "sent": sent,
+            "devices": len(subs),
+            "detail": f"Test notification sent to {sent} of {len(subs)} device(s)." if sent else "Push service rejected the test notification.",
+        }
+
+
+def status(conn) -> dict:
+    return pairing_info(conn)

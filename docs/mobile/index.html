@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>LX Dispatch Mobile</title>
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LX Dispatch" />
+  <meta name="description" content="Mobile companion for SWISS Dispatch: live flight monitoring, schedules, TOD and departure notifications." />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="../assets/favicon.ico" />
+  <link rel="apple-touch-icon" href="../assets/logo.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Sign in with the same Supabase pilot account used by the desktop app -->
+  <section id="auth-screen" class="screen hidden">
+    <div class="screen-inner">
+      <div class="brand-row">
+        <img src="../assets/logo.png" alt="" width="46" height="46" />
+        <div>
+          <span class="eyebrow">LX DISPATCH · MOBILE</span>
+          <h1>Pilot sign in</h1>
+        </div>
+      </div>
+      <p class="lede">Sign in with the same SWISS Dispatch / Supabase pilot account you use on the desktop. Your phone reads your flights securely through Supabase.</p>
+      <form id="auth-form" class="panel" autocomplete="on">
+        <label>Email
+          <input id="auth-email" type="email" inputmode="email" autocomplete="email" required placeholder="you@example.com" />
+        </label>
+        <label>Password
+          <input id="auth-password" type="password" autocomplete="current-password" required placeholder="Your password" />
+        </label>
+        <button type="submit" id="auth-submit" class="btn primary block">Sign in</button>
+        <p id="auth-error" class="form-error" role="alert"></p>
+      </form>
+      <p class="fineprint">Only for <b>SWISS Virtual pilots</b>. The desktop app must be running to publish live flights and alerts.</p>
+    </div>
+  </section>
+
+  <!-- One-time pairing code shown in the desktop app's Settings -->
+  <section id="pair-screen" class="screen hidden">
+    <div class="screen-inner">
+      <div class="brand-row">
+        <img src="../assets/logo.png" alt="" width="46" height="46" />
+        <div>
+          <span class="eyebrow">LX DISPATCH · MOBILE</span>
+          <h1>Pair your phone</h1>
+        </div>
+      </div>
+      <p class="lede">Open <b>Settings → Mobile companion</b> in the desktop app, copy the pairing code (or the mobile link) and enter it here once.</p>
+      <form id="pair-form" class="panel" autocomplete="off">
+        <label>Pairing code
+          <input id="pair-code" type="text" inputmode="text" autocapitalize="none" spellcheck="false" required placeholder="e.g. Ab3dEf6hIjK" />
+        </label>
+        <button type="submit" class="btn primary block">Pair this phone</button>
+        <p id="pair-error" class="form-error" role="alert"></p>
+      </form>
+      <button type="button" id="pair-signout" class="link-btn">Use another pilot account</button>
+      <p class="fineprint">The pairing code only identifies which desktop's live feed to read; all data stays protected by your pilot login.</p>
+    </div>
+  </section>
+
+  <!-- Main mobile companion -->
+  <div id="app-shell" class="hidden">
+    <header class="topbar">
+      <div class="brand-row small">
+        <img src="../assets/logo.png" alt="" width="30" height="30" />
+        <div>
+          <span class="eyebrow">LX DISPATCH</span>
+          <strong id="top-pilot">SWISS Virtual</strong>
+        </div>
+      </div>
+      <div class="sync-pill" id="sync-pill">Connecting…</div>
+    </header>
+
+    <main id="view" class="view"></main>
+
+    <nav class="bottom-nav" aria-label="Mobile navigation">
+      <button type="button" class="nav-btn active" data-mtab="live">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+        <span>Live</span>
+      </button>
+      <button type="button" class="nav-btn" data-mtab="schedule">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2zm12 8v9H5v-9zM7 12v2h2v-2zm4 0v2h2v-2zm4 0v2h2v-2z"/></svg>
+        <span>Schedule</span>
+      </button>
+      <button type="button" class="nav-btn" data-mtab="flights">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h12v2H3z"/></svg>
+        <span>Flights</span>
+      </button>
+      <button type="button" class="nav-btn" data-mtab="alerts">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.2 2.2 0 0 0 2.2-2.2H9.8A2.2 2.2 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.2-6.8V3.5a1.8 1.8 0 1 0-3.6 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>
+        <span>Alerts</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

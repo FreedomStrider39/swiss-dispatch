@@ -6162,3 +6162,36 @@ details[open] > summary .drop-chev {
 }
 .gate-gsx-note b { color: var(--red); font-size: 12px; }
 .gate-gsx-note span { color: var(--muted-2); font-weight: 500; }
+
+/* Mobile companion pairing block in Settings. */
+.mobile-pair-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 10px;
+  align-items: start;
+  margin: 8px 0;
+}
+.mobile-pair-grid > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mobile-pair-code {
+  display: inline-block;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  user-select: all;
+  word-break: break-all;
+}
+.mobile-pair-link {
+  padding: 7px 0;
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 700;
+  word-break: break-all;
+}
+.mobile-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 6px 0 8px; }
+#mobile-pair-status.ok { color: var(--green, #2e8b3d); }
+#mobile-pair-status.error { color: var(--red, #cc0000); }

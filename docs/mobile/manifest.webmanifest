@@ -1,0 +1,19 @@
+{
+  "name": "LX Dispatch Mobile",
+  "short_name": "LX Dispatch",
+  "description": "Mobile companion for SWISS Dispatch: live flight monitoring, schedules and push alerts.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080b10",
+  "theme_color": "#cc0000",
+  "icons": [
+    {
+      "src": "../assets/logo.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

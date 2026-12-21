@@ -115,6 +115,14 @@ def main(argv: list[str] | None = None) -> int:
         "tzdata",
         "--collect-data",
         "certifi",
+        # Mobile companion: Web Push encryption (pywebpush/py_vapid/cryptography) and
+        # the SimConnect helper for remote MSFS pause/resume at TOD.
+        "--collect-all",
+        "SimConnect",
+        "--hidden-import",
+        "pywebpush",
+        "--hidden-import",
+        "py_vapid",
         # Native desktop window (WebView2 via pywebview + pythonnet / .NET).
         "--collect-all",
         "webview",

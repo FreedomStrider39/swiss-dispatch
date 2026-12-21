@@ -1,0 +1,832 @@
+/* SWISS Dispatch mobile companion PWA.
+ * Talks to Supabase (pilot login + flight_events relay) and receives Web Push alerts
+ * from the running desktop app. No direct connection to the PC is needed. */
+(() => {
+  'use strict';
+
+  const CFG = window.LX_MOBILE_CONFIG || {};
+  const SB_URL = String(CFG.supabaseUrl || '').replace(/\/+$/, '');
+  const SB_ANON = String(CFG.supabaseAnonKey || '');
+  const LS = {
+    session: 'lx_mobile_session_v1',
+    pair: 'lx_mobile_pair_v1',
+    prefs: 'lx_mobile_prefs_v1',
+    device: 'lx_mobile_device_v1',
+  };
+  const DEFAULT_PREFS = { departure: true, tod10: true, tod: true };
+  const PREF_LABEL = { departure: 'Departure reminders', tod10: '10 NM before TOD', tod: 'TOD reached wake-up alarm' };
+
+  const state = {
+    session: null,
+    pair: '',
+    snap: null,
+    tab: 'live',
+    selectedId: null,
+    flightFilter: 'all',
+    query: '',
+    prefs: loadPrefs(),
+    syncAt: 0,
+    syncError: '',
+    pollTimer: null,
+    tickTimer: null,
+    cmdBusy: false,
+    cmdStatus: '',
+    pushBusy: false,
+    pushSub: null,
+    pushMessage: '',
+    firstStateLoaded: false,
+  };
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function toast(text, type = '') {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = text;
+    el.className = `toast show${type === 'error' ? ' error' : ''}`;
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => { el.className = 'toast'; }, 3200);
+  }
+
+  function loadPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS.prefs) || '{}');
+      return { ...DEFAULT_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    } catch { return { ...DEFAULT_PREFS }; }
+  }
+  function savePrefs() {
+    try { localStorage.setItem(LS.prefs, JSON.stringify(state.prefs)); } catch { /* ignore */ }
+  }
+  function deviceId() {
+    let id = '';
+    try { id = localStorage.getItem(LS.device) || ''; } catch { /* ignore */ }
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID() : `d${Date.now()}${Math.random().toString(36).slice(2)}`).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
+      try { localStorage.setItem(LS.device, id); } catch { /* ignore */ }
+    }
+    return id;
+  }
+
+  // ---------- time / formatting helpers ----------
+  function fmtZ(iso) {
+    if (!iso) return 'N/A';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'N/A';
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}Z`;
+  }
+  function fmtLocal(iso, tz) {
+    if (!iso) return 'N/A';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'N/A';
+    try {
+      return `${new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'UTC', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)} LT`;
+    } catch { return fmtZ(iso); }
+  }
+  function fmtDuration(ms, { short = false } = {}) {
+    const totalSec = Math.max(0, Math.round(ms / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (short) return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+    return `${m}m ${String(s).padStart(2, '0')}s`;
+  }
+  function fmtMs(ms) {
+    if (ms == null || !Number.isFinite(Number(ms))) return 'N/A';
+    return fmtZ(new Date(Number(ms)).toISOString());
+  }
+  function fmtMsLocal(ms, tz) {
+    if (ms == null || !Number.isFinite(Number(ms))) return 'N/A';
+    return fmtLocal(new Date(Number(ms)).toISOString(), tz);
+  }
+  function iata(ap) { return (ap && (ap.iata || ap.icao)) || 'N/A'; }
+  function airportName(ap) { return (ap && (ap.name || ap.city || ap.icao)) || 'N/A'; }
+  function statusLabel(s) { return ({ live: 'Active', upcoming: 'Upcoming', completed: 'Completed', cancelled: 'Cancelled' }[s] || String(s || '')); }
+  function timingLabel(t) { return t && t.label ? t.label : ({ on_time: 'ON TIME', early: 'EARLY', delayed: 'DELAYED', late: 'LATE' }[String(t && t.code || 'on_time')] || ''); }
+
+  // ---------- Supabase auth + REST ----------
+  async function authRequest(path, body, method = 'POST') {
+    const res = await fetch(`${SB_URL}/auth/v1/${path}`, {
+      method,
+      headers: { apikey: SB_ANON, 'Content-Type': 'application/json', Authorization: `Bearer ${SB_ANON}` },
+      body: body == null ? undefined : JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.msg || data.error_description || data.error || `Sign in failed (${res.status})`);
+    return data;
+  }
+  function saveSession(data) {
+    const session = {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+      expires_at: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+      user: data.user || (state.session && state.session.user) || null,
+    };
+    state.session = session;
+    try { localStorage.setItem(LS.session, JSON.stringify(session)); } catch { /* ignore */ }
+  }
+  function loadSession() {
+    try {
+      const s = JSON.parse(localStorage.getItem(LS.session) || 'null');
+      if (s && s.access_token && s.refresh_token) state.session = s;
+    } catch { state.session = null; }
+  }
+  function clearSession() {
+    state.session = null;
+    state.snap = null;
+    try { localStorage.removeItem(LS.session); } catch { /* ignore */ }
+  }
+  async function refreshSession() {
+    if (!state.session || !state.session.refresh_token) throw new Error('Session expired - sign in again.');
+    const data = await authRequest('token?grant_type=refresh_token', { refresh_token: state.session.refresh_token });
+    saveSession(data);
+  }
+  async function ensureFreshSession() {
+    if (!state.session) throw new Error('Not signed in');
+    if (Date.now() > (state.session.expires_at || 0) - 60000) await refreshSession();
+  }
+  async function signIn(email, password) {
+    const data = await authRequest('token?grant_type=password', { email, password });
+    saveSession(data);
+  }
+  async function rest(path, { method = 'GET', body = null, headers = {}, retry = true } = {}) {
+    await ensureFreshSession();
+    const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
+      method,
+      headers: {
+        apikey: SB_ANON,
+        Authorization: `Bearer ${state.session.access_token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...headers,
+      },
+      body: body == null ? undefined : JSON.stringify(body),
+    });
+    if (res.status === 401 && retry) {
+      await refreshSession();
+      return rest(path, { method, body, headers, retry: false });
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const detail = data && (data.message || data.detail || data.hint) ? (data.message || data.detail || data.hint) : `Request failed (${res.status})`;
+      const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------- state polling ----------
+  function pairHashFromUrl() {
+    const m = String(location.hash || '').match(/pair=([^&]+)/);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+  }
+  async function fetchSnapshot() {
+    const kind = `mobile_state_${state.pair}`;
+    const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,detail,at_utc&order=id.desc&limit=1`);
+    if (!Array.isArray(rows) || !rows.length) return null;
+    try {
+      const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
+      return detail && typeof detail === 'object' ? detail : null;
+    } catch { return null; }
+  }
+  async function pollState({ quiet = false } = {}) {
+    if (!state.session || !state.pair) return null;
+    try {
+      const snap = await fetchSnapshot();
+      if (!snap) {
+        state.syncError = 'No live data for this pairing code yet. Check that Dispatch desktop is running.';
+        if (!quiet) updateChrome();
+        return null;
+      }
+      state.snap = snap;
+      state.syncAt = Date.now();
+      state.syncError = '';
+      state.firstStateLoaded = true;
+      updateChrome();
+      const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
+      if (!typingSearch) render();
+      syncPushRegistration().catch(() => {});
+      return snap;
+    } catch (e) {
+      state.syncError = e.message || 'Sync error';
+      updateChrome();
+      return null;
+    }
+  }
+  function startPolling() {
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+    state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
+    state.tickTimer = setInterval(() => { if (state.tab === 'live' && !document.hidden) render(); }, 1000);
+  }
+  function stopPolling() {
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+  }
+
+  // ---------- data selectors ----------
+  function ownUid() { return state.session && state.session.user ? state.session.user.id : null; }
+  function ownFlights() {
+    const fs = (state.snap && state.snap.flights) || [];
+    const uid = ownUid();
+    const desktopUid = state.snap && state.snap.desktop_user_id;
+    if (desktopUid && uid && desktopUid !== uid) {
+      return fs.filter((f) => f.pilot && f.pilot.id === uid);
+    }
+    return fs.filter((f) => !f.pilot || !f.pilot.id || !uid || !desktopUid || f.pilot.id === uid || desktopUid === uid);
+  }
+  function allFlights() { return (state.snap && state.snap.flights) || []; }
+  function sortByEtd(list) { return [...list].sort((a, b) => Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0)); }
+  function pickLiveFlight() {
+    const mine = ownFlights();
+    if (state.selectedId != null) {
+      const picked = mine.find((f) => String(f.id) === String(state.selectedId)) || allFlights().find((f) => String(f.id) === String(state.selectedId));
+      if (picked) return picked;
+    }
+    return mine.find((f) => f.status === 'live')
+      || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0]
+      || sortByEtd(mine.filter((f) => f.status === 'completed')).slice(-1)[0]
+      || null;
+  }
+
+  // ---------- screens ----------
+  function showScreen(which) {
+    $('#auth-screen').classList.toggle('hidden', which !== 'auth');
+    $('#pair-screen').classList.toggle('hidden', which !== 'pair');
+    $('#app-shell').classList.toggle('hidden', which !== 'app');
+  }
+  function render() {
+    if (!state.session) { showScreen('auth'); return; }
+    if (!state.pair) { showScreen('pair'); return; }
+    showScreen('app');
+    $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === state.tab));
+    const pilot = (state.snap && state.snap.pilot_name) || (state.session.user && (state.session.user.email || '').split('@')[0]) || 'SWISS Virtual';
+    $('#top-pilot').textContent = pilot;
+    const view = $('#view');
+    if (!state.snap && !state.firstStateLoaded) {
+      view.innerHTML = `<div class="card empty-card">Loading live data from the desktop…</div>`;
+      updateChrome();
+      return;
+    }
+    if (state.tab === 'live') view.innerHTML = renderLiveTab();
+    else if (state.tab === 'schedule') view.innerHTML = renderScheduleTab();
+    else if (state.tab === 'flights') view.innerHTML = renderFlightsTab();
+    else view.innerHTML = renderAlertsTab();
+    bindViewEvents(view);
+    updateChrome();
+  }
+  function updateChrome() {
+    const pill = $('#sync-pill');
+    if (!pill) return;
+    pill.classList.remove('live', 'error');
+    if (state.syncError) {
+      pill.textContent = 'Offline / no data';
+      pill.classList.add('error');
+    } else if (state.syncAt) {
+      const age = Math.round((Date.now() - state.syncAt) / 1000);
+      pill.textContent = `Live · ${age < 6 ? 'now' : `${age}s`}`;
+      pill.classList.add('live');
+    } else {
+      pill.textContent = 'Connecting…';
+    }
+  }
+
+  // ---------- Live tab ----------
+  function countdownBlock(f) {
+    const now = Date.now();
+    const t = f.track || {};
+    const fc = f.forecast || {};
+    if (f.status === 'completed') {
+      const inMs = Date.parse(t.in_utc || '');
+      const offMs = Date.parse(t.off_utc || '');
+      const block = Number.isFinite(inMs) && Number.isFinite(offMs) ? `<div class="countdown-sub">Block time ${esc(fmtDuration(inMs - offMs, { short: true }))}</div>` : '';
+      return `<div class="countdown-label">Flight complete</div><div class="countdown">${esc(t.in_utc ? fmtZ(t.in_utc) : 'Done')}</div>${block}`;
+    }
+    if (f.status === 'cancelled') return `<div class="countdown-label">Flight cancelled</div><div class="countdown">—</div>`;
+    if (!t.off_utc) {
+      const etd = Date.parse(f.etd_utc || '');
+      const diff = etd - now;
+      const late = diff < 0;
+      const sub = f.status === 'live' ? 'Boarding / ground operations' : 'Scheduled departure';
+      return `<div class="countdown-label">${late ? 'ETD passed by' : (f.status === 'live' ? 'Off-blocks in' : 'Departure in')}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
+    }
+    const etaMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : Date.parse(f.eta_utc || '');
+    if (fc.todPassed && fc.todMs) {
+      return `<div class="countdown-label">Descent in progress</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · TOD passed</div>`;
+    }
+    return `<div class="countdown-label">Landing in</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · ${esc(fc.etaSource === 'live' ? 'live forecast' : (fc.etaSource === 'actual' ? 'actual' : 'SimBrief plan'))}</div>`;
+  }
+  function todCard(f) {
+    const fc = f.forecast || {};
+    const t = f.track || {};
+    const todMs = Number(fc.todMs);
+    if ((f.status !== 'live' && f.status !== 'upcoming') || !Number.isFinite(todMs)) return '';
+    const reached = f.status === 'live' && Boolean(fc.todPassed);
+    const airborne = f.status === 'live' && Boolean(fc.airborne);
+    const dist = Number(fc.distToTodNm);
+    const mins = Number(fc.todInMin);
+    let detail = '';
+    if (reached) detail = 'Start descent now. Tap “Pause MSFS now” below if you want to hold at TOD.';
+    else if (airborne) {
+      const bits = [];
+      if (Number.isFinite(dist)) bits.push(`${dist.toFixed(1)} NM to go`);
+      if (Number.isFinite(mins)) bits.push(`in ${Math.max(0, Math.round(mins))} min`);
+      detail = bits.join(' · ') || 'Top of descent estimate from SimBrief OFP';
+    } else detail = 'Before take-off: planned TOD from SimBrief OFP.';
+    if (!t.off_utc) detail = 'TOD alert arms automatically once airborne.';
+    return `
+      <div class="card tod-card${reached ? ' reached' : ''}">
+        <div class="card-head"><h3>TOD · Top of descent</h3><span class="chip ${reached ? 'late' : 'delayed'}">${reached ? 'TOD reached' : (airborne ? 'TOD alarm armed' : 'Planned TOD')}</span></div>
+        <div class="tod-big">${reached ? 'DESCEND NOW' : esc(fmtMs(todMs))} <span class="muted small mono">${reached ? '' : esc(fmtMsLocal(todMs, f.dest && f.dest.tz))}</span></div>
+        <div class="muted small" style="margin-top:4px">${esc(detail)}</div>
+      </div>`;
+  }
+  function flightStats(f) {
+    const pos = (f.track && f.track.position) || {};
+    const fc = f.forecast || {};
+    const alt = Number(pos.alt_ft);
+    const gs = Number(pos.gs_kt);
+    const gates = f.gates || {};
+    const stats = [];
+    stats.push(['ALT', Number.isFinite(alt) && pos.alt_ft != null ? (alt >= 10000 ? `FL${String(Math.round(alt / 100)).padStart(3, '0')}` : `${Math.round(alt)} ft`) : 'N/A']);
+    stats.push(['GS', Number.isFinite(gs) && pos.gs_kt != null ? `${Math.round(gs)} kt` : 'N/A']);
+    stats.push(['REMAINING', Number.isFinite(Number(fc.remainingNm)) ? `${Math.round(Number(fc.remainingNm))} nm` : 'N/A']);
+    stats.push(['DIST TO TOD', Number.isFinite(Number(fc.distToTodNm)) ? (fc.todPassed ? 'Passed' : `${Number(fc.distToTodNm).toFixed(1)} nm`) : 'N/A']);
+    stats.push(['GATE', `${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`]);
+    stats.push(['AIRCRAFT', `${(f.aircraft && f.aircraft.reg) || 'N/A'}${f.aircraft && f.aircraft.type_icao ? ` · ${f.aircraft.type_icao}` : ''}`]);
+    return `<div class="grid-3">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'AIRCRAFT' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
+  }
+  function renderLiveTab() {
+    const f = pickLiveFlight();
+    const gsx = (state.snap && state.snap.gsx) || {};
+    const gsxNote = gsx.available && gsx.phase ? `<div class="notice" style="margin-bottom:11px">GSX · <b>${esc(gsx.phase)}</b>${gsx.detail ? ` · ${esc(gsx.detail)}` : ''}${gsx.gate ? ` · Gate ${esc(gsx.gate)}${gsx.airport ? ` (${esc(gsx.airport)})` : ''}` : ''}</div>` : '';
+    if (!f) {
+      return `${gsxNote}<div class="card empty-card"><b>No active or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Active and upcoming flights appear here automatically.</span></div>${renderMiniControls(null)}`;
+    }
+    const t = f.track || {};
+    const fc = f.forecast || {};
+    const totalNm = Number(fc.totalNm);
+    const flownNm = Number(fc.flownNm);
+    const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
+    const routeBits = [f.flight_number, iata(f.origin), iata(f.dest)].join(' ');
+    const timing = f.timing || {};
+    const airborne = f.status === 'live' && Boolean(fc.airborne);
+    const progressMeta = `FLOWN ${esc(iata(f.origin))} · ${progress.toFixed(0)}%${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    return `
+      ${gsxNote}
+      <article class="hero-flight">
+        <div class="hero-top">
+          <div class="chip-row">
+            <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
+            ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+            ${f.status === 'live' ? '<span class="chip live">ACTIVE NOW</span>' : ''}
+          </div>
+          <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
+        </div>
+        <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
+        <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
+        <div class="route-names">${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
+        ${countdownBlock(f)}
+        <div class="progress-track" aria-label="Flight progress"><span style="width:${progress.toFixed(1)}%"></span></div>
+        <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
+        <div style="margin-top:12px">${flightStats(f)}</div>
+        ${airborne ? `<div class="actions-row">
+          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS now</button>
+          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
+        </div>` : ''}
+        <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
+      </article>
+      ${todCard(f)}
+      ${renderMiniControls(f)}
+      <div class="muted small" style="padding:0 4px 6px">Route: <span class="mono">${esc(f.route || 'N/A')}</span></div>`;
+  }
+  function renderMiniControls(f) {
+    const cards = [];
+    cards.push(`<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
+      <div class="muted small" style="margin-bottom:9px">Pause or resume Microsoft Flight Simulator from your phone (requires MSFS + Dispatch running on the PC).</div>
+      <div class="actions-row" style="margin-top:0">
+        <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS at TOD</button>
+        <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
+      </div>
+      <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
+    </div>`);
+    return cards.join('');
+  }
+
+  // ---------- Schedule tab ----------
+  function flightRowHtml(f, { activeNow = false } = {}) {
+    const timing = f.timing || {};
+    const t = f.track || {};
+    const gates = f.gates || {};
+    const isSelected = state.selectedId != null && String(state.selectedId) === String(f.id);
+    const dep = fmtZ(f.etd_utc);
+    const arr = fmtZ(f.eta_utc);
+    const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
+    return `<button type="button" class="flight-row timing-${esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
+      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="chip ${esc(f.status)}">${activeNow ? 'ACTIVE NOW' : esc(statusLabel(f.status))}</span></div>
+      <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
+      <div class="fr-meta"><span class="mono">${esc(dep)} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
+      <div class="fr-meta"><span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}</span>${actual ? `<span class="mono">${esc(actual)}</span>` : ''}</div>
+    </button>`;
+  }
+  function renderScheduleTab() {
+    const mine = ownFlights();
+    const live = sortByEtd(mine.filter((f) => f.status === 'live'));
+    const upcoming = sortByEtd(mine.filter((f) => f.status === 'upcoming'));
+    const completed = [...mine.filter((f) => f.status === 'completed')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0)).slice(0, 12);
+    const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0)).slice(0, 6);
+    const groups = [];
+    if (live.length) groups.push(`<div class="section-title">Active now <span class="count">${live.length}</span></div>${live.map((f) => flightRowHtml(f, { activeNow: true })).join('')}`);
+    if (upcoming.length) groups.push(`<div class="section-title">Upcoming <span class="count">${upcoming.length}</span></div>${upcoming.map((f) => flightRowHtml(f)).join('')}`);
+    if (completed.length) groups.push(`<div class="section-title">Completed <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`);
+    if (cancelled.length) groups.push(`<div class="section-title">Cancelled <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`);
+    return groups.length ? groups.join('') : `<div class="card empty-card"><b>No flights on your schedule yet</b><br><span class="small">File a flight on the desktop app and it will show up here.</span></div>`;
+  }
+
+  // ---------- Flights tab ----------
+  function renderFlightsTab() {
+    const all = allFlights();
+    const q = state.query.trim().toLowerCase();
+    let rows = [...all].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+    if (state.flightFilter !== 'all') rows = rows.filter((f) => f.status === state.flightFilter);
+    if (q) {
+      rows = rows.filter((f) => [f.flight_number, f.callsign, iata(f.origin), iata(f.dest), airportName(f.origin), airportName(f.dest), f.aircraft && f.aircraft.reg, f.aircraft && f.aircraft.type_icao, f.route]
+        .some((v) => String(v || '').toLowerCase().includes(q)));
+    }
+    const filters = [['all', 'All'], ['live', 'Active'], ['upcoming', 'Upcoming'], ['completed', 'Completed']];
+    return `
+      <div class="search-row"><input id="flight-search" type="search" placeholder="Search flight, route, registration or type" value="${esc(state.query)}" autocomplete="off" spellcheck="false" /></div>
+      <div class="filter-row">${filters.map(([k, l]) => `<button type="button" class="filter-btn${state.flightFilter === k ? ' active' : ''}" data-ffilter="${k}">${l}</button>`).join('')}</div>
+      <div class="section-title">All flights <span class="count">${rows.length}</span></div>
+      ${rows.length ? rows.map((f) => flightRowHtml(f, { activeNow: f.status === 'live' })).join('') : `<div class="card empty-card">No flights match this view.</div>`}`;
+  }
+
+  // ---------- Alerts / settings tab ----------
+  function nextAlarmSummary() {
+    const mine = ownFlights();
+    const live = mine.find((f) => f.status === 'live' && f.forecast && f.forecast.airborne && Number.isFinite(Number(f.forecast.todMs)) && !f.forecast.todPassed);
+    if (live) return `TOD wake-up alarm armed for <b>${esc(live.flight_number)}</b> at <b class="mono">${esc(fmtMs(live.forecast.todMs))}</b> (${esc(fmtMsLocal(live.forecast.todMs, live.dest && live.dest.tz))}).`;
+    const up = sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0];
+    if (up) return `Next departure reminder: <b>${esc(up.flight_number)}</b> at <b class="mono">${esc(fmtZ(up.etd_utc))}</b>. TOD alarm arms automatically once airborne.`;
+    return 'No upcoming flight yet. Alerts arm automatically when a flight is active.';
+  }
+  function renderAlertsTab() {
+    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    const perm = supported ? Notification.permission : 'unsupported';
+    const pushOk = perm === 'granted' && Boolean(state.pushSub);
+    const pushNotice = !supported
+      ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
+      : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : '');
+    const enabledCount = Object.values(state.prefs).filter(Boolean).length;
+    return `
+      <div class="card">
+        <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
+        ${pushNotice}
+        <p class="muted small" style="margin:8px 0 10px">Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.</p>
+        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications')}</button>
+        <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
+        <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>Alerts &amp; wake-up alarm</h3><span class="chip upcoming">${enabledCount}/3 on</span></div>
+        ${Object.entries(PREF_LABEL).map(([key, label]) => `
+          <div class="toggle-row">
+            <div><b>${esc(label)}</b><small>${key === 'departure' ? '60, 30 and 10 minutes before ETD' : (key === 'tod10' ? 'Heads-up 10 NM before top of descent' : 'Wake-up alarm when TOD is reached')}</small></div>
+            <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] ? 'checked' : ''} /><i></i></label>
+          </div>`).join('')}
+        <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>MSFS remote control</h3><span class="chip ${state.cmdBusy ? 'delayed' : 'completed'}">${state.cmdBusy ? 'Sending…' : 'Ready'}</span></div>
+        <p class="muted small" style="margin:0 0 10px">Pause at top of descent without leaving the phone. Uses SimConnect on your PC; MSFS and Dispatch must be running.</p>
+        <div class="actions-row" style="margin-top:0">
+          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS</button>
+          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
+        </div>
+        <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>Companion</h3><span class="chip completed">Paired</span></div>
+        <div class="pair-mini"><span class="muted small">Pairing code</span><code>${esc(state.pair)}</code></div>
+        <div class="pair-mini" style="margin-top:8px"><span class="muted small">Pilot account</span><span class="small">${esc((state.session.user && state.session.user.email) || '')}</span></div>
+        <div class="pair-mini" style="margin-top:8px"><span class="muted small">Desktop sync</span><span class="small mono">${esc(state.snap && state.snap.updated_at ? fmtZ(state.snap.updated_at) : 'N/A')}</span></div>
+        <div class="actions-row">
+          <button type="button" id="repair-btn" class="btn ghost small">Change pairing code</button>
+          <button type="button" id="signout-btn" class="btn danger small">Sign out</button>
+        </div>
+      </div>`;
+  }
+
+  // ---------- Web Push subscription ----------
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function pushKind() { return `mobile_push_${state.pair}_${deviceId()}`; }
+  async function savePushSubscription(sub) {
+    const kind = pushKind();
+    const detail = {
+      token: state.pair,
+      subscription: sub.toJSON ? sub.toJSON() : sub,
+      prefs: state.prefs,
+      label: (navigator.userAgent || '').slice(0, 180),
+      updated_at: new Date().toISOString(),
+      user_id: ownUid(),
+    };
+    const existing = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id&limit=1`);
+    if (Array.isArray(existing) && existing.length) {
+      await rest(`flight_events?id=eq.${existing[0].id}`, { method: 'PATCH', body: { detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+    } else {
+      await rest('flight_events', { method: 'POST', body: { kind, detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+    }
+    state.pushSub = sub;
+  }
+  async function updatePrefsOnRelay() {
+    if (!state.pushSub) return;
+    try { await savePushSubscription(state.pushSub); } catch { /* retry on next poll */ }
+  }
+  async function enablePush({ silent = false } = {}) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      state.pushMessage = 'Push notifications are not supported in this browser. On iPhone, install the app to your Home Screen first.';
+      if (!silent) toast('Push not supported here', 'error');
+      render();
+      return;
+    }
+    const key = state.snap && state.snap.vapid_public_key;
+    if (!key) {
+      state.pushMessage = 'Waiting for the desktop app to publish its notification key. Make sure Dispatch is running.';
+      if (!silent) toast('Desktop app not ready yet', 'error');
+      render();
+      return;
+    }
+    state.pushBusy = true;
+    render();
+    try {
+      if (!silent) {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') {
+          state.pushMessage = 'Notifications were not allowed. Enable them for this app in your phone/browser settings and try again.';
+          state.pushBusy = false;
+          render();
+          return;
+        }
+      } else if (Notification.permission !== 'granted') {
+        state.pushBusy = false;
+        return;
+      }
+      const reg = await navigator.serviceWorker.register('./sw.js');
+      await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) });
+      await savePushSubscription(sub);
+      state.pushMessage = 'Notifications are enabled on this device. Test alerts and live flight notifications will arrive here.';
+      if (!silent) toast('Phone notifications enabled', 'ok');
+    } catch (e) {
+      state.pushMessage = `Could not enable notifications: ${e.message || e}`;
+      if (!silent) toast(state.pushMessage, 'error');
+    } finally {
+      state.pushBusy = false;
+      render();
+    }
+  }
+  async function syncPushRegistration() {
+    if (!state.snap || !state.snap.vapid_public_key) return;
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker.register('./sw.js');
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const known = state.pushSub && state.pushSub.endpoint === sub.endpoint;
+      state.pushSub = sub;
+      if (!known || !state.pushSavedAt || Date.now() - state.pushSavedAt > 30000) {
+        await savePushSubscription(sub);
+        state.pushSavedAt = Date.now();
+        state.pushMessage = 'Notifications are enabled on this device.';
+      }
+    }
+  }
+
+  // ---------- Phone -> desktop commands ----------
+  async function sendCommand(command, flightId = null) {
+    if (state.cmdBusy) return;
+    state.cmdBusy = true;
+    state.cmdStatus = command === 'test_push' ? 'Sending test notification…' : 'Sending command to the desktop…';
+    render();
+    try {
+      const detail = {
+        token: state.pair,
+        command,
+        flight_id: flightId,
+        status: 'pending',
+        at: new Date().toISOString(),
+        user_id: ownUid(),
+      };
+      const created = await rest('flight_events', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: { kind: `mobile_cmd_${state.pair}`, detail: JSON.stringify(detail), at_utc: new Date().toISOString() },
+      });
+      const row = Array.isArray(created) ? created[0] : created;
+      if (!row || row.id == null) throw new Error('Command was not accepted by the relay');
+      let result = null;
+      for (let i = 0; i < 14; i += 1) {
+        await sleep(1200);
+        const rows = await rest(`flight_events?id=eq.${row.id}&select=id,detail`);
+        if (!Array.isArray(rows) || !rows.length) continue;
+        let d = {};
+        try { d = JSON.parse(rows[0].detail || '{}'); } catch { d = {}; }
+        if (d.status === 'done' || d.status === 'error') { result = d; break; }
+      }
+      if (result) {
+        state.cmdStatus = result.result || (result.status === 'done' ? 'Command completed' : 'Command failed');
+        toast(state.cmdStatus, result.status === 'done' ? 'ok' : 'error');
+      } else {
+        state.cmdStatus = 'Command sent, waiting for the desktop app.';
+        toast(state.cmdStatus);
+      }
+    } catch (e) {
+      state.cmdStatus = `Command failed: ${e.message || e}`;
+      toast(state.cmdStatus, 'error');
+    } finally {
+      state.cmdBusy = false;
+      render();
+    }
+  }
+
+  // ---------- Events ----------
+  function bindViewEvents(view) {
+    $$('[data-pick-flight]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedId = btn.dataset.pickFlight;
+        state.tab = 'live';
+        render();
+      });
+    });
+    $$('[data-cmd]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = pickLiveFlight();
+        sendCommand(btn.dataset.cmd, f ? f.id : null);
+      });
+    });
+    const search = $('#flight-search', view);
+    if (search) {
+      search.addEventListener('input', () => {
+        state.query = search.value || '';
+        const pos = search.selectionStart;
+        render();
+        const again = $('#flight-search');
+        if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+      });
+    }
+    $$('[data-ffilter]', view).forEach((btn) => {
+      btn.addEventListener('click', () => { state.flightFilter = btn.dataset.ffilter; render(); });
+    });
+    $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
+    $('#test-push', view)?.addEventListener('click', () => sendCommand('test_push'));
+    $$('[data-pref]', view).forEach((input) => {
+      input.addEventListener('change', () => {
+        state.prefs[input.dataset.pref] = input.checked;
+        savePrefs();
+        updatePrefsOnRelay().catch(() => {});
+        render();
+      });
+    });
+    $('#repair-btn', view)?.addEventListener('click', () => {
+      state.pair = '';
+      state.snap = null;
+      state.selectedId = null;
+      state.firstStateLoaded = false;
+      try { localStorage.removeItem(LS.pair); } catch { /* ignore */ }
+      stopPolling();
+      showScreen('pair');
+    });
+    $('#signout-btn', view)?.addEventListener('click', signOut);
+  }
+
+  function signOut() {
+    if (!window.confirm('Sign out of the mobile companion on this phone?')) return;
+    stopPolling();
+    clearSession();
+    showScreen('auth');
+  }
+
+  async function boot() {
+    if (!SB_URL || !SB_ANON) {
+      document.body.innerHTML = '<div class="screen"><div class="screen-inner"><div class="panel"><b>Mobile configuration missing.</b><p class="muted small">config.js has no Supabase URL/key.</p></div></div></div>';
+      return;
+    }
+    loadSession();
+    const hashPair = pairHashFromUrl();
+    if (hashPair) {
+      state.pair = hashPair;
+      try { localStorage.setItem(LS.pair, hashPair); } catch { /* ignore */ }
+      try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+    } else {
+      try { state.pair = localStorage.getItem(LS.pair) || ''; } catch { state.pair = ''; }
+    }
+
+    // Auth form
+    $('#auth-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = $('#auth-error');
+      const btn = $('#auth-submit');
+      err.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Signing in…';
+      try {
+        await signIn($('#auth-email').value.trim(), $('#auth-password').value);
+        startAfterAuth();
+      } catch (e) {
+        err.textContent = e.message || 'Sign in failed';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sign in';
+      }
+    });
+
+    // Pair form
+    $('#pair-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const code = $('#pair-code').value.trim();
+      const err = $('#pair-error');
+      err.textContent = '';
+      if (!code) return;
+      state.pair = code;
+      showScreen('app');
+      $('#view').innerHTML = '<div class="card empty-card">Checking pairing code…</div>';
+      const snap = await pollState().catch(() => null);
+      if (!snap) {
+        state.pair = '';
+        state.snap = null;
+        err.textContent = 'No live data found for that code. Open Settings → Mobile companion on the desktop, copy the pairing code, and make sure Dispatch is running.';
+        showScreen('pair');
+        return;
+      }
+      try { localStorage.setItem(LS.pair, code); } catch { /* ignore */ }
+      startPolling();
+      render();
+    });
+    $('#pair-signout').addEventListener('click', signOut);
+
+    // Bottom navigation
+    $$('.nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.mtab;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    // Notification click from service worker
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        const msg = ev.data || {};
+        if (msg.type === 'open-flight' && msg.flightId != null) {
+          state.selectedId = msg.flightId;
+          state.tab = 'live';
+          render();
+        }
+      });
+    }
+    // Resume immediately when the app comes back to the foreground.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.session && state.pair) pollState({ quiet: true });
+    });
+
+    startAfterAuth();
+  }
+
+  async function startAfterAuth() {
+    if (!state.session) { showScreen('auth'); return; }
+    if (sessionStorage.getItem('lx_just_signed_in') !== '1') {
+      // On a fresh page load with an existing session, still check pairing.
+    }
+    if (!state.pair) {
+      showScreen('pair');
+      $('#pair-code').value = '';
+      return;
+    }
+    showScreen('app');
+    $('#view').innerHTML = '<div class="card empty-card">Connecting to SWISS Dispatch…</div>';
+    await pollState();
+    // Keep retrying even if the desktop has not published its first state yet.
+    startPolling();
+    render();
+  }
+
+  boot();
+})();

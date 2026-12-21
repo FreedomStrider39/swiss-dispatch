@@ -21,6 +21,7 @@ from .services import assistant as assistant_service
 from .services import cloud as cloud_service
 from .services import flights as flights_service
 from .services import metar as metar_service
+from .services import mobile as mobile_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
@@ -61,7 +62,11 @@ async def lifespan(app: FastAPI):
     init_db()
     # Auto-update: only runs when the build knows its release feed (no-op in dev/tests).
     updater_service.start_background_checks()
+    # Mobile companion: publishes live state to Supabase, reads phone commands and
+    # sends Web Push alerts while Supabase service_role is configured.
+    mobile_service.start_background()
     yield
+    mobile_service.stop_background()
 
 
 app = FastAPI(title="Dispatch", version=app_version(), lifespan=lifespan)
@@ -673,6 +678,28 @@ def remove_aircraft(reg: str) -> dict:
 async def gsx_status() -> dict:
     """GSX ground status on this PC (GSX Remote API, with a Couatl log fallback)."""
     return await gsx_service.get_gsx_status(now_utc())
+
+
+@app.get("/api/mobile/info")
+async def mobile_info() -> dict:
+    """Pairing token, mobile PWA link and relay status for the desktop Settings."""
+    with session() as conn:
+        return mobile_service.pairing_info(conn)
+
+
+@app.post("/api/mobile/pair/reset")
+async def mobile_pair_reset() -> dict:
+    """Generate a fresh mobile pairing code (old phones must pair again)."""
+    with session() as conn:
+        mobile_service.reset_pair_token(conn)
+        info = mobile_service.pairing_info(conn)
+    return {"ok": True, **info}
+
+
+@app.post("/api/mobile/test-push")
+async def mobile_test_push() -> dict:
+    """Send a test Web Push notification to every paired phone."""
+    return await mobile_service.send_test_push()
 
 
 @app.get("/api/flights")

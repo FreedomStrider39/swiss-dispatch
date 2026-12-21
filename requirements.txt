@@ -4,3 +4,5 @@ httpx>=0.27
 pytest>=8.0
 tzdata>=2024.1
 pywebview>=5.0
+pywebpush>=2.0
+SimConnect>=0.4.26
