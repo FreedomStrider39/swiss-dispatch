@@ -470,7 +470,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **Home - Today's flights**: an airport-board strip of recent flights, latest ETD on top (ETD
   descending). Only the times, flight number, route, aircraft type/registration, status, timing
   and gates are shown - no pilot, FL or tags. A flight clears from Home 24 h after it ended and
-  cancelled flights are hidden. The timing/status badge is an **oval pill that cross-fades**
+  cancelled flights are hidden. A thin vertical line separates the flight number from the
+  route on Home rows, Flights slips, flight details and My schedule. The timing/status badge
+  is an **oval pill that cross-fades**
   every 4 s from the timing label (ON TIME / DELAYED / LATE, green/orange/red) to the flight
   status (SCHEDULED / ACTIVE / COMPLETED, neutral or active colours) and back again; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and

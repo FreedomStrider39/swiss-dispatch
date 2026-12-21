@@ -5496,3 +5496,15 @@ details[open] > summary .drop-chev {
 .st-pill.show-status.st-status-upcoming { --st-bg: var(--panel-2); --st-border: var(--line); --st-color: var(--ink-2); }
 .st-pill.show-status.st-status-completed { --st-bg: var(--bg); --st-border: var(--line); --st-color: var(--muted); }
 .st-pill.st-status-cancelled { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
+
+/* ================= v0.4.6: thin vertical divider between flight number and route ================= */
+.leg-head .flt + .route,
+.watch-ident .flt + .route,
+.today-route .today-flt + .today-route-code,
+.ms-head .ms-flt + .ms-route {
+  padding-left: 10px;
+  margin-left: -1px;
+  border-left: 1px solid var(--line-2);
+  line-height: 1.05;
+}
+.watch-ident .flt + .route { border-left-color: rgba(255, 255, 255, 0.18); }
