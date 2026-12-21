@@ -1685,6 +1685,7 @@ details[open] > summary .drop-chev {
 .ops-next strong { font-size: 12px; font-weight: 700; color: var(--ink); }
 .ops-next-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
 .ops-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.ops-facts.single { grid-template-columns: minmax(0, 1fr); }
 .ops-facts {
   display: grid;
   grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.5fr);
@@ -1719,6 +1720,24 @@ details[open] > summary .drop-chev {
 .ops-metar { font-size: 10.5px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
 .ops-runways { display: flex; flex-direction: column; gap: 5px; }
 .ops-runway-list { display: flex; flex-wrap: wrap; gap: 5px 6px; }
+.ops-drops { display: flex; flex-direction: column; }
+.ops-drops .ops-more + .ops-more { margin-top: 8px; }
+.ops-runway.ops-freq { border-color: rgba(79, 176, 255, 0.48); background: var(--panel-2); color: var(--ink); }
+.mf-route-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  padding: 20px;
+  border: 1px dashed var(--line-2);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.mf-route-empty[hidden], .mf-route-map[hidden] { display: none; }
 .ops-runway {
   padding: 3px 7px;
   border: 1px solid var(--line);

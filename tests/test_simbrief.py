@@ -4,6 +4,7 @@ from app.services.simbrief import (
     _ofp_pdf_url,
     build_ofp_url,
     build_prefill_url,
+    extract_ofp_plan,
     normalize_fl,
     parse_latest_ofp,
 )
@@ -283,3 +284,58 @@ def test_prefill_url_carries_simbrief_form_extras():
     assert query["fltnum"] == ["1022"]
     assert query["taxiout"] == ["20"]
     assert "unknown_key" not in query
+
+
+def test_prefill_leaves_pax_auto_when_not_specified():
+    url = build_prefill_url(
+        planned_id=7,
+        flight_number="LX1022",
+        airline_icao="SWR",
+        type_icao="A320",
+        reg="HB-IJL",
+        orig="LSZH",
+        dest="EDDB",
+        etd_utc="2026-07-15T04:30:00Z",
+        origin_tz="Europe/Zurich",
+        pax=None,
+        cost_index="25",
+        taxi_out=20,
+        taxi_in=10,
+    )
+    query = parse_qs(urlparse(url).query)
+    assert "pax" not in query
+    assert "cargo" not in query and "addedfuel" not in query
+    # Explicit values are still sent.
+    explicit = parse_qs(urlparse(build_prefill_url(
+        planned_id=7, flight_number="LX1022", airline_icao="SWR", type_icao="A320",
+        reg="HB-IJL", orig="LSZH", dest="EDDB", etd_utc="2026-07-15T04:30:00Z",
+        origin_tz="Europe/Zurich", pax=150, cost_index="25", taxi_out=20, taxi_in=10,
+        extra_params={"cargo": "1.2"},
+    )).query)
+    assert explicit["pax"] == ["150"]
+    assert explicit["cargo"] == ["1.2"]
+
+
+def test_extract_ofp_plan_keeps_ils_frequencies():
+    payload = {
+        "origin": {"icao_code": "LSZH"},
+        "destination": {"icao_code": "LKPR"},
+        "times": {"est_off": "1797871980", "est_on": "1797875406", "est_in": "1797875586", "est_out": "1797871800"},
+        "navlog": {"fix": [
+            {"ident": "LSZH", "pos_lat": "47.46", "pos_long": "8.55", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.41", "pos_long": "9.20", "via_airway": "DEGES1Y", "frequency": {}, "stage": "CLB"},
+            {"ident": "LKPR", "pos_lat": "50.10", "pos_long": "14.26", "stage": "DSC"},
+        ]},
+        "tlr": {
+            "takeoff": {"runway": [
+                {"identifier": "28", "ils_frequency": "109.75"},
+                {"identifier": "32", "ils_frequency": {}},
+            ]},
+            "landing": {"runway": [
+                {"identifier": "24", "ils_frequency": "109.10"},
+            ]},
+        },
+    }
+    plan = extract_ofp_plan(payload)
+    assert plan["freqs"]["orig"] == {"icao": "LSZH", "ils": [{"rwy": "28", "freq": "109.75"}]}
+    assert plan["freqs"]["dest"] == {"icao": "LKPR", "ils": [{"rwy": "24", "freq": "109.10"}]}

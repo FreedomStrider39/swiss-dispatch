@@ -253,6 +253,13 @@ like SimBrief's Show/Hide Options.
 | Route | Optional SID/STAR and airways string (up to 600 chars) |
 | Other SimBrief fields | Optional extras stored in `simbrief_params` and forwarded to SimBrief prefill |
 
+**AUTO values**: PAX, Freight/Cargo and all Fuel fields are left to SimBrief **AUTO** unless a
+value is actually entered on the Dispatch flight. A blank PAX field means the prefill link
+omits `pax` (no load-factor estimate is forced), and blank cargo/fuel fields are not sent at
+all. The Home page "today" date and manual-flight-form default date also refresh
+automatically in long-running sessions, so after midnight they show the new day rather than
+yesterday.
+
 The bundled airport dataset (`app/data/airports.json.gz`, 29,969 airports and 28,616 open
 runways across 23,294 airports) is built from OurAirports + airportsdata and seeded into SQLite
 on first start or when the dataset version changes. To refresh it:
@@ -613,13 +620,25 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     before departure**, **Turnaround services** (rule-based services + equipment and handling
     notes at the destination, configuration-change services), **Open OFP** / **Generate on
     SimBrief**, the flight plan log and remarks.
-  - **Briefing** - Flight forecast, Live tracking, Arrival weather board, Arrival briefing,
-    Departure weather board and Departure briefing.
-  Below the two columns, the **Route map** card shows the flight's SimBrief route on the same
-  dark Leaflet + Protomaps map as the Home page: the route line and every waypoint (with its
-  name and origin/destination labels) are drawn in blue, fitted to the whole route. It uses
-  the stored SimBrief OFP navlog (refreshed automatically when missing, and when **Import
-  SimBrief OFP** updates the route).
+  - **Briefing** - Flight forecast, Live tracking, one **Weather** card whose Arrival and
+    Departure airport boards cross-fade every 12 s, then the **Arrival** and **Departure**
+    airport cards. Each airport card shows the airport info and that flight's arrival or
+    departure gate (no extra note), plus two collapsible sections: **Runways** (runway
+    list) and **ILS / LOC frequencies** (runway ILS/LOC frequencies in MHz taken from the
+    SimBrief OFP takeoff/landing runway tables). Weather is no longer duplicated inside the
+    airport cards.
+  - Destination **Turnaround after this flight** includes the home-base/outstation badge,
+    turnaround time, outstation note, next sector, service tags (APU, catering, cleaning,
+    lavatory, water, fuel, baggage) and the ground-time override; **Turnaround services**
+    keeps the standard/additional services and handling notes without repeating them in the
+    Arrival card.
+  Below the two columns, the **Route map** card shows the flight's real SimBrief OFP route
+  on the same dark Leaflet + Protomaps map as the Home page: the route line and every waypoint
+  (with its name and origin/destination labels) are drawn in blue, fitted to the whole route.
+  It only draws the stored SimBrief OFP navlog route (never a simple origin-destination arc)
+  and shows a clear message until that route is available; the navlog is refreshed
+  automatically when missing or missing frequencies, and when **Import SimBrief OFP** updates
+  the route.
   Other pilots never see this page's flights or the release; in single-pilot local mode every
   flight is yours.
 - **My schedule page (top-level, owner only)**: your flights in agenda order - **Active now**,

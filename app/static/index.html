@@ -445,7 +445,7 @@
                   <input name="pax" id="f-pax" type="number" min="0" max="999" step="1" placeholder="AUTO" />
                 </label>
                 <label class="field">Freight <span class="unit">(cargo)</span>
-                  <input data-sb="cargo" type="text" maxlength="12" placeholder="NONE" spellcheck="false" />
+                  <input data-sb="cargo" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                 </label>
                 <label class="field">Payload <span class="unit">(manualpayload)</span>
                   <input data-sb="manualpayload" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
@@ -525,7 +525,7 @@
                 </label>
                 <label class="field">MEL Fuel <span class="unit">(melfuel)</span>
                   <span class="field-inline">
-                    <input data-sb="melfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <input data-sb="melfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                     <select data-sb="melfuel_units" class="unit-select">
                       <option value="">Default</option>
                       <option value="wgt">KG</option>
@@ -535,7 +535,7 @@
                 </label>
                 <label class="field">ATC Fuel <span class="unit">(atcfuel)</span>
                   <span class="field-inline">
-                    <input data-sb="atcfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <input data-sb="atcfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                     <select data-sb="atcfuel_units" class="unit-select">
                       <option value="">Default</option>
                       <option value="wgt">KG</option>
@@ -545,7 +545,7 @@
                 </label>
                 <label class="field">WXX Fuel <span class="unit">(wxxfuel)</span>
                   <span class="field-inline">
-                    <input data-sb="wxxfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <input data-sb="wxxfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                     <select data-sb="wxxfuel_units" class="unit-select">
                       <option value="">Default</option>
                       <option value="wgt">KG</option>
@@ -555,7 +555,7 @@
                 </label>
                 <label class="field">Extra Fuel <span class="unit">(addedfuel)</span>
                   <span class="field-inline">
-                    <input data-sb="addedfuel" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <input data-sb="addedfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                     <select data-sb="addedfuel_units" class="unit-select">
                       <option value="">Default</option>
                       <option value="wgt">KG</option>
@@ -565,7 +565,7 @@
                 </label>
                 <label class="field">Tankering <span class="unit">(tankering)</span>
                   <span class="field-inline">
-                    <input data-sb="tankering" type="text" maxlength="12" placeholder="0" spellcheck="false" />
+                    <input data-sb="tankering" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
                     <select data-sb="tankering_units" class="unit-select">
                       <option value="">Default</option>
                       <option value="wgt">KG</option>
@@ -663,6 +663,7 @@
             <span class="fcard-meta" id="mf-route-meta"></span>
           </header>
           <div id="mf-route-map" class="mf-route-map flight-map" aria-label="Route map"></div>
+          <div id="mf-route-empty" class="mf-route-empty" hidden>No SimBrief OFP route on file yet. Generate the OFP on SimBrief or use Import SimBrief OFP, then the route with all waypoints appears here.</div>
         </section>
       </div>
     </section>

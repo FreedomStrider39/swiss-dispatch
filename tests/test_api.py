@@ -1607,6 +1607,9 @@ def test_simbrief_prefill_enforces_identity_and_airframe_fields():
             assert q["hexcode"] == [str(flight["aircraft"]["icao24"]).upper()]
             assert q["callsign"] == [flight["callsign"]]
             assert q["selcal"] == ["ABCD"]
+            # PAX was not specified on the flight, so it stays AUTO on SimBrief.
+            assert "pax" not in q
+            assert "cargo" not in q and "addedfuel" not in q
             # The stored params keep the user fields; the URL always carries Dispatch identity.
             assert flight["simbrief_params"]["dxname"] == "Someone Else"
         finally:

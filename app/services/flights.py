@@ -1705,11 +1705,8 @@ def flight_payload(
     )
     fuel_burn_kg = estimate_fuel_burn_kg(pf["block_min"], pf["ac_type"], category)
     fuel_flow = fuel_flow_kg_h(pf["ac_type"], category)
-    pax = (
-        int(pf["pax"])
-        if pf.get("pax") is not None
-        else int(PAX_SEATS * float(pf["al_load_factor"] or 0.85))
-    )
+    # PAX/cargo/fuel stay AUTO on SimBrief unless the Dispatch flight specifies them.
+    prefill_pax = int(pf["pax"]) if pf.get("pax") is not None else None
     prefill_cost_index = pf.get("cost_index") or pf["al_cost_index"] or "25"
 
     try:
@@ -1766,7 +1763,7 @@ def flight_payload(
             dest=pf["dest_icao"] or "",
             etd_utc=pf["etd_utc"],
             origin_tz=origin_tz,
-            pax=pax,
+            pax=prefill_pax,
             cost_index=prefill_cost_index,
             taxi_out=_param_int("taxiout", int(pf["origin_taxi_out"] or 20)),
             taxi_in=_param_int("taxiin", int(pf["dest_taxi_in"] or 10)),

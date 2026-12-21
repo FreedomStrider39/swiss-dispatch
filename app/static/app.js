@@ -176,6 +176,7 @@ const state = {
   detailOpen: {},
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
+  planTried: {},        // flight id -> last plan fetch attempt (ms, throttled)
   watchTab: 'live',     // Flights tracker detail tab: live | weather
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
@@ -301,6 +302,37 @@ function dateInTz(iso, tz) {
   } catch {
     return '';
   }
+}
+
+// Keep "today" current in long-running sessions (across midnight) so the Home page and
+// the flight form never default to yesterday's date.
+let _todayFmtCache = null;
+function refreshToday() {
+  if (!state.meta) return '';
+  const tz = state.meta.home?.tz || 'UTC';
+  let today = '';
+  try {
+    if (!_todayFmtCache || _todayFmtCache.tz !== tz) {
+      _todayFmtCache = {
+        tz,
+        fmt: new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        }),
+      };
+    }
+    today = _todayFmtCache.fmt.format(new Date());
+  } catch (e) {
+    today = state.meta.today || '';
+  }
+  if (today) {
+    const prev = state.meta.today;
+    state.meta.today = today;
+    if (prev && prev !== today) {
+      const dateEl = document.querySelector('#f-date');
+      if (dateEl && dateEl.value === prev && !state.editingId) dateEl.value = today;
+    }
+  }
+  return today;
 }
 
 function shortDateInTz(iso, tz) {
@@ -456,7 +488,8 @@ function setTab(tab, { push = true } = {}) {
   if (!TAB_IDS.includes(tab)) tab = 'home';
   const changed = state.activeTab !== tab;
   state.activeTab = tab;
-  if (tab !== 'rotation') { stopWatchCycle(); stopWeatherCycle(); }
+  if (tab !== 'rotation') stopWatchCycle();
+  if (tab !== 'rotation' && tab !== 'myflight') stopWeatherCycle();
   $$('.tab-panel').forEach((el) => el.classList.toggle('active', el.id === `tab-${tab}`));
   $$('.nav-tab').forEach((btn) => {
     const on = btn.dataset.tab === tab;
@@ -1510,6 +1543,7 @@ function findFleetAircraft(reg) {
 }
 
 function populateStatic() {
+  refreshToday();
   const meta = state.meta;
   const airline = meta.airline || (meta.airlines || [])[0];
 
@@ -1552,6 +1586,7 @@ function setSelectValue(el, value) {
 }
 
 function resetForm(prefill = null) {
+  refreshToday();
   const f = $('#flight-form').elements;
   state.editingId = null;
   const aircraft = prefill?.aircraft || f.aircraft.value || '';
@@ -2136,6 +2171,7 @@ function initHomeReveal() {
 function renderHome() {
   const meta = state.meta;
   if (!meta) return;
+  refreshToday();
   const heroName = $('#hero-name');
   if (heroName) heroName.textContent = (meta.pilot_name || '').trim() || 'Pilot';
   const heroHome = $('#hero-home');
@@ -2233,6 +2269,7 @@ async function loadFlights({ force = false } = {}) {
     state.flights = data.flights || [];
     state.tracker = data.tracker || {};
     state.filingFloor = data.filing_floor || null;
+    refreshToday();
     loadGsxStatus();
     const err = state.tracker.error || null;
     if (err && err !== state.lastTrackerError) toast(`Tracker: ${err}`);
@@ -2732,89 +2769,85 @@ function renderTurnSection(f) {
     </section>`;
 }
 
-function renderArrivalBriefing(f, { showOps = true } = {}) {
-  const briefing = f.arrival_briefing;
-  if (!briefing) return '';
+function briefingDropdownsHtml(f, briefing, side) {
+  const runways = briefing.runways || [];
+  const runwayChips = runways.map((r) => `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
+  const fkey = side === 'arrival' ? 'dest' : 'orig';
+  const ils = f.ofp_plan?.freqs?.[fkey]?.ils || [];
+  const freqChips = ils.map((x) =>
+    `<span class="ops-runway ops-freq">RWY ${esc(x.rwy)} · ${esc(x.freq)} MHz</span>`).join('');
+  const rwSec = `${side}-runways`;
+  const frSec = `${side}-freqs`;
+  return `
+      <div class="ops-drops">
+        <details class="ops-more fdrop" data-sec="${rwSec}"${detailOpenAttr(rwSec, false)}>
+          <summary>
+            <span class="ops-more-label">Runways</span>
+            <span class="ops-more-count">${runways.length || '—'}</span>
+            ${dropChev()}
+          </summary>
+          <div class="ops-more-body">
+            <div class="ops-runway-list">${runwayChips || '<span class="muted small">No open runway data on file.</span>'}</div>
+          </div>
+        </details>
+        <details class="ops-more fdrop" data-sec="${frSec}"${detailOpenAttr(frSec, false)}>
+          <summary>
+            <span class="ops-more-label">ILS / LOC frequencies</span>
+            <span class="ops-more-count">${ils.length || '—'}</span>
+            ${dropChev()}
+          </summary>
+          <div class="ops-more-body">
+            <div class="ops-runway-list">${freqChips || '<span class="muted small">No ILS / LOC frequencies in the SimBrief OFP yet - generate or import the OFP first.</span>'}</div>
+          </div>
+        </details>
+      </div>`;
+}
+
+function briefingAirportCard(f, side) {
+  const isArrival = side === 'arrival';
+  const briefing = isArrival ? f.arrival_briefing : f.departure_briefing;
+  if (!briefing || !briefing.airport) return '';
   const ap = briefing.airport || {};
-  const turn = briefing.turnaround || {};
-  const icao = ap.icao || f.dest?.icao || '';
-  const isHome = Boolean(turn.is_home_base);
-  const localTime = fmtTime(new Date().toISOString(), ap.tz || f.dest?.tz || 'UTC');
+  const fallback = isArrival ? f.dest : f.origin;
+  const icao = ap.icao || fallback?.icao || '';
+  const iata = ap.iata || fallback?.iata || icao;
+  const tz = ap.tz || fallback?.tz || 'UTC';
   const place = [ap.city, ap.country].filter(Boolean).join(', ');
   const elev = ap.elevation_ft != null
     ? `${Number(ap.elevation_ft).toLocaleString('en-US')} ft elev`
     : '';
-  const extra = Number(turn.outstation_extra_min || 0);
-  const turnDetail = extra > 0
-    ? `${turn.base_turn_min} min base + ${extra} min outstation buffer`
-    : `${turn.base_turn_min} min base · home base`;
-  // "Outstation" is airline-speak for any airport that is not one of our home bases.
-  const roleBadge = isHome
-    ? `<span class="badge green" title="SWISS home base (ZRH or GVA): full SWISS ground handling, engineering and crew support, so no extra buffer is added.">HOME BASE</span>`
-    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` · +${extra}′` : ''}</span>`;
-  const roleNote = isHome ? '' : `
-        <div class="ops-role-note"><b>Outstation</b> means ${esc(icao)} is not one of the SWISS home bases (ZRH / GVA), so local handling adds a ${esc(extra)} min buffer to the base turnaround.</div>`;
-  const runways = (briefing.runways || []).map((r) =>
-    `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
-  const cached = state.stationMetar[icao];
-  const plan = briefing.turnaround_plan || null;
-  const basis = plan?.basis || null;
-
-  const nextLine = basis ? `
-      <div class="ops-next">
-        <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
-        ${basis.estimated
-          ? `<strong>${esc(basis.label)}</strong>`
-          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
-      </div>` : '';
-
-  const planTags = plan ? `
-      <div class="ops-tags">
-        <span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>
-        <span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>
-        <span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>
-        <span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>
-        <span class="badge dim" title="${esc(plan.potable_water.detail)}">${esc(plan.potable_water.badge)}</span>
-        <span class="badge dim" title="${esc(plan.fuel.detail)}">${esc(plan.fuel.badge)}</span>
-        <span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>
-      </div>` : '';
-
+  const isHome = Boolean(ap.is_home_base ?? briefing.turnaround?.is_home_base);
+  const gate = isArrival ? f.gates?.arrival : f.gates?.departure;
+  const localNow = fmtTime(new Date().toISOString(), tz);
   return `
-    <section class="fcard ops-box" data-ops-icao="${esc(icao)}" data-card="arrival">
+    <section class="fcard ops-box" data-ops-icao="${esc(icao)}" data-card="${isArrival ? 'arrival' : 'departure'}">
       <header class="fcard-head">
-        <h4>Arrival briefing <span class="fsec-airport">${esc(ap.iata || f.dest?.iata || icao)}</span></h4>
-        ${showOps ? roleBadge : ''}
-        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}${showOps && turn.min_turn != null ? ` · ${esc(turn.min_turn)} min turn` : ''}</span>
+        <h4>${isArrival ? 'Arrival' : 'Departure'} <span class="fsec-airport">${esc(iata)}</span></h4>
+        ${isHome ? '<span class="badge green">HOME BASE</span>' : '<span class="badge amber">OUTSTATION</span>'}
+        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''} · ${esc(tz)}</span>
       </header>
       <div class="ops-airport">
-        <strong>${esc(ap.name || f.dest?.name || icao)}</strong>
+        <strong>${esc(ap.name || fallback?.name || icao)}</strong>
         <div class="ops-meta">
           <span>${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}</span>
           ${place ? `<span>${esc(place)}</span>` : ''}
-          <span>${esc(localTime)} local</span>
+          <span>${esc(localNow)} local</span>
           ${elev ? `<span>${esc(elev)}</span>` : ''}
           ${ap.type_label ? `<span>${esc(ap.type_label)}</span>` : ''}
         </div>
       </div>
-      ${showOps || (basis && !basis.estimated) ? nextLine : ''}
-      <div class="ops-facts${showOps ? '' : ' single'}">
-        ${showOps ? `<div class="ops-fact">
-          <span class="label">Turnaround there</span>
-          <strong class="mono">${turn.min_turn != null ? `${esc(turn.min_turn)} min` : '—'}</strong>
-          <small>${esc(turnDetail)}</small>
-        </div>` : ''}
+      <div class="ops-facts single">
         <div class="ops-fact">
-          <span class="label">Weather · ${esc(icao)} METAR</span>
-          <span class="ops-metar mono">${esc(cached || 'Loading METAR…')}</span>
+          <span class="label">${isArrival ? 'Arrival gate / stand' : 'Departure gate / stand'}</span>
+          <strong class="mono">${esc(gate || '—')}</strong>
         </div>
       </div>
-      ${showOps ? roleNote : ''}
-      ${showOps ? planTags : ''}
-      <div class="ops-runways">
-        <span class="label">Runways</span>
-        <div class="ops-runway-list">${runways || '<span class="muted small">No open runway data on file.</span>'}</div>
-      </div>
+      ${briefingDropdownsHtml(f, briefing, side)}
     </section>`;
+}
+
+function renderArrivalBriefing(f) {
+  return briefingAirportCard(f, 'arrival');
 }
 
 // "My flight" only: the turnaround services + handling notes for the destination (private
@@ -2866,7 +2899,13 @@ function turnaroundOpsData(f) {
       ? `${requiredList.length} standard${optionalList.length ? ` · ${optionalList.length} additional` : ''}`
       : optionalList.length ? `${optionalList.length} additional` : '';
   }
-  const notesList = plan?.notes || briefing.notes || [];
+  const notesList = (plan?.notes || briefing.notes || []).filter((n) => {
+    const s = String(n || '');
+    if (/^Home base /i.test(s)) return false;
+    if (/^Planning minimums/i.test(s)) return false;
+    if (/is an outstation \(not one of the SWISS home bases/i.test(s)) return false;
+    return true;
+  });
   const notes = notesList.map((n) => `<div class="ops-note-line">${esc(n)}</div>`).join('');
   return { needsHtml, serviceCount, notes, notesList };
 }
@@ -4706,23 +4745,64 @@ function renderGroundTimeCard(f) {
   const hasOwn = own > 0;
   const [val, unit] = hasOwn ? groundTimeParts(own) : [45, 'minutes'];
   const dest = f.dest.iata || f.dest.icao;
-  const arrivalTurn = f.arrival_briefing?.turnaround || {};
+  const briefing = f.arrival_briefing || {};
+  const arrivalTurn = briefing.turnaround || {};
   const ruleMin = arrivalTurn.min_turn != null ? arrivalTurn.min_turn : null;
-  const nextLeg = (state.flights || [])
-    .filter((x) => x.id !== f.id && x.aircraft?.reg === f.aircraft?.reg
-      && Date.parse(x.filed_etd_utc) > Date.parse(f.filed_etd_utc || f.etd_utc)
-      && x.origin?.icao === f.dest?.icao)
-    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc))[0] || null;
-  const nextNote = nextLeg
-    ? `Next filed leg of ${esc(f.aircraft.reg)} from ${esc(dest)}: <b>${esc(nextLeg.flight_number)}</b> off-blocks ${esc(nextLeg.etd_local)} ${esc(dest)} LT.`
-    : `No next leg of ${esc(f.aircraft.reg)} from ${esc(dest)} is filed yet — the ground time applies automatically when you file one.`;
+  const ap = briefing.airport || {};
+  const isHome = Boolean(ap.is_home_base ?? arrivalTurn.is_home_base);
+  const extra = Number(arrivalTurn.outstation_extra_min || 0);
+  const turnIcao = ap.icao || f.dest.icao || '';
+  const turnDetail = ruleMin == null
+    ? ''
+    : (isHome
+      ? `${arrivalTurn.base_turn_min} min base · home base`
+      : (extra > 0
+        ? `${arrivalTurn.base_turn_min} min base + ${extra} min outstation buffer`
+        : `${arrivalTurn.base_turn_min} min base · outstation`));
+  const roleBadge = isHome
+    ? `<span class="badge green" title="SWISS home base (ZRH or GVA): full SWISS ground handling, engineering and crew support, so no extra buffer is added.">HOME BASE</span>`
+    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` · +${esc(extra)}′` : ''}</span>`;
+  const roleNote = ruleMin != null && !isHome
+    ? `<div class="ops-role-note"><b>Outstation</b> means ${esc(turnIcao)} is not one of the SWISS home bases (ZRH / GVA), so local handling ${extra > 0 ? `adds a ${esc(extra)} min buffer to` : 'applies to'} the base turnaround${extra > 0 ? '' : ' (no extra buffer for this turnaround)'}.</div>`
+    : '';
+  const plan = briefing.turnaround_plan || null;
+  const basis = plan?.basis || null;
+  const nextLine = basis ? `
+      <div class="ops-next">
+        <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
+        ${basis.estimated
+          ? `<strong>${esc(basis.label)}</strong>`
+          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
+      </div>` : '';
+  const planTags = plan ? `
+      <div class="ops-tags">
+        <span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>
+        <span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>
+        <span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>
+        <span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>
+        <span class="badge dim" title="${esc(plan.potable_water.detail)}">${esc(plan.potable_water.badge)}</span>
+        <span class="badge dim" title="${esc(plan.fuel.detail)}">${esc(plan.fuel.badge)}</span>
+        <span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>
+      </div>` : '';
   return `
     <section class="fcard gt-card" data-card="ground-time">
       <header class="fcard-head">
         <h4>Turnaround after this flight <span class="fsec-airport">${esc(dest)}</span></h4>
         <span class="badge ${hasOwn ? 'blue' : 'dim'}">${hasOwn ? 'CUSTOM' : 'RULE'}</span>
+        ${ruleMin != null ? roleBadge : ''}
         <span class="fcard-meta">${hasOwn ? `${esc(fmtGroundDuration(own))} ground time` : (ruleMin != null ? `${esc(ruleMin)} min minimum` : 'standard turnaround')}</span>
       </header>
+      ${ruleMin != null ? `
+      <div class="ops-facts single">
+        <div class="ops-fact">
+          <span class="label">Turnaround there</span>
+          <strong class="mono">${esc(ruleMin)} min</strong>
+          <small>${esc(turnDetail)}</small>
+        </div>
+      </div>` : ''}
+      ${roleNote}
+      ${nextLine}
+      ${planTags}
       <form class="gt-form" id="ground-time-form" data-flight-id="${f.id}" autocomplete="off">
         <label class="gate-field gt-value"><span>Ground time</span>
           <input name="turn_value" type="number" min="1" max="10080" step="1" value="${esc(String(val))}" />
@@ -4740,8 +4820,8 @@ function renderGroundTimeCard(f) {
         </div>
       </form>
       <div class="gt-hint muted small" id="ground-time-status" aria-live="polite">${hasOwn
-        ? `Custom ground time: ${esc(f.aircraft.reg)} cannot depart ${esc(dest)} again before this flight is in-blocks plus <b>${esc(fmtGroundDuration(own))}</b>. ${nextNote}`
-        : `Using the aircraft/airport rule (${ruleMin != null ? `${esc(ruleMin)} min` : 'standard turnaround'}). Set any ground time from 1 minute to 7 days. ${nextNote}`}</div>
+        ? `Custom ground time: ${esc(f.aircraft.reg)} cannot depart ${esc(dest)} again before this flight is in-blocks plus <b>${esc(fmtGroundDuration(own))}</b>.`
+        : `Using the aircraft/airport rule (${ruleMin != null ? `${esc(ruleMin)} min` : 'standard turnaround'}). Set any ground time from 1 minute to 7 days.`}</div>
     </section>`;
 }
 
@@ -4783,11 +4863,16 @@ async function submitGroundTime(ev) {
 
 // Fetches the SimBrief OFP navlog for own flights imported before the plan snapshot existed.
 async function ensureOfpPlan(f) {
-  if (!f || !f.ofp_plan || f.ofp_plan.fixes?.length > 1) return;
+  const hasFixes = Boolean(f?.ofp_plan && Array.isArray(f.ofp_plan.fixes) && f.ofp_plan.fixes.length > 1);
+  const hasFreqs = Boolean(f?.ofp_plan?.freqs);
+  if (!f || (hasFixes && hasFreqs)) return;
   if (state.planFetch[f.id]) return;
   const auth = state.meta?.auth || {};
   if (auth.configured && auth.authenticated && !isMyFlight(f)) return;
   if (!f.ofp_url) return;  // no SimBrief Pilot ID configured
+  const lastTry = state.planTried[f.id] || 0;
+  if (Date.now() - lastTry < 25000) return;
+  state.planTried[f.id] = Date.now();
   state.planFetch[f.id] = true;
   try {
     await api(`/api/flights/${f.id}/ofp-plan`, { method: 'POST' });
@@ -4875,20 +4960,23 @@ function stopWeatherCycle() {
   if (weatherCycleTimer) { clearInterval(weatherCycleTimer); weatherCycleTimer = null; }
 }
 function scheduleWeatherCycle() {
-  stopWeatherCycle();
+  if (weatherCycleTimer) return;
   weatherCycleTimer = setInterval(() => {
-    if (uiSuspended() || state.activeTab !== 'rotation' || state.watchTab !== 'weather') return;
-    if (!document.querySelector('#watch-body .wx-card')) return;
+    if (uiSuspended()) return;
+    const tabOk = state.activeTab === 'myflight'
+      || (state.activeTab === 'rotation' && state.watchTab === 'weather');
+    if (!tabOk) return;
+    if (!document.querySelector('.wx-card [data-wx-pane]')) return;
     setWeatherSide(state.weatherSide === 'arrival' ? 'departure' : 'arrival');
   }, WEATHER_SIDE_MS);
 }
 function setWeatherSide(side) {
   if (!['arrival', 'departure'].includes(side)) side = 'arrival';
   state.weatherSide = side;
-  const card = $('#watch-body .wx-card');
-  if (!card) return;
-  $$('[data-wx-pane]', card).forEach((pane) => {
-    pane.classList.toggle('is-active', pane.dataset.wxPane === side);
+  $$('.wx-card').forEach((card) => {
+    $$('[data-wx-pane]', card).forEach((pane) => {
+      pane.classList.toggle('is-active', pane.dataset.wxPane === side);
+    });
   });
 }
 
@@ -5240,46 +5328,7 @@ function renderRegistrationCard(f) {
 }
 
 function renderDepartureBriefing(f) {
-  const db = f.departure_briefing;
-  if (!db || !db.airport) return '';
-  const ap = db.airport || {};
-  const icao = ap.icao || f.origin.icao;
-  const place = [ap.city, ap.country].filter(Boolean).join(', ');
-  const elev = ap.elevation_ft != null ? `${Number(ap.elevation_ft).toLocaleString('en-US')} ft elev` : '';
-  const runways = (db.runways || []).map((r) => `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
-  return `
-    <section class="fcard ops-box" data-card="departure">
-      <header class="fcard-head">
-        <h4>Departure <span class="fsec-airport">${esc(ap.iata || icao)}</span></h4>
-        ${ap.is_home_base ? '<span class="badge green">HOME BASE</span>' : '<span class="badge amber">OUTSTATION</span>'}
-        <span class="fcard-meta">${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''} · ${esc(ap.tz || f.origin.tz || 'UTC')}</span>
-      </header>
-      <div class="ops-airport">
-        <strong>${esc(ap.name || f.origin.name || icao)}</strong>
-        <div class="ops-meta">
-          <span>${esc(icao)}${ap.iata ? ` / ${esc(ap.iata)}` : ''}</span>
-          ${place ? `<span>${esc(place)}</span>` : ''}
-          <span>${esc(fmtTime(new Date().toISOString(), ap.tz || f.origin.tz || 'UTC'))} local</span>
-          ${elev ? `<span>${esc(elev)}</span>` : ''}
-          ${ap.type_label ? `<span>${esc(ap.type_label)}</span>` : ''}
-        </div>
-      </div>
-      <div class="ops-facts">
-        <div class="ops-fact">
-          <span class="label">Departure gate / stand</span>
-          <strong class="mono">${esc(f.gates?.departure || '—')}</strong>
-          <small>Entered by the pilot flying this flight</small>
-        </div>
-        <div class="ops-fact">
-          <span class="label">Weather · ${esc(icao)} METAR</span>
-          <span class="ops-metar mono" data-ops-metar="${esc(icao)}">Loading METAR…</span>
-        </div>
-      </div>
-      <div class="ops-runways">
-        <span class="label">Runways</span>
-        <div class="ops-runway-list">${runways || '<span class="muted small">No open runway data on file.</span>'}</div>
-      </div>
-    </section>`;
+  return briefingAirportCard(f, 'departure');
 }
 
 // Weather board: the same METAR look as the top bar, full size, for any station.
@@ -5424,6 +5473,27 @@ function renderPreflightGuide(f) {
     </section>`;
 }
 
+function myFlightWeatherCard(f, orig, destIata) {
+  const ws = state.weatherSide === 'departure' ? 'departure' : 'arrival';
+  return `
+      <section class="fcard wx-card" data-card="weather">
+        <header class="fcard-head">
+          <h4>Weather</h4>
+          <span class="fcard-meta">arrival ${esc(destIata)} ↔ departure ${esc(orig)} · auto-fades</span>
+        </header>
+        <div class="wx-stage">
+          <div class="wx-pane${ws === 'arrival' ? ' is-active' : ''}" data-wx-pane="arrival">
+            <div class="wx-pane-title"><span>Arrival</span> <b class="mono">${esc(f.dest.icao || '')}</b>${f.dest.name ? ` · ${esc(f.dest.name)}` : ''}</div>
+            ${weatherSlotHtml(f.dest.icao || '', f.dest.city || f.dest.name || '')}
+          </div>
+          <div class="wx-pane${ws === 'departure' ? ' is-active' : ''}" data-wx-pane="departure">
+            <div class="wx-pane-title"><span>Departure</span> <b class="mono">${esc(f.origin.icao || '')}</b>${f.origin.name ? ` · ${esc(f.origin.name)}` : ''}</div>
+            ${weatherSlotHtml(f.origin.icao || '', f.origin.city || f.origin.name || '')}
+          </div>
+        </div>
+      </section>`;
+}
+
 function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
@@ -5466,22 +5536,8 @@ function renderMyFlightPage() {
   const sideCol = `
       ${renderForecastCard(f)}
       ${renderTracker(f)}
-      <section class="fcard wx-card" data-card="arrival-weather">
-        <header class="fcard-head">
-          <h4>Arrival weather <span class="fsec-airport">${esc(destIata)}</span></h4>
-          <span class="fcard-meta">${esc(f.dest.icao || '')}${f.dest.name ? ` · ${esc(f.dest.name)}` : ''}</span>
-        </header>
-        ${weatherSlotHtml(f.dest.icao || '', f.dest.city || f.dest.name || '')}
-      </section>
+      ${myFlightWeatherCard(f, orig, destIata)}
       ${renderArrivalBriefing(f)}
-      <section class="fcard wx-card" data-card="departure-weather">
-        <header class="fcard-head">
-          <h4>Departure weather <span class="fsec-airport">${esc(orig)}</span></h4>
-          <span class="fcard-meta">${esc(f.origin.icao || '')}${f.origin.name ? ` · ${esc(f.origin.name)}` : ''}</span>
-        </header>
-        ${weatherSlotHtml(f.origin.icao || '', f.origin.city || f.origin.name || '')}
-        ${isCancelled ? '' : ''}
-      </section>
       ${renderDepartureBriefing(f)}`;
   host.innerHTML = `
     ${head}
@@ -5524,10 +5580,9 @@ function renderMyFlightPage() {
         </aside>
       </div>
     </article>`;
-  loadStationMetar(f.arrival_briefing?.airport?.icao || f.dest?.icao);
-  loadStationMetar(f.origin?.icao || '');
   ensureOfpPlan(f);
   updateMyFlightRouteMap(f);
+  if (state.activeTab === 'myflight') scheduleWeatherCycle();
   tickCountdowns();
 }
 
@@ -5617,12 +5672,26 @@ function updateMyFlightRouteMap(f) {
   const visible = wrap.offsetParent !== null;
   const fixes = Array.isArray(f.ofp_plan?.fixes) ? f.ofp_plan.fixes : [];
   const meta = $('#mf-route-meta');
-  if (meta) {
-    meta.textContent = `${f.flight_number} · ${f.origin?.icao || ''} → ${f.dest?.icao || ''} · ${fixes.length ? `${fixes.length} waypoints` : 'route'}`;
+  const mapEl = $('#mf-route-map');
+  const emptyEl = $('#mf-route-empty');
+  // Only draw the real SimBrief OFP navlog route through all waypoints - never a
+  // made-up great-circle fallback line.
+  const pts = flightMapRoutePoints({ ref: f, origin: f.origin, dest: f.dest }, { allowFallback: false });
+  const hasRoute = fixes.length > 1 && pts.length > 1;
+  if (!hasRoute) {
+    MF_ROUTE_SIG = JSON.stringify([f.id, f.route || '', 'no-route']);
+    MF_ROUTE_FITTED = false;
+    if (MF_ROUTE_LAYER) MF_ROUTE_LAYER.clearLayers();
+    if (mapEl) mapEl.hidden = true;
+    if (emptyEl) emptyEl.hidden = false;
+    if (meta) meta.textContent = `${f.flight_number} \u00b7 ${f.origin?.icao || ''} \u2192 ${f.dest?.icao || ''} \u00b7 no SimBrief OFP route yet`;
+    return;
   }
+  if (mapEl) mapEl.hidden = false;
+  if (emptyEl) emptyEl.hidden = true;
+  if (meta) meta.textContent = `${f.flight_number} \u00b7 ${f.origin?.icao || ''} \u2192 ${f.dest?.icao || ''} \u00b7 ${fixes.length} waypoints`;
   const map = ensureMyFlightRouteMap();
   if (!map) return;
-  const pts = flightMapRoutePoints({ ref: f, origin: f.origin, dest: f.dest });
   const sig = JSON.stringify([f.id, f.route || '', f.origin?.icao || '', f.dest?.icao || '',
     pts.map((p) => [p.id || '', p.lat, p.lon])]);
   const changed = sig !== MF_ROUTE_SIG;
@@ -5630,26 +5699,19 @@ function updateMyFlightRouteMap(f) {
     MF_ROUTE_SIG = sig;
     MF_ROUTE_FITTED = false;
     MF_ROUTE_LAYER.clearLayers();
-    if (pts.length > 1) {
-      addFlightMapRoute(MF_ROUTE_LAYER, pts, {
-        color: '#4fb0ff', weight: 2.4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
-      });
-    }
+    addFlightMapRoute(MF_ROUTE_LAYER, pts, {
+      color: '#4fb0ff', weight: 2.4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
+    });
     addMyFlightRouteWaypoints(MF_ROUTE_LAYER, pts);
   }
   if (!visible) return;
   map.invalidateSize();
-  if (pts.length && (changed || !MF_ROUTE_FITTED)) {
+  if (changed || !MF_ROUTE_FITTED) {
     const latlngs = pts.map((p) => [p.lat, p.lon]);
-    if (latlngs.length > 1) {
-      map.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30], maxZoom: 7, animate: false });
-    } else {
-      map.setView(latlngs[0], 5, { animate: false });
-    }
+    map.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30], maxZoom: 7, animate: false });
     MF_ROUTE_FITTED = true;
   }
 }
-
 /* ---------- My schedule page (owner only): agenda + amend/cancel ---------- */
 
 async function cancelFlight(fid, cancel) {
@@ -8822,7 +8884,7 @@ function flightMapArcSegments(points) {
 
 // Route of a flight: the whole SimBrief OFP navlog through its waypoints when available,
 // otherwise a great-circle fallback between origin and destination.
-function flightMapRoutePoints(a) {
+function flightMapRoutePoints(a, { allowFallback = true } = {}) {
   const f = a.ref || {};
   const o = a.origin, d = a.dest;
   const fixes = f.ofp_plan && Array.isArray(f.ofp_plan.fixes) ? f.ofp_plan.fixes : [];
@@ -8849,7 +8911,7 @@ function flightMapRoutePoints(a) {
     }
     return pts;
   }
-  if (!o || !d) return [];
+  if (!allowFallback || !o || !d) return [];
   return liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 72).map(([lat, lon]) => ({ lat, lon }));
 }
 

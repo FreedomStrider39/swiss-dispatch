@@ -122,10 +122,10 @@ def build_prefill_url(
     dest: str,
     etd_utc,
     origin_tz: str,
-    pax: int,
-    cost_index: str | int,
-    taxi_out: int,
-    taxi_in: int,
+    pax: int | None = None,
+    cost_index: str | int = 25,
+    taxi_out: int = 20,
+    taxi_in: int = 8,
     route: str | None = None,
     flight_level: str | None = None,
     alternate: str | None = None,
@@ -145,12 +145,14 @@ def build_prefill_url(
         ("date", etd.strftime("%d%b%y").upper()),
         ("steh", str(etd.hour)),
         ("stem", str(etd.minute)),
-        ("pax", str(int(pax))),
         ("civalue", str(cost_index)),
         ("taxiout", str(int(taxi_out))),
         ("taxiin", str(int(taxi_in))),
         ("static_id", f"DISPATCH_{planned_id}"),
     ]
+    # PAX is only sent when the flight specifies it; otherwise SimBrief keeps it AUTO.
+    if pax is not None:
+        params.insert(9, ("pax", str(int(pax))))
     if alternate:
         params.append(("altn", alternate))
     if flight_level:
@@ -483,6 +485,7 @@ def extract_ofp_plan(payload: dict) -> dict | None:
             "oat": _as_int(raw.get("oat")),
             "st": "TOD" if is_tod else stage[:3],
             "via": _text(raw.get("via_airway"))[:12],
+            "freq": _text(raw.get("frequency"))[:12],
         })
     if len(fixes) < 2:
         return None
@@ -491,6 +494,34 @@ def extract_ofp_plan(payload: dict) -> dict | None:
     est_in = _as_int(times.get("est_in"))
     taxi_in_s = max(0, est_in - est_on) if est_in and est_on else None
     taxi_out_s = max(0, est_off - _as_int(times.get("est_out"))) if est_off and _as_int(times.get("est_out")) else None
+
+    # ILS / LOC frequencies per runway from SimBrief's takeoff (origin) and landing
+    # (destination) runway tables; values are MHz. Used by the airport briefing cards.
+    tlr = _dict(payload.get("tlr"))
+
+    def _ils_freqs(phase: str) -> list[dict]:
+        raw_rw = _dict(tlr.get(phase)).get("runway")
+        out: list[dict] = []
+        if isinstance(raw_rw, list):
+            for item in raw_rw:
+                if not isinstance(item, dict):
+                    continue
+                rwy = _text(item.get("identifier")).upper()
+                freq = _text(item.get("ils_frequency"))
+                if rwy and freq and freq not in ("0", "{}"):
+                    out.append({"rwy": rwy, "freq": freq[:12]})
+        return out
+
+    freqs = {
+        "orig": {
+            "icao": _text(_dict(payload.get("origin")).get("icao_code")).upper(),
+            "ils": _ils_freqs("takeoff"),
+        },
+        "dest": {
+            "icao": _text(_dict(payload.get("destination")).get("icao_code")).upper(),
+            "ils": _ils_freqs("landing"),
+        },
+    }
     return {
         "src": "simbrief",
         "off_utc": iso(datetime.fromtimestamp(est_off, UTC)) if est_off else None,
@@ -502,6 +533,7 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "taxi_out_s": taxi_out_s,
         "tod": tod_index,
         "fixes": fixes,
+        "freqs": freqs,
     }
 
 
