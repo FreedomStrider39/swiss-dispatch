@@ -8607,7 +8607,7 @@ function drawFlightMapSelection() {
   // Landed aircraft disappear from the map; only their dotted route remains.
   if (a.status !== 'completed') {
     L.circleMarker([a.lat, a.lon], {
-      radius: 17, color: '#faa307', weight: 1.8, opacity: 0.85, fill: false, interactive: false,
+      radius: 17, color: '#e2001a', weight: 1.8, opacity: 0.85, fill: false, interactive: false,
     }).addTo(LIVE_MAP.selectedLayer);
     const pos = a.ref.track?.position || {};
     const altTxt = a.alt_ft != null ? Math.round(a.alt_ft).toLocaleString('en-US') : '-';
@@ -8784,7 +8784,7 @@ function renderLiveMapSelected() {
       <div class="map-hint">
         <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : 'No flights on the map yet'}</strong>
         <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : 'File or import a flight plan and its route will appear here.'}</span>
-        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#faa307"></i>${liveCount} active</span><span><i class="map-dot" style="background:#faa307"></i>${upcomingCount} scheduled</span><span><i class="map-dot" style="background:#faa307"></i>${LIVE_MAP.flights.length} total</span></div>` : ''}
+        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#ff3333"></i>${liveCount} active</span><span><i class="map-dot" style="background:#ffffff"></i>${upcomingCount} scheduled</span><span><i class="map-dot" style="background:#e2001a"></i>${LIVE_MAP.flights.length} total</span></div>` : ''}
       </div>`;
     return;
   }
