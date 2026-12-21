@@ -881,6 +881,21 @@ def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) ->
         raise _http(exc) from exc
 
 
+@app.post("/api/flights/{flight_id}/import-simbrief")
+async def import_flight_simbrief(flight_id: int, at: str | None = None) -> dict:
+    """Import the latest SimBrief OFP into an already scheduled flight."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
+            result = await flights_service.import_simbrief(conn, flight_id, clock)
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
+
+
 @app.post("/api/flights/{flight_id}/ofp-plan")
 async def refresh_flight_ofp_plan(flight_id: int, at: str | None = None) -> dict:
     """Fetch the SimBrief OFP navlog for this flight (wind/TOD/ETA forecast)."""

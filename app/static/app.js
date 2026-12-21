@@ -176,8 +176,9 @@ const state = {
   detailOpen: {},
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
-  watchTab: 'live',     // Flights tracker detail tab: live | weather | departure | arrival
+  watchTab: 'live',     // Flights tracker detail tab: live | weather
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
+  fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
   myFlightId: null,     // selected flight on the My flight page
   metarData: {},        // icao -> full /api/metar?station= payload
   metarPending: {},     // icao -> true while the station weather is being fetched
@@ -1109,14 +1110,65 @@ function currentAircraft() {
   return allFleetAircraft().find((ac) => ac.reg === form.elements.aircraft.value) || null;
 }
 
-function updateCallsignPlaceholder() {
-  const el = $('#f-callsign');
-  if (!el) return;
+function computedCallsign() {
   const raw = String($('#f-flight-number')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
   const digits = raw.replace(/\D/g, '');
   const prefixes = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
   const callsign = prefixes[raw.slice(0, 2)] || prefixes[raw.slice(0, 3)] || 'SWR';
-  el.placeholder = digits ? `${callsign}${digits}` : 'SWR1022';
+  return digits ? `${callsign}${digits}` : '';
+}
+
+function updateCallsignPlaceholder() {
+  const el = $('#f-callsign');
+  if (!el) return;
+  const cs = computedCallsign();
+  el.placeholder = cs || 'SWR1022';
+  if (!el.value.trim() || el.dataset.autoCallsign === '1') {
+    el.value = cs;
+    el.dataset.autoCallsign = '1';
+  }
+}
+
+// Identity is fixed by Dispatch: dispatcher always SWISS Intl., pilot ID is the SimBrief
+// Pilot ID printed on the pilot ID card, captain name is always the signed-in user name.
+function simBriefIdentityDefaults() {
+  const profile = currentProfile();
+  const pilotId = String(
+    profile.simbrief_user || state.settings?.values?.simbrief_user || state.meta?.profile?.simbrief_user || '',
+  ).trim();
+  const pilotName = String(
+    state.meta?.pilot_name || profile.display_name || profile.full_name || '',
+  ).trim() || 'Pilot';
+  return { dxname: 'SWISS Intl.', pid: pilotId, cpt: pilotName };
+}
+
+function applySimBriefIdentity() {
+  const id = simBriefIdentityDefaults();
+  const setForced = (key, value, lock) => {
+    const el = $(`#flight-form [data-sb="${key}"]`);
+    if (!el) return;
+    el.value = value || '';
+    el.readOnly = Boolean(lock);
+    el.classList.toggle('auto-filled', Boolean(lock));
+    el.title = lock ? 'Always filled automatically by Dispatch' : '';
+  };
+  setForced('dxname', id.dxname, true);
+  setForced('pid', id.pid, Boolean(id.pid));
+  setForced('cpt', id.cpt, Boolean(id.cpt));
+}
+
+// Aircraft details (fin number, Mode-S hex) fill themselves from the selected airframe.
+function applyAircraftSimBriefInfo({ force = false } = {}) {
+  const ac = typeof currentAircraft === 'function' ? currentAircraft() : null;
+  if (!ac) return;
+  const setAuto = (key, value) => {
+    const el = $(`#flight-form [data-sb="${key}"]`);
+    if (!el) return;
+    if (force || !String(el.value || '').trim()) el.value = value || '';
+    el.title = 'Auto-filled from the selected Dispatch aircraft';
+  };
+  setAuto('fin', String(ac.reg || '').split('-').pop() || '');
+  setAuto('hexcode', ac.icao24 ? String(ac.icao24).toUpperCase() : '');
 }
 
 function updateTypeField() {
@@ -1179,6 +1231,7 @@ function setSbParams(params) {
       el.value = value;
     } else {
       el.value = value;
+      if (key === 'callsign') el.dataset.autoCallsign = value ? '0' : '1';
     }
   });
 }
@@ -1194,6 +1247,14 @@ function collectSbParams() {
     const value = String(el.value ?? '').trim();
     if (value) out[key] = value;
   });
+  const id = simBriefIdentityDefaults();
+  out.dxname = id.dxname;
+  if (id.pid) out.pid = id.pid;
+  if (id.cpt) out.cpt = id.cpt;
+  const ac = typeof currentAircraft === 'function' ? currentAircraft() : null;
+  if (!out.callsign) { const cs = computedCallsign(); if (cs) out.callsign = cs; }
+  if (!out.fin && ac) out.fin = String(ac.reg || '').split('-').pop() || '';
+  if (!out.hexcode && ac?.icao24) out.hexcode = String(ac.icao24).toUpperCase();
   return out;
 }
 
@@ -1466,6 +1527,8 @@ function populateStatic() {
   setAirportPicker('dest', '', null, { desiredRunway: '' });
   setAirportPicker('alternate', '', null);
   updateTypeField();
+  applySimBriefIdentity();
+  applyAircraftSimBriefInfo({ force: true });
   applyAircraftOrigin({ force: true });
   updateEtdHint();
 }
@@ -1510,6 +1573,8 @@ function resetForm(prefill = null) {
   setAirportPicker('dest', '', null, { desiredRunway: '' });
   setAirportPicker('alternate', '', null);
   updateTypeField();
+  applySimBriefIdentity();
+  applyAircraftSimBriefInfo({ force: true });
   updateEtdHint();
   updateFormMode();
 }
@@ -1542,6 +1607,8 @@ function fillForm(flight) {
   }
   setSbParams(sb);
   updateTypeField();
+  applySimBriefIdentity();
+  applyAircraftSimBriefInfo({ force: false });
   updateEtdHint();
   updateFormMode();
 }
@@ -1577,6 +1644,8 @@ function fillManualFromImport(preview) {
   }
   setSbParams(sb);
   updateTypeField();
+  applySimBriefIdentity();
+  applyAircraftSimBriefInfo({ force: false });
   applyAircraftOrigin({ force: true });
   updateEtdHint();
   updateFormMode();
@@ -1639,6 +1708,25 @@ function readForm() {
   };
 }
 
+// Opens SimBrief's prefilled New Flight page (sends the request with the manual flight plan).
+function sendFlightPlanToSimbrief(flight) {
+  const url = flight?.simbrief_url;
+  if (!url) return;
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(
+      `SimBrief request sent for ${flight.flight_number} — generate the OFP there, then use "Import SimBrief OFP" on My flight to pull it back`,
+      'ok',
+    );
+  } catch (e) { /* ignore popup errors */ }
+}
+
 async function submitFlight(ev) {
   ev.preventDefault();
   const editingId = state.editingId;
@@ -1668,6 +1756,8 @@ async function submitFlight(ev) {
       });
     const flight = res.flight;
     const shifts = res.shifts || [];
+    // After a manual filing/amendment, send the prefill request to SimBrief automatically.
+    sendFlightPlanToSimbrief(flight);
 
     const coord = flight.coordinated
       ? ` (coordinated from filed ${fmtZulu(flight.filed_etd_utc)})`
@@ -2838,6 +2928,115 @@ async function loadStationMetar(icao) {
   }
 }
 
+function renderFlightDataCard(f) {
+  const t = f.track || {};
+  const pos = t.position || {};
+  const num = (value) => (value === null || value === undefined || value === '' ? NaN : Number(value));
+  const status = String(t.status || '').toLowerCase();
+  const airborne = pos.on_ground === false
+    || ['airborne', 'landed', 'in_block'].includes(status)
+    || Boolean(t.off_utc || t.on_utc);
+
+  // Altitude: live MSL altitude when tracking, otherwise the planned cruise level.
+  const altLive = num(pos.alt_ft);
+  let altFt = altLive;
+  let altPlanned = false;
+  if (!Number.isFinite(altFt)) {
+    const m = /^FL(\d{1,3})$/i.exec(String(f.flight_level || '').trim());
+    if (m) { altFt = Number(m[1]) * 100; altPlanned = true; }
+  }
+  const gsKt = num(pos.gs_kt);
+  const vsFpm = num(pos.vs_fpm);
+  const hdg = num(pos.hdg);
+  const windDir = num(pos.wind_dir);
+  const windKt = num(pos.wind_kt);
+  const oatC = num(pos.oat_c);
+  const xpdr = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : '';
+
+  // Field elevation of the airport the aircraft is at (on the ground) or flying to (airborne).
+  const elevFt = num(f?.[airborne ? 'arrival_briefing' : 'departure_briefing']?.airport?.elevation_ft);
+  const elevLabel = airborne ? 'ELEV · DEST' : 'ELEV · DEP';
+
+  const hasAny = [altFt, elevFt, gsKt, vsFpm, hdg, windDir, windKt, oatC].some(Number.isFinite) || xpdr;
+  if (!hasAny) return '';
+
+  const fmt = (v, digits = 0) => Number(v).toLocaleString('en-US', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+  const withUnit = (value, unit) => `${esc(value)} <small>${esc(unit)}</small>`;
+  const unitCell = (label, title, primaryHtml, altHtml) => `
+        <div class="tk-cell fd-cell" title="${esc(title)}">
+          <span class="tk-label">${esc(label)}</span>
+          <span class="fd-val mono">
+            <span class="fd-face fd-a">${primaryHtml}</span>
+            <span class="fd-face fd-b">${altHtml}</span>
+          </span>
+        </div>`;
+  const singleCell = (label, title, html) => `
+        <div class="tk-cell fd-cell${html ? '' : ' tk-unknown'}" title="${esc(title)}">
+          <span class="tk-label">${esc(label)}</span>
+          <span class="fd-val mono"><span class="fd-face fd-single">${html || '—'}</span></span>
+        </div>`;
+
+  const altCell = Number.isFinite(altFt)
+    ? unitCell(
+      'ALT',
+      altPlanned ? 'Planned cruise altitude (no live altitude yet)' : 'Live altitude (MSL)',
+      withUnit(fmt(altFt), 'ft'),
+      withUnit(fmt(altFt * 0.3048), 'm'),
+    )
+    : singleCell('ALT', 'Live altitude (MSL)', '');
+  const elevCell = Number.isFinite(elevFt)
+    ? unitCell(
+      elevLabel,
+      airborne ? 'Destination airport field elevation' : 'Departure airport field elevation',
+      withUnit(fmt(elevFt), 'ft'),
+      withUnit(fmt(elevFt * 0.3048), 'm'),
+    )
+    : singleCell(elevLabel, 'Airport field elevation', '');
+  const spdCell = Number.isFinite(gsKt)
+    ? unitCell(
+      'SPEED', 'Live ground speed',
+      withUnit(fmt(gsKt * 1.852), 'km/h'),
+      withUnit(fmt(gsKt * 1.150779), 'mph'),
+    )
+    : singleCell('SPEED', 'Live ground speed', '');
+  const vsCell = Number.isFinite(vsFpm)
+    ? unitCell(
+      'V/S', 'Live vertical speed (climb +, descent −)',
+      withUnit(`${vsFpm > 0 ? '+' : ''}${fmt(vsFpm)}`, 'fpm'),
+      withUnit(`${vsFpm > 0 ? '+' : ''}${fmt(vsFpm * 0.00508, 1)}`, 'm/s'),
+    )
+    : singleCell('V/S', 'Live vertical speed', '');
+  const hdgCell = singleCell(
+    'HDG', 'Heading as reported by the tracker',
+    Number.isFinite(hdg) ? `${String(Math.round(hdg) % 360).padStart(3, '0')}°` : '',
+  );
+  const windCell = singleCell(
+    'WIND', 'Wind at the aircraft (direction / speed)',
+    Number.isFinite(windDir) || Number.isFinite(windKt)
+      ? `${Number.isFinite(windDir) ? `${String(Math.round(windDir)).padStart(3, '0')}°` : '—'} / ${Number.isFinite(windKt) ? Math.round(windKt) : '—'} kt`
+      : '',
+  );
+  const oatCell = singleCell(
+    'OAT', 'Outside air temperature',
+    Number.isFinite(oatC) ? `${oatC > 0 ? '+' : ''}${Math.round(oatC)} °C` : '',
+  );
+  const sqkCell = singleCell('SQUAWK', 'Transponder squawk', xpdr);
+
+  return `
+    <section class="fcard fd-card${state.fdUnits ? ' units-alt' : ''}" data-card="flight-data">
+      <header class="fcard-head">
+        <h4>Flight data</h4>
+        <span class="fcard-meta">units fade · ft ↔ m · km/h ↔ mph</span>
+      </header>
+      <div class="tk-grid tk-grid-fd">
+        ${altCell}${elevCell}${spdCell}${vsCell}
+        ${hdgCell}${windCell}${oatCell}${sqkCell}
+      </div>
+    </section>`;
+}
+
 function renderTracker(f) {
   const oTz = f.origin.tz || 'UTC';
   const dTz = f.dest.tz || 'UTC';
@@ -2849,40 +3048,6 @@ function renderTracker(f) {
     posBits.push(`${Number(pos.lat).toFixed(2)}, ${Number(pos.lon).toFixed(2)}`);
   }
   if (pos.on_ground != null) posBits.push(pos.on_ground ? 'ON GROUND' : 'AIRBORNE');
-
-  // Live flight indications reported by the tracker (ElevateX): altitude, speed, vertical
-  // speed, heading, wind, temperature, transponder.
-  const num = (value) => (value === null || value === undefined || value === '' ? NaN : Number(value));
-  const altFt = num(pos.alt_ft);
-  const gsKt = num(pos.gs_kt);
-  const vsFpm = num(pos.vs_fpm);
-  const hdg = num(pos.hdg);
-  const windDir = num(pos.wind_dir);
-  const windKt = num(pos.wind_kt);
-  const oatC = num(pos.oat_c);
-  const xpdr = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : '';
-  const hasIndications = [altFt, gsKt, vsFpm, hdg, windDir, windKt, oatC].some(Number.isFinite) || xpdr;
-  const indCell = (label, title, value, unit = '') => {
-    const known = value !== null && value !== undefined && value !== '';
-    return `
-        <div class="tk-cell tk-ind${known ? '' : ' tk-unknown'}" title="${esc(title)}">
-          <span class="tk-label">${esc(label)}</span>
-          <strong class="mono">${known ? esc(String(value)) : '—'}${known && unit ? ` <small>${esc(unit)}</small>` : ''}</strong>
-        </div>`;
-  };
-  const windValue = Number.isFinite(windDir) || Number.isFinite(windKt)
-    ? `${Number.isFinite(windDir) ? `${String(Math.round(windDir)).padStart(3, '0')}°` : '—'} / ${Number.isFinite(windKt) ? Math.round(windKt) : '—'} kt`
-    : '';
-  const indicationCells = hasIndications ? `
-      <div class="tk-grid tk-grid-ind">
-        ${indCell('ALT', 'Altitude (barometric / MSL)', Number.isFinite(altFt) ? Math.round(altFt).toLocaleString('en-US') : '', 'ft')}
-        ${indCell('GS', 'Ground speed', Number.isFinite(gsKt) ? Math.round(gsKt) : '', 'kt')}
-        ${indCell('VS', 'Vertical speed (climb +, descent −)', Number.isFinite(vsFpm) ? `${vsFpm > 0 ? '+' : ''}${Math.round(vsFpm).toLocaleString('en-US')}` : '', 'fpm')}
-        ${indCell('HDG', 'Magnetic/true heading as reported by the tracker', Number.isFinite(hdg) ? `${String(Math.round(hdg) % 360).padStart(3, '0')}°` : '')}
-        ${indCell('WIND', 'Wind at the aircraft (direction / speed)', windValue)}
-        ${indCell('OAT', 'Outside air temperature', Number.isFinite(oatC) ? `${oatC > 0 ? '+' : ''}${Math.round(oatC)}` : '', '°C')}
-        ${indCell('XPDR', 'Transponder squawk', xpdr)}
-      </div>` : '';
 
   const known = {
     AOBT: [t.out_utc, oTz],
@@ -2926,7 +3091,6 @@ function renderTracker(f) {
         <span class="fcard-meta">${esc(t.source || trackerShortName())} · ${esc(observed)}</span>
       </header>
       <div class="tk-grid">${cells}</div>
-      ${indicationCells}
       ${posBits.length ? `<div class="tk-pos tk-geo mono">${esc(posBits.join(' · '))}</div>` : ''}
     </section>`;
 }
@@ -4647,10 +4811,25 @@ function setDetailTab(key) {
   });
 }
 
-/* ---------- Flights tracker details: tabs (Live / Weather / Departure / Arrival) ---------- */
+/* ---------- Flights tracker details: tabs (Live / Weather) ---------- */
 
-const WATCH_TABS = ['live', 'weather', 'departure', 'arrival'];
+const WATCH_TABS = ['live', 'weather'];
 let watchCycleTimer = null;
+let fdUnitTimer = null;
+
+function stopFdUnitCycle() {
+  if (fdUnitTimer) { clearInterval(fdUnitTimer); fdUnitTimer = null; }
+}
+function scheduleFdUnitCycle() {
+  if (fdUnitTimer) return;
+  fdUnitTimer = setInterval(() => {
+    if (uiSuspended()) return;
+    const cards = $$('#watch-body .fd-card');
+    if (!cards.length) return;
+    state.fdUnits = state.fdUnits ? 0 : 1;
+    cards.forEach((card) => card.classList.toggle('units-alt', Boolean(state.fdUnits)));
+  }, 3800);
+}
 
 function stopWatchCycle() {
   if (watchCycleTimer) { clearInterval(watchCycleTimer); watchCycleTimer = null; }
@@ -4994,7 +5173,33 @@ function renderOfpLinks(f) {
   if (f.simbrief_url) {
     links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
   }
+  if (f.status !== 'completed' && f.status !== 'cancelled') {
+    links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP into this scheduled flight — updates route, times, block, pax and OFP plan">Import SimBrief OFP</button>`);
+  }
   return links.join('');
+}
+
+async function importSimbriefIntoFlight(fid) {
+  const flight = findFlight(fid);
+  if (!flight) return;
+  if (!isMyFlight(flight)) {
+    toast('Only the pilot flying this flight can change it.');
+    return;
+  }
+  if (flight.status === 'completed') {
+    toast('Completed flights cannot be amended - they are kept as flown.');
+    return;
+  }
+  try {
+    const res = await api(`/api/flights/${fid}/import-simbrief`, { method: 'POST' });
+    await loadFlights();
+    if (res.release_voided) {
+      toast(`${flight.flight_number} release voided ? SimBrief OFP changed flight details, review and sign again`);
+    }
+    toast(`SimBrief OFP imported into ${flight.flight_number} ? route, times, block and OFP plan updated`, 'ok');
+  } catch (e) {
+    toast(e.message);
+  }
 }
 
 /* ---------- Flights tracker cards: registration, departure briefing, weather boards ---------- */
@@ -5402,6 +5607,7 @@ function renderMySchedulePage() {
         </div>
         <div class="ms-actions">
           <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
+          ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP into this scheduled flight">Import OFP</button>` : ''}
           ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
           ${isCancelled
             ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`
@@ -5459,6 +5665,7 @@ function renderWatch() {
       '<span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>';
     stopWatchCycle();
     stopWeatherCycle();
+    stopFdUnitCycle();
     return;
   }
 
@@ -5478,14 +5685,16 @@ function renderWatch() {
   // coloured whole-flight timeline and the other flights on this registration.
   const forecastCard = renderForecastCard(f);
   const trackingCard = renderTracker(f);
+  const flightDataCard = renderFlightDataCard(f);
   const timelineCard = renderTimelineCard(f, forecast);
   const regCard = renderRegistrationCard(f);
   const livePanel = `
       ${forecastCard}
       ${trackingCard}
+      ${flightDataCard}
       ${timelineCard}
       ${regCard}
-      ${(!forecastCard && !trackingCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
+      ${(!forecastCard && !trackingCard && !flightDataCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
 
   // Weather tab — full-size METAR boards for the arrival and departure airports, cross-fading
   // in and out every 12 s (the pane title says which airport is on show).
@@ -5506,18 +5715,6 @@ function renderWatch() {
           </div>
         </div>
       </section>`;
-
-  // Departure tab — gates (read-only preview for everyone here), departure airport briefing and
-  // the other flights on this registration.
-  const departurePanel = `
-      ${renderGatesSection(f, false)}
-      ${renderDepartureBriefing(f)}
-      ${regCard}`;
-
-  // Arrival tab — public destination briefing: airport, next sector, weather and runways.
-  // Ground equipment / turnaround planning stays on My flight only.
-  const arrivalPanel = renderArrivalBriefing(f, { showOps: false })
-    || '<div class="wd-empty">No arrival briefing data for this flight.</div>';
 
   const wt = WATCH_TABS.includes(state.watchTab) ? state.watchTab : 'live';
   const tabBtn = (key, label) => `
@@ -5550,22 +5747,19 @@ function renderWatch() {
         </div>
       </header>
       ${renderCountdownCard(f)}
-      <nav class="wd-tabs wd-tabs-4" role="tablist" aria-label="Flight details sections">
+      <nav class="wd-tabs wd-tabs-2" role="tablist" aria-label="Flight details sections">
         ${tabBtn('live', 'Live')}
         ${tabBtn('weather', 'Weather')}
-        ${tabBtn('departure', 'Departure')}
-        ${tabBtn('arrival', 'Arrival')}
       </nav>
       ${tabPanel('live', livePanel)}
       ${tabPanel('weather', weatherPanel)}
-      ${tabPanel('departure', departurePanel)}
-      ${tabPanel('arrival', arrivalPanel)}
     </article>`;
   loadStationMetar(destIcao);
   loadStationMetar(depIcao);
   ensureOfpPlan(f);
   tickCountdowns();
   scheduleWatchCycle();
+  scheduleFdUnitCycle();
   if (wt === 'weather') scheduleWeatherCycle(); else stopWeatherCycle();
 }
 
@@ -7668,8 +7862,12 @@ function bindEvents() {
   $('#flight-form').addEventListener('reset', (ev) => ev.preventDefault());
   $('#f-aircraft').addEventListener('change', () => {
     updateTypeField();
+    applyAircraftSimBriefInfo({ force: true });
     applyAircraftOrigin({ force: true });
     updateAircraftAvailability();
+  });
+  $('#f-callsign')?.addEventListener('input', (ev) => {
+    if (ev.isTrusted) ev.target.dataset.autoCallsign = '0';
   });
   $('#f-block-h').addEventListener('input', updateAircraftAvailability);
   $('#f-block-m').addEventListener('input', updateAircraftAvailability);
@@ -7829,6 +8027,11 @@ function bindEvents() {
     if (msOpen) {
       state.myFlightId = Number(msOpen.dataset.msOpen);
       setTab('myflight');
+      return;
+    }
+    const importBtn = ev.target.closest('[data-import-simbrief]');
+    if (importBtn) {
+      importSimbriefIntoFlight(Number(importBtn.dataset.importSimbrief));
       return;
     }
     const schedEdit = ev.target.closest('#myschedule-page [data-edit]');

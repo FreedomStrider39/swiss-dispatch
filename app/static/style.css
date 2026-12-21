@@ -2186,6 +2186,32 @@ details[open] > summary .drop-chev {
 .tk-cell.tk-unknown strong { color: var(--muted-2); font-weight: 600; }
 .tk-cell strong small { font-size: 9px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
 .tk-grid-ind { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tk-grid-fd { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.fd-card .fd-val {
+  position: relative;
+  display: inline-grid;
+  justify-items: start;
+  min-height: 1.2em;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+}
+.fd-cell.tk-unknown .fd-val { color: var(--muted-2); font-weight: 600; }
+.fd-face {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+.fd-face small { font-size: 9px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+.fd-face.fd-single { opacity: 1; transform: none; }
+.fd-face.fd-a { opacity: 1; transform: none; }
+.fd-face.fd-b { opacity: 0; transform: translateY(4px); pointer-events: none; }
+.fd-card.units-alt .fd-face.fd-a { opacity: 0; transform: translateY(-4px); }
+.fd-card.units-alt .fd-face.fd-b { opacity: 1; transform: none; }
 .tk-pos {
   font-size: 10.5px;
   letter-spacing: 0.02em;
@@ -5266,6 +5292,7 @@ details[open] > summary .drop-chev {
 .ms-key-late::before { background: var(--red); }
 
 /* Flights tracker tabs: Live / Weather / Departure / Arrival with 20 s auto-cycle fade */
+.wd-tabs-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .wd-tabs-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .wd-panel.wd-fade { animation: wdFadeIn 0.45s ease both; }
 @keyframes wdFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

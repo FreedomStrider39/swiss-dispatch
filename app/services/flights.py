@@ -1730,8 +1730,29 @@ def flight_payload(
 
     simbrief_user = runtime_settings.simbrief_user(conn)
     prefill_extras = dict(simbrief_params)
-    if simbrief_user and not prefill_extras.get("pid"):
+    # Identity is fixed by Dispatch: dispatcher is always SWISS Intl., the pilot ID is the
+    # SimBrief Pilot ID on the pilot's ID card, and the captain name is the signed-in user name.
+    try:
+        from . import cloud as cloud_service
+
+        cloud_user = cloud_service.current_user(conn) or {}
+    except Exception:  # noqa: BLE001 - local mode / cloud unavailable
+        cloud_user = {}
+    pilot_name = str(
+        cloud_user.get("display_name") or runtime_settings.pilot_name(conn) or ""
+    ).strip()
+    prefill_extras["dxname"] = "SWISS Intl."
+    if simbrief_user:
         prefill_extras["pid"] = simbrief_user
+    if pilot_name:
+        prefill_extras["cpt"] = pilot_name
+    # Missing aircraft details fill themselves from the selected Dispatch airframe.
+    if not prefill_extras.get("callsign") and pf.get("callsign"):
+        prefill_extras["callsign"] = pf["callsign"]
+    if not prefill_extras.get("fin") and pf.get("ac_reg"):
+        prefill_extras["fin"] = str(pf["ac_reg"]).split("-")[-1]
+    if not prefill_extras.get("hexcode") and pf.get("ac_icao24"):
+        prefill_extras["hexcode"] = str(pf["ac_icao24"]).upper()
 
     simbrief_url = None
     try:
@@ -2245,6 +2266,93 @@ def list_flights(
     else:
         ids = rows(conn, "SELECT id FROM flight ORDER BY filed_etd_utc, id")
     return [flight_payload(conn, item["id"], now) for item in ids]
+
+
+async def import_simbrief(
+    conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
+) -> dict:
+    """Import the latest SimBrief OFP into an already scheduled flight.
+
+    Updates the flight's route, alternate, level, cost index, passengers, block time,
+    scheduled times and SimBrief params/OFP plan from the SimBrief OFP (the flight's own
+    static_id first, otherwise the latest OFP when it matches this route and flight number).
+    """
+    from . import simbrief as simbrief_service
+
+    now = now or now_utc()
+    base = _base_flight(conn, flight_id)
+    if _flight_status(now, base) == "completed":
+        raise ValueError("Completed flights cannot be amended.")
+    pilot = runtime_settings.simbrief_user(conn)
+    if not pilot:
+        raise ValueError("Set your SimBrief Pilot ID in Settings to import the SimBrief OFP.")
+    origin_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["origin_id"],)) or {}
+    dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
+    base_origin = str(origin_row.get("icao") or "").upper()
+    base_dest = str(dest_row.get("icao") or "").upper()
+
+    payload = None
+    try:
+        payload = await simbrief_service._fetch_ofp_json(
+            pilot, static_id=static_id_for(flight_id)
+        )
+    except simbrief_service.SimBriefError:
+        payload = None
+    if payload is None:
+        latest = await simbrief_service._fetch_ofp_json(pilot, None)
+        origin = str((latest.get("origin") or {}).get("icao_code") or "").upper()
+        dest = str((latest.get("destination") or {}).get("icao_code") or "").upper()
+        general = latest.get("general") or {}
+        number, _airline = simbrief_service._flight_number(
+            general, latest.get("aircraft") or {}, latest.get("atc") or {}
+        )
+        same_route = (
+            origin == base_origin
+            and dest == base_dest
+            and (not number or str(number).upper() == str(base.get("flight_number") or "").upper())
+        )
+        if not same_route:
+            raise ValueError(
+                "SimBrief has no OFP for this flight - generate it from the SimBrief link first."
+            )
+        payload = latest
+
+    fleet = rows(
+        conn,
+        "SELECT ac.reg, ac.icao24, ac.type_icao, ac.type_name, ac.livery, ac.min_turn, "
+        "al.icao AS airline_icao, al.iata AS airline_iata "
+        "FROM aircraft ac LEFT JOIN airline al ON al.id = ac.airline_id "
+        "WHERE ac.active = 1 ORDER BY ac.reg",
+    )
+    airports = {
+        r["icao"]: r for r in rows(conn, "SELECT icao, iata, name, city, tz FROM airport")
+    }
+    preview = simbrief_service.parse_latest_ofp(payload, fleet=fleet, airports=airports)
+    origin = str((preview.get("origin") or {}).get("icao") or "").upper()
+    dest = str((preview.get("dest") or {}).get("icao") or "").upper()
+    if origin != base_origin or dest != base_dest:
+        raise ValueError(
+            f"SimBrief OFP route {origin} -> {dest} does not match this flight "
+            f"({base_origin} -> {base_dest})."
+        )
+    filing = preview.get("filing") or {}
+    existing_params = opsmeta.parse_params(base.get("simbrief_params_json"))
+    new_params = dict(existing_params)
+    for key, value in (preview.get("simbrief_params") or {}).items():
+        if key in opsmeta.SPECIAL_KEYS or value in (None, ""):
+            continue
+        new_params[key] = value
+    plan = preview.get("ofp_plan")
+    if plan:
+        new_params[opsmeta.PLAN_KEY] = json.dumps(plan, separators=(",", ":"), ensure_ascii=True)
+    patch: dict = {"simbrief_params": new_params, "alternate": filing.get("alternate")}
+    for key in ("route", "flight_level", "cost_index", "pax", "block_min", "date", "etd_local"):
+        value = filing.get(key)
+        if value not in (None, ""):
+            patch[key] = value
+    result = update_flight(conn, flight_id, patch, now)
+    result["ofp_plan"] = plan
+    return result
 
 
 async def refresh_ofp_plan(

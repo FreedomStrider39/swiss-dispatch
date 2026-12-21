@@ -41,7 +41,8 @@ Fleet | Assistant** - with the global **LT / Z** time toggle in the top bar:
 - **Flight Plan** â€” SimBrief import (preferred) plus the manual filing / amendment form.
 - **Flights** - read-only tracker for everyone: filters (All / Active / Scheduled / Completed),
   read-only slips with the timing-coloured tracking line, and the Flight details panel with
-  auto-cycling Live / Weather / Departure / Arrival tabs.
+  auto-cycling Live / Weather tabs (Weather cross-fades departure and arrival weather; Live has
+  a Flight data card whose values fade between ft/m and km/h/mph).
 - **My flight** - your own flight briefing: operations (countdown, timeline, gates, ground time,
   release, turnaround services, OFP, log) beside the briefing (forecast, live tracking, weather,
   arrival and departure briefings).
@@ -254,7 +255,25 @@ runways across 23,294 airports) is built from OurAirports + airportsdata and see
 on first start or when the dataset version changes. To refresh it:
 `.\.venv\Scripts\python.exe scripts\build_airport_data.py` (needs `airportsdata` and `httpx`).
 
-Submitting files the flight and immediately runs the turnaround coordination for that aircraft.Submitting files the flight and immediately runs the turnaround coordination for that aircraft.
+Submitting files the flight and immediately runs the turnaround coordination for that aircraft.
+After a manual filing or amendment, Dispatch automatically opens SimBrief's prefilled New
+Flight page (`dispatch.simbrief.com/options/custom?...`) to send the flight plan request;
+generate the OFP there and pull it back with **Import SimBrief OFP**.
+
+**SimBrief identity is fixed by Dispatch**: Dispatcher Name (`dxname`) is always `SWISS Intl.`,
+Pilot ID (`pid`) is always the SimBrief Pilot ID on your pilot ID card (profile / Settings
+`simbrief_user`), Captain Name (`cpt`) is always the signed-in user's name, and ATC callsign,
+Fin and Mode-S (`hexcode`) fill themselves from the flight number and the selected Dispatch
+airframe. The form fields are locked/auto-filled, and the prefill link enforces the same values.
+
+**Import SimBrief OFP for a scheduled flight**: every scheduled (not completed/cancelled) flight
+shows **Import OFP** on My schedule and **Import SimBrief OFP** on My flight details. It pulls
+the latest SimBrief OFP for that flight (`DISPATCH_{id}` first, otherwise the latest OFP when
+the route and flight number match), updates route, alternate, flight level, cost index,
+passengers, block time, scheduled times, SimBrief params and the OFP navlog used for the live
+ETA/TOD forecast (`POST /api/flights/{id}/import-simbrief`), and voids a signed release if
+operational fields changed. A different route is rejected. Completed flights cannot be
+imported/amended.
 
 **Aircraft-location rule**: a flight must depart from where its aircraft is - the destination of
 its last non-cancelled flight in filed order, or the home base `LSZH` for an airframe that has
@@ -564,26 +583,24 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   On blocks on completion.
 - **Flight details (Flights page)**: header with flight number, route, aircraft, pilot, a
   `MY FLIGHT` shortcut for your own flights and a `READ-ONLY` tag for other pilots' flights,
-  the countdown card, then four tabs **Live | Weather | Departure | Arrival** that **auto-fade
-  to the next tab every 20 s** (a manual click restarts the cycle):
+  the countdown card, then two tabs **Live | Weather** that **auto-fade to the next tab every
+  20 s** (a manual click restarts the cycle):
   - **Live** - *Flight forecast* (wind-aware ETA + top of descent, below), *Live tracking*
-    (AOBT / ATOT / ALDT / AIBT in LT or Zulu, tracker status and last observation, and the live
-    indications from ElevateX: **ALT ft, GS kt, VS fpm, HDG deg, WIND dir/kt, OAT deg C, XPDR**,
-    plus lat/lon and ON GROUND/AIRBORNE) and the *Timeline*. The **countdown card** has the
-    operating aircraft's photo as its background (a soft dark scrim keeps the text readable):
-    the card background is transparent and the timing colour is its border only.
+    (AOBT / ATOT / ALDT / AIBT in LT or Zulu, tracker status and last observation, plus
+    lat/lon and ON GROUND/AIRBORNE), the **Flight data** card and the *Timeline*. The
+    **Flight data** card shows **ALT, ELEV (departure/destination field elevation), SPEED,
+    V/S, HDG, WIND, OAT and SQUAWK**; its unit values cross-fade every 3.8 s between
+    **ft ↔ m** (altitude and elevation), **km/h ↔ mph** (ground speed) and
+    **fpm ↔ m/s** (vertical speed). Without live altitude it shows the planned cruise
+    level; elevation follows the departure airport on the ground and the destination airport
+    when airborne. The **countdown card** has the operating aircraft's photo as its
+    background (a soft dark scrim keeps the text readable): the card background is transparent
+    and the timing colour is its border only.
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
-    names the airport being shown.
-  - **Departure** - read-only **Gates** (the pilot's departure/arrival stands), the
-    **Departure briefing** (airport name/city/timezone/elevation/type, local time, departure
-    METAR, open runways) and **Flights on <reg>** - the other flights of that registration,
-    including their gates.
-  - **Arrival** - the public destination **Arrival briefing**: airport, next sector, METAR and
-    runways. Ground equipment / turnaround planning tags (APU, catering, cleaning, fuel, ...)
-    are not shown here; the full briefing with turnaround there, handling notes, services and
-    the release lives on **My flight**.
+    names the airport being shown. Departure/arrival gates, briefings and the other flights on
+    the registration stay on **My flight**.
 - **My flight page (top-level, owner only)**: your current or next flight with a picker for your
   other flights (`Live` first, then upcoming, completed, cancelled) and **Amend** /
   **Cancel flight** (or **Restore flight**) buttons. Two columns:
@@ -691,7 +708,8 @@ tracking card and used by the flight forecast as a cross-check (ElevateX ETA).
 
 Live statuses drive the flight progression barElevateX is the primary source for everything in flight: live statuses drive the tracking
 line, the slip status chip (SCHEDULED / ACTIVE / COMPLETED), the actual AOBT/ATOT/ALDT/AIBT
-times, the live indications and position in the **Live tracking** card and the flight forecast.
+times, the live indications in the **Flight data** card, the position in the **Live tracking**
+card and the flight forecast.
 Tracker polling TTL is 6 s (`DISPATCH_TRACKER_TTL`) and the UI polls live flights every 10 s,
 so updates stay in sync with ElevateX. Cancelled flights are ignored by tracker matching.
 

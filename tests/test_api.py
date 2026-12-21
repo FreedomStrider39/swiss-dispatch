@@ -1585,6 +1585,75 @@ def test_volanta_tracker_settings_and_selection():
             client.delete(f"/api/flights/{flight['id']}")
 
 
+
+def test_simbrief_prefill_enforces_identity_and_airframe_fields():
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456", "pilot_name": "Etienne"})
+        flight = file_flight(
+            client,
+            simbrief_params={
+                "dxname": "Someone Else",
+                "pid": "999999",
+                "cpt": "Not Me",
+                "selcal": "ABCD",
+            },
+        )
+        try:
+            q = parse_qs(urlparse(flight["simbrief_url"]).query)
+            assert q["dxname"] == ["SWISS Intl."]
+            assert q["pid"] == ["123456"]
+            assert q["cpt"] == ["Etienne"]
+            assert q["fin"] == [flight["aircraft"]["reg"].split("-")[-1]]
+            assert q["hexcode"] == [str(flight["aircraft"]["icao24"]).upper()]
+            assert q["callsign"] == [flight["callsign"]]
+            assert q["selcal"] == ["ABCD"]
+            # The stored params keep the user fields; the URL always carries Dispatch identity.
+            assert flight["simbrief_params"]["dxname"] == "Someone Else"
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_import_simbrief_into_scheduled_flight(monkeypatch):
+    calls = []
+
+    async def fake_fetch(pilot, static_id=None):
+        calls.append((pilot, static_id))
+        if static_id:
+            raise simbrief_service.SimBriefError("OFP not found", 404)
+        return _simbrief_payload()
+
+    monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456"})
+        flight = file_flight(client)
+        assert not flight["route"]
+        assert not flight["simbrief_params"].get("callsign")
+        res = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
+        assert res.status_code == 200, res.text
+        updated = res.json()["flight"]
+        assert updated["route"] == "DEGES1S DEGES Z2 GVA"
+        assert updated["alternate"] == "LSGG"
+        assert updated["flight_level"] == "FL350"
+        assert updated["cost_index"] == "25"
+        assert updated["pax"] == 148
+        assert updated["block_min"] == 70
+        assert updated["simbrief_params"]["callsign"] == "SWR1022"
+        assert updated["simbrief_params"]["fin"] == "205"
+        assert updated["simbrief_params"]["destrwy"] == "25R"
+        assert calls[0] == ("123456", f"DISPATCH_{flight['id']}")
+        assert calls[1] == ("123456", None)
+
+        # A SimBrief OFP for a different route is rejected instead of corrupting the flight.
+        client.delete(f"/api/flights/{flight['id']}")
+        other = file_flight(client, dest="LSGG", flight_number="LX2802")
+        async def wrong_route(pilot, static_id=None):
+            return _simbrief_payload()
+        monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", wrong_route)
+        bad = client.post(f"/api/flights/{other['id']}/import-simbrief?at={AT}")
+        assert bad.status_code == 400
+        assert "does not match" in bad.json()["detail"] or "no OFP" in bad.json()["detail"]
+        client.delete(f"/api/flights/{other['id']}")
+
 def _simbrief_payload():
     return {
         "fetch": {"userid": "123456", "status": "Success"},
