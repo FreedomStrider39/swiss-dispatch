@@ -526,8 +526,8 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     operator - and an *Airframe profile* button opening the full profile card) and the *Timeline*.
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
-    time). The two boards cross-fade in and out every 12 s; the *Arrival* / *Departure* buttons
-    switch immediately and restart the cycle.
+    time). The two boards cross-fade in and out every 12 s; the pane title above each board
+    names the airport being shown.
   - **Departure** - read-only **Gates** (the pilot's departure/arrival stands), the
     **Departure briefing** (airport name/city/timezone/elevation/type, local time, departure
     METAR, open runways) and **Flights on <reg>** - the other flights of that registration,

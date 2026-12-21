@@ -5384,27 +5384,6 @@ details[open] > summary .drop-chev {
 .ac-card .fcard-head h4 .fsec-airport { color: var(--red-dark); }
 @media (max-width: 620px) { .ac-profile { grid-template-columns: minmax(0, 1fr); } }
 
-.wx-switch { display: inline-flex; gap: 4px; margin-left: auto; }
-.wx-switch-btn {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--panel-2);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--muted);
-  cursor: pointer;
-  transition: color 0.2s, background 0.2s, border-color 0.2s;
-}
-.wx-switch-btn b { font-weight: 800; color: var(--ink-2); }
-.wx-switch-btn:hover { border-color: var(--line-2); color: var(--ink-2); }
-.wx-switch-btn.active { color: var(--red-dark); background: var(--red-soft); border-color: var(--red-line); }
-.wx-switch-btn.active b { color: var(--red-dark); }
-
 .wx-stage { display: grid; min-width: 0; }
 .wx-pane {
   grid-area: 1 / 1;
