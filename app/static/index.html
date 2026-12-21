@@ -170,7 +170,6 @@
                   <div class="map-menu-row" role="group" aria-label="Flight status">
                     <button type="button" class="map-btn active" data-map-source="all">All</button>
                     <button type="button" class="map-btn" data-map-source="live">Active</button>
-                    <button type="button" class="map-btn" data-map-source="upcoming">Scheduled</button>
                   </div>
                 </div>
                 <div class="map-menu-section">
@@ -667,6 +666,7 @@
           <header class="fcard-head">
             <h4>Route map</h4>
             <span class="fcard-meta" id="mf-route-meta"></span>
+            <button type="button" class="btn tiny ghost active" id="mf-route-labels-toggle" data-mf-route-labels aria-pressed="true" title="Show or hide waypoint labels on the route map">Labels on</button>
           </header>
           <div id="mf-route-map" class="mf-route-map flight-map" aria-label="Route map"></div>
           <div id="mf-route-empty" class="mf-route-empty" hidden>No SimBrief OFP route on file yet. Generate the OFP on SimBrief or use Import SimBrief OFP, then the route with all waypoints appears here.</div>

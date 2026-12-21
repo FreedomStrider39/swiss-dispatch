@@ -6011,3 +6011,111 @@ details[open] > summary .drop-chev {
 .pf-hint { font-size: 10.5px; line-height: 1.35; color: var(--muted); }
 .pf-step.done .pf-title { color: var(--ink-2); }
 .pf-opt { font-style: normal; margin-left: 4px; padding: 1px 5px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+
+/* ================= final map icon + services / import notice polish ================= */
+/* White plane icons only, thin red outline (not filled red, not fat). */
+.fmap-plane .fp-body,
+.fmap-plane .fp-tail {
+  fill: #ffffff;
+  stroke: #e2001a;
+  stroke-width: 0.55;
+  stroke-linejoin: round;
+}
+.fmap-plane.is-selected .fp-body,
+.fmap-plane.is-selected .fp-tail,
+.fmap-plane.fmap-live .fp-body,
+.fmap-plane.fmap-live .fp-tail {
+  fill: #ffffff;
+  stroke: #e2001a;
+  stroke-width: 0.9;
+}
+/* Service tags: oval pills. */
+.ops-tags .badge {
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+.ops-required-list {
+  list-style: none;
+  margin: 9px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ops-required-list li {
+  position: relative;
+  padding-left: 13px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+.ops-required-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--red);
+}
+.ops-required-list li .svc-name { font-weight: 700; color: var(--ink); }
+.ops-required-list li .svc-equip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.ops-required-list li .svc-equip i {
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ops-required-list li small { display: block; font-size: 10.5px; color: var(--muted); }
+.mf-services-body .ops-tags { margin-bottom: 4px; }
+.mf-services-body .gt-gsx-note { margin-top: 0; }
+.mf-services-drop { border-top: 1px dashed var(--line); padding-top: 10px; }
+.mf-turnaround-body > .mf-services-drop { border-top: 1px dashed var(--line); padding: 10px 0 0; background: transparent; }
+.mf-turnaround-body > .mf-services-drop > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.mf-turnaround-body > .mf-services-drop > summary::-webkit-details-marker { display: none; }
+.mf-turnaround-body > .mf-services-drop > summary .drop-chev { margin-left: auto; }
+.mf-turnaround-body > .mf-services-drop > summary .fsec-airport { color: var(--red); }
+.mf-turnaround-body > .mf-services-drop > .ops-more-body { padding-top: 10px; }
+.ofp-import-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.ofp-import-status.ok { border-color: rgba(111, 180, 60, 0.55); color: var(--green, #6fb43c); background: var(--green-soft, var(--panel-2)); }
+.ofp-import-status.error { border-color: var(--red-line, rgba(204, 0, 0, 0.55)); color: var(--red-dark); background: var(--red-tint, var(--panel-2)); }
+.gate-carry-note { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); }
+.mf-route-card .fcard-head { flex-wrap: wrap; }
+#mf-route-labels-toggle { font-size: 10px; padding: 3px 9px; }
+#mf-route-labels-toggle.active { border-color: var(--ink-2); color: var(--ink); }

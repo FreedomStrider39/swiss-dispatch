@@ -249,7 +249,7 @@ def test_ofp_plan_is_stored_fetched_and_preserved_on_edit(monkeypatch):
     with TestClient(app) as client:
         assert client.patch("/api/settings", json={"simbrief_user": "123456"}).status_code == 200
         # A flight filed manually has no plan yet; the owner's app fetches it from SimBrief.
-        f = file_flight(client, flight_number="LX14", origin="LSZH", dest="EDDB",
+        f = file_flight(client, flight_number="LX14", origin="LSZH", dest="KJFK",
                         etd_local="06:30", block_min="70")
         assert f["ofp_plan"] is None
         r = client.post(f"/api/flights/{f['id']}/ofp-plan?at={AT}")

@@ -177,6 +177,7 @@ const state = {
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
   planTried: {},        // flight id -> last plan fetch attempt (ms, throttled)
+  ofpImportNotice: null, // {fid, ok, text} confirmation/error shown by the SimBrief import buttons
   watchTab: 'live',     // Flights tracker detail tab: live | weather
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
@@ -1922,8 +1923,8 @@ async function importFromSimbrief() {
     }
     setImportStatus(
       preview.generated_at
-        ? `Imported SimBrief OFP generated ${fmtZulu(preview.generated_at)}.`
-        : 'SimBrief OFP imported.',
+        ? `Flight plan imported from SimBrief (OFP generated ${fmtZulu(preview.generated_at)}).`
+        : 'Flight plan imported from SimBrief.',
     );
     renderSimbriefPreview();
   } catch (e) {
@@ -2129,9 +2130,9 @@ function renderTodayRow(f) {
     <article class="today-row ${esc(f.status)}" data-open-flight="${f.id}" tabindex="0" role="button"
              aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(STATUS_LABEL[f.status] || f.status)}">
       <div class="today-times">
-        <strong class="mono today-etd" title="Estimated off-blocks ${esc(f.etd_local)} ${esc(orig)} LT">${esc(f.etd_local)}</strong>
+        <strong class="mono today-etd" title="Off-blocks ${esc(f.etd_local)} ${esc(orig)} LT">${esc(f.etd_local)}</strong>
         <div class="today-time-sub">
-          <span class="mono today-eta" title="Estimated on-blocks ${esc(f.eta_local)} ${esc(destIata)} LT">${esc(f.eta_local)}</span>
+          <span class="mono today-eta" title="On-blocks ${esc(f.eta_local)} ${esc(destIata)} LT">${esc(f.eta_local)}</span>
           <small class="today-zulu mono">${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}</small>
         </div>
         <small class="today-block">${esc(orig)} → ${esc(destIata)}${blockText ? ` · ${esc(blockText)}` : ''}</small>
@@ -2627,7 +2628,7 @@ function renderRow(f) {
     <article class="leg timing-${timingClass} ${esc(f.status)}${selected ? ' selected' : ''}" data-flight-id="${f.id}"
              data-timing="${timingCode}"
              aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(f.timing?.label || timingCode)}">
-      <div class="leg-time" title="Est. off-blocks ${esc(showTime(f.etd_utc, oTz))} · Est. on-blocks ${esc(showTime(f.eta_utc, dTz))}">
+      <div class="leg-time" title="Off-blocks ${esc(showTime(f.etd_utc, oTz))} · On-blocks ${esc(showTime(f.eta_utc, dTz))}">
         <strong>${esc(bigEtd)}</strong>
         <span class="arr-time">${esc(bigEta)}</span>
         <small class="mono leg-zulu">${smallAlt}</small>
@@ -2649,7 +2650,7 @@ function renderRow(f) {
         ${cancelled ? '' : `
         <div class="leg-progress ${prog.state}" data-progress data-start="${prog.startMs}" data-end="${prog.endMs}"
              data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)};--lp-grad:${grad || 'none'}" title="${esc(prog.title)}">
-          <span class="lp-labels"><span title="Estimated off-blocks (ETD)">Est. off-blocks ${esc(bigEtd)}</span><span title="Estimated on-blocks (ETA)">Est. on-blocks ${esc(bigEta)}</span></span>
+          <span class="lp-labels"><span title="Off-blocks (ETD)">Off-blocks ${esc(bigEtd)}</span><span title="On-blocks (ETA)">On-blocks ${esc(bigEta)}</span></span>
           <span class="lp-bar">
             <span class="lp-fill"></span>
             <span class="lp-dot lp-start"></span>
@@ -2951,12 +2952,60 @@ function renderTurnaroundServicesCard(f) {
     </section>`;
 }
 
+// Required handling / services for the turnaround before departure (origin airport), with
+// GSX live states when GSX is on the ground. Shown as a nested dropdown under Turnaround.
+function renderServicesDropdown(f) {
+  const plan = f.departure_briefing?.turnaround_plan || f.arrival_briefing?.turnaround_plan || null;
+  if (!plan) return '';
+  const gsx = gsxGroundStatus();
+  const items = [];
+  const seen = new Set();
+  (plan.groups || []).forEach((group) => {
+    (group.items || []).forEach((item) => {
+      if (item.required === false) return;
+      const key = String(item.name || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      items.push(item);
+    });
+  });
+  const itemHtml = items.map((item) => {
+    const gids = gsxServiceIdsForPlanName(item.name);
+    const gs = gsx ? gids.map((id) => gsx.byId[id]).find(Boolean) : null;
+    const gsxTip = gs ? [gs.operator, gs.progress || gs.state_text].filter(Boolean).join(' · ') : '';
+    const gsxBadge = gs
+      ? `<span class="svc-gsx ${gsxStateBadgeClass(gs) === 'green' ? 'done' : 'on'}" title="${esc(gsxTip)}">GSX · ${esc(gs.state)}</span>`
+      : '';
+    return `<li>
+      <span class="svc-name">${esc(item.name)}${gsxBadge}</span>
+      ${item.equipment ? `<span class="svc-equip"><i>Equipment</i> ${esc(item.equipment)}</span>` : ''}
+      ${item.detail ? `<small>${esc(item.detail)}</small>` : ''}
+    </li>`;
+  }).join('');
+  const tagBlock = turnaroundPlanTags(f, plan);
+  const icao = f.origin?.iata || f.origin?.icao || '';
+  const sec = 'turnaround-services';
+  return `
+      <details class="ops-more fdrop mf-services-drop" data-card="turnaround-services" data-sec="${sec}"${detailOpenAttr(sec, false)}>
+        <summary>
+          <span class="ops-more-label">Services <span class="fsec-airport">${esc(icao)}</span></span>
+          <span class="ops-more-count">${items.length || '·'}</span>
+          ${dropChev()}
+        </summary>
+        <div class="ops-more-body mf-services-body">
+          ${tagBlock.html}
+          ${tagBlock.gsxNote}
+          ${itemHtml ? `<ul class="ops-required-list">${itemHtml}</ul>` : '<span class="muted small">No required handling services on file.</span>'}
+        </div>
+      </details>`;
+}
+
 // My flight: one collapsible Turnaround dropdown in the Briefing (right) column holding
 // everything about the turnaround before departure, after this flight and the services.
 function renderTurnaroundDropdown(f) {
   const before = renderTurnSection(f);
   const after = renderGroundTimeCard(f);
-  const services = renderTurnaroundServicesCard(f);
+  const services = renderServicesDropdown(f);
   const parts = [before, after, services].filter(Boolean);
   if (!parts.length) return '';
   const orig = f.origin.iata || f.origin.icao;
@@ -3699,8 +3748,8 @@ function renderReleaseModal(f) {
     ['Flight', `${f.flight_number}${f.callsign ? ` · ${f.callsign}` : ''}`],
     ['Route', `${f.origin.icao} → ${f.dest.icao} (${orig} → ${dest})`],
     ['Aircraft', `${f.aircraft.reg} · ${f.aircraft.type_name || f.aircraft.type_icao}`],
-    ['Estimated off-blocks', `${f.etd_local} ${orig} LT · ${fmtZulu(f.etd_utc)}`],
-    ['Estimated on-blocks', `${f.eta_local} ${dest} LT · ${fmtZulu(f.eta_utc)}`],
+    ['Off-blocks', `${f.etd_local} ${orig} LT · ${fmtZulu(f.etd_utc)}`],
+    ['On-blocks', `${f.eta_local} ${dest} LT · ${fmtZulu(f.eta_utc)}`],
     ['Estimated block time', fmtFlightMinutes(f.block_min)],
   ];
   if (f.flight_level) facts.push(['Initial altitude', f.flight_level]);
@@ -4619,6 +4668,7 @@ function renderGatesSection(f, editable = isMyFlight(f)) {
         <form class="gates-form" id="gates-form" data-flight-id="${f.id}" autocomplete="off">
           <label class="gate-field"><span>Departure gate / stand · ${esc(orig)}</span>
             <input name="dep_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. A48" value="${esc(dep)}" />
+            ${g.carried_from ? `<small class="gate-carry-note">Carried from ${esc(g.carried_from.flight_number || 'previous flight')} arrival gate</small>` : ''}
           </label>
           <label class="gate-field"><span>Arrival gate / stand · ${esc(dest)}</span>
             <input name="arr_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. B12" value="${esc(arr)}" />
@@ -4630,7 +4680,7 @@ function renderGatesSection(f, editable = isMyFlight(f)) {
         <div id="gates-status" class="release-status small" aria-live="polite"></div>
       </div>` : `
       <div class="gates-body gates-readonly">
-        <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || '—')}</strong></div>
+        <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || '—')}</strong>${g.carried_from ? `<small class="gate-carry-note">Carried from ${esc(g.carried_from.flight_number || 'previous flight')} arrival gate</small>` : ''}</div>
         <div class="gate-ro"><span>Arrival gate / stand · ${esc(dest)}</span><strong class="mono">${esc(arr || '—')}</strong></div>
         <div class="muted small gates-ro-note">Gates are entered by the pilot flying this flight — others see them here.</div>
       </div>`}
@@ -4792,8 +4842,8 @@ function gsxServiceIdsForPlanName(name) {
 
 // Turnaround service tags: planned rule badges, with any service GSX is handling
 // (Catering, Refueling, Cleaning, Lavatory, Water, ...) replaced by its live GSX state.
-function turnaroundPlanTags(f) {
-  const plan = f.arrival_briefing?.turnaround_plan || null;
+function turnaroundPlanTags(f, forcedPlan = null) {
+  const plan = forcedPlan || f.departure_briefing?.turnaround_plan || f.arrival_briefing?.turnaround_plan || null;
   if (!plan) return { html: '', gsxNote: '' };
   const gsx = gsxGroundStatus();
   const byId = gsx?.byId || {};
@@ -4803,10 +4853,8 @@ function turnaroundPlanTags(f) {
     if (s) { used.add(id); return gsxServiceTagHtml(s); }
     return fallbackHtml;
   };
-  const plannedPower = `<span class="badge ${plan.power.mode === 'on' ? 'orange' : 'green'}" title="${esc(plan.power.detail)}">${esc(plan.power.badge)}</span>`;
   const plannedBaggage = `<span class="badge dim" title="${esc(plan.baggage.detail)}">${esc(plan.baggage.method === 'ULD' ? 'ULD cargo' : 'Bulk hold')}</span>`;
   const tags = [
-    plannedPower,
     pick('Catering', `<span class="badge dim" title="${esc(plan.catering.detail)}">${esc(plan.catering.badge)}</span>`),
     pick('Cleaning', `<span class="badge dim" title="${esc(plan.cleaning.detail)}">${esc(plan.cleaning.label)}</span>`),
     pick('Lavatory', `<span class="badge dim" title="${esc(plan.lavatory.detail)}">${esc(plan.lavatory.badge)}</span>`),
@@ -5024,9 +5072,6 @@ function renderGroundTimeCard(f) {
           ? `<strong>${esc(basis.label)}</strong>`
           : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
       </div>` : '';
-  const tagBlock = turnaroundPlanTags(f);
-  const planTags = tagBlock.html;
-  const gsxNote = tagBlock.gsxNote;
   return `
     <section class="fcard gt-card" data-card="ground-time">
       <header class="fcard-head">
@@ -5045,8 +5090,6 @@ function renderGroundTimeCard(f) {
       </div>` : ''}
       ${roleNote}
       ${nextLine}
-      ${planTags}
-      ${gsxNote}
       <form class="gt-form" id="ground-time-form" data-flight-id="${f.id}" autocomplete="off">
         <label class="gate-field gt-value"><span>Ground time</span>
           <input name="turn_value" type="number" min="1" max="10080" step="1" value="${esc(String(val))}" />
@@ -5307,7 +5350,7 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const card = `
       <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
         <div class="cd-main">
-          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'EST. OFF-BLOCKS IN'}</span>
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'OFF-BLOCKS IN'}</span>
           <strong class="cd mono${isDone || isCancelled ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : isCancelled ? 'CANCELLED' : '--:--:--'}</strong>
         </div>
         <div class="cd-next">
@@ -5316,13 +5359,13 @@ function renderCountdownCard(f, { wide = false } = {}) {
         </div>
         <div class="cd-times">
           <div>
-            <span title="Estimated off-blocks (ETD) from the filed plan">Est. off-blocks · ${esc(orig)}</span>
+            <span title="Off-blocks (ETD) from the filed plan">Off-blocks · ${esc(orig)}</span>
             <div class="cd-time-row" data-cd-off-row>${offCell.row}</div>
             <small class="mono" data-cd-off-sub>${esc(offCell.sub)}</small>
             ${f.coordinated ? `<em>filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</em>` : ''}
           </div>
           <div>
-            <span title="Estimated on-blocks (ETA) from the filed plan">Est. on-blocks · ${esc(destIata)}</span>
+            <span title="On-blocks (ETA) from the filed plan">On-blocks · ${esc(destIata)}</span>
             <div class="cd-time-row" data-cd-on-row>${onCell.row}</div>
             <small class="mono" data-cd-on-sub>${esc(onCell.sub)}</small>
             <em class="cd-live-eta" data-eta-live${liveEtaActive ? '' : ' hidden'}>${liveEtaActive ? `live ETA ${esc(_fcTime(forecast.etaMs, dTz))}` : ''}</em>
@@ -5554,7 +5597,10 @@ function renderOfpLinks(f) {
   if (f.status !== 'completed' && f.status !== 'cancelled') {
     links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight — updates only the route">Import SimBrief OFP</button>`);
   }
-  return links.join('');
+  const notice = state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id)
+    ? `<span class="ofp-import-status ${state.ofpImportNotice.ok ? 'ok' : 'error'}" role="status">${esc(state.ofpImportNotice.text)}</span>`
+    : '';
+  return links.join('') + notice;
 }
 
 async function importSimbriefIntoFlight(fid) {
@@ -5570,13 +5616,19 @@ async function importSimbriefIntoFlight(fid) {
   }
   try {
     const res = await api(`/api/flights/${fid}/import-simbrief`, { method: 'POST' });
+    state.ofpImportNotice = { fid, ok: true, text: 'Flight plan imported from SimBrief' };
     await loadFlights();
+    if (state.activeTab === 'myflight') renderMyFlightPage();
+    if (state.activeTab === 'myschedule') renderMySchedulePage();
     if (res.release_voided) {
-      toast(`${flight.flight_number} release voided — the SimBrief OFP route changed, review and sign again`);
+      toast(`${flight.flight_number} release voided - the SimBrief OFP route changed, review and sign again`);
     }
-    toast(`SimBrief OFP route imported into ${flight.flight_number}`, 'ok');
+    toast(`SimBrief flight plan imported into ${flight.flight_number}`, 'ok');
   } catch (e) {
-    toast(e.message);
+    state.ofpImportNotice = { fid, ok: false, text: `Import failed: ${e.message}` };
+    if (state.activeTab === 'myflight') renderMyFlightPage();
+    if (state.activeTab === 'myschedule') renderMySchedulePage();
+    toast(`Could not import SimBrief flight plan: ${e.message}`, 'error');
   }
 }
 
@@ -5889,8 +5941,11 @@ function renderMyFlightPage() {
 
 let MF_ROUTE_MAP = null;
 let MF_ROUTE_LAYER = null;
+let MF_ROUTE_RENDERER = null;
 let MF_ROUTE_SIG = '';
 let MF_ROUTE_FITTED = false;
+let MF_ROUTE_SIZE = '';
+let MF_ROUTE_LABELS = true;
 
 function ensureMyFlightRouteMap() {
   if (MF_ROUTE_MAP) return MF_ROUTE_MAP;
@@ -5919,10 +5974,14 @@ function ensureMyFlightRouteMap() {
       maxDataZoom: 15,
     }).addTo(map);
   }
+  MF_ROUTE_RENDERER = L.canvas({ padding: 0.4 });
   MF_ROUTE_LAYER = L.layerGroup().addTo(map);
   MF_ROUTE_MAP = map;
   if ('ResizeObserver' in window) {
     const ro = new ResizeObserver(() => {
+      const sizeKey = `${el.clientWidth}x${el.clientHeight}`;
+      if (sizeKey === MF_ROUTE_SIZE) return;
+      MF_ROUTE_SIZE = sizeKey;
       try { map.invalidateSize(); } catch (e) { /* ignore */ }
     });
     ro.observe(el);
@@ -5930,30 +5989,27 @@ function ensureMyFlightRouteMap() {
   return map;
 }
 
-function addMyFlightRouteWaypoints(layer, pts) {
+function addMyFlightRouteWaypoints(layer, pts, { labels = true } = {}) {
   const fixes = pts.filter((p) => p.id);
   fixes.forEach((wp) => {
-    if (wp.airport) {
-      L.circleMarker([wp.lat, wp.lon], {
-        radius: 4.5, color: '#d6ecff', weight: 1.8, fillColor: '#2f8fff', fillOpacity: 1, interactive: false,
-      }).addTo(layer).bindTooltip(esc(wp.id), {
-        permanent: true, direction: 'top', offset: [0, -5], className: 'mf-route-ap-tip', opacity: 1,
-      });
-      return;
-    }
-    L.marker([wp.lat, wp.lon], {
-      icon: L.divIcon({
-        className: 'mf-route-wp-icon',
-        html: '<svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true"><path d="M4 0.7 7.4 7.1H0.6Z" fill="#4fb0ff" stroke="#06121c" stroke-width="0.8"/></svg>',
-        iconSize: [8, 8],
-        iconAnchor: [4, 4],
-      }),
-      interactive: false,
+    const isAirport = Boolean(wp.airport);
+    const marker = L.circleMarker([wp.lat, wp.lon], {
+      renderer: MF_ROUTE_RENDERER || undefined,
+      radius: isAirport ? 4.6 : 2.6,
+      color: isAirport ? '#d6ecff' : '#06121c',
+      weight: isAirport ? 1.6 : 0.8,
+      fillColor: isAirport ? '#2f8fff' : '#4fb0ff',
+      fillOpacity: 1,
+      interactive: Boolean(labels),
       keyboard: false,
-      zIndexOffset: 300,
-    }).addTo(layer).bindTooltip(esc(wp.id), {
-      permanent: true, direction: 'top', offset: [0, -5], className: 'mf-route-wp-tip', opacity: 1,
     });
+    if (labels) {
+      marker.bindTooltip(esc(wp.id), {
+        permanent: true, direction: 'top', offset: [0, -4],
+        className: isAirport ? 'mf-route-ap-tip' : 'mf-route-wp-tip', opacity: 1,
+      });
+    }
+    marker.addTo(layer);
   });
 }
 
@@ -5988,11 +6044,17 @@ function updateMyFlightRouteMap(f) {
   }
   if (mapEl) mapEl.hidden = false;
   if (emptyEl) emptyEl.hidden = true;
+  const labelBtn = document.querySelector('[data-mf-route-labels]');
+  if (labelBtn) {
+    labelBtn.classList.toggle('active', MF_ROUTE_LABELS);
+    labelBtn.setAttribute('aria-pressed', MF_ROUTE_LABELS ? 'true' : 'false');
+    labelBtn.textContent = MF_ROUTE_LABELS ? 'Labels on' : 'Labels off';
+  }
   if (meta) meta.textContent = `${f.flight_number} \u00b7 ${f.origin?.icao || ''} \u2192 ${f.dest?.icao || ''} \u00b7 ${fixes.length} waypoints`;
   const map = ensureMyFlightRouteMap();
   if (!map) return;
   const sig = JSON.stringify([f.id, f.route || '', f.origin?.icao || '', f.dest?.icao || '',
-    pts.map((p) => [p.id || '', p.lat, p.lon])]);
+    MF_ROUTE_LABELS ? 'labels' : 'nolabels', pts.map((p) => [p.id || '', p.lat, p.lon])]);
   const changed = sig !== MF_ROUTE_SIG;
   if (changed) {
     MF_ROUTE_SIG = sig;
@@ -6001,10 +6063,14 @@ function updateMyFlightRouteMap(f) {
     addFlightMapRoute(MF_ROUTE_LAYER, pts, {
       color: '#4fb0ff', weight: 2.4, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
     });
-    addMyFlightRouteWaypoints(MF_ROUTE_LAYER, pts);
+    addMyFlightRouteWaypoints(MF_ROUTE_LAYER, pts, { labels: MF_ROUTE_LABELS });
   }
   if (!visible) return;
-  map.invalidateSize();
+  const sizeKey = `${mapEl?.clientWidth || 0}x${mapEl?.clientHeight || 0}`;
+  if (sizeKey !== MF_ROUTE_SIZE && mapEl?.clientWidth) {
+    MF_ROUTE_SIZE = sizeKey;
+    map.invalidateSize();
+  }
   if (changed || !MF_ROUTE_FITTED) {
     const latlngs = pts.map((p) => [p.lat, p.lon]);
     map.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30], maxZoom: 7, animate: false });
@@ -6075,6 +6141,7 @@ function renderMySchedulePage() {
         <div class="ms-actions">
           <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
           ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight">Import OFP</button>` : ''}
+          ${state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id) ? `<span class="ofp-import-status ${state.ofpImportNotice.ok ? 'ok' : 'error'}" role="status">${esc(state.ofpImportNotice.text)}</span>` : ''}
           ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
           ${isCancelled
             ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`
@@ -6265,9 +6332,9 @@ function tickCountdowns() {
     if (labelEl) {
       if (completed) labelEl.textContent = 'STATUS';
       else if (cancelled) labelEl.textContent = 'FLIGHT';
-      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'EST. OFF-BLOCKS IN';
-      else if (now < eta) labelEl.textContent = 'EST. ON-BLOCKS IN';
-      else labelEl.textContent = 'EST. ON-BLOCKS OVERDUE';
+      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
+      else if (now < eta) labelEl.textContent = 'ON-BLOCKS IN';
+      else labelEl.textContent = 'ON-BLOCKS OVERDUE';
     }
 
     // Milestones are never struck out just because the clock passed them: the OFP one is
@@ -8529,6 +8596,12 @@ function bindEvents() {
       importSimbriefIntoFlight(Number(importBtn.dataset.importSimbrief));
       return;
     }
+    if (ev.target.closest('[data-mf-route-labels]')) {
+      MF_ROUTE_LABELS = !MF_ROUTE_LABELS;
+      const lf = pickMyFlight();
+      if (lf) updateMyFlightRouteMap(lf);
+      return;
+    }
     const schedEdit = ev.target.closest('#myschedule-page [data-edit]');
     if (schedEdit) {
       const flight = findFlight(schedEdit.dataset.edit);
@@ -8786,6 +8859,7 @@ const LIVE_MAP = {
   showWind: false,
   showSatellite: false,
   showWaypoints: false,
+  lastSize: '',
   routesLayer: null,
   markersLayer: null,
   selectedLayer: null,
@@ -8988,6 +9062,9 @@ function ensureFlightMap() {
   updateFlightMapMinZoom();
   if ('ResizeObserver' in window) {
     const ro = new ResizeObserver(() => {
+      const sizeKey = `${el.clientWidth}x${el.clientHeight}`;
+      if (sizeKey === LIVE_MAP.lastSize) return;
+      LIVE_MAP.lastSize = sizeKey;
       try { map.invalidateSize(); } catch (e) { /* ignore */ }
       updateFlightMapMinZoom();
     });
@@ -9558,7 +9635,7 @@ function renderLiveMapList() {
   host.innerHTML = `
     <div class="map-list-head">${head}</div>
     ${list.map(liveMapRowHtml).join('')}
-    ${!list.length ? `<div class="map-list-empty">${q ? `No flights match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.` : ((state.flights || []).length ? 'No active or scheduled flights. Completed flights are not shown on the map.' : 'No flights filed yet. Import or file a flight plan on the Flight Plan tab.')}</div>` : ''}`;
+    ${!list.length ? `<div class="map-list-empty">${q ? `No flights match &ldquo;${esc(LIVE_MAP.query)}&rdquo;.` : ((state.flights || []).length ? 'No active flights. Scheduled and completed flights are not shown on the map.' : 'No flights filed yet. Import or file a flight plan on the Flight Plan tab.')}</div>` : ''}`;
 }
 
 function renderLiveMapSelected() {
@@ -9566,13 +9643,11 @@ function renderLiveMapSelected() {
   if (!host) return;
   const a = LIVE_MAP.selectedId ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId) : null;
   if (!a) {
-    const liveCount = LIVE_MAP.flights.filter((x) => x.status === 'live').length;
-    const upcomingCount = LIVE_MAP.flights.filter((x) => x.status === 'upcoming').length;
     host.innerHTML = `
       <div class="map-hint">
-        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : ((state.flights || []).length ? 'No active or scheduled flights' : 'No flights on the map yet')}</strong>
-        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : ((state.flights || []).length ? 'Completed flights are not shown on the map - file an upcoming flight to see it here.' : 'File or import a flight plan and its route will appear here.')}</span>
-        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#e5484d"></i>${liveCount} active</span><span><i class="map-dot" style="background:#e39a1f"></i>${upcomingCount} scheduled</span><span><i class="map-dot" style="background:#6fb43c"></i>${LIVE_MAP.flights.length} total</span></div>` : ''}
+        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : ((state.flights || []).length ? 'No active flights' : 'No flights on the map yet')}</strong>
+        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : ((state.flights || []).length ? 'The map shows active flights only - scheduled and completed flights are hidden.' : 'File or import a flight plan and its route will appear here once it is active.')}</span>
+        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#e5484d"></i>${LIVE_MAP.flights.length} active</span></div>` : ''}
       </div>`;
     return;
   }
@@ -9617,8 +9692,8 @@ function renderLiveMapSelected() {
       <div class="map-sel-names">${esc(routeOrigin)} &rarr; ${esc(routeDest)}</div>
       ${progressHtml}
       <div class="map-stats">
-        <div><span>EST. OFF-BLOCKS</span><b class="mono">${esc(showTime(f.etd_utc, oTz))}</b></div>
-        <div><span>EST. ON-BLOCKS</span><b class="mono">${esc(showTime(f.eta_utc, dTz))}</b></div>
+        <div><span>OFF-BLOCKS</span><b class="mono">${esc(showTime(f.etd_utc, oTz))}</b></div>
+        <div><span>ON-BLOCKS</span><b class="mono">${esc(showTime(f.eta_utc, dTz))}</b></div>
         <div><span>AIR TIME</span><b class="mono">${esc(fmtFlightMinutes(airTimeMin(f)))}</b></div>
       </div>
       <div class="map-stats">
@@ -9641,9 +9716,8 @@ function renderLiveMapSide() {
 function updateLiveMapChrome() {
   const countEl = $('#map-count');
   if (countEl) {
-    const liveCount = LIVE_MAP.flights.filter((a) => a.status === 'live').length;
     countEl.textContent = LIVE_MAP.builtAt
-      ? `${LIVE_MAP.flights.length} flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 ${liveCount} active`
+      ? `${LIVE_MAP.flights.length} active flight${LIVE_MAP.flights.length === 1 ? '' : 's'}`
       : '';
   }
   const statusEl = $('#map-status');
@@ -9676,7 +9750,7 @@ function updateLiveMapChrome() {
 function refreshLiveMapAfterFlights() {
   const now = Date.now();
   LIVE_MAP.flights = (state.flights || [])
-    .filter((f) => f && f.status !== 'cancelled' && f.status !== 'completed')
+    .filter((f) => f && f.status === 'live')
     .map((f) => liveMapRecordFromFlight(f, now))
     .filter(Boolean);
   LIVE_MAP.builtAt = now;
@@ -9685,7 +9759,13 @@ function refreshLiveMapAfterFlights() {
   }
   const map = ensureFlightMap();
   if (map) {
-    try { map.invalidateSize(); } catch (e) { /* ignore */ }
+    const el = $('#live-map');
+    const sizeKey = el ? `${el.clientWidth}x${el.clientHeight}` : '';
+    if (sizeKey && sizeKey !== LIVE_MAP.lastSize) {
+      LIVE_MAP.lastSize = sizeKey;
+      try { map.invalidateSize(); } catch (e) { /* ignore */ }
+      updateFlightMapMinZoom();
+    }
   }
   renderLiveMapSide();
   updateLiveMapChrome();

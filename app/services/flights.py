@@ -159,19 +159,58 @@ def _next_leg(conn: sqlite3.Connection, flight: dict) -> dict | None:
     return nxt
 
 
+def _carried_departure_gate(conn: sqlite3.Connection, flight: dict) -> dict | None:
+    """Return the previous leg's arrival gate when this flight is its return leg."""
+    aircraft_id = flight.get("aircraft_id")
+    origin_id = flight.get("origin_id")
+    if not aircraft_id or not origin_id:
+        return None
+    filed = flight.get("filed_etd_utc") or flight.get("etd_utc")
+    items = rows(
+        conn,
+        """SELECT id, flight_number, arr_gate, simbrief_params_json, filed_etd_utc
+           FROM flight
+           WHERE aircraft_id = ? AND dest_id = ? AND id != ?
+             AND COALESCE(TRIM(arr_gate), '') != ''
+           ORDER BY filed_etd_utc DESC, id DESC""",
+        (aircraft_id, origin_id, flight.get("id")),
+    )
+    for prev in items:
+        if opsmeta.is_cancelled(prev.get("simbrief_params_json")):
+            continue
+        if filed and prev.get("filed_etd_utc"):
+            if prev["filed_etd_utc"] > filed:
+                continue
+            if prev["filed_etd_utc"] == filed and flight.get("id") is not None and prev["id"] > flight["id"]:
+                continue
+        gate = (prev.get("arr_gate") or "").strip()
+        if gate:
+            return {"flight_id": prev["id"], "flight_number": prev.get("flight_number"), "gate": gate}
+    return None
+
+
 def _gate_state(conn: sqlite3.Connection, flight: dict) -> dict:
-    """Gates exactly as typed by the pilot: no lookup, no suggested stand, no carry-over."""
+    """Gates typed by the pilot; the return leg inherits the previous arrival gate."""
     stored_dep = (flight.get("dep_gate") or "").strip() or None
     stored_arr = (flight.get("arr_gate") or "").strip() or None
-    source = "manual" if (stored_dep or stored_arr) else None
+    carried = None if stored_dep else _carried_departure_gate(conn, flight)
+    dep = stored_dep or (carried["gate"] if carried else None)
+    if stored_dep:
+        dep_source = "manual"
+    elif carried:
+        dep_source = "turnaround"
+    else:
+        dep_source = None
+    arr_source = "manual" if stored_arr else None
+    source = "manual" if (stored_dep or stored_arr) else ("turnaround" if carried else None)
     return {
-        "departure": stored_dep,
+        "departure": dep,
         "arrival": stored_arr,
-        "departure_source": source if stored_dep else None,
-        "arrival_source": source if stored_arr else None,
-        "carried_from": None,
+        "departure_source": dep_source,
+        "arrival_source": arr_source,
+        "carried_from": carried,
         "source": source,
-        "source_label": "Manual" if source else None,
+        "source_label": "Manual" if source == "manual" else ("Turnaround" if source == "turnaround" else None),
         "ref": None,
         "departure_filed": stored_dep,
         "arrival_filed": stored_arr,
@@ -1396,26 +1435,29 @@ TIMING_DELAYED_MAX_MIN = 44
 
 
 def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
-    """Green ON TIME (0-14 min), orange DELAYED (15-44), red LATE (45+).
+    """Green ON TIME (0-14 min), orange DELAYED (15-44), red LATE (45+), blue EARLY.
 
-    The delay is the largest of the turnaround shift away from the filed ETD
-    and any actual departure/arrival delay reported by the tracker. Projected
-    actuals (landing without in-block, take-off without landing/in-block) are
-    converted to a projected in-block delay the same way the chain computes the
-    next turnaround, so the timing colour and the revised next ETD always agree:
-    landing + scheduled taxi-in, or take-off + remaining block time.
+    Delay is measured against the scheduled arrival (ETA) from the actual in-block,
+    projected landing + taxi-in, or - while still airborne with only departure data -
+    the departure delay. An early departure never flags the flight EARLY by itself:
+    EARLY only applies when the actual arrival beats the schedule. Projected actuals
+    (landing without in-block, take-off without landing/in-block) are converted to a
+    projected in-block delay the same way the chain computes the next turnaround, so
+    the timing colour and the revised next ETD always agree.
     """
     filed = parse_iso(record["filed_etd_utc"])
     delay = max(0, minutes_between(filed, parse_iso(record["etd_utc"])))
     basis = "turnaround"
     block = int(record.get("block_min") or 0)
-    scheduled_arrival = filed + timedelta(minutes=block)
-    # Signed difference for the most advanced actual/projection: negative means running early.
-    actual_diff = None
-    actual_basis = None
+    eta_raw = record.get("eta_utc")
+    scheduled_arrival = parse_iso(eta_raw) if eta_raw else filed + timedelta(minutes=block)
+    arrival_diff = None
+    arrival_basis = None
+    departure_diff = None
+    departure_basis = None
     if record.get("actual_in_utc"):
-        actual_diff = minutes_between(scheduled_arrival, parse_iso(record["actual_in_utc"]))
-        actual_basis = "actual_in"
+        arrival_diff = minutes_between(scheduled_arrival, parse_iso(record["actual_in_utc"]))
+        arrival_basis = "actual_in"
     elif record.get("actual_on_utc"):
         projected = parse_iso(record["actual_on_utc"])
         if conn is not None:
@@ -1424,8 +1466,8 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
                     conn, record.get("dest_id"), "max_taxi_in", 10
                 )
             )
-        actual_diff = minutes_between(scheduled_arrival, projected)
-        actual_basis = "actual_on"
+        arrival_diff = minutes_between(scheduled_arrival, projected)
+        arrival_basis = "actual_on"
     elif record.get("actual_off_utc"):
         scheduled_takeoff = filed
         if conn is not None:
@@ -1434,13 +1476,15 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
                     conn, record.get("origin_id"), "max_taxi_out", 20
                 )
             )
-        actual_diff = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
-        actual_basis = "actual_off"
+        departure_diff = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
+        departure_basis = "actual_off"
     elif record.get("actual_out_utc"):
-        actual_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
-        actual_basis = "actual_out"
-    if actual_diff is not None and actual_diff > delay:
-        delay, basis = actual_diff, actual_basis
+        departure_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
+        departure_basis = "actual_out"
+    if arrival_diff is not None and arrival_diff > delay:
+        delay, basis = arrival_diff, arrival_basis
+    elif departure_diff is not None and departure_diff > delay:
+        delay, basis = departure_diff, departure_basis
     delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
     early_min = 0
@@ -1450,11 +1494,11 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
         code, label = "late", "LATE"
     elif delay > TIMING_ON_TIME_MAX_MIN:
         code, label = "delayed", "DELAYED"
-    elif actual_diff is not None and actual_diff <= -1:
-        # Running early (actual/projected earlier than schedule) and not delayed elsewhere.
+    elif arrival_diff is not None and arrival_diff <= -1 and delay <= 0:
+        # Arrived/projected in-block earlier than schedule and not delayed elsewhere.
         code, label = "early", "EARLY"
-        early_min = -int(actual_diff)
-        basis = actual_basis or basis
+        early_min = -int(arrival_diff)
+        basis = arrival_basis or basis
     else:
         code, label = "on_time", "ON TIME"
     return {
@@ -1702,6 +1746,17 @@ def flight_payload(
         "runways": origin_runways,
         "metar_station": origin_airport.get("icao") or pf.get("origin_icao"),
     }
+    origin_turn = chain.turnaround_for(conn, aircraft_ctx, pf["origin_id"])
+    origin_next_leg = {
+        "flight_number": pf["flight_number"],
+        "dest_icao": pf["dest_icao"],
+        "dest_iata": pf["dest_iata"],
+        "block_min": int(pf["block_min"] or 0),
+        "etd_utc": pf["etd_utc"],
+    }
+    departure_briefing["turnaround_plan"] = _turnaround_plan(
+        origin_airport, origin_turn, next_leg=origin_next_leg, fallback_eta_utc=pf["etd_utc"]
+    )
 
     position = json.loads(pf["position_json"]) if pf.get("position_json") else None
     origin_tz = pf["origin_tz"] or "UTC"
@@ -2272,6 +2327,66 @@ def list_flights(
     return [flight_payload(conn, item["id"], now) for item in ids]
 
 
+async def _fetch_matching_ofp(
+    conn: sqlite3.Connection, flight_id: int, base: dict, pilot: str
+) -> dict:
+    """Fetch the newest SimBrief OFP matching this flight (latest or static_id).
+
+    SimBrief can keep an older OFP under the flight's static_id while the pilot has
+    generated a newer flight plan; compare both and prefer the newest matching one.
+    """
+    from . import simbrief as simbrief_service
+
+    origin_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["origin_id"],)) or {}
+    dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
+    base_origin = str(origin_row.get("icao") or "").upper()
+    base_dest = str(dest_row.get("icao") or "").upper()
+    base_digits = "".join(ch for ch in str(base.get("flight_number") or "") if ch.isdigit())
+
+    def matches(payload: dict) -> bool:
+        origin = str((payload.get("origin") or {}).get("icao_code") or "").upper()
+        dest = str((payload.get("destination") or {}).get("icao_code") or "").upper()
+        if origin != base_origin or dest != base_dest:
+            return False
+        general = payload.get("general") or {}
+        number, _airline = simbrief_service._flight_number(
+            general, payload.get("aircraft") or {}, payload.get("atc") or {}
+        )
+        num_digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+        if base_digits and num_digits and base_digits != num_digits:
+            return False
+        return True
+
+    candidates: list[tuple[int, int, dict]] = []
+    errors: list[Exception] = []
+    latest_error: Exception | None = None
+    for static_id in (static_id_for(flight_id), None):
+        try:
+            payload = await simbrief_service._fetch_ofp_json(pilot, static_id=static_id)
+        except simbrief_service.SimBriefError as exc:
+            errors.append(exc)
+            if static_id is None:
+                latest_error = exc
+            continue
+        if not isinstance(payload, dict) or not matches(payload):
+            continue
+        try:
+            generated = int(str((payload.get("params") or {}).get("time_generated") or "0").strip())
+        except (TypeError, ValueError):
+            generated = 0
+        candidates.append((generated, 1 if static_id is None else 0, payload))
+    if candidates:
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return candidates[0][2]
+    if latest_error is not None:
+        raise latest_error
+    if errors and len(errors) == 2:
+        raise errors[0]
+    raise ValueError(
+        "SimBrief has no OFP for this flight - generate it from the SimBrief link first."
+    )
+
+
 async def import_simbrief(
     conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
 ) -> dict:
@@ -2293,32 +2408,7 @@ async def import_simbrief(
     dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
     base_origin = str(origin_row.get("icao") or "").upper()
     base_dest = str(dest_row.get("icao") or "").upper()
-
-    payload = None
-    try:
-        payload = await simbrief_service._fetch_ofp_json(
-            pilot, static_id=static_id_for(flight_id)
-        )
-    except simbrief_service.SimBriefError:
-        payload = None
-    if payload is None:
-        latest = await simbrief_service._fetch_ofp_json(pilot, None)
-        origin = str((latest.get("origin") or {}).get("icao_code") or "").upper()
-        dest = str((latest.get("destination") or {}).get("icao_code") or "").upper()
-        general = latest.get("general") or {}
-        number, _airline = simbrief_service._flight_number(
-            general, latest.get("aircraft") or {}, latest.get("atc") or {}
-        )
-        same_route = (
-            origin == base_origin
-            and dest == base_dest
-            and (not number or str(number).upper() == str(base.get("flight_number") or "").upper())
-        )
-        if not same_route:
-            raise ValueError(
-                "SimBrief has no OFP for this flight - generate it from the SimBrief link first."
-            )
-        payload = latest
+    payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
 
     fleet = rows(
         conn,
@@ -2352,7 +2442,9 @@ async def import_simbrief(
             opsmeta.parse_params(base.get("simbrief_params_json")), plan
         )
         patch["simbrief_params"] = params
-    return update_flight(conn, flight_id, patch, now)
+    result = update_flight(conn, flight_id, patch, now)
+    result["route_imported"] = True
+    return result
 
 
 async def refresh_ofp_plan(
@@ -2373,32 +2465,7 @@ async def refresh_ofp_plan(
     pilot = runtime_settings.simbrief_user(conn)
     if not pilot:
         raise ValueError("Set your SimBrief Pilot ID in Settings to load the OFP wind/TOD plan.")
-    static_id = static_id_for(flight_id)
-    payload = None
-    try:
-        payload = await simbrief_service._fetch_ofp_json(pilot, static_id=static_id)
-    except simbrief_service.SimBriefError:
-        payload = None
-    if payload is None:
-        latest = await simbrief_service._fetch_ofp_json(pilot, None)
-        origin = str((latest.get("origin") or {}).get("icao_code") or "").upper()
-        dest = str((latest.get("destination") or {}).get("icao_code") or "").upper()
-        general = latest.get("general") or {}
-        number, _airline = simbrief_service._flight_number(
-            general, latest.get("aircraft") or {}, latest.get("atc") or {}
-        )
-        origin_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["origin_id"],)) or {}
-        dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
-        same_route = (
-            origin == str(origin_row.get("icao") or "").upper()
-            and dest == str(dest_row.get("icao") or "").upper()
-            and (not number or str(number).upper() == str(base.get("flight_number") or "").upper())
-        )
-        if not same_route:
-            raise ValueError(
-                "SimBrief has no OFP for this flight — generate it from the SimBrief link first."
-            )
-        payload = latest
+    payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
     plan = simbrief_service.extract_ofp_plan(payload)
     if not plan:
         raise ValueError("The SimBrief OFP has no navlog to build the wind/TOD forecast from.")

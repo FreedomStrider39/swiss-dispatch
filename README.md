@@ -277,13 +277,15 @@ Fin and Mode-S (`hexcode`) fill themselves from the flight number and the select
 airframe. The form fields are locked/auto-filled, and the prefill link enforces the same values.
 
 **Import SimBrief OFP for a scheduled flight**: every scheduled (not completed/cancelled) flight
-shows **Import OFP** on My schedule and **Import SimBrief OFP** on My flight details. It pulls
-the latest SimBrief OFP for that flight (`DISPATCH_{id}` first, otherwise the latest OFP when
-the route and flight number match) and updates **only the flight's route**
-(`POST /api/flights/{id}/import-simbrief`); alternate, flight level, cost index, passengers,
-block time, scheduled times and SimBrief params keep the values filed in Dispatch. A route
-change voids a signed release. A SimBrief OFP for a different route is rejected. Completed
-flights cannot be imported/amended.
+shows **Import OFP** on My schedule and **Import SimBrief OFP** on My flight details. It fetches
+both the flight's `DISPATCH_{id}` OFP and your latest SimBrief OFP, keeps the newest one that
+matches the flight's origin/destination and flight number, and updates **only the flight's
+route** plus the internal OFP navlog snapshot (`POST /api/flights/{id}/import-simbrief`);
+alternate, flight level, cost index, passengers, block time, scheduled times and SimBrief
+params keep the values filed in Dispatch. A visible inline confirmation appears next to the
+button ("Flight plan imported from SimBrief") or a red error message if the import failed,
+and a toast repeats the result. A different route is rejected. Completed flights cannot be
+imported/amended.
 
 **Aircraft-location rule**: a flight must depart from where its aircraft is - the destination of
 its last non-cancelled flight in filed order, or the home base `LSZH` for an airframe that has
@@ -473,7 +475,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   the **Gates** section on the **My flight** page and press **Save gates** (the **Departure** tab
   on Flights shows the same gates read-only). Gates are shown on the
   flight slip (`Gate A48 → B12` badge), in the Gates section summary (`ZRH A48 → BER B12`) and
-  in the flight release sheet (`Gates` fact). There is no automatic carry-over between flights.
+  in the flight release sheet (`Gates` fact). For a turnaround the previous leg's **arrival
+  gate automatically becomes the departure gate of the return flight** (shown with a small
+  "Carried from ... arrival gate" note) until you type a different departure gate.
 - No lookup, no suggestions and no borrowed stands: if you want a gate filled, type it yourself
   (or use the airport's / Google Flights' own website).
 - Inputs accept letters, numbers, spaces and `- / .` (max 12 characters, normalised to upper
@@ -539,7 +543,9 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     waypoints (named waypoint markers, key labels at world zoom and all labels when zoomed
     in) so you can see where all routes are flying; default off keeps unselected flights
     route-free.
-  The `All / Active / Scheduled` filter applies to both map and list; search by
+  The Home map shows **active flights only** (scheduled/upcoming and completed flights are
+  hidden); plane icons are white with a thin red outline. The `All / Active` filter applies
+  to both map and list; search by
   flight, route, registration, type or gate. Click a flight (or pick one from the list) to
   highlight its route and show a side card with status / timing chips, airports, % flown,
   distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
@@ -628,11 +634,13 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   whole filed route string. While GSX is live on the ground the status chip and countdown
   phase show GSX's actual phase word (BOARDING, DEBOARDING, CATERING, REFUELING, ...) instead
   of SCHEDULED / ON STAND. Two columns:
-  - **Operations** - **Pre-flight order** guide (6 numbered steps with pop-up tooltips on\n    hover/tap: OFP -> sign release -> gates -> turnaround & services -> ground time -> follow\n    live), countdown, Timeline, **Gates** (editable inputs + **Save gates**), ground
-    time after this flight, **Flight release**, Turnaround after this flight, **Turnaround
-    before departure**, **Turnaround services** (rule-based services + equipment and handling
-    notes at the destination, configuration-change services), **Open OFP** / **Generate on
-    SimBrief**, the flight plan log and remarks.
+  - **Operations** - **Pre-flight order** guide (6 numbered steps with pop-up tooltips on\n    hover/tap: OFP -> sign release -> gates -> turnaround & services -> ground time -> follow\n    live), countdown, Timeline, **Gates** (editable inputs + **Save gates**), **Flight
+    release**, **Open OFP** / **Generate on SimBrief**, the flight plan log and remarks.
+    All turnaround content lives in the collapsible **Turnaround** dropdown in the Briefing
+    column: **Turnaround before departure**, **Turnaround after this flight** (ground time,
+    outstation/next sector) and a nested **Services** dropdown for the current departure
+    turnaround listing only the **required handling** items plus GSX live states (oval
+    service tags, no APU tag).
   - **Briefing** - Flight forecast, Live tracking, one **Weather** card whose Arrival and
     Departure airport boards cross-fade every 12 s, then the **Arrival** and **Departure**
     airport cards. Each airport card shows the airport info and that flight's arrival or
@@ -645,22 +653,20 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     Briefing column; the transition between the timing-coloured half of the wide countdown
     card and the aircraft photo is faded. Flight numbers use the normal white (dark theme) /
     ink text colour instead of red (cancelled flights stay red).
-  - Destination **Turnaround after this flight** includes the home-base/outstation badge,
-    turnaround time, outstation note, next sector, service tags (APU, catering, cleaning,
-    lavatory, water, fuel, baggage) and the ground-time override; **Turnaround services**
-    keeps the standard/additional services and handling notes without repeating them in the
-    Arrival card. While GSX is live on the ground, its actual service states replace the
-    planned badges/labels: Catering, Refueling, Cleaning, Lavatory, Water, Boarding,
-    Deboarding, GPU, De-icing, Pushback, Jetway and Stairs show GSX's Requested / In
-    progress / Completed state (plus a "Ground services from GSX" line with the GSX phase,
-    handling and fuel operators); the status updates every 5 s.
+  - The destination **Turnaround after this flight** card includes the home-base/outstation
+    badge, turnaround time, outstation note, next sector and the ground-time override; the
+    nested **Services** dropdown (under Turnaround) carries the required handling list and the
+    GSX live service states (Catering, Refueling, Cleaning, Lavatory, Water, Boarding,
+    Deboarding, GPU, De-icing, Pushback, Jetway, Stairs) with a "Ground services from GSX"
+    line, updated every 3 s.
   Below the two columns, the **Route map** card shows the flight's real SimBrief OFP route
   on the same dark Leaflet + Protomaps map as the Home page: the route line and every waypoint
-  (with its name and origin/destination labels) are drawn in blue, fitted to the whole route.
-  It only draws the stored SimBrief OFP navlog route (never a simple origin-destination arc)
-  and shows a clear message until that route is available; the navlog is refreshed
-  automatically when missing or missing frequencies, and when **Import SimBrief OFP** updates
-  the route.
+  are drawn in blue, fitted to the whole route. A **Labels on / Labels off** button toggles
+  the waypoint labels; waypoints are canvas circles (fast) and the map is only resized/redrawn
+  when the route or container size actually changes, keeping it smooth. It only draws the
+  stored SimBrief OFP navlog route (never a simple origin-destination arc) and shows a clear
+  message until that route is available; the navlog is refreshed automatically when missing
+  or missing frequencies, and when **Import SimBrief OFP** updates the route.
   Other pilots never see this page's flights or the release; in single-pilot local mode every
   flight is yours.
 - **My schedule page (top-level, owner only)**: your flights in agenda order - **Active now**,
@@ -1174,3 +1180,32 @@ Tracker failures are surfaced as `tracker.error` with HTTP 200 so the rotation s
 4. METAR/TAF decoder, go/no-go vs minima, runway in use with confidence
 5. ~~Airframe database, registration lookup, profile cards~~; live refresh of ElevateX flight details/positions
 6. Gantt board, recovery advisor, delay codes, duty/curfew constraints
+
+## Sharing SWISS Dispatch with other pilots
+
+**GitHub Pages is not enough by itself.** GitHub Pages only serves static HTML/CSS/JS; this
+app is a Python FastAPI backend plus a local SQLite database, SimBrief/tracker API calls,
+local GSX/Couatl access and a native WebView2 desktop shell. None of that can run on GitHub
+Pages. You can still use a GitHub Pages site as a simple landing/download page that links to
+the latest GitHub Release.
+
+The ready-to-use distribution today is the **Windows executable on GitHub Releases**
+(`dist\SWISS Dispatch.exe`, built automatically by the `v*` tag workflow, with
+`latest.json` for auto-updates). To share it with other pilots:
+
+1. Push a version tag (for example `v1.0.0`); the GitHub Actions workflow runs the tests,
+   builds the exe and publishes the GitHub Release with `SWISS-Dispatch.exe` + `latest.json`.
+2. Send pilots to the Release page:
+   `https://github.com/FreedomStrider39/swiss-dispatch/releases/latest` (or a small GitHub
+   Pages download page linking there). They download `SWISS-Dispatch.exe` and run it - no
+   Python install needed. Existing copies auto-update from the latest release.
+3. Each pilot configures their own SimBrief Pilot ID, tracker (ElevateX or Volanta) and,
+   if desired, signs in so profiles/fleet can sync through Supabase; flights/GSX/tracking
+   data remain local in `%LOCALAPPDATA%\SWISSDispatch` unless cloud sync is configured.
+4. Keep the exe code-signed (or publish SHA-256 alongside it) so pilots can verify downloads.
+
+A true browser-based multi-user deployment (no install) would require moving the FastAPI
+backend and SQLite to a hosted server (Render/Fly.io/Railway/Azure) with real authentication,
+and separately solving MSFS/GSX access (which only exists on each pilot's PC). Until that
+separate hosted-service project is built, GitHub Releases + the desktop exe is the practical
+way to share Dispatch with other pilots.

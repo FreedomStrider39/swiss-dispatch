@@ -1799,6 +1799,31 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             client.delete(f"/api/flights/{flight['id']}")
 
 
+def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):
+    old = _simbrief_payload()
+    old["params"]["time_generated"] = "1797800000"
+    old["general"]["route"] = "OLD1 DCT OLD2"
+    newer = _simbrief_payload()
+    newer["params"]["time_generated"] = "1797900000"
+    newer["general"]["route"] = "NEW1 DCT NEW2"
+
+    calls = []
+    async def fake_fetch(pilot, static_id=None):
+        calls.append(static_id)
+        return old if static_id else newer
+    monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456"})
+        flight = file_flight(client)
+        try:
+            res = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
+            assert res.status_code == 200, res.text
+            assert res.json()["flight"]["route"] == "NEW1 DCT NEW2"
+            assert calls[0] == f"DISPATCH_{flight['id']}" and calls[1] is None
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
 def test_simbrief_import_errors_surface_clearly(monkeypatch):
     async def unknown_user(pilot):
         raise simbrief_service.SimBriefError(
@@ -1840,6 +1865,18 @@ def test_timing_codes_thresholds_and_actuals():
     # Cancelled/diverted flights are always red LATE.
     assert flight_timing({**base, "track_status": "diverted"})["code"] == "late"
     assert flight_timing({**base, "track_status": "cancelled"})["label"] == "LATE"
+
+    # An early departure is not EARLY by itself; a delayed arrival still wins.
+    early_dep = flight_timing({**base, "actual_out_utc": "2027-06-15T04:20:00Z"})
+    assert early_dep["code"] == "on_time" and early_dep["early_min"] == 0
+    early_dep_late_arrival = flight_timing({
+        **base,
+        "actual_out_utc": "2027-06-15T04:20:00Z",
+        "actual_in_utc": "2027-06-15T06:10:00Z",
+    })
+    assert early_dep_late_arrival["code"] == "delayed"
+    assert early_dep_late_arrival["delay_min"] == 30
+    assert early_dep_late_arrival["basis"] == "actual_in"
 
 
 def test_palma_turnaround_and_thirty_minute_delay_light():
@@ -2528,12 +2565,15 @@ def test_flight_gates_are_manual_only():
         assert saved.json()["flight"]["events"][0]["kind"] == "gate"
         assert "A48" in saved.json()["flight"]["events"][0]["detail"]
 
-        # Nothing is carried over to the next leg on the same aircraft: its departure gate
-        # stays empty until the pilot types one.
+        # The return leg inherits the previous leg's arrival gate as its departure gate.
         listed = {f["id"]: f for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]}
-        assert listed[second["id"]]["gates"]["departure"] is None
-        assert listed[second["id"]]["gates"]["departure_source"] is None
-        assert listed[second["id"]]["gates"]["carried_from"] is None
+        carried = listed[second["id"]]["gates"]
+        assert carried["departure"] == "B12"
+        assert carried["departure_source"] == "turnaround"
+        assert carried["source"] == "turnaround" and carried["source_label"] == "Turnaround"
+        assert carried["carried_from"] == {
+            "flight_id": first["id"], "flight_number": "LX1022", "gate": "B12",
+        }
 
         # Typing gates on the second leg works the same way.
         saved2 = client.patch(
