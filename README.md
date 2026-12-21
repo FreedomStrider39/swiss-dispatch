@@ -483,13 +483,18 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   **same tile source and black style as the ElevateX public map**
   (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
   bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed
-  SWISS Dispatch flights** - not real-world traffic - as proper plane icons on great-circle
-  route arcs coloured by timing (green on time, orange delayed, red late): scheduled flights
-  sit at their origin, completed flights at their destination (dashed route), and active
-  flights follow the tracker position when available (otherwise interpolated along the route
-  by elapsed time). Map layer toggles:
-  - **Routes** - show/hide the route arc of every flight (the selected flight's route is always
-    drawn: full route dashed, flown part solid white, origin/destination markers and labels).
+  SWISS Dispatch flights** - not real-world traffic. Route lines are **white dotted lines**
+  drawn through the **whole SimBrief OFP navlog with its waypoints** (falling back to a
+  great-circle arc when a flight has no OFP plan); waypoint dots are shown along every route
+  and labelled on the selected flight (key fixes at low zoom, all fixes at zoom 4+). Aircraft
+  are **white plane icons with a red outline**, rotated to their heading; **red dots with
+  labels mark the home bases ZRH (LSZH) and GVA (LSGG)**. Scheduled flights sit at their
+  origin; active flights follow the tracker position when available (otherwise interpolated
+  along the route by elapsed time) with the dotted route running ahead and behind them;
+  **completed flights leave no aircraft on the map** (only their dotted completed routes
+  remain while Routes is on, or whenever the Completed filter is selected). Map layer toggles:
+  - **Routes** - show/hide the white dotted SimBrief route + waypoint dots of every flight
+    (the selected flight's route is always drawn with its waypoint labels).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
   - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
     strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).

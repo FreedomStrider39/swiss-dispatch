@@ -7992,6 +7992,7 @@ const LIVE_MAP = {
   query: '',
   fitted: false,
   map: null,
+  basesLayer: null,
   baseLayer: null,
   satelliteLayer: null,
   satelliteLabelsLayer: null,
@@ -8012,6 +8013,10 @@ const LIVE_MAP = {
 const FLIGHT_MAP_TILE_URL = 'https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=c912aee6cdb088e7';
 const FLIGHT_MAP_ATTRIBUTION = '&copy; <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', delayed: '#e39a1f', late: '#e5484d' };
+const FLIGHT_MAP_BASES = [
+  { iata: 'ZRH', icao: 'LSZH', lat: 47.4647, lon: 8.5492 },
+  { iata: 'GVA', icao: 'LSGG', lat: 46.2381, lon: 6.1090 },
+];
 
 function liveMapDistanceNm(lat1, lon1, lat2, lon2) {
   const radiusNm = 3440.065;
@@ -8188,9 +8193,14 @@ function ensureFlightMap() {
   );
   LIVE_MAP.windLayer = createFlightMapWindLayer();
   LIVE_MAP.map = map;
+  LIVE_MAP.basesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
+  addFlightMapBases();
+  map.on('zoomend', () => {
+    if (LIVE_MAP.selectedId) drawFlightMapSelection();
+  });
   map.on('click', () => {
     if (!LIVE_MAP.selectedId) return;
     LIVE_MAP.selectedId = null;
@@ -8204,6 +8214,35 @@ function ensureFlightMap() {
     ro.observe(el);
   }
   return map;
+}
+
+function addFlightMapBases() {
+  if (!LIVE_MAP.basesLayer) return;
+  LIVE_MAP.basesLayer.clearLayers();
+  const configured = ((state.meta && state.meta.home_bases) || ['LSZH', 'LSGG']).map((c) => String(c).toUpperCase());
+  const active = new Set(configured);
+  for (const base of FLIGHT_MAP_BASES) {
+    if (active.size && !active.has(base.icao)) continue;
+    L.circleMarker([base.lat, base.lon], {
+      radius: 5.5,
+      color: '#ffffff',
+      weight: 1.6,
+      fillColor: '#e2001a',
+      fillOpacity: 1,
+      interactive: false,
+    }).addTo(LIVE_MAP.basesLayer);
+    L.marker([base.lat, base.lon], {
+      icon: L.divIcon({
+        className: 'fmap-base-icon',
+        html: `<span class="fmap-base-label">${base.iata}</span>`,
+        iconSize: [34, 16],
+        iconAnchor: [17, 24],
+      }),
+      interactive: false,
+      keyboard: false,
+      zIndexOffset: 800,
+    }).addTo(LIVE_MAP.basesLayer);
+  }
 }
 
 function createFlightMapWindLayer() {
@@ -8432,12 +8471,15 @@ function flightMapPlaneIcon(a, { size = 24, selected = false } = {}) {
   });
 }
 
-// Split a great-circle point list into segments that do not cross the antimeridian.
+// Split a route point list into segments that do not cross the antimeridian.
 function flightMapArcSegments(points) {
   const segments = [];
   let current = [];
   let prevLon = null;
-  for (const [lat, lon] of points) {
+  for (const p of points) {
+    const lat = Array.isArray(p) ? p[0] : p.lat;
+    const lon = Array.isArray(p) ? p[1] : p.lon;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     if (prevLon !== null && Math.abs(lon - prevLon) > 180) {
       if (current.length > 1) segments.push(current);
       current = [];
@@ -8449,15 +8491,70 @@ function flightMapArcSegments(points) {
   return segments;
 }
 
+// Route of a flight: the whole SimBrief OFP navlog through its waypoints when available,
+// otherwise a great-circle fallback between origin and destination.
 function flightMapRoutePoints(a) {
-  if (!a.dest) return [];
-  return liveMapGreatCircle(a.origin.lat, a.origin.lon, a.dest.lat, a.dest.lon, 72);
+  const f = a.ref || {};
+  const o = a.origin, d = a.dest;
+  const fixes = f.ofp_plan && Array.isArray(f.ofp_plan.fixes) ? f.ofp_plan.fixes : [];
+  const airportIds = new Set([o?.iata, o?.icao, d?.iata, d?.icao]
+    .filter(Boolean).map((v) => String(v).toUpperCase()));
+  const valid = fixes
+    .map((x) => {
+      const id = String(x.id || '');
+      return {
+        lat: Number(x.lat), lon: Number(x.lon), id, via: x.via || '', st: x.st || '',
+        airport: airportIds.has(id.toUpperCase()),
+      };
+    })
+    .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lon) && x.lat !== 0 && x.lon !== 0);
+  if (valid.length >= 2) {
+    const pts = [];
+    if (o && liveMapDistanceNm(o.lat, o.lon, valid[0].lat, valid[0].lon) > 2) {
+      pts.push({ lat: o.lat, lon: o.lon, id: o.iata || o.icao || '', airport: true });
+    }
+    for (const wp of valid) pts.push(wp);
+    const last = valid[valid.length - 1];
+    if (d && liveMapDistanceNm(d.lat, d.lon, last.lat, last.lon) > 2) {
+      pts.push({ lat: d.lat, lon: d.lon, id: d.iata || d.icao || '', airport: true });
+    }
+    return pts;
+  }
+  if (!o || !d) return [];
+  return liveMapGreatCircle(o.lat, o.lon, d.lat, d.lon, 72).map(([lat, lon]) => ({ lat, lon }));
 }
 
 function addFlightMapRoute(layer, points, options) {
   for (const seg of flightMapArcSegments(points)) {
     L.polyline(seg, options).addTo(layer);
   }
+}
+
+function addFlightMapWaypoints(layer, points, { labelled = false, map = null } = {}) {
+  const fixPts = points.filter((p) => !p.airport && p.id);
+  if (!fixPts.length) return;
+  const zoom = map ? map.getZoom() : 2;
+  const showAll = labelled && zoom >= 4;
+  const labelEvery = Math.max(1, Math.ceil(fixPts.length / 7));
+  fixPts.forEach((wp, idx) => {
+    const isKey = idx === 0 || idx === fixPts.length - 1 || /TOC|TOD/i.test(wp.id) || idx % labelEvery === 0;
+    const showLabel = labelled && (showAll || isKey);
+    const cm = L.circleMarker([wp.lat, wp.lon], {
+      radius: showLabel ? 3 : (labelled ? 2.3 : 1.8),
+      color: 'rgba(6,12,18,0.85)',
+      weight: 1,
+      fillColor: '#ffffff',
+      fillOpacity: 1,
+      interactive: labelled,
+    });
+    if (labelled) {
+      cm.bindTooltip(
+        `${esc(wp.id)}${wp.via ? ` <span class="fmap-wp-via">${esc(wp.via)}</span>` : ''}`,
+        { permanent: showLabel, direction: 'top', offset: [0, -4], className: 'fmap-waypoint-tip', opacity: 1 },
+      );
+    }
+    cm.addTo(layer);
+  });
 }
 
 function drawFlightMapSelection() {
@@ -8469,34 +8566,36 @@ function drawFlightMapSelection() {
   const pts = flightMapRoutePoints(a);
   if (pts.length > 1) {
     addFlightMapRoute(LIVE_MAP.selectedLayer, pts, {
-      color: a.color, weight: 2, opacity: 0.85, dashArray: '5 5', lineCap: 'round',
+      color: '#ffffff', weight: 2.6, opacity: 0.95, dashArray: '1 8', lineCap: 'round',
     });
-    if (a.frac > 0) {
-      const reach = Math.max(1, Math.round(a.frac * (pts.length - 1)));
-      addFlightMapRoute(LIVE_MAP.selectedLayer, pts.slice(0, reach + 1), {
-        color: '#f5f9fc', weight: 2.8, opacity: 1, lineCap: 'round',
+    addFlightMapWaypoints(LIVE_MAP.selectedLayer, pts, { labelled: true, map });
+    const o = a.origin, d = a.dest;
+    if (o) {
+      L.circleMarker([o.lat, o.lon], {
+        radius: 5, color: '#ffffff', weight: 2, fillColor: '#07111a', fillOpacity: 1,
+      }).addTo(LIVE_MAP.selectedLayer).bindTooltip(o.iata || o.icao || '', {
+        permanent: true, direction: 'top', offset: [0, -6], className: 'fmap-airport-tip',
       });
     }
-    const o = a.origin, d = a.dest;
-    L.circleMarker([o.lat, o.lon], {
-      radius: 5, color: a.color, weight: 2, fillColor: '#07111a', fillOpacity: 1,
-    }).addTo(LIVE_MAP.selectedLayer).bindTooltip(o.iata || o.icao || '', {
-      permanent: true, direction: 'top', offset: [0, -6], className: 'fmap-airport-tip',
-    });
-    L.circleMarker([d.lat, d.lon], {
-      radius: 5, color: a.color, weight: 2, fillColor: '#07111a', fillOpacity: 1,
-    }).addTo(LIVE_MAP.selectedLayer).bindTooltip(d.iata || d.icao || '', {
-      permanent: true, direction: 'bottom', offset: [0, 6], className: 'fmap-airport-tip',
-    });
+    if (d) {
+      L.circleMarker([d.lat, d.lon], {
+        radius: 5, color: '#ffffff', weight: 2, fillColor: '#07111a', fillOpacity: 1,
+      }).addTo(LIVE_MAP.selectedLayer).bindTooltip(d.iata || d.icao || '', {
+        permanent: true, direction: 'bottom', offset: [0, 6], className: 'fmap-airport-tip',
+      });
+    }
   }
-  L.circleMarker([a.lat, a.lon], {
-    radius: 16, color: a.color, weight: 1.6, opacity: 0.75, fill: false, interactive: false,
-  }).addTo(LIVE_MAP.selectedLayer);
-  L.marker([a.lat, a.lon], {
-    icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
-    interactive: false,
-    zIndexOffset: 2000,
-  }).addTo(LIVE_MAP.selectedLayer);
+  // Landed aircraft disappear from the map; only their dotted route remains.
+  if (a.status !== 'completed') {
+    L.circleMarker([a.lat, a.lon], {
+      radius: 17, color: '#e2001a', weight: 1.8, opacity: 0.8, fill: false, interactive: false,
+    }).addTo(LIVE_MAP.selectedLayer);
+    L.marker([a.lat, a.lon], {
+      icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
+      interactive: false,
+      zIndexOffset: 2000,
+    }).addTo(LIVE_MAP.selectedLayer);
+  }
 }
 
 function redrawFlightMap() {
@@ -8506,21 +8605,30 @@ function redrawFlightMap() {
   LIVE_MAP.routesLayer.clearLayers();
   LIVE_MAP.markersLayer.clearLayers();
   for (const a of flights) {
-    if (!LIVE_MAP.showRoutes || !a.dest || a.id === LIVE_MAP.selectedId) continue;
-    addFlightMapRoute(LIVE_MAP.routesLayer, flightMapRoutePoints(a), {
-      color: a.color,
-      weight: 1.6,
-      opacity: a.status === 'completed' ? 0.5 : 0.72,
-      dashArray: a.status === 'completed' ? '5 5' : null,
+    if (a.id === LIVE_MAP.selectedId) continue;
+    const showThisRoute = a.status === 'completed'
+      ? (LIVE_MAP.showRoutes || LIVE_MAP.statusFilter === 'completed')
+      : LIVE_MAP.showRoutes;
+    if (!showThisRoute) continue;
+    const pts = flightMapRoutePoints(a);
+    if (pts.length < 2) continue;
+    addFlightMapRoute(LIVE_MAP.routesLayer, pts, {
+      color: '#ffffff',
+      weight: 2,
+      opacity: a.status === 'completed' ? 0.62 : 0.88,
+      dashArray: '1 8',
       lineCap: 'round',
     });
+    addFlightMapWaypoints(LIVE_MAP.routesLayer, pts, { labelled: false });
   }
   for (const a of flights) {
+    // Landed flights keep only their dotted route; their aircraft leaves the map.
+    if (a.status === 'completed') continue;
     const live = a.status === 'live';
-    const size = live ? 27 : a.status === 'upcoming' ? 23 : 20;
+    const size = live ? 27 : 23;
     const marker = L.marker([a.lat, a.lon], {
       icon: flightMapPlaneIcon(a, { size }),
-      zIndexOffset: live ? 1000 : a.status === 'upcoming' ? 500 : 100,
+      zIndexOffset: live ? 1000 : 500,
       riseOnHover: true,
       keyboard: false,
     });
@@ -8542,9 +8650,9 @@ function fitFlightMap({ animate = true } = {}) {
   if (!map) return;
   const points = [];
   for (const a of LIVE_MAP.flights) {
-    if (!a.origin) continue;
-    points.push([a.origin.lat, a.origin.lon]);
-    if (a.dest) points.push([a.dest.lat, a.dest.lon]);
+    const route = flightMapRoutePoints(a);
+    if (route.length) route.forEach((p) => points.push([p.lat, p.lon]));
+    else if (a.origin) points.push([a.origin.lat, a.origin.lon]);
   }
   if (!points.length) {
     map.setView([26, 6], 2, { animate });
@@ -8554,7 +8662,7 @@ function fitFlightMap({ animate = true } = {}) {
   if (bounds.getNorth() - bounds.getSouth() < 0.2 && bounds.getEast() - bounds.getWest() < 0.2) {
     map.setView(points[0], 5, { animate });
   } else {
-    map.fitBounds(bounds.pad(0.35), { maxZoom: 5, animate });
+    map.fitBounds(bounds.pad(0.3), { maxZoom: 5, animate });
   }
 }
 
