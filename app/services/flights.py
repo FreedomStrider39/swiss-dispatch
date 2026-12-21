@@ -1473,6 +1473,13 @@ def _flight_status(now: datetime, record: dict) -> str:
         minutes=30
     ):
         return "completed"
+    # Movement from the tracker (off-blocks / take-off / taxi / airborne) makes the flight
+    # live immediately, even when it moves before its scheduled ETD.
+    track_status = str(record.get("track_status") or "").strip().lower()
+    if record.get("actual_out_utc") or record.get("actual_off_utc") or record.get("actual_on_utc"):
+        return "live"
+    if track_status in ("taxi", "airborne", "landed"):
+        return "live"
     if now < etd:
         return "upcoming"
     if now <= eta + timedelta(minutes=90):

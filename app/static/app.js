@@ -2294,6 +2294,7 @@ async function loadFlights({ force = false } = {}) {
       const schedAc = findFleetAircraft(state.scheduleReg);
       if (schedAc) renderAircraftSchedule(schedAc);
     }
+    if (state.appStarted) schedulePoll();
   } catch (e) {
     toast(e.message);
   }
@@ -3610,6 +3611,7 @@ async function loadGsxStatus() {
       state.gsxSig = sig;
       refreshGsxSlot();
       if (state.activeTab === 'myflight') renderMyFlightPage();
+      if (state.appStarted) schedulePoll();
     }
   } catch {
     /* GSX status is best-effort */
@@ -4685,13 +4687,16 @@ const FLIGHT_PHASES = [
   ['pushback', 'PUSHBACK'],
   ['taxi_out', 'TAXI'],
   ['takeoff', 'TAKEOFF'],
-  ['airborne', 'AIRBORNE'],
+  ['climbing', 'CLIMBING'],
+  ['cruise', 'CRUISE'],
+  ['descent', 'DESCENT'],
+  ['approach', 'APPROACH'],
   ['landing', 'LANDING'],
   ['taxi_in', 'TAXI'],
   ['at_stand', 'AT STAND'],
 ];
-const TAKEOFF_PHASE_MS = 4 * 60000;     // first minutes after ATOT read as Takeoff
-const LANDING_ROLLOUT_MS = 2 * 60000;   // without GSX, Landing shows for the first 2 min after ALDT
+const TAKEOFF_PHASE_MS = 45 * 1000;     // initial lift-off window after ATOT
+const LANDING_ROLLOUT_MS = 2 * 60000;   // Landing stays until the aircraft slows / taxies in
 
 // GSX's headline folded into the phase words we need (pushback / taxi / air / landing /
 // blocks / stand). Only a live GSX answer counts.
@@ -4722,6 +4727,7 @@ function gsxGroundPhaseLabelFor(f) {
   const mine = pickMyFlight();
   const current = f.status === 'live' || (mine && Number(mine.id) === Number(f.id));
   if (!current) return '';
+  if (flightPhaseFor(f) !== 'on_stand') return '';
   return phase.toUpperCase();
 }
 
@@ -4832,33 +4838,120 @@ function turnaroundPlanTags(f) {
 // drive it; GSX's phase is what tells Pushback from plain Taxi, Taxi-in from Landing and
 // At stand once the aircraft is parked. Time-only windows cover Takeoff (the first minutes
 // after ATOT) and, without GSX, the Landing rollout right after ALDT.
-function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsxKind }) {
+// Live flight phase from tracker telemetry: ground speed > 50 kt on the ground is TAKEOFF,
+// vertical speed / altitude / destination distance drive CLIMBING, CRUISE, DESCENT,
+// APPROACH and LANDING. Falls back to GSX / actual times when telemetry is missing.
+function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsxKind, pos, flight }) {
   const g = gsxKind || '';
   const track = String(trackStatus || '').toLowerCase();
+  const p = pos || {};
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  const gs = num(p.gs_kt != null ? p.gs_kt : p.ground_speed_kt);
+  const vs = num(p.vs_fpm != null ? p.vs_fpm : p.vertical_speed_fpm);
+  const alt = num(p.alt_ft != null ? p.alt_ft : p.altitude_ft);
+  const lat = num(p.lat), lon = num(p.lon);
+  const ogRaw = p.on_ground;
+  const onGroundKnown = ogRaw === true || ogRaw === false || ogRaw === 0 || ogRaw === 1 || ogRaw === '0' || ogRaw === '1';
+  const onGround = ogRaw === true || ogRaw === 1 || ogRaw === '1' || ogRaw === 'true';
+  const landedCue = Number.isFinite(onMs) || track === 'landed' || g === 'landing' || g === 'blocks';
+  const airCue = Number.isFinite(offMs) || track === 'airborne' || landedCue || g === 'air'
+    || (onGroundKnown && !onGround);
+
   if (status === 'completed' || Number.isFinite(inMs) || track === 'in_block') return 'at_stand';
-  if (Number.isFinite(onMs) || track === 'landed' || g === 'blocks') {
+  // On the ground without an airborne cue yet: rolling above 50 kt = TAKEOFF.
+  if (onGround && !landedCue) {
+    if (Number.isFinite(gs) && gs > 50) return 'takeoff';
+  }
+  // Landing roll / after landing: Landing -> Taxi in -> At stand.
+  if (landedCue || (onGround && airCue)) {
     if (g === 'taxi') return 'taxi_in';
     if (g === 'stand' || g === 'blocks') return 'at_stand';
-    if (Number.isFinite(onMs) && nowMs - onMs < LANDING_ROLLOUT_MS) return 'landing';
+    if (Number.isFinite(onMs) && nowMs - onMs < LANDING_ROLLOUT_MS) {
+      if (Number.isFinite(gs) && gs <= 30) return 'taxi_in';
+      return 'landing';
+    }
+    if (track === 'landed' && !(Number.isFinite(gs) && gs <= 30)) return 'landing';
+    if (onGround && Number.isFinite(gs) && gs > 50 && !Number.isFinite(onMs)) return 'landing';
     return 'taxi_in';
   }
-  if (g === 'landing') return 'landing';
-  if (Number.isFinite(offMs) || track === 'airborne' || g === 'air') {
-    if (Number.isFinite(offMs) && nowMs - offMs < TAKEOFF_PHASE_MS) return 'takeoff';
-    return 'airborne';
+  if (airCue) {
+    // Initial lift-off right after ATOT reads as Takeoff, then Climbing once established.
+    if (Number.isFinite(offMs) && nowMs - offMs < TAKEOFF_PHASE_MS) {
+      if (!(Number.isFinite(vs) && vs <= 0)) return 'takeoff';
+    }
+    let agl = NaN;
+    let distNm = NaN;
+    const destElev = Number(flight?.arrival_briefing?.airport?.elevation_ft);
+    if (Number.isFinite(alt)) agl = Number.isFinite(destElev) ? alt - destElev : alt;
+    const dLat = Number(flight?.dest?.lat), dLon = Number(flight?.dest?.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(dLat) && Number.isFinite(dLon)) {
+      distNm = liveMapDistanceNm(lat, lon, dLat, dLon);
+    }
+    const lowNear = (Number.isFinite(agl) && agl <= 6000
+        && (!Number.isFinite(distNm) || distNm <= 35))
+      || (Number.isFinite(distNm) && distNm <= 15
+        && (!Number.isFinite(agl) || agl <= 12000));
+    if (Number.isFinite(vs)) {
+      if (vs <= -300) {
+        if (lowNear) return 'approach';
+        return 'descent';
+      }
+      if (vs >= 300) return 'climbing';
+    }
+    if (lowNear && Number.isFinite(agl) && agl <= 3000
+      && (!Number.isFinite(gs) || gs < 300)) return 'approach';
+    return 'cruise';
   }
   // Outbound: PUSHBACK only from GSX's active pushback service. TAXI needs tracker evidence
   // (off-blocks AOBT / tracker status "taxi") AND must not be contradicted by GSX saying the
-  // aircraft is still parked/boarding/serviced ("stand"): GSX itself reports "taxiing on
-  // ground" at spawn-in before it has initialised, and a tracker can flag "taxi" early too —
-  // neither should read as TAXI while the aircraft is still on stand.
+  // aircraft is still parked/boarding/serviced ("stand").
   if (g === 'pushback') return 'pushback';
-  if ((Number.isFinite(outMs) || track === 'taxi') && g !== 'stand') return 'taxi_out';
+  if (Number.isFinite(outMs) || track === 'taxi') {
+    if (g !== 'stand') {
+      if (onGround && Number.isFinite(gs) && gs > 50) return 'takeoff';
+      return 'taxi_out';
+    }
+  }
+  if (onGround && Number.isFinite(gs) && gs > 50) return 'takeoff';
   return 'on_stand';
+}
+
+function flightPhaseFor(f, nowMs = Date.now()) {
+  if (!f) return 'on_stand';
+  const t = f.track || {};
+  return flightPhase({
+    status: f.status,
+    trackStatus: t.status,
+    outMs: t.out_utc ? Date.parse(t.out_utc) : NaN,
+    offMs: t.off_utc ? Date.parse(t.off_utc) : NaN,
+    onMs: t.on_utc ? Date.parse(t.on_utc) : NaN,
+    inMs: t.in_utc ? Date.parse(t.in_utc) : NaN,
+    nowMs,
+    gsxKind: gsxPhaseKind(),
+    pos: t.position || {},
+    flight: f,
+  });
 }
 
 function phaseLabel(key) {
   return (FLIGHT_PHASES.find(([k]) => k === key) || FLIGHT_PHASES[0])[1];
+}
+
+// Header status chip for the current flight: live phase word (BOARDING / TAKEOFF / CLIMBING
+// / CRUISE / DESCENT / APPROACH / LANDING / TAXI ...) instead of ACTIVE / SCHEDULED.
+function liveFlightStatusLabel(f, nowMs = Date.now()) {
+  if (!f) return '';
+  if (f.status === 'completed') return STATUS_LABEL.completed || 'COMPLETED';
+  if (f.status === 'cancelled') return STATUS_LABEL.cancelled || 'CANCELLED';
+  const mine = pickMyFlight();
+  const current = f.status === 'live' || (mine && Number(mine.id) === Number(f.id));
+  if (!current) return '';
+  const phase = flightPhaseFor(f, nowMs);
+  if (phase === 'on_stand') {
+    const ground = gsxGroundPhaseLabelFor(f);
+    return ground || (f.status === 'live' ? 'ON STAND' : '');
+  }
+  return phaseLabel(phase);
 }
 
 // Is this flight the signed-in pilot's own?  "My flight" (full ops detail, release, ground
@@ -5188,12 +5281,7 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const watchTimingClass = watchTimingCode.replace('_', '-');
   const nowMs = Date.now();
   const forecast = flightForecast(f, nowMs);
-  const initialPhase = flightPhase({
-    status: f.status, trackStatus: t.status,
-    outMs: t.out_utc ? Date.parse(t.out_utc) : NaN, offMs: t.off_utc ? Date.parse(t.off_utc) : NaN,
-    onMs: t.on_utc ? Date.parse(t.on_utc) : NaN, inMs: t.in_utc ? Date.parse(t.in_utc) : NaN,
-    nowMs, gsxKind: gsxPhaseKind(),
-  });
+  const initialPhase = flightPhaseFor(f, nowMs);
   const isDone = f.status === 'completed';
   const isCancelled = f.status === 'cancelled';
   const groundPhase = gsxGroundPhaseLabelFor(f);
@@ -5734,7 +5822,7 @@ function renderMyFlightPage() {
   const forecast = flightForecast(f, Date.now());
   const t = f.track || {};
   const isCancelled = f.status === 'cancelled';
-  const groundPhase = gsxGroundPhaseLabelFor(f);
+  const liveStatus = liveFlightStatusLabel(f);
   const opsCol = `
       ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
@@ -5760,7 +5848,7 @@ function renderMyFlightPage() {
           <div class="watch-ident">
             <span class="flt">${esc(f.flight_number)}</span>
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-            <span class="chip ${groundPhase ? 'live gsx-phase-chip' : esc(f.status)}">${groundPhase ? esc(groundPhase) : (STATUS_LABEL[f.status] || esc(f.status))}</span>
+            <span class="chip ${liveStatus ? 'live gsx-phase-chip' : esc(f.status)}">${liveStatus ? esc(liveStatus) : (STATUS_LABEL[f.status] || esc(f.status))}</span>
             ${!isCancelled ? timingChip(f) : ''}
             ${f.released ? '<span class="badge green">RELEASED</span>' : ''}
             ${f.coordinated ? `<span class="muted small">filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</span>` : ''}
@@ -6048,9 +6136,9 @@ function renderWatch() {
     return;
   }
 
-  const watchGroundPhase = gsxGroundPhaseLabelFor(f);
-  badge.className = watchGroundPhase ? 'chip live gsx-phase-chip' : `chip ${esc(f.status)}`;
-  badge.textContent = watchGroundPhase || STATUS_LABEL[f.status] || f.status;
+  const watchLiveStatus = liveFlightStatusLabel(f);
+  badge.className = watchLiveStatus ? 'chip live gsx-phase-chip' : `chip ${esc(f.status)}`;
+  badge.textContent = watchLiveStatus || STATUS_LABEL[f.status] || f.status;
   if (timingEl) timingEl.innerHTML = f.status === 'cancelled' ? '<span class="badge red">CANCELLED</span>' : timingChip(f);
 
   const orig = f.origin.iata || f.origin.icao;
@@ -6205,18 +6293,19 @@ function tickCountdowns() {
 
     // The countdown card shows the ACTUAL phase of the flight (not the next milestone):
     // On stand -> Pushback -> Taxi -> Takeoff -> Airborne -> Landing -> Taxi -> At stand.
-    const phase = (completed || cancelled) ? 'at_stand' : flightPhase({
-      status: flightStatus,
-      trackStatus,
-      outMs: outUtc,
-      offMs: offUtc,
-      onMs: onUtc,
-      inMs: inUtc == null ? NaN : inUtc,
-      nowMs: now,
-      gsxKind: gsxPhaseKind(),
-    });
     const phaseEl = card.querySelector('[data-phase-label]');
     const cardFlight = findFlight(Number(card.dataset.flightId));
+    const phase = (completed || cancelled) ? 'at_stand'
+      : (cardFlight ? flightPhaseFor(cardFlight, now) : flightPhase({
+        status: flightStatus,
+        trackStatus,
+        outMs: outUtc,
+        offMs: offUtc,
+        onMs: onUtc,
+        inMs: inUtc == null ? NaN : inUtc,
+        nowMs: now,
+        gsxKind: gsxPhaseKind(),
+      }));
     const livePhase = cardFlight ? gsxGroundPhaseLabelFor(cardFlight) : '';
     if (phaseEl) phaseEl.textContent = completed ? 'DONE' : cancelled ? 'CANCELLED' : (livePhase || phaseLabel(phase));
     const phaseCaption = card.querySelector('[data-phase-caption]');
@@ -7342,16 +7431,26 @@ async function poll() {
 let pollTimer = null;
 
 function livePollingActive() {
+  const now = Date.now();
+  const g = state.gsx;
+  const gsxBusy = Boolean(g && g.available && g.running && (
+    (Array.isArray(g.services) && g.services.some((s) => s && s.active))
+    || ['boarding', 'deboarding', 'refueling', 'catering', 'cleaning', 'de-icing',
+        'pushback', 'taxiing', 'taxi', 'landing'].includes(String(g.phase || '').toLowerCase())
+  ));
   return (state.flights || []).some((f) => {
     if (f.status === 'completed' || f.status === 'cancelled') return false;
     const trackStatus = f.track && f.track.status;
-    return f.status === 'live' || trackStatus === 'airborne' || trackStatus === 'landed';
+    if (f.status === 'live' || trackStatus === 'airborne' || trackStatus === 'landed'
+      || trackStatus === 'taxi') return true;
+    if (gsxBusy) return true;
+    const etd = Date.parse(f.etd_utc || '');
+    return Number.isFinite(etd) && Math.abs(etd - now) < 20 * 60000;
   });
 }
-
 function schedulePoll(delay = null) {
   if (pollTimer) clearTimeout(pollTimer);
-  const wait = delay != null ? delay : (livePollingActive() ? 10000 : 60000);
+  const wait = delay != null ? delay : (livePollingActive() ? 3000 : 60000);
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     await poll();
@@ -9712,7 +9811,7 @@ async function init() {
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
   setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
-  setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 5000);
+  setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 3000);
   // Auto-update state (the server checks GitHub every few hours): cheap local read.
   setTimeout(() => { refreshUpdateStatus(); }, 4000);
   setInterval(() => { if (!uiSuspended()) refreshUpdateStatus(); }, 15000);

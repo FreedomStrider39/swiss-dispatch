@@ -670,11 +670,17 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   cancelled flight stays visible in **red** under Cancelled until restored. "+ File a flight"
   jumps to the Flight Plan tab.
 - **Smoother / faster live updates**: ElevateX is the primary source for everything except
-  ground ops. Tracker TTL is **6 s** (`DISPATCH_TRACKER_TTL`) and the UI polls live flights
-  every **10 s** (idle 60 s); the 1 s tick keeps countdowns, timeline highlighting and the
-  tracking line fluid between polls.
+  ground ops. Tracker TTL is **3 s** (`DISPATCH_TRACKER_TTL`) and the UI polls live flights
+  every **3 s** while a flight is active, moving or in GSX ground operations (or within 20 min
+  of ETD), otherwise 60 s; the 1 s tick keeps countdowns, timeline highlighting and the
+  tracking line fluid between polls. The live phase updates immediately from telemetry:
+  **ground speed > 50 kt on the ground = TAKEOFF**, then **CLIMBING** (vertical speed
+  >= +300 fpm), **CRUISE** (level), **DESCENT** (<= -300 fpm), **APPROACH** (low/near the
+  destination), **LANDING** (touchdown/landing roll) and **TAXI** / **AT STAND**; movement
+  also makes the flight LIVE as soon as the tracker reports off-blocks/taxi/airborne, even
+  before the scheduled ETD.
 - **GSX stays internal**: the GSX status card is no longer shown in the UI. GSX is still polled
-  every 5 s and combined with ElevateX to derive the ground phase (pushback / taxi / at stand)
+  every 3 s and combined with ElevateX to derive the ground phase (pushback / taxi / at stand)
   and to complete landed flights at the stand.
 - **Past (completed) flights cannot be amended**: once a flight is completed it is kept as\n  flown - the Amend buttons are hidden on My flight / My schedule (VIEW ONLY badge), and\n  `PATCH /api/flights/{id}` returns **400** *Completed flights cannot be amended.* for\n  any operational change. Only ops settings (gates and the ground-time after this flight)\n  remain editable.\n- **Only the pilot flying a flight can change it - others get a read-only preview**: the
   **Flights** page is a read-only tracker for everyone. When a pilot is signed in on the shared
@@ -760,7 +766,7 @@ Live statuses drive the flight progression barElevateX is the primary source for
 line, the slip status chip (SCHEDULED / ACTIVE / COMPLETED), the actual AOBT/ATOT/ALDT/AIBT
 times, the live indications in the **Flight data** card, the position in the **Live tracking**
 card and the flight forecast.
-Tracker polling TTL is 6 s (`DISPATCH_TRACKER_TTL`) and the UI polls live flights every 10 s,
+Tracker polling TTL is 3 s (`DISPATCH_TRACKER_TTL`) and the UI polls live flights every 3 s,
 so updates stay in sync with ElevateX. Cancelled flights are ignored by tracker matching.
 
 ### GSX ground status (local, works without a tracker)### GSX ground status (local, works without a tracker)
