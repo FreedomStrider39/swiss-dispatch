@@ -140,3 +140,31 @@ def test_mobile_snapshot_shape_and_push_prefs_filter():
     assert mobile._sub_accepts(sub_no_tod, "tod") is False
     assert mobile._sub_accepts(sub_no_tod, "departure") is True
     assert mobile._sub_accepts(sub_no_tod, "test") is True
+
+
+def test_mobile_parse_simple_flying_feed():
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <channel><title>Simple Flying</title>
+        <item>
+          <title><![CDATA[Allegiant Air Adds 30 Routes In Early 2027]]></title>
+          <link>https://simpleflying.com/allegiant-air-adds-30-routes/</link>
+          <dc:creator><![CDATA[James Pearson]]></dc:creator>
+          <enclosure url="https://static0.simpleflyingimages.com/wordpress/a.jpg" length="286" type="image/jpeg"/>
+          <category><![CDATA[Routes]]></category>
+          <description><![CDATA[<p>Between January and March 2027, the carrier plans more flights.</p>]]></description>
+          <pubDate>Mon, 21 Dec 2026 21:00:20 GMT</pubDate>
+        </item>
+      </channel>
+    </rss>"""
+    items = mobile.parse_simple_flying_feed(xml)
+    assert len(items) == 1
+    item = items[0]
+    assert item["title"] == "Allegiant Air Adds 30 Routes In Early 2027"
+    assert item["link"] == "https://simpleflying.com/allegiant-air-adds-30-routes/"
+    assert item["image"] == "https://static0.simpleflyingimages.com/wordpress/a.jpg"
+    assert item["summary"] == "Between January and March 2027, the carrier plans more flights."
+    assert item["author"] == "James Pearson"
+    assert item["categories"] == ["Routes"]
+    assert item["source"] == "Simple Flying"
+    assert mobile.parse_simple_flying_feed("not xml") == []

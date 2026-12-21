@@ -20,9 +20,11 @@
     session: null,
     pair: '',
     snap: null,
-    tab: 'live',
+    tab: 'home',
+    scheduleView: 'scheduled',
     selectedId: null,
     flightFilter: 'all',
+    installPrompt: null,
     query: '',
     prefs: loadPrefs(),
     syncAt: 0,
@@ -224,7 +226,7 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
-    state.tickTimer = setInterval(() => { if (state.tab === 'live' && !document.hidden) render(); }, 1000);
+    state.tickTimer = setInterval(() => { if (state.tab === 'home' && !document.hidden) render(); }, 1000);
   }
   function stopPolling() {
     clearInterval(state.pollTimer);
@@ -236,11 +238,11 @@
   function ownFlights() {
     const fs = (state.snap && state.snap.flights) || [];
     const uid = ownUid();
-    const desktopUid = state.snap && state.snap.desktop_user_id;
-    if (desktopUid && uid && desktopUid !== uid) {
-      return fs.filter((f) => f.pilot && f.pilot.id === uid);
-    }
-    return fs.filter((f) => !f.pilot || !f.pilot.id || !uid || !desktopUid || f.pilot.id === uid || desktopUid === uid);
+    return fs.filter((f) => {
+      const pid = f.pilot && f.pilot.id;
+      if (!pid || !uid) return true; // local/unowned flight on this desktop
+      return pid === uid;            // signed-in pilot's own flights only
+    });
   }
   function allFlights() { return (state.snap && state.snap.flights) || []; }
   function sortByEtd(list) { return [...list].sort((a, b) => Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0)); }
@@ -275,9 +277,10 @@
       updateChrome();
       return;
     }
-    if (state.tab === 'live') view.innerHTML = renderLiveTab();
+    if (state.tab === 'home') view.innerHTML = renderHomeTab();
     else if (state.tab === 'schedule') view.innerHTML = renderScheduleTab();
     else if (state.tab === 'flights') view.innerHTML = renderFlightsTab();
+    else if (state.tab === 'news') view.innerHTML = renderNewsTab();
     else view.innerHTML = renderAlertsTab();
     bindViewEvents(view);
     updateChrome();
@@ -363,23 +366,103 @@
     stats.push(['AIRCRAFT', `${(f.aircraft && f.aircraft.reg) || 'N/A'}${f.aircraft && f.aircraft.type_icao ? ` · ${f.aircraft.type_icao}` : ''}`]);
     return `<div class="grid-3">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'AIRCRAFT' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
   }
-  function renderLiveTab() {
+  function pilotName() {
+    return (state.snap && state.snap.pilot_name)
+      || (state.session && state.session.user && (state.session.user.email || '').split('@')[0])
+      || 'Pilot';
+  }
+  function heroFlight() {
+    const mine = ownFlights();
+    return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
+  }
+  function welcomeHeroHtml() {
+    const mine = ownFlights();
+    const live = mine.find((f) => f.status === 'live');
+    const next = sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0];
+    const hero = live || next;
+    const dateTxt = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase();
+    let status = '<b>No active flight</b> · Standby';
+    if (live) {
+      const t = live.track || {};
+      const fc = live.forecast || {};
+      const eta = Number.isFinite(Number(fc.etaMs)) ? fmtMs(fc.etaMs) : fmtZ(live.eta_utc);
+      status = `<b>${t.off_utc ? 'In flight' : 'Boarding'}</b> · ${esc(iata(live.origin))} → ${esc(iata(live.dest))}${t.off_utc ? ` · ETA ${esc(eta)}` : ` · ETD ${esc(fmtZ(live.etd_utc))}`}`;
+    } else if (next) {
+      const mins = Math.max(0, Math.round((Date.parse(next.etd_utc || '') - Date.now()) / 60000));
+      status = `<b>Next flight</b> · ${esc(next.flight_number)} · ${esc(iata(next.origin))} → ${esc(iata(next.dest))} · departs in ${esc(fmtDuration(mins * 60000, { short: true }))}`;
+    }
+    let nextRow = '';
+    if (hero) {
+      const when = hero.status === 'live' ? `${esc(hero.flight_number)} · ${esc(iata(hero.origin))} → ${esc(iata(hero.dest))}` : `${esc(hero.flight_number)} · ${esc(fmtZ(hero.etd_utc))} · Gate ${esc((hero.gates || {}).departure || 'N/A')}`;
+      nextRow = `<div class="hero-next"><span>${hero.status === 'live' ? 'Tracking now' : 'Next up'} <b>${when}</b></span>${hero.status === 'live' ? '<button type="button" data-hero-schedule="1">Schedule</button>' : `<button type="button" data-pick-flight="${esc(hero.id)}">Open</button>`}</div>`;
+    }
+    return `
+      <section class="welcome-hero" aria-label="Welcome">
+        <div class="hero-photo" aria-hidden="true"></div>
+        <div class="hero-shade" aria-hidden="true"></div>
+        <div class="hero-content">
+          <span class="hero-date">${esc(dateTxt)}</span>
+          <span class="hero-eyebrow">SWISS Operations Control</span>
+          <h1>Welcome,<br /><b>${esc(pilotName())}</b></h1>
+          <div class="hero-status">${status}</div>
+          ${nextRow}
+        </div>
+      </section>`;
+  }
+  function routeVisualHtml(f, progress) {
+    const pct = Math.max(0, Math.min(100, progress));
+    const x2 = 12 + 326 * (pct / 100);
+    const left = 4 + 92 * (pct / 100);
+    const planePath = 'M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v5.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z';
+    return `<div class="route-visual" aria-hidden="true">
+      <svg viewBox="0 0 350 24" preserveAspectRatio="none">
+        <line x1="12" y1="14" x2="338" y2="14" stroke="rgba(255,255,255,0.16)" stroke-width="2" stroke-linecap="round" />
+        <line x1="12" y1="14" x2="${x2.toFixed(1)}" y2="14" stroke="#e60005" stroke-width="2" stroke-linecap="round" />
+      </svg>
+      <span class="rv-end start">${esc(iata(f.origin))}</span>
+      <span class="rv-end end">${esc(iata(f.dest))}</span>
+      <span class="rv-plane" style="left:${left.toFixed(2)}%"><svg viewBox="0 0 24 24"><path d="${planePath}" fill="#e60005" stroke="#ffffff" stroke-width="0.8" /></svg></span>
+    </div>`;
+  }
+  function nextUpCardHtml(current) {
+    const next = sortByEtd(ownFlights().filter((f) => f.status === 'upcoming'));
+    const n = next.find((x) => !current || String(x.id) !== String(current.id));
+    if (!n) return '';
+    const mins = Math.max(0, Math.round((Date.parse(n.etd_utc || '') - Date.now()) / 60000));
+    return `<div class="card next-card">
+      <div class="card-head"><h3>Next up</h3><span class="chip upcoming">Upcoming</span></div>
+      <div class="flt-no">${esc(n.flight_number)}</div>
+      <div class="route-big">${esc(iata(n.origin))}<i>→</i>${esc(iata(n.dest))}</div>
+      <div class="countdown-sub">Departs in ${esc(fmtDuration(mins * 60000, { short: true }))} · ETD ${esc(fmtZ(n.etd_utc))} · Gate ${esc((n.gates || {}).departure || 'N/A')}</div>
+      <div class="actions-row"><button type="button" class="btn ghost small" data-pick-flight="${esc(n.id)}">Open flight</button></div>
+    </div>`;
+  }
+  function renderHomeTab() {
     const f = pickLiveFlight();
     const gsx = (state.snap && state.snap.gsx) || {};
     const gsxNote = gsx.available && gsx.phase ? `<div class="notice" style="margin-bottom:11px">GSX · <b>${esc(gsx.phase)}</b>${gsx.detail ? ` · ${esc(gsx.detail)}` : ''}${gsx.gate ? ` · Gate ${esc(gsx.gate)}${gsx.airport ? ` (${esc(gsx.airport)})` : ''}` : ''}</div>` : '';
+    const welcome = welcomeHeroHtml();
     if (!f) {
-      return `${gsxNote}<div class="card empty-card"><b>No active or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Active and upcoming flights appear here automatically.</span></div>${renderMiniControls(null)}`;
+      const counts = { live: ownFlights().filter((x) => x.status === 'live').length, upcoming: ownFlights().filter((x) => x.status === 'upcoming').length, completed: ownFlights().filter((x) => x.status === 'completed').length };
+      return `${welcome}${gsxNote}
+        <div class="quick-row">
+          <button type="button" class="quick-card live" data-hero-schedule="1"><b>${counts.live}</b><span>Active now</span></button>
+          <button type="button" class="quick-card" data-hero-schedule="1"><b>${counts.upcoming}</b><span>Upcoming</span></button>
+          <button type="button" class="quick-card" data-hero-completed="1"><b>${counts.completed}</b><span>Completed</span></button>
+        </div>
+        <div class="card empty-card"><b>No active or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Active and upcoming flights appear here automatically.</span></div>
+        ${renderMiniControls(null)}`;
     }
     const t = f.track || {};
     const fc = f.forecast || {};
     const totalNm = Number(fc.totalNm);
     const flownNm = Number(fc.flownNm);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
-    const routeBits = [f.flight_number, iata(f.origin), iata(f.dest)].join(' ');
     const timing = f.timing || {};
     const airborne = f.status === 'live' && Boolean(fc.airborne);
-    const progressMeta = `FLOWN ${esc(iata(f.origin))} · ${progress.toFixed(0)}%${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    const progressMeta = `${esc(iata(f.origin))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `
+      ${welcome}
       ${gsxNote}
       <article class="hero-flight">
         <div class="hero-top">
@@ -394,7 +477,7 @@
         <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
         <div class="route-names">${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
         ${countdownBlock(f)}
-        <div class="progress-track" aria-label="Flight progress"><span style="width:${progress.toFixed(1)}%"></span></div>
+        ${routeVisualHtml(f, progress)}
         <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
         ${airborne ? `<div class="actions-row">
@@ -404,20 +487,19 @@
         <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
       </article>
       ${todCard(f)}
+      ${nextUpCardHtml(f)}
       ${renderMiniControls(f)}
       <div class="muted small" style="padding:0 4px 6px">Route: <span class="mono">${esc(f.route || 'N/A')}</span></div>`;
   }
   function renderMiniControls(f) {
-    const cards = [];
-    cards.push(`<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
+    return `<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
       <div class="muted small" style="margin-bottom:9px">Pause or resume Microsoft Flight Simulator from your phone (requires MSFS + Dispatch running on the PC).</div>
       <div class="actions-row" style="margin-top:0">
         <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS at TOD</button>
         <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
       </div>
       <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
-    </div>`);
-    return cards.join('');
+    </div>`;
   }
 
   // ---------- Schedule tab ----------
@@ -436,18 +518,56 @@
       <div class="fr-meta"><span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}</span>${actual ? `<span class="mono">${esc(actual)}</span>` : ''}</div>
     </button>`;
   }
+  function dayHeading(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Upcoming';
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diff = Math.round((day - today) / 86400000);
+    const label = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    if (diff === 0) return `Today · ${label}`;
+    if (diff === 1) return `Tomorrow · ${label}`;
+    return label;
+  }
+  function groupUpcomingByDay(list) {
+    const groups = new Map();
+    for (const f of list) {
+      const d = new Date(f.etd_utc || '');
+      const key = Number.isNaN(d.getTime()) ? 'unknown' : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+    let html = '';
+    for (const items of groups.values()) {
+      html += `<div class="day-title">${esc(dayHeading(items[0].etd_utc))} · ${items.length} flight${items.length === 1 ? '' : 's'}</div>`;
+      html += items.map((f) => flightRowHtml(f)).join('');
+    }
+    return html;
+  }
   function renderScheduleTab() {
     const mine = ownFlights();
     const live = sortByEtd(mine.filter((f) => f.status === 'live'));
     const upcoming = sortByEtd(mine.filter((f) => f.status === 'upcoming'));
-    const completed = [...mine.filter((f) => f.status === 'completed')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0)).slice(0, 12);
-    const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0)).slice(0, 6);
-    const groups = [];
-    if (live.length) groups.push(`<div class="section-title">Active now <span class="count">${live.length}</span></div>${live.map((f) => flightRowHtml(f, { activeNow: true })).join('')}`);
-    if (upcoming.length) groups.push(`<div class="section-title">Upcoming <span class="count">${upcoming.length}</span></div>${upcoming.map((f) => flightRowHtml(f)).join('')}`);
-    if (completed.length) groups.push(`<div class="section-title">Completed <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`);
-    if (cancelled.length) groups.push(`<div class="section-title">Cancelled <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`);
-    return groups.length ? groups.join('') : `<div class="card empty-card"><b>No flights on your schedule yet</b><br><span class="small">File a flight on the desktop app and it will show up here.</span></div>`;
+    const completed = [...mine.filter((f) => f.status === 'completed')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+    const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+    const view = state.scheduleView === 'completed' ? 'completed' : 'scheduled';
+    const tabs = `<div class="segmented" role="tablist" aria-label="Schedule views">
+      <button type="button" role="tab" class="${view === 'scheduled' ? 'active' : ''}" data-sched-view="scheduled">Scheduled <span class="count">${live.length + upcoming.length}</span></button>
+      <button type="button" role="tab" class="${view === 'completed' ? 'active' : ''}" data-sched-view="completed">Completed flights <span class="count">${completed.length + cancelled.length}</span></button>
+    </div>`;
+    if (view === 'scheduled') {
+      let body = '';
+      if (live.length) body += `<div class="section-title">Active now <span class="count">${live.length}</span></div>${live.map((f) => flightRowHtml(f, { activeNow: true })).join('')}`;
+      if (upcoming.length) body += `<div class="section-title">Upcoming <span class="count">${upcoming.length}</span></div>${groupUpcomingByDay(upcoming)}`;
+      if (!body) body = `<div class="card empty-card"><b>No scheduled flights</b><br><span class="small">Flights that have been flown move automatically to <b>Completed flights</b>. File your next flight on the desktop app.</span></div>`;
+      return tabs + body;
+    }
+    let body = '';
+    if (completed.length) body += `<div class="section-title">Completed flights <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`;
+    if (cancelled.length) body += `<div class="section-title">Cancelled <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`;
+    if (!body) body = `<div class="card empty-card"><b>No completed flights yet</b><br><span class="small">Flights appear here as soon as they have been flown.</span></div>`;
+    return tabs + body;
   }
 
   // ---------- Flights tab ----------
@@ -468,6 +588,68 @@
       ${rows.length ? rows.map((f) => flightRowHtml(f, { activeNow: f.status === 'live' })).join('') : `<div class="card empty-card">No flights match this view.</div>`}`;
   }
 
+  // ---------- News tab (Simple Flying RSS via desktop relay) ----------
+  function safeHttpUrl(value) {
+    const s = String(value || '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
+  function timeAgo(isoOrRfc) {
+    const t = Date.parse(isoOrRfc || '');
+    if (!Number.isFinite(t)) return '';
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return 'just now';
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m}m ago`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `${h}h ago`;
+    const d = Math.round(h / 24);
+    if (d < 7) return `${d}d ago`;
+    return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  }
+  function newsCardHtml(item, { feature = false } = {}) {
+    const title = esc(item.title || 'Simple Flying');
+    const link = safeHttpUrl(item.link);
+    const summary = esc(_stripClient(item.summary || '', 210));
+    const image = safeHttpUrl(item.image);
+    const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean).slice(0, 2) : [];
+    const when = timeAgo(item.published);
+    const inner = `
+      ${image ? `<img class="thumb" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+      <div class="news-body">
+        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>Simple Flying</span>${when ? `<span>· ${esc(when)}</span>` : ''}</div>
+        <h3>${title}</h3>
+        ${summary ? `<p>${summary}</p>` : ''}
+        <span class="read">Read on Simple Flying ↗</span>
+      </div>`;
+    return link
+      ? `<a class="news-card${feature ? ' news-feature' : ''}" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+      : `<div class="news-card${feature ? ' news-feature' : ''}">${inner}</div>`;
+  }
+  function _stripClient(value, limit) {
+    let text = String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (text.length > limit) text = `${text.slice(0, limit - 1).trimEnd()}…`;
+    return text;
+  }
+  function renderNewsTab() {
+    const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
+    const src = (state.snap && state.snap.news_source) || { name: 'Simple Flying', url: 'https://simpleflying.com/' };
+    const updated = state.snap && state.snap.news_updated_at;
+    const header = `
+      <div class="news-hero">
+        <div>
+          <span class="eyebrow">AVIATION NEWS</span>
+          <h2>Simple <b>Flying</b></h2>
+          <div class="muted small" style="margin-top:3px">Latest airline &amp; aviation headlines${updated ? ` · updated ${esc(timeAgo(updated))}` : ''}</div>
+        </div>
+        <div class="news-logo" aria-hidden="true">SF</div>
+      </div>`;
+    if (!items.length) {
+      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the Simple Flying RSS feed and publishes it here automatically while it is running and online.</span></div>`;
+    }
+    return `${header}${items.map((item, idx) => newsCardHtml(item, { feature: idx === 0 })).join('')}
+      <div class="muted small" style="text-align:center;padding:4px 8px 8px">News by <a href="${esc(safeHttpUrl(src.url) || 'https://simpleflying.com/')}" target="_blank" rel="noopener noreferrer">Simple Flying</a> · refreshed automatically</div>`;
+  }
+
   // ---------- Alerts / settings tab ----------
   function nextAlarmSummary() {
     const mine = ownFlights();
@@ -485,7 +667,18 @@
       ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
       : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : '');
     const enabledCount = Object.values(state.prefs).filter(Boolean).length;
+    const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    const installCard = !standalone ? `<div class="card install-card">
+        <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
+        <p class="muted small" style="margin:0 0 9px">${isIOS
+          ? 'In Safari tap <b>Share → Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications below (iOS 16.4+ required for Web Push).'
+          : 'Add LX Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
+        ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
+        ${!isIOS && !state.installPrompt ? '<div class="notice">Open this page in Chrome, then use the browser menu <b>⋮ → Install app / Add to Home screen</b>.</div>' : ''}
+      </div>` : '';
     return `
+      ${installCard}
       <div class="card">
         <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
         ${pushNotice}
@@ -672,9 +865,28 @@
     $$('[data-pick-flight]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
         state.selectedId = btn.dataset.pickFlight;
-        state.tab = 'live';
+        state.tab = 'home';
         render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       });
+    });
+    $$('[data-sched-view]', view).forEach((btn) => {
+      btn.addEventListener('click', () => { state.scheduleView = btn.dataset.schedView; render(); });
+    });
+    $$('[data-hero-schedule]', view).forEach((btn) => {
+      btn.addEventListener('click', () => { state.tab = 'schedule'; state.scheduleView = 'scheduled'; render(); });
+    });
+    $$('[data-hero-completed]', view).forEach((btn) => {
+      btn.addEventListener('click', () => { state.tab = 'schedule'; state.scheduleView = 'completed'; render(); });
+    });
+    $('#install-app', view)?.addEventListener('click', async () => {
+      if (!state.installPrompt) return;
+      try {
+        state.installPrompt.prompt();
+        await state.installPrompt.userChoice;
+      } catch { /* ignore */ }
+      state.installPrompt = null;
+      render();
     });
     $$('[data-cmd]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -797,7 +1009,7 @@
         const msg = ev.data || {};
         if (msg.type === 'open-flight' && msg.flightId != null) {
           state.selectedId = msg.flightId;
-          state.tab = 'live';
+          state.tab = 'home';
           render();
         }
       });
@@ -805,6 +1017,16 @@
     // Resume immediately when the app comes back to the foreground.
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.session && state.pair) pollState({ quiet: true });
+    });
+    window.addEventListener('beforeinstallprompt', (ev) => {
+      ev.preventDefault();
+      state.installPrompt = ev;
+      if (state.tab === 'alerts') render();
+    });
+    window.addEventListener('appinstalled', () => {
+      state.installPrompt = null;
+      toast('LX Dispatch installed', 'ok');
+      render();
     });
 
     startAfterAuth();

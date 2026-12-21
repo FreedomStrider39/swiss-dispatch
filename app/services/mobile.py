@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html as html_lib
 import json
 import math
+import re
 import secrets
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
@@ -49,6 +52,10 @@ TRACKER_INTERVAL = 3.0
 STATE_KIND_PREFIX = "mobile_state_"
 PUSH_KIND_PREFIX = "mobile_push_"
 CMD_KIND_PREFIX = "mobile_cmd_"
+NEWS_URL = "https://simpleflying.com/feed/"
+NEWS_SOURCE_URL = "https://simpleflying.com/"
+NEWS_REFRESH_SECONDS = 900.0
+NEWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
 
 _runtime: dict[str, Any] = {
     "task": None,
@@ -61,6 +68,10 @@ _runtime: dict[str, Any] = {
 _subs: list[dict] = []
 _subs_at: float = 0.0
 _track_at: dict[str, float] = {}
+_news: list[dict] = []
+_news_at: float = 0.0
+_news_fetched: str = ""
+_news_error: str = ""
 
 
 def relay_configured() -> bool:
@@ -504,6 +515,90 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
     })
 
 
+def _strip_html(value: Any, limit: int = 260) -> str:
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", str(value or ""))
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "\u2026"
+    return text
+
+
+def parse_simple_flying_feed(xml_text: str) -> list[dict]:
+    """Latest Simple Flying RSS items -> compact news cards for the mobile Home/News tab."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    out: list[dict] = []
+    for item in root.findall(".//item")[:14]:
+        def child_text(tag: str) -> str:
+            found = item.find(tag)
+            return (found.text or "").strip() if found is not None and found.text else ""
+
+        title = _strip_html(child_text("title"), 180)
+        link = child_text("link")
+        if not title or not link:
+            continue
+        image = ""
+        for enc in item.findall("enclosure"):
+            if str(enc.attrib.get("type") or "").startswith("image/") and enc.attrib.get("url"):
+                image = str(enc.attrib.get("url"))
+                break
+        if not image:
+            for el in item.iter():
+                if str(el.tag).endswith("}content") or str(el.tag).endswith("}thumbnail"):
+                    url = el.attrib.get("url")
+                    if url:
+                        image = str(url)
+                        break
+        desc = _strip_html(child_text("description"), 260)
+        if not image:
+            content = item.find("{http://purl.org/rss/1.0/modules/content/}encoded")
+            m = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', content.text or "" if content is not None else "")
+            if m:
+                image = m.group(1)
+        creator_el = item.find("{http://purl.org/dc/elements/1.1/}creator")
+        author = _strip_html(creator_el.text if creator_el is not None else "", 80)
+        categories = [_strip_html(c.text, 40) for c in item.findall("category") if c.text][:4]
+        out.append({
+            "title": title,
+            "link": link,
+            "summary": desc,
+            "image": image,
+            "published": child_text("pubDate"),
+            "author": author,
+            "categories": categories,
+            "source": "Simple Flying",
+        })
+    return out
+
+
+async def _refresh_news(client: httpx.AsyncClient) -> None:
+    global _news, _news_at, _news_fetched, _news_error
+    try:
+        res = await client.get(
+            NEWS_URL,
+            headers={"User-Agent": NEWS_UA, "Accept": "application/rss+xml, application/xml, text/xml, */*"},
+            timeout=12.0,
+        )
+        res.raise_for_status()
+        items = parse_simple_flying_feed(res.text)
+        if items:
+            _news = items
+            _news_at = time.monotonic()
+            _news_fetched = iso(now_utc())
+            _news_error = ""
+        else:
+            _news_error = "Simple Flying feed returned no items"
+    except Exception as exc:  # noqa: BLE001 - news is best effort
+        _news_error = f"{type(exc).__name__}: {exc}"[:180]
+        # Do not wipe already cached headlines on a transient network error.
+        if _news:
+            _news_at = time.monotonic() - NEWS_REFRESH_SECONDS + 120.0
+
+
 def _own_uid(conn) -> str | None:
     return _setting(conn, "cloud_user_id") or None
 
@@ -538,6 +633,10 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> 
             "gate": gsx.get("gate") or "",
             "airport": (gsx.get("airport") or {}).get("icao") if isinstance(gsx.get("airport"), dict) else "",
         },
+        "news": _news,
+        "news_updated_at": _news_fetched or None,
+        "news_source": {"name": "Simple Flying", "url": NEWS_SOURCE_URL},
+        "news_error": _news_error,
     })
 
 
@@ -930,6 +1029,8 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                         pass
             except Exception:  # noqa: BLE001
                 pass
+        if not _news or time.monotonic() - _news_at > NEWS_REFRESH_SECONDS:
+            await _refresh_news(client)
         items = flights_service.list_flights(conn, now)
         snapshot = build_snapshot(conn, items, gsx_data, now)
         desktop_uid = snapshot.get("desktop_user_id")
