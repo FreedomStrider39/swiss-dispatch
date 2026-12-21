@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SWISS Dispatch — OCC-style dispatcher for SWISS Virtual pilots</title>
+  <meta name="description" content="SWISS Dispatch is a desktop OCC-style flight dispatcher for SWISS Virtual pilots: SimBrief OFP import, release signing, turnaround coordination, ElevateX/Volanta tracking and GSX ground status." />
+  <meta name="theme-color" content="#cc0000" />
+  <meta property="og:title" content="SWISS Dispatch" />
+  <meta property="og:description" content="OCC-style dispatcher for SWISS Virtual pilots. Download the Windows app from GitHub Releases." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://freedomstrider39.github.io/swiss-dispatch/" />
+  <meta property="og:image" content="https://freedomstrider39.github.io/swiss-dispatch/assets/logo.png" />
+  <link rel="icon" href="assets/logo.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#top" aria-label="SWISS Dispatch home">
+      <img src="assets/logo.png" alt="" width="34" height="34" />
+      <span>SWISS <b>Dispatch</b></span>
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="#features">Features</a>
+      <a href="#download">Download</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/FreedomStrider39/swiss-dispatch" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <span class="eyebrow">FOR SWISS VIRTUAL PILOTS ONLY</span>
+        <h1>Your virtual <span>SWISS OCC</span><br />in one desktop app.</h1>
+        <p class="lede">
+          Plan flights, coordinate turnarounds, sign releases, follow live flights and keep your
+          SWISS fleet moving — from SimBrief to the stand, in one clean Windows app.
+        </p>
+        <div class="cta-row">
+          <a class="btn primary" href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/SWISS-Dispatch.exe">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4.5 20h15"/></svg>
+            Download SWISS Dispatch.exe
+          </a>
+          <a class="btn ghost" href="#install">How to install</a>
+        </div>
+        <p class="hero-note">Windows 10/11 · No Python required · Auto-updates from GitHub Releases</p>
+      </div>
+    </section>
+
+    <section class="strip" aria-label="Highlights">
+      <div><strong>SimBrief</strong><span>OFP import &amp; prefilled requests</span></div>
+      <div><strong>Turnarounds</strong><span>Automatic ground coordination</span></div>
+      <div><strong>Live tracking</strong><span>ElevateX, Volanta &amp; GSX</span></div>
+      <div><strong>SWISS fleet</strong><span>Profiles, release signing, schedule</span></div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="section-head">
+        <span class="eyebrow">WHAT'S INSIDE</span>
+        <h2>Built for virtual SWISS operations</h2>
+        <p>Everything is SWISS-only and follows the official SWISS design language, in light or dark mode.</p>
+      </div>
+      <div class="cards">
+        <article class="card">
+          <span class="ico">✈</span>
+          <h3>SimBrief flight plans</h3>
+          <p>Import your latest SimBrief OFP or file manually. Dispatch locks the SimBrief identity fields, fills the aircraft FIN/hex from your selected airframe, sends the prefilled request automatically and imports the newest matching OFP back as your route.</p>
+        </article>
+        <article class="card">
+          <span class="ico">↻</span>
+          <h3>Turnaround coordination</h3>
+          <p>Each airframe follows a continuous rotation. Dispatch sequences every flight, adds taxi/turnaround buffers, shifts downstream departures automatically and lets you override the ground time after any flight.</p>
+        </article>
+        <article class="card">
+          <span class="ico">✍</span>
+          <h3>Flight release signing</h3>
+          <p>Open the SimBrief OFP and briefing PDF inside Dispatch, review the generated release sheet, draw your signature and sign as Pilot-in-Command. Amending operational fields voids the release.</p>
+        </article>
+        <article class="card">
+          <span class="ico">◉</span>
+          <h3>Live flight following</h3>
+          <p>Follow your sim flight with ElevateX or Volanta. Live phase (takeoff, climbing, cruise, descent, approach, landing), countdown, ETA/TOD forecast, altitude trail and the Flight data card update every few seconds.</p>
+        </article>
+        <article class="card">
+          <span class="ico">⛽</span>
+          <h3>GSX ground status</h3>
+          <p>When GSX Pro is running on your PC, Dispatch reads its live service states (boarding, catering, refueling, cleaning, pushback and more) for the turnaround card and ground phase, and pauses GSX polling in cruise.</p>
+        </article>
+        <article class="card">
+          <span class="ico">🗺</span>
+          <h3>Live flight map</h3>
+          <p>The Welcome map shows active flights only: crisp white great-circle routes, SWISS red planes that follow the line exactly, and grey/red departure and arrival markers. Weather radar and satellite layers are optional.</p>
+        </article>
+        <article class="card">
+          <span class="ico">▤</span>
+          <h3>My flight &amp; schedule</h3>
+          <p>Only your active or next upcoming flight appears on My flight, with full route text, combined fading weather, arrival/departure briefings with ILS/LOC frequencies, a labels-toggle route map and a collapsible turnaround/services dropdown.</p>
+        </article>
+        <article class="card">
+          <span class="ico">🛩</span>
+          <h3>Fleet &amp; profiles</h3>
+          <p>SWISS, Edelweiss and Helvetic fleet database with airframe photos, specs and profile cards; shared pilot profiles and fleet sync through Supabase; optional Dispatcher Assistant.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="download" class="section download">
+      <div class="download-box">
+        <div>
+          <span class="eyebrow">DOWNLOAD</span>
+          <h2>Get SWISS Dispatch</h2>
+          <p>The latest Windows build is published automatically to GitHub Releases. Download the exe, run it, and it will check for updates on its own.</p>
+          <div class="cta-row">
+            <a class="btn primary" href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/SWISS-Dispatch.exe">Download SWISS-Dispatch.exe</a>
+            <a class="btn ghost" href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest" target="_blank" rel="noopener">Release notes ↗</a>
+          </div>
+          <p class="small">File name: <code>SWISS-Dispatch.exe</code> · Windows 10/11 x64 · ~35 MB</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="section-head">
+        <span class="eyebrow">QUICK START</span>
+        <h2>Up and running in a few minutes</h2>
+      </div>
+      <ol class="steps">
+        <li>
+          <b>Download &amp; run</b>
+          <span>Grab <code>SWISS-Dispatch.exe</code> above and double-click it. No Python or installer is needed. If Windows SmartScreen warns about an unsigned download, choose <em>More info → Run anyway</em>.</span>
+        </li>
+        <li>
+          <b>Set your SimBrief Pilot ID</b>
+          <span>Open <em>Settings</em> (or your pilot ID card) and enter your SimBrief Pilot ID. It is used for OFP imports, prefilled requests and the OFP link.</span>
+        </li>
+        <li>
+          <b>Pick your tracker</b>
+          <span>In Settings → Flight tracking choose <em>ElevateX</em> (enter your ElevateX user ID/username) or <em>Volanta</em> (enter your Volanta username). GSX Pro is read automatically when running on the same PC.</span>
+        </li>
+        <li>
+          <b>File your first flight</b>
+          <span>On the Flight Plan tab import your latest SimBrief OFP or open the Manual flight planning dropdown. Then follow it on My flight and watch the fleet on Home.</span>
+        </li>
+      </ol>
+      <div class="req">
+        <h3>Requirements</h3>
+        <ul>
+          <li>Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 (included with Windows/Edge).</li>
+          <li>A SimBrief account / Pilot ID for OFP import and prefilled flight-plan requests.</li>
+          <li>ElevateX or Volanta account for live tracking (optional).</li>
+          <li>FSDreamTeam GSX Pro on the same PC for live ground-service states (optional).</li>
+          <li>Microsoft Flight Simulator (2020 or 2024) to fly the plans.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="foot-inner">
+      <div class="brand small-brand">
+        <img src="assets/logo.png" alt="" width="26" height="26" />
+        <span>SWISS <b>Dispatch</b></span>
+      </div>
+      <p>Dedicated to <b>SWISS Virtual pilots only</b>. Personal OCC-style dispatcher for sim flying — not affiliated with or endorsed by SWISS International Air Lines. Airport/airframe data from public sources; tracker data from ElevateX / Volanta; maps by Protomaps / OpenStreetMap.</p>
+      <p class="links">
+        <a href="https://github.com/FreedomStrider39/swiss-dispatch" target="_blank" rel="noopener">GitHub repository ↗</a>
+        <a href="https://github.com/FreedomStrider39/swiss-dispatch/releases" target="_blank" rel="noopener">Releases ↗</a>
+        <a href="https://github.com/FreedomStrider39/swiss-dispatch/issues" target="_blank" rel="noopener">Report an issue ↗</a>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
