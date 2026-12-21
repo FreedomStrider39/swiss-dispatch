@@ -93,7 +93,7 @@ def test_meta_and_file_first_flight():
         assert flight["status"] == "upcoming"
         assert flight["countdown"]["next"]["code"] == "OFP"
         assert [m["code"] for m in flight["milestones"]] == [
-            "OFP", "GSX", "BOARD", "CLOSE", "PUSH",
+            "OFP", "BOARD", "CLOSE", "PUSH",
         ]
         assert "dispatch.simbrief.com/options/custom" in flight["simbrief_url"]
         assert "reg=HB-IJL" in flight["simbrief_url"]
@@ -340,8 +340,8 @@ def test_tracker_actuals_recalculate_downstream():
         # Countdown endpoint reflects the recalculated ETD: 50 min to push.
         cd = client.get(f"/api/flights/{b['id']}/countdown?at=2027-06-15T06:50:00Z").json()
         assert cd["seconds_to_etd"] == 50 * 60
-        # OFP (-60) is done; GSX/boarding (-35) comes next at 07:05Z.
-        assert cd["next"]["code"] == "GSX"
+        # OFP (-60) is done; Boarding (-35) comes next at 07:05Z.
+        assert cd["next"]["code"] == "BOARD"
 
 
 def test_tracker_clears_actuals_when_flight_returns_to_scheduled():

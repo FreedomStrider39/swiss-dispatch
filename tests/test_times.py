@@ -21,14 +21,14 @@ def test_countdown_states():
     assert cd["seconds_to_etd"] == 90 * 60
     assert cd["next"]["code"] == "OFP"
     assert [m["state"] for m in cd["milestones"]] == [
-        "next", "pending", "pending", "pending", "pending",
+        "next", "pending", "pending", "pending",
     ]
     assert cd["milestones"][0]["at_utc"] == "2026-07-01T03:30:00Z"
 
     mid = parse_iso(STD) - timedelta(minutes=50)
     cd = countdown(STD, STA, milestones, mid)
     assert [m["state"] for m in cd["milestones"]][:2] == ["done", "next"]
-    assert cd["next"]["code"] == "GSX"
+    assert cd["next"]["code"] == "BOARD"
 
     airborne = parse_iso(STD) + timedelta(minutes=10)
     cd = countdown(STD, STA, milestones, airborne)

@@ -6370,7 +6370,7 @@ function tickCountdowns() {
       else if (code === 'TOD') done = completed || landed || (airborne && now >= Number(li.dataset.at));
       else if (code === 'LANDING') done = landed;
       else if (code === 'ONBLOCK') done = completed;
-      else done = completed || leftBlocks;   // GSX boarding, Boarding, Doors closed, Pushback
+      else done = completed || leftBlocks;   // Boarding, Doors closed, Pushback
       li.classList.toggle('done', done);
       const isNext = !done && !nextFound;
       if (isNext) nextFound = true;

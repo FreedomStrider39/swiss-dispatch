@@ -7,15 +7,15 @@ UTC = timezone.utc
 
 DEFAULT_MILESTONES = [
     {"code": "OFP", "label": "OFP review & release", "offset_min": -60},
-    {"code": "GSX", "label": "GSX boarding", "offset_min": -35},
     {"code": "BOARD", "label": "Boarding", "offset_min": -35},
     {"code": "CLOSE", "label": "Doors closed", "offset_min": -10},
     {"code": "PUSH", "label": "Pushback", "offset_min": 0},
 ]
 
+# ``gsx_offset_min`` is kept in settings for backwards compatibility with existing installs,
+# but Boarding is now a single milestone (no duplicate "GSX boarding" row).
 MILESTONE_SETTING_KEYS = {
     "OFP": "ofp_offset_min",
-    "GSX": "gsx_offset_min",
     "BOARD": "boarding_offset_min",
     "CLOSE": "close_offset_min",
     "PUSH": "push_offset_min",

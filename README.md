@@ -592,8 +592,8 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   My flight, My schedule): block time minus the planned SimBrief taxi-out and taxi-in
   (`air_time_min` in the payload, served from `simbrief_params.taxiout/taxiin`; falls back to
   block time when those are not set). The release sheet still shows both where relevant.
-- **Timeline**: runs the whole flight - OFP review & release, GSX boarding, Boarding, Doors
-  closed, Pushback, Take-off, Top of descent (wind-aware forecast or plan), Landing, On blocks -
+- **Timeline**: runs the whole flight - OFP review & release, Boarding, Doors closed,
+  Pushback, Take-off, Top of descent (wind-aware forecast or plan), Landing, On blocks -
   with actuals marked `ATOT` / `ALDT` / `AIBT` when known. Offsets are shown in **minutes** from
   ETD (`-60 min`, `+5 min`, ...). Times are in LT or Zulu per the top-bar toggle. Each step is
   colour-coded by its delay: **green** on time/early, **orange** delayed 15-44 min, **red** late
