@@ -100,8 +100,32 @@ function timingChip(f) {
     actual_off: 'actual departure',
     actual_out: 'actual off-blocks',
   }[timing.basis] || timing.basis || 'schedule';
-  return `<span class="timing-chip ${cls}" title="Timing vs schedule — ${esc(basisText)}; ${delay} min delay">${esc(timing.label || code.toUpperCase())}${suffix}</span>`;
+  return `<span class="timing-chip ${cls}" title="Timing vs schedule - ${esc(basisText)}; ${delay} min delay">${esc(timing.label || code.toUpperCase())}${suffix}</span>`;
 }
+
+// Oval pill that fades from the timing label (ON TIME / DELAYED / LATE) to the flight status
+// (SCHEDULED / ACTIVE / COMPLETED) and back again, used on Home, Flights slips and My schedule.
+function statusTimingPill(f) {
+  const status = f?.status || 'upcoming';
+  const statusLabel = STATUS_LABEL[status] || String(status).toUpperCase();
+  const timing = f?.timing || {};
+  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const timingCls = code === 'on_time' ? 'on-time' : code;
+  const delay = Number(timing.delay_min || 0);
+  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const timingLabel = `${timing.label || code.toUpperCase()}${suffix}`;
+  if (status === 'cancelled') {
+    return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face is-on">CANCELLED</span></span>`;
+  }
+  return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" title="Timing: ${esc(timingLabel)} · Status: ${esc(statusLabel)}" aria-label="Timing ${esc(timingLabel)}, status ${esc(statusLabel)}"><span class="st-face st-timing is-on">${esc(timingLabel)}</span><span class="st-face st-status">${esc(statusLabel)}</span></span>`;
+}
+
+// Every few seconds every cycling pill fades from timing to status and later back again.
+function cycleStatusPills() {
+  if (uiSuspended()) return;
+  $$('.st-pill[data-st-cycle]').forEach((el) => el.classList.toggle('show-status'));
+}
+setInterval(cycleStatusPills, 4000);
 
 const DEFAULT_FORM_HINT = 'Departure Time (EOBT) is origin local (LT). Off-blocks coordinate automatically after the inbound flight + minimum turnaround.';
 
@@ -1977,10 +2001,7 @@ function renderTodayRow(f) {
         </div>
       </div>
       <div class="today-side">
-        <div class="today-chips">
-          <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
-          ${timingChip(f)}
-        </div>
+        <div class="today-chips">${statusTimingPill(f)}</div>
         ${gateText}
       </div>
     </article>`;
@@ -2472,8 +2493,7 @@ function renderRow(f) {
           </span>
         </div>
         <div class="leg-sub">
-          <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
-          ${!cancelled ? timingChip(f) : ''}
+          ${statusTimingPill(f)}
           ${gateText}
         </div>
         ${cancelled ? '' : `
@@ -5279,8 +5299,8 @@ function renderMySchedulePage() {
             <span class="muted small">${esc(f.dest.city || f.dest.name || '')}</span>
           </div>
           <div class="ms-sub">
-            <span class="chip ${esc(f.status)}">${STATUS_LABEL[f.status] || esc(f.status)}</span>
-            ${!isCancelled ? timingChip(f) : '<span class="muted small">Cancelled — not in the aircraft chain</span>'}
+            ${statusTimingPill(f)}
+            ${isCancelled ? '<span class="muted small">Cancelled - not in the aircraft chain</span>' : ''}
             <span class="muted small mono">${esc(f.aircraft.reg)} · ${esc(f.aircraft.type_icao || '')}</span>
             ${gateText}
           </div>

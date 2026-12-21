@@ -470,14 +470,19 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
 - **Home - Today's flights**: an airport-board strip of recent flights, latest ETD on top (ETD
   descending). Only the times, flight number, route, aircraft type/registration, status, timing
   and gates are shown - no pilot, FL or tags. A flight clears from Home 24 h after it ended and
-  cancelled flights are hidden.
+  cancelled flights are hidden. The timing/status badge is an **oval pill that cross-fades**
+  every 4 s from the timing label (ON TIME / DELAYED / LATE, green/orange/red) to the flight
+  status (SCHEDULED / ACTIVE / COMPLETED, neutral or active colours) and back again; it has the
+  same width for both faces so nothing shifts. The same pill is used on the Flights slips and
+  My schedule rows (cancelled flights show a static red CANCELLED pill).
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on
   top), then **Scheduled** (soonest departure first), then **Completed** (most recent first),
   then **Cancelled at the bottom in red**. Every slip is read-only (no Follow / Amend / Cancel
-  buttons): times (LT or Z), air time, flight number + route + aircraft + airline, status and
-  timing chips, the gate tag when gates are set, and the tracking line. Editing lives on
+  buttons): times (LT or Z), air time, flight number + route + aircraft + airline, the
+  cross-fading oval timing/status pill (see Home), the gate tag when gates are set, and the
+  tracking line. Editing lives on
   **My flight** and **My schedule**.
 - **Tracking line (progress bar)**: the slim bar runs **take-off to landing / on-blocks** with a
   small plane icon riding **on top of the line** on a white disc. It stays parked at the start
@@ -552,7 +557,7 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   flight is yours.
 - **My schedule page (top-level, owner only)**: your flights in agenda order - **Active now**,
   **Upcoming**, **Completed**, **Cancelled**. Each row shows ETD/ETA (LT or Z), date, air time,
-  flight number, route, destination, status/timing, aircraft and gates, with **Open** (full My
+  flight number, route, destination, the cross-fading oval timing/status pill, aircraft and gates, with **Open** (full My
   flight briefing), **Amend** (opens the Flight Plan form) and **Cancel** / **Restore**. A
   cancelled flight stays visible in **red** under Cancelled until restored. "+ File a flight"
   jumps to the Flight Plan tab.

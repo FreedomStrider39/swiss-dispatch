@@ -5444,3 +5444,55 @@ details[open] > summary .drop-chev {
 .wx-pane-title b { color: var(--ink); font-weight: 800; }
 
 .ops-facts.single { grid-template-columns: minmax(0, 1fr); }
+
+/* ================= v0.4.5: oval timing/status pill with cross-fade ================= */
+.st-pill {
+  --st-bg: var(--green-soft);
+  --st-border: var(--green-line);
+  --st-color: var(--green-ink);
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  align-items: center;
+  justify-items: center;
+  padding: 4px 11px;
+  border: 1px solid var(--st-border);
+  border-radius: 999px;
+  background: var(--st-bg);
+  color: var(--st-color);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: color 0.55s ease, background 0.55s ease, border-color 0.55s ease;
+}
+.st-face {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 0.55s ease, transform 0.55s ease;
+  pointer-events: none;
+}
+.st-face::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.st-pill .st-timing { opacity: 1; transform: none; }
+.st-pill.show-status .st-timing { opacity: 0; transform: translateY(-3px); }
+.st-pill.show-status .st-status { opacity: 1; transform: none; }
+.st-pill .st-face.is-on { opacity: 1; transform: none; }
+.st-pill.st-timing-on-time { --st-bg: var(--green-soft); --st-border: var(--green-line); --st-color: var(--green-ink); }
+.st-pill.st-timing-delayed { --st-bg: var(--amber-soft); --st-border: var(--amber-line); --st-color: var(--amber-ink); }
+.st-pill.st-timing-late { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
+.st-pill.show-status.st-status-live { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
+.st-pill.show-status.st-status-upcoming { --st-bg: var(--panel-2); --st-border: var(--line); --st-color: var(--ink-2); }
+.st-pill.show-status.st-status-completed { --st-bg: var(--bg); --st-border: var(--line); --st-color: var(--muted); }
+.st-pill.st-status-cancelled { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
