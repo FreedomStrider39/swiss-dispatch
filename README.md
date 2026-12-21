@@ -134,12 +134,13 @@ WebView2 profile live in `%LOCALAPPDATA%\SWISSDispatch`, outside the exe).
 - The top bar then shows a green **`Restart to update vX.Y.Z`** pill (amber
   `Downloading update vX.Y.Z...` while it downloads). Clicking it calls `POST /api/update/apply`:
   a tiny `cmd` helper waits for Dispatch to exit, renames the old exe to `SWISS Dispatch.exe.old`,
-  moves the downloaded exe in its place and starts it again (`--after-update` skips the
-  "already running" check while the old port is released).
+  moves the downloaded exe in its place and starts it again with the same launch arguments plus
+  `--after-update` (which skips the "already running" check while the old port is released).
 - **Closing and reopening Dispatch also applies the update** (`desktop.py` calls
   `updater.apply_pending_update()` before starting the server, starts the new exe and exits).
   Versions are compared numerically (`0.10.0` > `0.9.9`); a pending file that is not newer than
-  the running build is discarded (never a downgrade). A `.old` exe left behind is deleted on the
+  the running build is ignored by the UI and discarded on the next check/launch (never a
+  downgrade, never a restart loop after updating). A `.old` exe left behind is deleted on the
   next launch.
 - Endpoints: `GET /api/update` (state for the UI, local read; `?refresh=true` checks now),
   `POST /api/update/check` (check + download now), `POST /api/update/apply` (swap + restart;

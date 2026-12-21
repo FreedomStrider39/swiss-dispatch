@@ -228,9 +228,39 @@ def test_restart_script_waits_swaps_and_relaunches(tmp_path):
     assert ":wait" in script
     assert 'move /y "%EXE%" "%OLD%"' in script
     assert 'move /y "%NEW%" "%EXE%"' in script
-    assert 'start "" "%EXE%" --after-update' in script
+    assert 'start "" "%EXE%" --after-update\r\n' in script
     assert script.index(":wait") < script.index('move /y "%EXE%"')
     assert script.index('move /y "%NEW%" "%EXE%"') < script.index('start "" "%EXE%"')
+    # Launch arguments survive the restart (headless/port flags), never duplicated --after-update.
+    with_args = updater.build_restart_script(exe, new, pid=7, args=["--no-browser", "--port", "8163", "--after-update"])
+    assert 'start "" "%EXE%" --after-update --no-browser --port 8163\r\n' in with_args
+    assert with_args.count("--after-update") == 1
+
+
+def test_pending_for_the_running_or_older_version_is_not_offered(update_env, monkeypatch):
+    folder = update_env / "runtime" / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    current = app_version()
+    for stale_version in (current, "0.0.1"):
+        source = folder / f"SWISS Dispatch {stale_version}.exe"
+        source.write_bytes(b"build-" + stale_version.encode())
+        (folder / "pending.json").write_text(json.dumps({
+            "version": stale_version, "file": str(source), "size": source.stat().st_size,
+        }), encoding="utf-8")
+        # Raw pending exists, but it is not an *active* update for this build.
+        assert updater.pending_update() is not None
+        assert updater.active_pending() is None
+        st = updater.status()
+        assert st["ready"] is False and st["available"] is False
+        assert st["latest"] is None
+    # A refresh with a feed on the same version clears the stale marker and downloads nothing.
+    payload = b"MZ" + b"same-version" * 50
+    with _FeedServer(_release_files(payload, current)) as feed:
+        monkeypatch.setenv("DISPATCH_UPDATE_FEED", feed.base)
+        st = updater.status(refresh=True)
+        assert st["available"] is False and st["ready"] is False
+        assert "/SWISS-Dispatch.exe" not in feed.requests
+        assert updater.pending_update() is None
 
 
 def test_api_update_endpoints(update_env, monkeypatch):

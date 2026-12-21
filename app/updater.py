@@ -126,6 +126,14 @@ def pending_update() -> dict | None:
     return data
 
 
+def active_pending() -> dict | None:
+    """The pending download only counts while it is newer than the running build."""
+    pending = pending_update()
+    if pending and is_newer(pending.get("version"), app_version()):
+        return pending
+    return None
+
+
 def clear_pending() -> None:
     try:
         pending_path().unlink()
@@ -237,6 +245,9 @@ def check_for_update(download: bool = True) -> dict:
     base = feed_base()
     if not base:
         return status()
+    stale = pending_update()
+    if stale and not is_newer(stale.get("version"), app_version()):
+        clear_pending()   # e.g. the download that installed this very build
     with _lock:
         if _state["checking"] or _state["downloading"]:
             return status()
@@ -251,7 +262,7 @@ def check_for_update(download: bool = True) -> dict:
             _state["notes"] = info["notes"]
             _state["available"] = newer
         if newer and download:
-            ready = pending_update()
+            ready = active_pending()
             if ready and ready.get("version") == info["version"]:
                 return status()
             with _lock:
@@ -279,7 +290,7 @@ def status(refresh: bool = False) -> dict:
     """Compact update state for the UI (``GET /api/update``)."""
     if refresh:
         return check_for_update(download=True)
-    pending = pending_update()
+    pending = active_pending()
     with _lock:
         st = dict(_state)
     current = app_version()
@@ -368,12 +379,23 @@ def apply_pending_update(exe_path: str | Path | None = None) -> bool:
     return True
 
 
-def build_restart_script(exe_path: Path, source_path: Path, pid: int | None = None) -> str:
+def _cmd_arg(value: str) -> str:
+    text = str(value)
+    if text and not any(ch in text for ch in ' \t"&|<>^'):
+        return text
+    return '"' + text.replace('"', '""') + '"'
+
+
+def build_restart_script(
+    exe_path: Path, source_path: Path, pid: int | None = None, args: list[str] | None = None
+) -> str:
     """The tiny cmd script that swaps the exe after this process has exited and restarts it."""
     pid = pid or os.getpid()
     exe = exe_path.resolve()
     source = source_path.resolve()
     old = exe.with_name(exe.name + ".old")
+    extra = " ".join(_cmd_arg(a) for a in (args or []) if a != "--after-update")
+    launch = 'start "" "%EXE%" --after-update' + (f" {extra}" if extra else "")
     lines = [
         "@echo off",
         "setlocal",
@@ -389,7 +411,7 @@ def build_restart_script(exe_path: Path, source_path: Path, pid: int | None = No
         "if exist \"%OLD%\" del /f /q \"%OLD%\" >nul 2>&1",
         "move /y \"%EXE%\" \"%OLD%\" >nul",
         "move /y \"%NEW%\" \"%EXE%\" >nul",
-        "start \"\" \"%EXE%\" --after-update",
+        launch,
         "ping -n 4 127.0.0.1 >nul",
         "del /f /q \"%OLD%\" >nul 2>&1",
         "del /f /q \"%~f0\" >nul 2>&1",
@@ -415,7 +437,10 @@ def install_and_restart(exe_path: str | Path | None = None) -> dict:
     folder = updates_dir()
     folder.mkdir(parents=True, exist_ok=True)
     script = folder / "apply_update.cmd"
-    script.write_text(build_restart_script(exe, Path(pending["file"])), encoding="ascii", errors="replace")
+    script.write_text(
+        build_restart_script(exe, Path(pending["file"]), args=list(sys.argv[1:])),
+        encoding="ascii", errors="replace",
+    )
     creation = 0
     if os.name == "nt":
         creation = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -424,8 +449,10 @@ def install_and_restart(exe_path: str | Path | None = None) -> dict:
         creationflags=creation,
         close_fds=True,
     )
-    # Give the HTTP response a moment to reach the UI, then stop this instance; the cmd
-    # helper waits for this PID to disappear before swapping the exe and starting it again.
+    # The cmd helper has every path hard-coded: the pending marker can go now so the new
+    # version starts clean. Give the HTTP response a moment to reach the UI, then stop this
+    # instance; the helper waits for this PID to disappear before swapping the exe.
+    clear_pending()
     threading.Timer(0.7, lambda: os._exit(0)).start()
     return {"ok": True, "restarting": True, "version": pending["version"]}
 
