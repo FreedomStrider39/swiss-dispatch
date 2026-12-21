@@ -3650,8 +3650,27 @@ function refreshGsxSlot() {
   slot.innerHTML = renderGsx(selectedFlight());
 }
 
+// GSX is only relevant on the ground. Skip GSX polling while the current flight is in
+// the climb / cruise / descent phase (it resumes automatically for approach, landing and
+// ground operations).
+function gsxPollingNeeded() {
+  const live = (state.flights || []).find((f) => f && f.status === 'live');
+  const target = live || (typeof pickMyFlight === 'function' ? pickMyFlight() : null);
+  if (!target || target.status === 'completed' || target.status === 'cancelled') return false;
+  const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(target, Date.now()) : 'on_stand';
+  if (['climbing', 'cruise', 'descent'].includes(phase)) return false;
+  const g = state.gsx;
+  if (g && g.available && /^(airborne|cruising|departing|in flight)/i.test(String(g.phase || '').trim())) {
+    const pos = target.track?.position || {};
+    const onGround = pos.on_ground === true || pos.on_ground === 1 || pos.on_ground === '1';
+    if (!onGround && !['approach', 'landing', 'taxi_in', 'at_stand'].includes(phase)) return false;
+  }
+  return true;
+}
+
 async function loadGsxStatus() {
   if (uiSuspended()) return;
+  if (!gsxPollingNeeded()) return;
   try {
     const data = await api('/api/gsx');
     const sig = JSON.stringify({ ...data, observed_at: null });

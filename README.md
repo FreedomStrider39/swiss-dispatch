@@ -685,9 +685,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   destination), **LANDING** (touchdown/landing roll) and **TAXI** / **AT STAND**; movement
   also makes the flight LIVE as soon as the tracker reports off-blocks/taxi/airborne, even
   before the scheduled ETD.
-- **GSX stays internal**: the GSX status card is no longer shown in the UI. GSX is still polled
-  every 3 s and combined with ElevateX to derive the ground phase (pushback / taxi / at stand)
-  and to complete landed flights at the stand.
+- **GSX stays internal**: the GSX status card is no longer shown in the UI. GSX is polled
+  every 3 s on the ground and combined with ElevateX to derive the ground phase (pushback /
+  taxi / at stand) and to complete landed flights at the stand. While a flight is in the
+  climbing / cruise / descent phases, GSX polling pauses automatically and resumes for
+  approach, landing and ground operations.
 - **Past (completed) flights cannot be amended**: once a flight is completed it is kept as\n  flown - the Amend buttons are hidden on My flight / My schedule (VIEW ONLY badge), and\n  `PATCH /api/flights/{id}` returns **400** *Completed flights cannot be amended.* for\n  any operational change. Only ops settings (gates and the ground-time after this flight)\n  remain editable.\n- **Only the pilot flying a flight can change it - others get a read-only preview**: the
   **Flights** page is a read-only tracker for everyone. When a pilot is signed in on the shared
   fleet, a flight owned by another pilot carries a `READ-ONLY` tag in its details header (no
