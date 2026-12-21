@@ -45,7 +45,18 @@ def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _ensure_standard_streams() -> None:
+    """Windowed (no-console) builds have sys.stdout/stderr = None; give them a sink."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            try:
+                setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _configure_console() -> None:
+    _ensure_standard_streams()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -157,6 +168,21 @@ def _storage_dir(name: str) -> str:
     return path
 
 
+class _DispatchApi:
+    """Small JS bridge exposed as window.pywebview.api for window controls."""
+
+    def __init__(self) -> None:
+        self.window = None
+
+    def minimize(self) -> bool:
+        try:
+            if self.window is not None:
+                self.window.minimize()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
 def _open_native_window(url: str, icon: str | None = None) -> bool:
     """Show Dispatch in its own native window (WebView2 / EdgeChromium via pywebview).
 
@@ -168,6 +194,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
         print(f"Native window unavailable ({exc}).", flush=True)
         return False
     try:
+        api = _DispatchApi()
         window = webview.create_window(
             "SWISS Dispatch",
             url,
@@ -177,7 +204,9 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             background_color="#f2f2f2",
             text_select=True,
             zoomable=True,
+            js_api=api,
         )
+        api.window = window
 
         def push_window_state(minimized: bool) -> None:
             """Tell the UI it was minimised/restored so it can pause/resume timers and animations."""
@@ -657,10 +686,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
         thread.join(timeout=3)
-        if _is_frozen():
+        if _is_frozen() and sys.stdin is not None:
             try:
                 input("Press Enter to close...")
-            except EOFError:
+            except Exception:  # noqa: BLE001
                 pass
         return 1
 

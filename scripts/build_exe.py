@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         "--noconfirm",
         "--clean",
         "--onefile",
-        "--console",
+        "--windowed",
         "--name",
         EXE_NAME,
         "--icon",

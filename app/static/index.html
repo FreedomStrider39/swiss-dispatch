@@ -66,6 +66,9 @@
           <svg class="theme-ico theme-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
           <svg class="theme-ico theme-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
         </button>
+        <button type="button" id="minimize-btn" class="btn ghost icon-btn hidden" title="Minimize to taskbar" aria-label="Minimize to taskbar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
         <button type="button" id="settings-open" class="btn ghost icon-btn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.65a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.47.5.83 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
         </button>
@@ -126,10 +129,6 @@
           </div>
           <div class="hero-side">
             <div class="hero-date" id="hero-date"></div>
-            <div class="hero-side-actions">
-              <button type="button" class="btn primary small" data-goto="flightplan">Import from SimBrief</button>
-              <button type="button" class="btn ghost-light small" data-goto="rotation">View flights</button>
-            </div>
           </div>
         </div>
       </section>
@@ -227,12 +226,13 @@
           <div id="sb-preview" class="sb-preview hidden" aria-live="polite"></div>
         </section>
 
-        <section class="panel file-panel" id="file-panel" aria-labelledby="file-title">
-          <div class="panel-head">
-            <h2 id="file-title">File flight plan</h2>
+        <details class="panel file-panel fdrop" id="file-panel" aria-labelledby="file-title">
+          <summary class="panel-head">
+            <h2 id="file-title">Manual flight planning</h2>
             <span id="file-mode" class="badge dim">manual filing</span>
-            <span class="head-note muted small">SimBrief “New Flight” form parameters</span>
-          </div>
+            <span class="head-note muted small">SimBrief ?New Flight? form parameters</span>
+            <span class="drop-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.3 6 7.8l3.5-3.5"/></svg></span>
+          </summary>
           <form id="flight-form" class="flight-form" autocomplete="off">
             <section class="sb-section">
               <div class="sb-section-head"><h3>Flight Info</h3></div>
@@ -280,7 +280,7 @@
                   </div>
                 </div>
               </div>
-            </section>
+            </details>
 
             <section class="sb-section">
               <div class="sb-section-head"><h3>Aircraft Info</h3></div>

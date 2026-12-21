@@ -1650,6 +1650,8 @@ function fillForm(flight) {
 }
 
 function fillManualFromImport(preview) {
+  const panel = $('#file-panel');
+  if (panel) panel.open = true;
   const f = $('#flight-form').elements;
   const fleet = allFleetAircraft();
   const reg = preview.aircraft?.fleet_reg || fleet[0]?.reg || '';
@@ -1700,6 +1702,8 @@ function startEdit(flight) {
   }
   state.editingId = flight.id;
   state.selectedId = flight.id;
+  const panel = $('#file-panel');
+  if (panel) panel.open = true;
   fillForm(flight);
   setTab('flightplan');
   renderChain();
@@ -2089,16 +2093,38 @@ function locationSummary(flights) {
   };
 }
 
+// Live/active status for the UI: a flight is ACTIVE once the tracker/GSX shows movement,
+// boarding or ground operations, even if the backend still says upcoming before its ETD.
+function effectiveFlightStatus(f) {
+  if (!f) return 'upcoming';
+  if (f.status === 'completed' || f.status === 'cancelled' || f.status === 'live') return f.status;
+  const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(f) : 'on_stand';
+  if (phase !== 'on_stand' && phase !== 'at_stand') return 'live';
+  if (typeof gsxGroundPhaseLabelFor === 'function' && gsxGroundPhaseLabelFor(f)) return 'live';
+  return f.status;
+}
+
+function withEffectiveStatus(f) {
+  if (!f) return f;
+  const status = effectiveFlightStatus(f);
+  return status === f.status ? f : { ...f, status };
+}
+
+function timingClassOf(f) {
+  const code = f?.timing?.code;
+  return ['on_time', 'early', 'delayed', 'late'].includes(code) ? code.replace('_', '-') : 'on-time';
+}
+
 // Home page list: only recent flights — a flight clears from Home 24 h after it ended, and
 // cancelled flights are not shown (they live in My schedule in red).
 function isHomeFlight(f) {
   if (!f || f.status === 'cancelled') return false;
+  if (f.status === 'live') return true;
   const now = Date.now();
   const eta = Date.parse(f.eta_utc || '');
   const track = f.track || {};
   const ended = track.in_utc ? Date.parse(track.in_utc) : (track.on_utc ? Date.parse(track.on_utc) : eta);
   if (Number.isFinite(ended) && now - ended > 24 * 3600000) return false;
-  if (f.status === 'live') return true;
   return isTodayFlight(f);
 }
 
@@ -2127,7 +2153,7 @@ function renderTodayRow(f) {
   const destLabel = f.dest.city || f.dest.name || '';
   const blockText = Number(f.block_min) ? fmtFlightMinutes(f.block_min) : '';
   return `
-    <article class="today-row ${esc(f.status)}" data-open-flight="${f.id}" tabindex="0" role="button"
+    <article class="today-row ${esc(f.status)} timing-${timingClassOf(f)}" data-open-flight="${f.id}" tabindex="0" role="button"
              aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(STATUS_LABEL[f.status] || f.status)}">
       <div class="today-times">
         <strong class="mono today-etd" title="Off-blocks ${esc(f.etd_local)} ${esc(orig)} LT">${esc(f.etd_local)}</strong>
@@ -2182,7 +2208,7 @@ function renderHome() {
     heroDate.textContent = `${formatDay(meta.today)} · ${meta.home?.iata || 'ZRH'} local`;
   }
 
-  const flights = state.flights || [];
+  const flights = (state.flights || []).map(withEffectiveStatus);
   const loc = locationSummary(flights);
   const heroLoc = $('#hero-location');
   if (heroLoc) heroLoc.textContent = loc.title;
@@ -5876,9 +5902,6 @@ function renderMyFlightPage() {
         <h1>My flight</h1>
         <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
       </div>
-      <div class="mf-head-actions">
-        <button type="button" class="btn small primary" data-mf-new>+ File a flight</button>
-      </div>
     </header>`;
   const f = pickMyFlight();
   if (!f) {
@@ -6119,7 +6142,7 @@ async function cancelFlight(fid, cancel) {
 function renderMySchedulePage() {
   const host = $('#myschedule-page');
   if (!host) return;
-  const mine = myFlightsList();
+  const mine = myFlightsList().map(withEffectiveStatus);
   const liveList = mine.filter((f) => f.status === 'live')
     .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
   const upcoming = mine.filter((f) => f.status === 'upcoming')
@@ -6138,7 +6161,7 @@ function renderMySchedulePage() {
     const gateText = (gates.departure || gates.arrival)
       ? `<span class="leg-gate"><i>Gate</i> ${esc(gates.departure || '—')} <em>→</em> ${esc(gates.arrival || '—')}</span>` : '';
     return `
-      <article class="ms-row ${esc(f.status)}" data-ms-flight="${f.id}">
+      <article class="ms-row ${esc(f.status)} timing-${timingClassOf(f)}" data-ms-flight="${f.id}">
         <div class="ms-time">
           <strong class="mono">${esc(showTime(f.etd_utc, oTz))}</strong>
           <span class="mono ms-eta">→ ${esc(showTime(f.eta_utc, dTz))}</span>
@@ -8601,6 +8624,8 @@ function bindEvents() {
       return;
     }
     if (ev.target.closest('[data-mf-new]') || ev.target.closest('[data-ms-new]')) {
+      const panel = $('#file-panel');
+      if (panel) panel.open = true;
       setTab('flightplan');
       return;
     }
@@ -8644,6 +8669,15 @@ function bindEvents() {
     }
   });
 
+  const minBtn = $('#minimize-btn');
+  const showMinBtn = () => {
+    try { if (window.pywebview?.api?.minimize) minBtn?.classList.remove('hidden'); } catch (e) { /* ignore */ }
+  };
+  showMinBtn();
+  window.addEventListener('pywebviewready', showMinBtn);
+  minBtn?.addEventListener('click', () => {
+    try { window.pywebview?.api?.minimize?.(); } catch (e) { /* ignore */ }
+  });
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#update-pill')?.addEventListener('click', installUpdate);
@@ -9457,14 +9491,34 @@ async function ensureFlightMapTrail(flightId, { force = false } = {}) {
   if (LIVE_MAP.selectedId === `f:${key}`) drawFlightMapSelection();
 }
 
+function flightMapSimpleCurve(a) {
+  const o = a?.origin, d = a?.dest;
+  if (!o || !d) return [];
+  const lat1 = Number(o.lat), lon1 = Number(o.lon), lat2 = Number(d.lat), lon2 = Number(d.lon);
+  if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) return [];
+  return liveMapGreatCircle(lat1, lon1, lat2, lon2, 72).map(([lat, lon]) => ({ lat, lon }));
+}
+
 function redrawFlightMapWaypoints() {
   const map = LIVE_MAP.map;
   const layer = LIVE_MAP.routesLayer;
   if (!map || !layer) return;
   layer.clearLayers();
-  if (!LIVE_MAP.showWaypoints) return;
-  for (const a of liveMapFiltered()) {
-    if (a.id === LIVE_MAP.selectedId) continue; // selected flight has its own full route layer
+  const flights = liveMapFiltered();
+  if (!LIVE_MAP.showWaypoints) {
+    // Default: a simple white great-circle curve from departure to arrival.
+    for (const a of flights) {
+      const pts = flightMapSimpleCurve(a);
+      if (pts.length > 1) {
+        addFlightMapRoute(layer, pts, {
+          color: '#ffffff', weight: 1.5, opacity: 0.78,
+          lineCap: 'round', lineJoin: 'round', interactive: false,
+        });
+      }
+    }
+    return;
+  }
+  for (const a of flights) {
     const pts = flightMapRoutePoints(a);
     if (pts.length < 2) continue;
     addFlightMapRoute(layer, pts, {
@@ -9486,16 +9540,6 @@ function drawFlightMapSelection() {
   const o = a.origin, d = a.dest;
   const trailEntry = LIVE_MAP.trailCache[String(a.flightId)];
   const trailPts = (trailEntry?.points || []).filter((p) => Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
-
-  // Whole planned SimBrief route: everything not flown yet stays very dark grey; the
-  // altitude-coloured trail is drawn on top for the part already flown.
-  const routePts = flightMapRoutePoints(a);
-  if (routePts.length > 1) {
-    addFlightMapRoute(layer, routePts, {
-      color: '#3b4147', weight: 1.8, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false,
-    });
-    addSelectedFlightWaypoints(layer, routePts, map);
-  }
 
   // Altitude-coloured flown trail from the tracker snapshots (low red/amber -> high purple).
   if (trailPts.length > 1) {
@@ -9769,6 +9813,7 @@ function updateLiveMapChrome() {
 function refreshLiveMapAfterFlights() {
   const now = Date.now();
   LIVE_MAP.flights = (state.flights || [])
+    .map(withEffectiveStatus)
     .filter((f) => f && f.status === 'live')
     .map((f) => liveMapRecordFromFlight(f, now))
     .filter(Boolean);

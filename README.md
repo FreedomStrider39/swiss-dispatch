@@ -87,9 +87,10 @@ loading screen (SWISS wordmark + cross, with a plane icon flying in circles and 
 while the local server starts), then opens **Dispatch in its own native desktop window**
 (WebView2 / EdgeChromium via pywebview — window title “SWISS Dispatch”, SWISS cross icon, no
 browser tab, tab strip or address bar). Closing the app window stops the local server and exits.
-The console window is minimized while Dispatch runs (restore it for logs). Launching the exe
-again while Dispatch is already running opens another native window onto the running server; if
-port 8000 is taken by another app it picks the next free port.
+The exe is built as a windowed app, so no cmd/console window opens at launch. The top bar has
+a minimize-to-taskbar button (in the native window) so Dispatch can keep running quietly while
+you fly. Launching the exe again while Dispatch is already running opens another native window
+onto the running server; if port 8000 is taken by another app it picks the next free port.
 
 If the WebView2 runtime is missing, the launcher falls back to a chromeless Chrome/Edge
 `--app=` window (own window, no tabs/address bar, profile in `%LOCALAPPDATA%\SWISSDispatch\app-window`),
@@ -205,7 +206,9 @@ WebView2 profile live in `%LOCALAPPDATA%\SWISSDispatch`, outside the exe).
 
 ## Filing flights
 
-Open the **Flight Plan** tab. **Import from SimBrief** is the preferred route: enter your
+Open the **Flight Plan** tab. The manual filing / amendment form is a collapsible dropdown
+(opens automatically for Edit in manual form or Amend). **Import from SimBrief** is the
+preferred route: enter your
 SimBrief Pilot ID (or username) and press **Import latest OFP**. Dispatch fetches
 `https://www.simbrief.com/api/xml.fetcher.php?json=1&userid=â€¦` and previews:
 
@@ -544,7 +547,8 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     in) so you can see where all routes are flying; default off keeps unselected flights
     route-free.
   The Home map shows **active flights only** (scheduled/upcoming and completed flights are
-  hidden); plane icons are white with a thin red outline. The `All / Active` filter applies
+  hidden); each active flight has a simple white curved route from departure to arrival and a
+  SWISS red (#E60005) plane icon with a thin white outline. The `All / Active` filter applies
   to both map and list; search by
   flight, route, registration, type or gate. Click a flight (or pick one from the list) to
   highlight its route and show a side card with status / timing chips, airports, % flown,
@@ -675,6 +679,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   flight briefing), **Amend** (opens the Flight Plan form) and **Cancel** / **Restore**. A
   cancelled flight stays visible in **red** under Cancelled until restored. "+ File a flight"
   jumps to the Flight Plan tab.
+  Active flights (including early boarding / pushback / taxi detected from GSX or live
+  telemetry) are grouped under **Active now** and labelled ACTIVE rather than Upcoming. Each
+  row's left colour bar follows the timing code (green on time, blue early, orange delayed,
+  red late).
 - **Smoother / faster live updates**: ElevateX is the primary source for everything except
   ground ops. Tracker TTL is **3 s** (`DISPATCH_TRACKER_TTL`) and the UI polls live flights
   every **3 s** while a flight is active, moving or in GSX ground operations (or within 20 min

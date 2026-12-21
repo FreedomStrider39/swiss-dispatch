@@ -1524,6 +1524,22 @@ def _flight_status(now: datetime, record: dict) -> str:
         return "live"
     if track_status in ("taxi", "airborne", "landed"):
         return "live"
+    # Even before the first actual timestamp arrives, an airborne position or a takeoff
+    # roll above 50 kt means the flight is already active.
+    try:
+        pos = json.loads(record.get("position_json") or "{}")
+    except (TypeError, ValueError):
+        pos = {}
+    if isinstance(pos, dict):
+        og = pos.get("on_ground")
+        if og in (False, 0, "0", "false", "False"):
+            return "live"
+        try:
+            gs = float(pos.get("gs_kt") or 0)
+        except (TypeError, ValueError):
+            gs = 0.0
+        if og in (True, 1, "1", "true", "True") and gs > 50:
+            return "live"
     if now < etd:
         return "upcoming"
     if now <= eta + timedelta(minutes=90):

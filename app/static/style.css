@@ -6119,3 +6119,41 @@ details[open] > summary .drop-chev {
 .mf-route-card .fcard-head { flex-wrap: wrap; }
 #mf-route-labels-toggle { font-size: 10px; padding: 3px 9px; }
 #mf-route-labels-toggle.active { border-color: var(--ink-2); color: var(--ink); }
+
+/* ================= v0.11: map colours, timing bar, manual flight dropdown ================= */
+/* Welcome map plane: SWISS International red (#E60005) with a thin white outline. */
+.fmap-plane .fp-body,
+.fmap-plane .fp-tail {
+  fill: #e60005;
+  stroke: #ffffff;
+  stroke-width: 0.55;
+  stroke-linejoin: round;
+}
+.fmap-plane.is-selected .fp-body,
+.fmap-plane.is-selected .fp-tail,
+.fmap-plane.fmap-live .fp-body,
+.fmap-plane.fmap-live .fp-tail {
+  fill: #e60005;
+  stroke: #ffffff;
+  stroke-width: 0.9;
+}
+/* Left bar on My schedule / Today's flight rows follows the timing colour coding. */
+.ms-row.timing-on-time, .today-row.timing-on-time { border-left-color: #6fb43c; }
+.ms-row.timing-early, .today-row.timing-early { border-left-color: #4fb0ff; }
+.ms-row.timing-delayed, .today-row.timing-delayed { border-left-color: #e39a1f; }
+.ms-row.timing-late, .today-row.timing-late { border-left-color: #e5484d; }
+.ms-row.cancelled { border-left-color: var(--red); }
+.ms-row.live.timing-on-time { border-left-color: #6fb43c; }
+.ms-row.live.timing-early { border-left-color: #4fb0ff; }
+.ms-row.live.timing-delayed { border-left-color: #e39a1f; }
+.ms-row.live.timing-late { border-left-color: #e5484d; }
+/* Manual flight planning panel is a collapsible dropdown. */
+.file-panel > summary.panel-head {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.file-panel > summary.panel-head::-webkit-details-marker { display: none; }
+.file-panel > summary.panel-head .drop-chev { margin-left: auto; }
+.file-panel[open] > summary.panel-head { margin-bottom: 16px; padding-bottom: 13px; border-bottom: 1px solid var(--line); }
+.file-panel:not([open]) > summary.panel-head { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
