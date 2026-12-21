@@ -7992,6 +7992,17 @@ const LIVE_MAP = {
   query: '',
   fitted: false,
   map: null,
+  baseLayer: null,
+  satelliteLayer: null,
+  satelliteLabelsLayer: null,
+  weatherLayer: null,
+  weatherFetchedAt: 0,
+  windLayer: null,
+  windData: null,
+  windFetchedAt: 0,
+  showWeather: false,
+  showWind: false,
+  showSatellite: false,
   routesLayer: null,
   markersLayer: null,
   selectedLayer: null,
@@ -8146,15 +8157,36 @@ function ensureFlightMap() {
     preferCanvas: true,
   });
   if (map.attributionControl) map.attributionControl.setPrefix(false);
+  map.createPane('windPane');
+  map.getPane('windPane').style.zIndex = 380;
+  map.getPane('windPane').style.pointerEvents = 'none';
+  map.createPane('satLabels');
+  map.getPane('satLabels').style.zIndex = 350;
+  map.getPane('satLabels').style.pointerEvents = 'none';
   if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
-    protomapsL.leafletLayer({
+    LIVE_MAP.baseLayer = protomapsL.leafletLayer({
       url: FLIGHT_MAP_TILE_URL,
       flavor: 'black',
       lang: 'en',
       attribution: FLIGHT_MAP_ATTRIBUTION,
       maxDataZoom: 15,
-    }).addTo(map);
+    });
+    LIVE_MAP.baseLayer.addTo(map);
   }
+  LIVE_MAP.satelliteLayer = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    {
+      maxZoom: 19,
+      maxNativeZoom: 18,
+      zIndex: 3,
+      attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics',
+    },
+  );
+  LIVE_MAP.satelliteLabelsLayer = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+    { pane: 'satLabels', maxZoom: 19, maxNativeZoom: 18 },
+  );
+  LIVE_MAP.windLayer = createFlightMapWindLayer();
   LIVE_MAP.map = map;
   LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
@@ -8174,6 +8206,210 @@ function ensureFlightMap() {
   return map;
 }
 
+function createFlightMapWindLayer() {
+  const WindLayer = L.Layer.extend({
+    onAdd(map) {
+      this._map = map;
+      this._canvas = L.DomUtil.create('canvas', 'fmap-wind-layer');
+      const pane = map.getPane('windPane') || map.getPane('overlayPane');
+      pane.appendChild(this._canvas);
+      map.on('moveend zoomend resize', this._draw, this);
+      this._draw();
+    },
+    onRemove(map) {
+      map.off('moveend zoomend resize', this._draw, this);
+      if (this._canvas) this._canvas.remove();
+      this._canvas = null;
+      this._map = null;
+    },
+    _draw() {
+      const map = this._map;
+      const canvas = this._canvas;
+      if (!map || !canvas) return;
+      const size = map.getSize();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(size.x * dpr)), h = Math.max(1, Math.round(size.y * dpr));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      canvas.style.width = `${size.x}px`;
+      canvas.style.height = `${size.y}px`;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, size.x, size.y);
+      for (const p of LIVE_MAP.windData || []) {
+        const pos = map.latLngToContainerPoint([p.lat, p.lon]);
+        if (pos.x < -26 || pos.x > size.x + 26 || pos.y < -26 || pos.y > size.y + 26) continue;
+        const speed = p.speed;
+        const color = speed < 5 ? '#93b6cc' : speed < 15 ? '#63cfff' : speed < 25 ? '#6fe08a' : speed < 40 ? '#ffd166' : '#ff7f5c';
+        const len = 7 + Math.min(17, speed * 0.42);
+        const rad = (p.dir + 180) * Math.PI / 180; // meteorological direction: arrow points downwind
+        const dx = Math.sin(rad), dy = -Math.cos(rad);
+        const x1 = pos.x - dx * len / 2, y1 = pos.y - dy * len / 2;
+        const x2 = pos.x + dx * len / 2, y2 = pos.y + dy * len / 2;
+        ctx.save();
+        ctx.globalAlpha = 0.88;
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        const head = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - dx * head + dy * head * 0.6, y2 - dy * head - dx * head * 0.6);
+        ctx.lineTo(x2 - dx * head - dy * head * 0.6, y2 - dy * head + dx * head * 0.6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    },
+  });
+  return new WindLayer();
+}
+
+async function ensureWeatherLayer() {
+  if (LIVE_MAP.weatherLayer && Date.now() - LIVE_MAP.weatherFetchedAt < 5 * 60000) {
+    return LIVE_MAP.weatherLayer;
+  }
+  const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+  if (!res.ok) throw new Error(`RainViewer HTTP ${res.status}`);
+  const data = await res.json();
+  const past = data?.radar?.past || [];
+  const latest = past[past.length - 1];
+  if (!latest || !latest.path) throw new Error('RainViewer returned no radar frames');
+  const host = data.host || 'https://tilecache.rainviewer.com';
+  if (LIVE_MAP.weatherLayer && LIVE_MAP.map) LIVE_MAP.map.removeLayer(LIVE_MAP.weatherLayer);
+  LIVE_MAP.weatherLayer = L.tileLayer(`${host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`, {
+    opacity: 0.62,
+    zIndex: 5,
+    maxNativeZoom: 7,
+    maxZoom: 12,
+    attribution: 'Radar &copy; RainViewer',
+  });
+  LIVE_MAP.weatherFetchedAt = Date.now();
+  return LIVE_MAP.weatherLayer;
+}
+
+async function ensureWindData() {
+  if (LIVE_MAP.windData && Date.now() - LIVE_MAP.windFetchedAt < 15 * 60000) {
+    return LIVE_MAP.windData;
+  }
+  const coords = [];
+  for (let lat = -60; lat <= 75; lat += 15) {
+    for (let lon = -180; lon < 180; lon += 15) coords.push([lat, lon]);
+  }
+  const batches = [];
+  for (let i = 0; i < coords.length; i += 80) batches.push(coords.slice(i, i + 80));
+  const results = await Promise.all(batches.map(async (batch) => {
+    const params = new URLSearchParams({
+      latitude: batch.map((c) => c[0]).join(','),
+      longitude: batch.map((c) => c[1]).join(','),
+      current: 'wind_speed_10m,wind_direction_10m',
+      wind_speed_unit: 'kn',
+    });
+    const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`);
+    if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
+    return res.json();
+  }));
+  const points = [];
+  for (const arr of results) {
+    for (const item of (Array.isArray(arr) ? arr : [arr])) {
+      const cur = item?.current || {};
+      const speed = Number(cur.wind_speed_10m);
+      const dir = Number(cur.wind_direction_10m);
+      const lat = Number(item?.latitude), lon = Number(item?.longitude);
+      if (Number.isFinite(speed) && Number.isFinite(dir) && Number.isFinite(lat) && Number.isFinite(lon)) {
+        points.push({ lat, lon, speed, dir });
+      }
+    }
+  }
+  if (!points.length) throw new Error('Open-Meteo returned no wind data');
+  LIVE_MAP.windData = points;
+  LIVE_MAP.windFetchedAt = Date.now();
+  return points;
+}
+
+function applyFlightMapBase() {
+  const map = LIVE_MAP.map;
+  if (!map) return;
+  if (LIVE_MAP.showSatellite) {
+    if (LIVE_MAP.baseLayer && map.hasLayer(LIVE_MAP.baseLayer)) map.removeLayer(LIVE_MAP.baseLayer);
+    if (LIVE_MAP.satelliteLayer && !map.hasLayer(LIVE_MAP.satelliteLayer)) LIVE_MAP.satelliteLayer.addTo(map);
+    if (LIVE_MAP.satelliteLabelsLayer && !map.hasLayer(LIVE_MAP.satelliteLabelsLayer)) LIVE_MAP.satelliteLabelsLayer.addTo(map);
+  } else {
+    if (LIVE_MAP.satelliteLayer && map.hasLayer(LIVE_MAP.satelliteLayer)) map.removeLayer(LIVE_MAP.satelliteLayer);
+    if (LIVE_MAP.satelliteLabelsLayer && map.hasLayer(LIVE_MAP.satelliteLabelsLayer)) map.removeLayer(LIVE_MAP.satelliteLabelsLayer);
+    if (LIVE_MAP.baseLayer && !map.hasLayer(LIVE_MAP.baseLayer)) LIVE_MAP.baseLayer.addTo(map);
+  }
+  if (LIVE_MAP.showWeather && LIVE_MAP.weatherLayer) {
+    if (map.hasLayer(LIVE_MAP.weatherLayer)) map.removeLayer(LIVE_MAP.weatherLayer);
+    LIVE_MAP.weatherLayer.addTo(map);
+  }
+  if (LIVE_MAP.showWind && LIVE_MAP.windLayer) LIVE_MAP.windLayer._draw();
+}
+
+async function toggleFlightMapLayer(layer) {
+  const map = LIVE_MAP.map;
+  if (!map) return;
+  if (layer === 'routes') {
+    LIVE_MAP.showRoutes = !LIVE_MAP.showRoutes;
+    updateLiveMapChrome();
+    redrawFlightMap();
+    return;
+  }
+  if (layer === 'satellite') {
+    LIVE_MAP.showSatellite = !LIVE_MAP.showSatellite;
+    applyFlightMapBase();
+    updateLiveMapChrome();
+    return;
+  }
+  if (layer === 'weather') {
+    if (LIVE_MAP.showWeather) {
+      LIVE_MAP.showWeather = false;
+      if (LIVE_MAP.weatherLayer && map.hasLayer(LIVE_MAP.weatherLayer)) map.removeLayer(LIVE_MAP.weatherLayer);
+      updateLiveMapChrome();
+      return;
+    }
+    const btn = $('#map-weather-toggle');
+    btn?.classList.add('is-loading');
+    try {
+      const wl = await ensureWeatherLayer();
+      wl.addTo(map);
+      LIVE_MAP.showWeather = true;
+    } catch (e) {
+      toast(`Weather layer unavailable: ${e.message}`);
+    } finally {
+      btn?.classList.remove('is-loading');
+      updateLiveMapChrome();
+    }
+    return;
+  }
+  if (layer === 'wind') {
+    if (LIVE_MAP.showWind) {
+      LIVE_MAP.showWind = false;
+      if (LIVE_MAP.windLayer && map.hasLayer(LIVE_MAP.windLayer)) map.removeLayer(LIVE_MAP.windLayer);
+      updateLiveMapChrome();
+      return;
+    }
+    const btn = $('#map-wind-toggle');
+    btn?.classList.add('is-loading');
+    try {
+      await ensureWindData();
+      if (!LIVE_MAP.windLayer) LIVE_MAP.windLayer = createFlightMapWindLayer();
+      LIVE_MAP.windLayer.addTo(map);
+      LIVE_MAP.showWind = true;
+    } catch (e) {
+      toast(`Wind layer unavailable: ${e.message}`);
+    } finally {
+      btn?.classList.remove('is-loading');
+      updateLiveMapChrome();
+    }
+  }
+}
+
 function flightMapTipHtml(a) {
   const o = a.origin, d = a.dest;
   const orig = o?.iata || o?.icao || '';
@@ -8187,7 +8423,7 @@ function flightMapTipHtml(a) {
 function flightMapPlaneIcon(a, { size = 24, selected = false } = {}) {
   const html = `<div class="fmap-plane fmap-${a.status}${selected ? ' is-selected' : ''}" style="--fm-color:${a.color}">`
     + `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" style="transform:rotate(${Number(a.heading) || 0}deg)">`
-    + '<path d="M12 1.6 17.9 20.1 12 16.2 6.1 20.1Z"/></svg></div>';
+    + '<path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5L21 16z"/></svg></div>';
   return L.divIcon({
     className: 'fmap-icon',
     html,
@@ -8473,17 +8709,27 @@ function updateLiveMapChrome() {
   const statusEl = $('#map-status');
   if (statusEl) {
     const t = LIVE_MAP.builtAt ? fmtZulu(new Date(LIVE_MAP.builtAt).toISOString()) : '';
+    const activeLayers = [];
+    if (LIVE_MAP.showSatellite) activeLayers.push('Satellite');
+    if (LIVE_MAP.showWeather) activeLayers.push('Radar');
+    if (LIVE_MAP.showWind) activeLayers.push('Wind');
     statusEl.textContent = LIVE_MAP.builtAt
-      ? `Updated ${t} \u00b7 ${LIVE_MAP.flights.length} filed flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 live positions from ElevateX / Volanta`
+      ? `Updated ${t} \u00b7 ${LIVE_MAP.flights.length} filed flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 live positions from ElevateX / Volanta${activeLayers.length ? ` \u00b7 ${activeLayers.join(' + ')}` : ''}`
       : 'Loading your flights\u2026';
     statusEl.classList.remove('is-error');
   }
   $$('[data-map-source]').forEach((btn) => btn.classList.toggle('active', btn.dataset.mapSource === LIVE_MAP.statusFilter));
-  const routesBtn = $('#map-routes-toggle');
-  if (routesBtn) {
-    routesBtn.classList.toggle('active', LIVE_MAP.showRoutes);
-    routesBtn.setAttribute('aria-pressed', LIVE_MAP.showRoutes ? 'true' : 'false');
-  }
+  const layerState = {
+    routes: LIVE_MAP.showRoutes,
+    weather: LIVE_MAP.showWeather,
+    wind: LIVE_MAP.showWind,
+    satellite: LIVE_MAP.showSatellite,
+  };
+  $$('[data-map-layer]').forEach((btn) => {
+    const on = Boolean(layerState[btn.dataset.mapLayer]);
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
 }
 
 function refreshLiveMapAfterFlights() {
@@ -8540,10 +8786,9 @@ function initLiveMap() {
       redrawFlightMap();
       return;
     }
-    if (ev.target.closest('#map-routes-toggle')) {
-      LIVE_MAP.showRoutes = !LIVE_MAP.showRoutes;
-      updateLiveMapChrome();
-      redrawFlightMap();
+    const layerBtn = ev.target.closest('[data-map-layer]');
+    if (layerBtn) {
+      toggleFlightMapLayer(layerBtn.dataset.mapLayer);
       return;
     }
     const zoomBtn = ev.target.closest('[data-map-zoom]');

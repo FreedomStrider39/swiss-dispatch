@@ -5644,3 +5644,10 @@ details[open] > summary .drop-chev {
 }
 .leaflet-tooltip-top.fmap-airport-tip::before { border-top-color: rgba(6, 12, 18, 0.92); }
 .leaflet-tooltip-bottom.fmap-airport-tip::before { border-bottom-color: rgba(6, 12, 18, 0.92); }
+
+/* ================= v0.5.3: map layer filters (weather/wind/satellite) + plane icon ================= */
+.map-layers { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.map-btn.is-loading { opacity: 0.6; cursor: progress; }
+.fmap-wind-layer { position: absolute; left: 0; top: 0; pointer-events: none; }
+.fmap-plane path { stroke-width: 1; }
+.fmap-plane.is-selected path, .fmap-plane.fmap-live path { stroke-width: 1.2; }

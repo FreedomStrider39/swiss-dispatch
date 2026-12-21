@@ -479,23 +479,30 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   labels can never overlap mid-transition; it has the
   same width for both faces so nothing shifts. The same pill is used on the Flights slips and
   My schedule rows (cancelled flights show a static red CANCELLED pill).
-- **Home - Flight map (bottom of Home)**: a clean dark **Leaflet + Protomaps vector map**
-  using the **same tile source and black style as the ElevateX public map**
+- **Home - Flight map (bottom of Home)**: a dark **Leaflet + Protomaps vector map** using the
+  **same tile source and black style as the ElevateX public map**
   (`api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt`, Leaflet 1.9.4 + protomaps-leaflet 5.1,
-  bundled under `app/static/vendor/`; tiles need an internet connection). It shows **only your
-  filed SWISS Dispatch flights** - not real-world traffic. Each flight has its great-circle
-  route arc coloured by timing (green on time, orange delayed, red late), with a small plane
-  icon on top: scheduled flights sit at their origin, completed flights at their destination
-  (dashed route), and active flights follow the tracker position when available (otherwise
-  they are interpolated along the route by elapsed time). The `Active / Scheduled / Completed`
-  filter applies to both map and list; `Routes` toggles the route arcs. Click a flight (or
-  search by flight, route, registration, type or gate) to highlight its route - the flown part
-  in white, origin/destination markers and labels - and show a side card with status / timing
-  chips, airports, % flown, distance and remaining nm, Est. off-blocks / Est. on-blocks / Air
-  time, live ALT / GS / HDG when tracked, gates and an *Open flight* shortcut. Picking a flight
-  from the list fits its whole route on the map. The list updates whenever the flights refresh
-  (10 s while live, 60 s idle). Drag to pan, wheel or +/- to zoom, Reset fits all your flights.
-  Map attribution: Protomaps / OpenStreetMap.
+  bundled under `app/static/vendor/`; the base map needs internet). It shows **only your filed
+  SWISS Dispatch flights** - not real-world traffic - as proper plane icons on great-circle
+  route arcs coloured by timing (green on time, orange delayed, red late): scheduled flights
+  sit at their origin, completed flights at their destination (dashed route), and active
+  flights follow the tracker position when available (otherwise interpolated along the route
+  by elapsed time). Map layer toggles:
+  - **Routes** - show/hide the route arc of every flight (the selected flight's route is always
+    drawn: full route dashed, flown part solid white, origin/destination markers and labels).
+  - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
+  - **Wind** - surface wind arrows on a 15 degree grid, coloured by speed (calm blue-grey to
+    strong orange/red) and pointing downwind (Open-Meteo current wind, refreshed every 15 min).
+  - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
+    labels; toggle off to return to the black Protomaps map.
+  The `All / Active / Scheduled / Completed` filter applies to both map and list; search by
+  flight, route, registration, type or gate. Click a flight (or pick one from the list) to
+  highlight its route and show a side card with status / timing chips, airports, % flown,
+  distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
+  when tracked, gates and an *Open flight* shortcut. Picking a flight from the list fits its
+  whole route on the map. The list updates whenever the flights refresh (10 s while live, 60 s
+  idle). Drag to pan, wheel or +/- to zoom, Reset fits all your flights. Base map attribution:
+  Protomaps / OpenStreetMap; active layers add RainViewer / Open-Meteo / Esri credits.
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on

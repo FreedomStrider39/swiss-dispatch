@@ -164,7 +164,12 @@
                 <button type="button" class="map-btn" data-map-source="upcoming">Scheduled</button>
                 <button type="button" class="map-btn" data-map-source="completed">Completed</button>
               </div>
-              <button type="button" class="map-btn active" id="map-routes-toggle" aria-pressed="true" title="Show the route arcs of your flights">Routes</button>
+              <div class="map-layers" role="group" aria-label="Map layers">
+                <button type="button" class="map-btn active" id="map-routes-toggle" data-map-layer="routes" aria-pressed="true" title="Show the route arcs of your flights">Routes</button>
+                <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
+                <button type="button" class="map-btn" id="map-wind-toggle" data-map-layer="wind" aria-pressed="false" title="Surface wind arrows (Open-Meteo)">Wind</button>
+                <button type="button" class="map-btn" id="map-satellite-toggle" data-map-layer="satellite" aria-pressed="false" title="Satellite imagery base map (Esri World Imagery)">Satellite</button>
+              </div>
               <div class="map-zoom" role="group" aria-label="Map zoom">
                 <button type="button" class="map-btn" data-map-zoom="out" aria-label="Zoom out">&minus;</button>
                 <button type="button" class="map-btn" data-map-zoom="in" aria-label="Zoom in">+</button>
@@ -188,7 +193,7 @@
               <div class="map-list" id="map-list"></div>
             </aside>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions come from ElevateX / Volanta when tracking one of your flights &middot; map tiles: Protomaps / OpenStreetMap (same source as the ElevateX map)</div>
+          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Open-Meteo wind, Esri satellite</div>
         </section>
       </div>
     </section>
