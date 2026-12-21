@@ -66,7 +66,11 @@ async def lifespan(app: FastAPI):
     # Mobile companion: publishes live state to Supabase, reads phone commands and
     # sends Web Push alerts while Supabase service_role is configured.
     mobile_service.start_background()
+    # NVIDIA NIM forecast reviewer: refreshes bounded ETA/TOD reviews in the background
+    # for live flights, independent of the mobile relay, so the UI only displays results.
+    nim_forecast_service.start_background()
     yield
+    nim_forecast_service.stop_background()
     mobile_service.stop_background()
 
 
@@ -783,6 +787,20 @@ async def get_flights(
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
         items = flights_service.list_flights(conn, clock, reg)
+        # Attach the latest background NIM review (never wait for NIM here).
+        now_ms = clock.timestamp() * 1000.0
+        for item in items:
+            if item.get("status") == "live" and item.get("ofp_plan"):
+                try:
+                    nim_forecast_service.ensure_review(conn, item, clock)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    review = nim_forecast_service.cached_review(item, now_ms)
+                    if review:
+                        item["nim_forecast_review"] = review
+                except Exception:  # noqa: BLE001
+                    pass
         floor = flights_service.live_floor(conn, clock)
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)

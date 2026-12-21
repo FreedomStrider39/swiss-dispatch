@@ -2295,31 +2295,6 @@ function pickDefaultFlight(flights) {
   return null;
 }
 
-function maybeLoadNimReview() {
-  const live = (state.flights || []).find((f) => f.status === 'live' && f.ofp_plan && !f.cancelled);
-  if (!live) return;
-  const now = Date.now();
-  if (state.nimPending && state.nimPending[live.id]) return;
-  if (now - Number((state.nimFetchAt || {})[live.id] || 0) < 4 * 60000) return;
-  state.nimFetchAt = state.nimFetchAt || {};
-  state.nimPending = state.nimPending || {};
-  state.nimFetchAt[live.id] = now;
-  state.nimPending[live.id] = true;
-  api(`/api/flights/${live.id}/forecast-nim`, { method: 'POST' })
-    .then((res) => {
-      if (res && res.ok && res.review) {
-        state.nimReviews = state.nimReviews || {};
-        state.nimReviews[live.id] = res.review;
-        if (state.activeTab === 'myflight') renderMyFlightPage();
-        else if (state.activeTab === 'rotation') renderWatch();
-        else if (state.activeTab === 'home') renderHome();
-        else if (state.activeTab === 'myschedule') renderMySchedulePage();
-      }
-    })
-    .catch(() => {})
-    .finally(() => { state.nimPending[live.id] = false; });
-}
-
 async function loadFlights({ force = false } = {}) {
   const qs = new URLSearchParams();
   if (force) qs.set('force_track', 'true');
@@ -2327,6 +2302,11 @@ async function loadFlights({ force = false } = {}) {
     const params = qs.toString();
     const data = await api(`/api/flights${params ? `?${params}` : ''}`);
     state.flights = data.flights || [];
+    // NIM reviews are computed in the background; the UI just picks up the latest results.
+    state.nimReviews = state.nimReviews || {};
+    for (const nf of state.flights) {
+      if (nf && nf.nim_forecast_review) state.nimReviews[nf.id] = nf.nim_forecast_review;
+    }
     state.tracker = data.tracker || {};
     state.filingFloor = data.filing_floor || null;
     refreshToday();
@@ -2349,7 +2329,6 @@ async function loadFlights({ force = false } = {}) {
     renderMySchedulePage();
     renderFleet();
     refreshLiveMapAfterFlights();
-    maybeLoadNimReview();
     updateAircraftAvailability();
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
       const schedAc = findFleetAircraft(state.scheduleReg);

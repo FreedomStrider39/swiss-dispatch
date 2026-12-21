@@ -70,8 +70,11 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   ETA/TOD together with remaining leg winds, live wind/OAT/GS and departure/destination
   METAR. It can only apply a bounded advisory refinement (ETA max ±6 min, TOD max ±4 min,
   scaled by confidence; low confidence = no change) and shows a short reason + confidence in
-  the forecast card (desktop) and Home card (mobile). Results are cached per flight/route
-  bucket and all failures fall back silently to the deterministic forecast.
+  the forecast card (desktop) and Home card (mobile). Reviews are computed **entirely in a
+  background task** (refreshed automatically every 15 s as the flight moves, cached per
+  flight/route bucket); the desktop and mobile UIs never trigger or wait for NIM — they only
+  display the latest result as it updates. All failures fall back silently to the
+  deterministic forecast.
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
@@ -206,7 +209,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.13.0 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.13.1 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

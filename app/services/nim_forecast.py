@@ -39,6 +39,8 @@ _CONF_FACTOR = {"high": 1.0, "medium": 0.75, "low": 0.0}
 _CACHE: dict[str, dict] = {}
 _PENDING: set[str] = set()
 _TASKS: set[asyncio.Task] = set()
+_BG_TASK: asyncio.Task | None = None
+BG_REFRESH_SEC = 15.0
 
 
 class NimForecastError(RuntimeError):
@@ -238,6 +240,68 @@ def _parse_review(content: str, model: str) -> dict | None:
         "model": model,
         "reviewed_at": iso(now_utc()),
     }
+
+
+def cached_review(flight: dict, now_ms: float) -> dict | None:
+    """Latest cached review only if it matches this flight's current route bucket."""
+    if not isinstance(flight, dict) or flight.get("status") != "live":
+        return None
+    plan = flight.get("ofp_plan") or {}
+    if not isinstance(plan.get("fixes"), list) or len(plan["fixes"]) < 2:
+        return None
+    fid = str(flight.get("id"))
+    rec = _CACHE.get(fid)
+    if not rec or time.monotonic() - float(rec.get("at") or 0) >= CACHE_TTL_SEC:
+        return None
+    fc = mobile_service.flight_forecast(flight, now_ms)
+    track = flight.get("track") or {}
+    sig = _sig(flight.get("id"), track.get("off_utc"), flight.get("etd_utc"), fc.get("alongNm"))
+    if rec.get("sig") != sig:
+        return None
+    review = rec.get("review")
+    return _review_public(review) if isinstance(review, dict) else None
+
+
+async def _background_loop() -> None:
+    """Refresh NIM reviews for live flights completely in the background."""
+    await asyncio.sleep(4.0)
+    while True:
+        try:
+            from ..db import session
+            from . import flights as flights_service
+
+            now = now_utc()
+            with session() as conn:
+                items = flights_service.list_flights(conn, now)
+                for item in items:
+                    if item.get("status") == "live" and item.get("ofp_plan"):
+                        try:
+                            ensure_review(conn, item, now)
+                        except Exception:  # noqa: BLE001
+                            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - background loop must never die
+            pass
+        await asyncio.sleep(BG_REFRESH_SEC)
+
+
+def start_background() -> bool:
+    global _BG_TASK
+    if _BG_TASK is not None and not _BG_TASK.done():
+        return False
+    try:
+        _BG_TASK = asyncio.create_task(_background_loop(), name="nim-forecast-reviewer")
+        return True
+    except RuntimeError:
+        return False
+
+
+def stop_background() -> None:
+    global _BG_TASK
+    if _BG_TASK is not None and not _BG_TASK.done():
+        _BG_TASK.cancel()
+    _BG_TASK = None
 
 
 async def _compute(api_key: str, model: str, flight: dict, fc: dict, now: datetime, sig: str) -> dict | None:
