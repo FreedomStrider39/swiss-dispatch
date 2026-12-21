@@ -303,3 +303,28 @@ def test_mobile_wind_aware_eta_and_tod():
     assert abs(fc2["windDeltaKt"]) < 2
     assert abs(fc2["etaMs"] - _ts("2026-12-21T10:50:00Z")) < 5000
     assert abs(fc2["todMs"] - _ts("2026-12-21T10:30:00Z")) < 5000
+
+
+def test_mobile_daily_ops_digest():
+    local = datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0)
+    etd = datetime(local.year, local.month, local.day, 9, 0, tzinfo=timezone.utc).isoformat()
+    flights = [{
+        "id": 1, "flight_number": "LX777", "status": "upcoming", "etd_utc": etd,
+        "origin": {"iata": "ZRH"}, "dest": {"iata": "GVA"}, "block_min": 60,
+        "pilot": {"id": "u1"}, "timing": {"code": "on_time"}, "track": {},
+    }]
+    ev = mobile._digest_event(flights, "u1", local.timestamp() * 1000.0, {})
+    assert ev is not None
+    key, payload = ev
+    assert key == f"digest:{local.date().isoformat()}"
+    assert payload["kind"] == "digest"
+    assert payload["title"] == "Today's ops - 1 flight"
+    assert "LX777 09:00Z ZRH->GVA" in payload["body"] and "1h 00m block" in payload["body"]
+    # Before 07:00 local -> no digest yet.
+    morning = local.replace(hour=6, minute=30)
+    assert mobile._digest_event(flights, "u1", morning.timestamp() * 1000.0, {}) is None
+    # Already sent today -> no duplicate.
+    assert mobile._digest_event(flights, "u1", local.timestamp() * 1000.0, {key: "sent"}) is None
+    # Another pilot's flight is not included in my digest.
+    other = [{**flights[0], "pilot": {"id": "someone-else"}}]
+    assert mobile._digest_event(other, "u1", local.timestamp() * 1000.0, {}) is None

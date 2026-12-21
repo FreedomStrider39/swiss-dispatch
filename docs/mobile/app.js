@@ -16,9 +16,12 @@
   const DEFAULT_PREFS = {
     departure: true, boarding: true, takeoff: true,
     tod10: true, tod: true, approach: true, landing: true,
-    gate: true, delay: true,
+    gate: true, delay: true, digest: true,
   };
   const PREF_GROUPS = [
+    ['Daily briefing', [
+      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights at 07:00 local time'],
+    ]],
     ['Departure & take-off', [
       ['departure', 'Departure reminders', '60, 30 and 10 minutes before ETD'],
       ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
@@ -554,6 +557,37 @@
     }
     return `<div class="countdown-label">Landing in</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · ${esc(fc.etaSource === 'live' ? 'live forecast' : (fc.etaSource === 'actual' ? 'actual' : 'SimBrief plan'))}</div>`;
   }
+  function todayOpsHtml() {
+    const mine = ownFlights().filter((f) => f.status !== 'cancelled');
+    const todayKey = new Date().toDateString();
+    const today = sortByEtd(mine.filter((f) => f.etd_utc && new Date(f.etd_utc).toDateString() === todayKey));
+    const nextUp = sortByEtd(mine.filter((f) => ['live', 'upcoming'].includes(f.status)))[0];
+    if (!today.length) {
+      const nextTxt = nextUp
+        ? `Next: <b>${esc(nextUp.flight_number)}</b> · ${esc(new Date(nextUp.etd_utc).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(fmtZ(nextUp.etd_utc))} · ${esc(iata(nextUp.origin))} → ${esc(iata(nextUp.dest))}`
+        : 'No upcoming flights filed.';
+      return `<div class="card today-ops"><div class="card-head"><h3>Today's operations</h3><span class="chip completed">No flights today</span></div><div class="muted small">${nextTxt}</div></div>`;
+    }
+    const live = today.filter((f) => f.status === 'live').length;
+    const done = today.filter((f) => f.status === 'completed').length;
+    const block = today.reduce((sum, f) => sum + (Number(f.block_min) || 0), 0);
+    const blockTxt = block > 0 ? `${Math.floor(block / 60)}h ${String(block % 60).padStart(2, '0')}m` : 'N/A';
+    const rows = today.slice(0, 5).map((f) => `<button type="button" class="today-row" data-pick-flight="${esc(f.id)}">
+        <b>${esc(f.flight_number)}</b>
+        <span class="mono">${esc(fmtZ(f.etd_utc))} · ${esc(iata(f.origin))} → ${esc(iata(f.dest))}</span>
+        <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
+      </button>`).join('');
+    return `<div class="card today-ops">
+      <div class="card-head"><h3>Today's operations</h3><span class="chip upcoming">${today.length} flight${today.length === 1 ? '' : 's'}</span></div>
+      <div class="today-stats">
+        <div><b>${today.length}</b><span>Flights</span></div>
+        <div><b>${live}</b><span>Live</span></div>
+        <div><b>${done}</b><span>Done</span></div>
+        <div><b>${esc(blockTxt)}</b><span>Block</span></div>
+      </div>
+      <div class="today-list">${rows}${today.length > 5 ? `<div class="muted small" style="padding:4px 2px 0">+${today.length - 5} more today in Schedule</div>` : ''}</div>
+    </div>`;
+  }
   function todCard(f) {
     const fc = f.forecast || {};
     const t = f.track || {};
@@ -781,6 +815,7 @@
     const progressMeta = `${esc(iata(f.origin))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `
       ${welcome}
+      ${todayOpsHtml()}
       ${gsxNote}
       <article class="hero-flight">
         <div class="hero-top">

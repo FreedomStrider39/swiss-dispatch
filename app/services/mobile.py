@@ -1424,6 +1424,54 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None =
     return None
 
 
+def _digest_event(
+    flights: list[dict],
+    desktop_user_id: str | None,
+    now_ms: float,
+    notified: dict,
+) -> tuple[str, dict] | None:
+    """Morning Daily Ops digest at 07:00 local time when today has flights."""
+    local_now = datetime.fromtimestamp(now_ms / 1000.0).astimezone()
+    if local_now.hour < 7:
+        return None
+    today = local_now.date()
+    day_key = f"digest:{today.isoformat()}"
+    if notified.get(day_key):
+        return None
+    today_flights: list[dict] = []
+    for f in flights:
+        if f.get("status") == "cancelled":
+            continue
+        pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
+        if desktop_user_id and pilot and pilot != desktop_user_id:
+            continue
+        etd_ms = _ms(f.get("etd_utc"))
+        if not math.isfinite(etd_ms):
+            continue
+        if datetime.fromtimestamp(etd_ms / 1000.0).astimezone().date() != today:
+            continue
+        today_flights.append(f)
+    if not today_flights:
+        return None
+    today_flights.sort(key=lambda x: _ms(x.get("etd_utc")))
+    parts = []
+    for f in today_flights[:3]:
+        origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
+        dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
+        parts.append(f"{f.get('flight_number') or 'Flight'} {_hhmm_z(f.get('etd_utc'))} {origin}->{dest}")
+    more = f" +{len(today_flights) - 3} more" if len(today_flights) > 3 else ""
+    block_min = sum(int(_num(f.get("block_min"))) for f in today_flights if math.isfinite(_num(f.get("block_min"))))
+    block_txt = f" - {block_min // 60}h {block_min % 60:02d}m block" if block_min > 0 else ""
+    n = len(today_flights)
+    return day_key, {
+        "kind": "digest",
+        "title": f"Today's ops - {n} flight{'s' if n != 1 else ''}",
+        "body": (f"{' | '.join(parts)}{more}{block_txt}")[:230],
+        "tag": "daily-digest",
+        "url": "./",
+    }
+
+
 def due_notifications(
     conn,
     snapshot_flights: list[dict],
@@ -1435,6 +1483,9 @@ def due_notifications(
     if not isinstance(notified, dict):
         notified = {}
     due: list[tuple[str, dict]] = []
+    digest = _digest_event(snapshot_flights, desktop_user_id, now_ms, notified)
+    if digest:
+        due.append(digest)
     for f in snapshot_flights:
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
         if desktop_user_id and pilot and pilot != desktop_user_id:

@@ -140,6 +140,11 @@ Live features:
 - **Top bar pilot profile** — compact name (`Etienne V.`) + profile photo opens the pilot
   identity card (photo, name, email, SimBrief Pilot ID, date of birth), synced from the
   desktop profile. The old Live/now status pill is gone.
+- **Today's operations card** — on Home: today's flight count, live/done counts, total block
+  time and tappable rows for today's flights (or the next upcoming flight when today is empty).
+- **Daily Ops digest notification** — at 07:00 local time the phone gets one morning summary
+  of today's flights (first departures with times/routes, extra-flight count and total block
+  time). Toggle under *Alerts → Daily briefing*.
 - **Home tab** — SWISS welcome hero with the desktop welcome photo, live flight card with
   countdown, **route strip drawn from the real SimBrief OFP curve** (departure always left,
   arrival right, coloured flown portion and smoothly animated plane on the line), ETA/TOD
@@ -200,7 +205,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.13.2 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.14.0 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
