@@ -8963,6 +8963,39 @@ function liveMapGreatCircle(lat1, lon1, lat2, lon2, steps = 64) {
   return pts;
 }
 
+function liveMapCurveAt(points, frac) {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  const f = Math.max(0, Math.min(1, Number(frac) || 0));
+  const pos = f * (points.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(points.length - 1, i0 + 1);
+  const mix = pos - i0;
+  const a = points[i0], b = points[i1];
+  return [a[0] + (b[0] - a[0]) * mix, a[1] + (b[1] - a[1]) * mix];
+}
+
+function liveMapNearestCurveFrac(points, lat, lon) {
+  if (!Array.isArray(points) || points.length < 2) return 0;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  const px = lon * cosLat, py = lat;
+  let bestD = Infinity, bestFrac = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const ax = points[i - 1][1] * cosLat, ay = points[i - 1][0];
+    const bx = points[i][1] * cosLat, by = points[i][0];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let tt = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    tt = Math.max(0, Math.min(1, tt));
+    const qx = ax + dx * tt, qy = ay + dy * tt;
+    const d = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+    if (d < bestD) {
+      bestD = d;
+      bestFrac = (i - 1 + tt) / (points.length - 1);
+    }
+  }
+  return bestFrac;
+}
+
 function liveMapBearing(lat1, lon1, lat2, lon2) {
   const toRad = Math.PI / 180;
   const p1 = lat1 * toRad, p2 = lat2 * toRad;
@@ -8983,40 +9016,46 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
   const totalNm = dLat != null && dLon != null ? liveMapDistanceNm(oLat, oLon, dLat, dLon) : 0;
   const pLat = Number(pos.lat), pLon = Number(pos.lon);
   const hasPos = Number.isFinite(pLat) && Number.isFinite(pLon);
+  // The visible route curve (IFE-style great circle). The plane always sits exactly on
+  // this curve even if the tracker position is slightly off-route.
+  const routeCurve = dLat != null && dLon != null
+    ? liveMapGreatCircle(oLat, oLon, dLat, dLon, 96)
+    : [];
   let lat = oLat, lon = oLon, frac = 0, heading = 0, airborne = false;
 
   if (f.status === 'completed') {
-    if (dLat != null && dLon != null) { lat = dLat; lon = dLon; }
     frac = 1;
-    const a = liveMapArcPoint(oLat, oLon, dLat ?? oLat, dLon ?? oLon, 0.97);
-    const b = liveMapArcPoint(oLat, oLon, dLat ?? oLat, dLon ?? oLon, 1);
-    heading = liveMapBearing(a[0], a[1], b[0], b[1]);
+    if (routeCurve.length) [lat, lon] = liveMapCurveAt(routeCurve, 0.99);
+    else if (dLat != null && dLon != null) { lat = dLat; lon = dLon; }
   } else if (f.status === 'live' && hasPos) {
-    lat = pLat; lon = pLon;
-    frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
-    const posHeading = Number(pos.hdg);
-    if (Number.isFinite(posHeading)) heading = posHeading;
-    else if (dLat != null && dLon != null) {
-      const next = liveMapArcPoint(lat, lon, dLat, dLon, 0.02);
-      heading = liveMapBearing(lat, lon, next[0], next[1]);
+    if (routeCurve.length) {
+      frac = liveMapNearestCurveFrac(routeCurve, pLat, pLon);
+      [lat, lon] = liveMapCurveAt(routeCurve, frac);
+    } else {
+      lat = pLat; lon = pLon;
+      frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
     }
     airborne = !(pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1');
   } else if (f.status === 'live') {
     const startMs = Date.parse(f.track?.off_utc || f.track?.out_utc || f.etd_utc) || now;
     const endMs = Date.parse(f.eta_utc) || startMs;
     frac = endMs > startMs ? Math.max(0, Math.min(1, (now - startMs) / (endMs - startMs))) : 0;
-    if (dLat != null && dLon != null) {
-      [lat, lon] = liveMapArcPoint(oLat, oLon, dLat, dLon, frac);
-      const next = liveMapArcPoint(oLat, oLon, dLat, dLon, Math.min(1, frac + 0.01));
-      heading = liveMapBearing(lat, lon, next[0], next[1]);
-    }
+    if (routeCurve.length) [lat, lon] = liveMapCurveAt(routeCurve, frac);
     airborne = true;
-  } else {
-    if (dLat != null && dLon != null) {
-      const next = liveMapArcPoint(oLat, oLon, dLat, dLon, 0.01);
-      heading = liveMapBearing(oLat, oLon, next[0], next[1]);
+  } else if (routeCurve.length) {
+    [lat, lon] = liveMapCurveAt(routeCurve, 0);
+  }
+
+  // Heading tangent to the curve, so the plane points along the white line.
+  if (routeCurve.length) {
+    const a = liveMapCurveAt(routeCurve, Math.max(0, frac - 0.01));
+    const b = liveMapCurveAt(routeCurve, Math.min(1, frac + 0.01));
+    if (a && b && (a[0] !== b[0] || a[1] !== b[1])) {
+      heading = liveMapBearing(a[0], a[1], b[0], b[1]);
     }
   }
+  const posHeading = Number(pos.hdg);
+  if (!routeCurve.length && Number.isFinite(posHeading)) heading = posHeading;
 
   const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
@@ -9036,6 +9075,7 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     frac: Math.round(frac * 1000) / 1000,
     totalNm,
     airborne,
+    curve: routeCurve,
     origin: { icao: o.icao || null, iata: o.iata || null, name: o.name || null, city: o.city || null, lat: oLat, lon: oLon },
     dest: dLat != null && dLon != null
       ? { icao: d.icao || null, iata: d.iata || null, name: d.name || null, city: d.city || null, lat: dLat, lon: dLon }
@@ -9492,11 +9532,30 @@ async function ensureFlightMapTrail(flightId, { force = false } = {}) {
 }
 
 function flightMapSimpleCurve(a) {
+  if (Array.isArray(a?.curve) && a.curve.length > 1) {
+    return a.curve.map(([lat, lon]) => ({ lat, lon }));
+  }
   const o = a?.origin, d = a?.dest;
   if (!o || !d) return [];
   const lat1 = Number(o.lat), lon1 = Number(o.lon), lat2 = Number(d.lat), lon2 = Number(d.lon);
   if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) return [];
-  return liveMapGreatCircle(lat1, lon1, lat2, lon2, 72).map(([lat, lon]) => ({ lat, lon }));
+  return liveMapGreatCircle(lat1, lon1, lat2, lon2, 96).map(([lat, lon]) => ({ lat, lon }));
+}
+
+function addHomeAirportMarker(layer, ap, seen) {
+  if (!ap) return;
+  const lat = Number(ap.lat), lon = Number(ap.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  // Grey circle with a small red dot inside: departure / arrival marker.
+  L.circleMarker([lat, lon], {
+    radius: 5, stroke: false, fill: true, fillColor: '#8b9299', fillOpacity: 0.95, interactive: false,
+  }).addTo(layer);
+  L.circleMarker([lat, lon], {
+    radius: 2.0, stroke: false, fill: true, fillColor: '#e60005', fillOpacity: 1, interactive: false,
+  }).addTo(layer);
 }
 
 function redrawFlightMapWaypoints() {
@@ -9505,6 +9564,7 @@ function redrawFlightMapWaypoints() {
   if (!map || !layer) return;
   layer.clearLayers();
   const flights = liveMapFiltered();
+  const seenAirports = new Set();
   if (!LIVE_MAP.showWaypoints) {
     // Default: a simple white great-circle curve from departure to arrival.
     for (const a of flights) {
@@ -9516,16 +9576,20 @@ function redrawFlightMapWaypoints() {
         });
       }
     }
-    return;
+  } else {
+    for (const a of flights) {
+      const pts = flightMapRoutePoints(a);
+      if (pts.length < 2) continue;
+      addFlightMapRoute(layer, pts, {
+        color: a.color || '#4fb0ff', weight: 1.8, opacity: 0.72,
+        lineCap: 'round', lineJoin: 'round', interactive: false,
+      });
+      addFlightMapWaypoints(layer, pts, { labelled: true, map });
+    }
   }
   for (const a of flights) {
-    const pts = flightMapRoutePoints(a);
-    if (pts.length < 2) continue;
-    addFlightMapRoute(layer, pts, {
-      color: a.color || '#4fb0ff', weight: 1.8, opacity: 0.72,
-      lineCap: 'round', lineJoin: 'round', interactive: false,
-    });
-    addFlightMapWaypoints(layer, pts, { labelled: true, map });
+    addHomeAirportMarker(layer, a.origin, seenAirports);
+    addHomeAirportMarker(layer, a.dest, seenAirports);
   }
 }
 

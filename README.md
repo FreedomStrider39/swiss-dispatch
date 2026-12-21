@@ -547,9 +547,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     in) so you can see where all routes are flying; default off keeps unselected flights
     route-free.
   The Home map shows **active flights only** (scheduled/upcoming and completed flights are
-  hidden); each active flight has a simple white curved route from departure to arrival and a
-  SWISS red (#E60005) plane icon with a thin white outline. The `All / Active` filter applies
-  to both map and list; search by
+  hidden); each active flight has a simple white great-circle curve from departure to arrival
+  (IFE-style), and its SWISS red (#E60005) plane icon follows that curve exactly (projected to
+  the nearest point on the line, heading tangent to it) with a thin white outline. Departure
+  and arrival airports are marked with a grey dot containing a smaller red dot. The
+  `All / Active` filter applies to both map and list; search by
   flight, route, registration, type or gate. Click a flight (or pick one from the list) to
   highlight its route and show a side card with status / timing chips, airports, % flown,
   distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
