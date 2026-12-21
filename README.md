@@ -133,6 +133,10 @@ Live features:
   separate **Completed flights** category (completed and cancelled flights). A flight that
   has been flown disappears from Scheduled and moves to Completed flights automatically.
 - **Flights** — every flight known to Dispatch, with search and status filters.
+- **Live map** — dark interactive map with active flights only: real SimBrief OFP routes,
+  SWISS-red planes placed along the route with tangent heading, grey/red airport markers,
+  flight chips, zoom/Fit controls and a selected-flight summary card. Tiles by Esri Dark
+  Gray Canvas; map updates with the live relay poll.
 - **News** — the latest airline and aviation headlines from **Simple Flying**, fetched by the
   desktop app from its RSS feed and shown as a clean card feed (lead image, category, time,
   summary, link to the full article).
@@ -170,7 +174,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.1 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.12.2 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

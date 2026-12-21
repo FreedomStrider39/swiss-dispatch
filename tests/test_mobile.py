@@ -28,8 +28,8 @@ def _flight(**overrides):
         "callsign": "SWR123",
         "status": "live",
         "timing": {"code": "on_time", "label": "ON TIME", "delay_min": 0},
-        "origin": {"icao": "LSZH", "iata": "ZRH", "name": "Zurich", "city": "Zurich", "tz": "Europe/Zurich"},
-        "dest": {"icao": "LSGG", "iata": "GVA", "name": "Geneva", "city": "Geneva", "tz": "Europe/Zurich"},
+        "origin": {"icao": "LSZH", "iata": "ZRH", "name": "Zurich", "city": "Zurich", "tz": "Europe/Zurich", "lat": 47.46, "lon": 8.55},
+        "dest": {"icao": "LSGG", "iata": "GVA", "name": "Geneva", "city": "Geneva", "tz": "Europe/Zurich", "lat": 46.24, "lon": 6.11},
         "aircraft": {"reg": "HB-JLQ", "type_icao": "A320"},
         "gates": {"departure": "A48", "arrival": None},
         "etd_utc": "2026-12-21T10:00:00Z",
@@ -133,6 +133,10 @@ def test_mobile_snapshot_shape_and_push_prefs_filter():
     assert snap["origin"]["iata"] == "ZRH" and snap["dest"]["iata"] == "GVA"
     assert snap["gates"]["departure"] == "A48"
     assert snap["forecast"]["etaMs"] is not None
+    # Live map geometry: origin -> OFP fixes -> destination, with coordinates on the airports.
+    assert len(snap["curve"]) == 3
+    assert snap["curve"][0] == [47.46, 8.55] and snap["curve"][-1] == [46.24, 6.11]
+    assert snap["origin"]["lat"] == 47.46 and snap["dest"]["lon"] == 6.11
     # Notification preference filtering.
     sub_all = {"prefs": {}}
     sub_no_tod = {"prefs": {"tod": False, "tod10": False}}

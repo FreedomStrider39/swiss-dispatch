@@ -446,6 +446,46 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
 # Mobile snapshot payloads
 # ---------------------------------------------------------------------------
 
+def _nm_between(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius_nm = 3440.065
+    to_rad = math.pi / 180.0
+    p1, p2 = lat1 * to_rad, lat2 * to_rad
+    dp, dl = (lat2 - lat1) * to_rad, (lon2 - lon1) * to_rad
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * radius_nm * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _flight_curve(f: dict) -> list[list[float]]:
+    """SimBrief OFP route as [lat, lon] points (origin -> fixes -> destination)."""
+    o = f.get("origin") or {}
+    d = f.get("dest") or {}
+    olat, olon = _num(o.get("lat")), _num(o.get("lon"))
+    dlat, dlon = _num(d.get("lat")), _num(d.get("lon"))
+    if not (math.isfinite(olat) and math.isfinite(olon)):
+        return []
+    fixes = (f.get("ofp_plan") or {}).get("fixes") if isinstance(f.get("ofp_plan"), dict) else None
+    fixes = fixes if isinstance(fixes, list) else []
+    valid = []
+    for x in fixes:
+        if not isinstance(x, dict):
+            continue
+        la, lo = _num(x.get("lat")), _num(x.get("lon"))
+        if math.isfinite(la) and math.isfinite(lo) and not (la == 0 and lo == 0):
+            valid.append([la, lo])
+    pts: list[list[float]] = []
+    if valid:
+        if _nm_between(olat, olon, valid[0][0], valid[0][1]) > 2.0:
+            pts.append([olat, olon])
+        for p in valid:
+            if not pts or _nm_between(pts[-1][0], pts[-1][1], p[0], p[1]) > 0.05:
+                pts.append(p)
+        if math.isfinite(dlat) and math.isfinite(dlon) and _nm_between(pts[-1][0], pts[-1][1], dlat, dlon) > 2.0:
+            pts.append([dlat, dlon])
+    if len(pts) < 2 and math.isfinite(dlat) and math.isfinite(dlon):
+        return [[olat, olon], [dlat, dlon]]
+    return pts
+
+
 def mobile_flight(f: dict, now_ms: float) -> dict:
     fc = flight_forecast(f, now_ms)
     t = f.get("track") or {}
@@ -478,6 +518,8 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
             "name": (f.get("origin") or {}).get("name"),
             "city": (f.get("origin") or {}).get("city"),
             "tz": (f.get("origin") or {}).get("tz"),
+            "lat": (f.get("origin") or {}).get("lat"),
+            "lon": (f.get("origin") or {}).get("lon"),
         },
         "dest": {
             "icao": (f.get("dest") or {}).get("icao"),
@@ -485,7 +527,10 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
             "name": (f.get("dest") or {}).get("name"),
             "city": (f.get("dest") or {}).get("city"),
             "tz": (f.get("dest") or {}).get("tz"),
+            "lat": (f.get("dest") or {}).get("lat"),
+            "lon": (f.get("dest") or {}).get("lon"),
         },
+        "curve": _flight_curve(f),
         "aircraft": f.get("aircraft"),
         "gates": f.get("gates"),
         "etd_utc": f.get("etd_utc"),

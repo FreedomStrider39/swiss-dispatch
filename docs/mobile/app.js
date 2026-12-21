@@ -25,6 +25,11 @@
     selectedId: null,
     flightFilter: 'all',
     installPrompt: null,
+    map: null,
+    mapRoutes: null,
+    mapMarkers: null,
+    mapSelId: null,
+    mapFitKey: '',
     query: '',
     prefs: loadPrefs(),
     syncAt: 0,
@@ -277,6 +282,20 @@
       updateChrome();
       return;
     }
+    if (state.tab === 'map') {
+      if (state.map && state.map.getContainer() === $('#mobile-map')) {
+        updateMobileMap();
+        updateChrome();
+        return;
+      }
+      destroyMobileMap();
+      view.innerHTML = renderMapTabShell();
+      bindViewEvents(view);
+      initMobileMap();
+      updateChrome();
+      return;
+    }
+    destroyMobileMap();
     if (state.tab === 'home') view.innerHTML = renderHomeTab();
     else if (state.tab === 'schedule') view.innerHTML = renderScheduleTab();
     else if (state.tab === 'flights') view.innerHTML = renderFlightsTab();
@@ -286,6 +305,13 @@
     updateChrome();
   }
   function updateChrome() {
+    $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === state.tab));
+    const bell = $('#alerts-btn');
+    if (bell) {
+      bell.classList.toggle('active', state.tab === 'alerts');
+      const pushReady = 'Notification' in window && Notification.permission === 'granted' && state.pushSub;
+      $('#alerts-dot')?.classList.toggle('hidden', Boolean(pushReady));
+    }
     const pill = $('#sync-pill');
     if (!pill) return;
     pill.classList.remove('live', 'error');
@@ -299,6 +325,12 @@
     } else {
       pill.textContent = 'Connecting…';
     }
+  }
+  function pageHead(eyebrow, titleHtml, sub, badge = '') {
+    return `<div class="page-head">
+      <div><span class="eyebrow">${esc(eyebrow)}</span><h2>${titleHtml}</h2><p>${esc(sub)}</p></div>
+      ${badge ? `<span class="head-badge">${esc(badge)}</span>` : ''}
+    </div>`;
   }
 
   // ---------- Live tab ----------
@@ -552,6 +584,14 @@
     const completed = [...mine.filter((f) => f.status === 'completed')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
     const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
     const view = state.scheduleView === 'completed' ? 'completed' : 'scheduled';
+    const head = pageHead(
+      'MY SCHEDULE',
+      'Schedule',
+      view === 'scheduled'
+        ? 'Active now and upcoming flights. Flown flights move automatically to Completed flights.'
+        : 'Flights you have already flown, kept separate from your scheduled flights.',
+      view === 'scheduled' ? `${live.length + upcoming.length} scheduled` : `${completed.length} completed`,
+    );
     const tabs = `<div class="segmented" role="tablist" aria-label="Schedule views">
       <button type="button" role="tab" class="${view === 'scheduled' ? 'active' : ''}" data-sched-view="scheduled">Scheduled <span class="count">${live.length + upcoming.length}</span></button>
       <button type="button" role="tab" class="${view === 'completed' ? 'active' : ''}" data-sched-view="completed">Completed flights <span class="count">${completed.length + cancelled.length}</span></button>
@@ -561,13 +601,13 @@
       if (live.length) body += `<div class="section-title">Active now <span class="count">${live.length}</span></div>${live.map((f) => flightRowHtml(f, { activeNow: true })).join('')}`;
       if (upcoming.length) body += `<div class="section-title">Upcoming <span class="count">${upcoming.length}</span></div>${groupUpcomingByDay(upcoming)}`;
       if (!body) body = `<div class="card empty-card"><b>No scheduled flights</b><br><span class="small">Flights that have been flown move automatically to <b>Completed flights</b>. File your next flight on the desktop app.</span></div>`;
-      return tabs + body;
+      return head + tabs + body;
     }
     let body = '';
     if (completed.length) body += `<div class="section-title">Completed flights <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`;
     if (cancelled.length) body += `<div class="section-title">Cancelled <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`;
     if (!body) body = `<div class="card empty-card"><b>No completed flights yet</b><br><span class="small">Flights appear here as soon as they have been flown.</span></div>`;
-    return tabs + body;
+    return head + tabs + body;
   }
 
   // ---------- Flights tab ----------
@@ -582,6 +622,7 @@
     }
     const filters = [['all', 'All'], ['live', 'Active'], ['upcoming', 'Upcoming'], ['completed', 'Completed']];
     return `
+      ${pageHead('FLIGHT BOARD', 'Flights', 'Every flight known to Dispatch · search or filter by status', `${all.length} total`)}
       <div class="search-row"><input id="flight-search" type="search" placeholder="Search flight, route, registration or type" value="${esc(state.query)}" autocomplete="off" spellcheck="false" /></div>
       <div class="filter-row">${filters.map(([k, l]) => `<button type="button" class="filter-btn${state.flightFilter === k ? ' active' : ''}" data-ffilter="${k}">${l}</button>`).join('')}</div>
       <div class="section-title">All flights <span class="count">${rows.length}</span></div>
@@ -678,6 +719,7 @@
         ${!isIOS && !state.installPrompt ? '<div class="notice">Open this page in Chrome, then use the browser menu <b>⋮ → Install app / Add to Home screen</b>.</div>' : ''}
       </div>` : '';
     return `
+      ${pageHead('ALERTS & SETTINGS', 'Alerts', 'Notifications, TOD wake-up alarm, MSFS remote control and app settings')}
       ${installCard}
       <div class="card">
         <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
@@ -810,6 +852,234 @@
         state.pushSavedAt = Date.now();
         state.pushMessage = 'Notifications are enabled on this device.';
       }
+    }
+  }
+
+  // ---------- Live map ----------
+  const PLANE_PATH = 'M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v6.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z';
+  function curvePointAt(curve, frac) {
+    if (!Array.isArray(curve) || curve.length < 2) return null;
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const pos = f * (curve.length - 1);
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(curve.length - 1, i0 + 1);
+    const mix = pos - i0;
+    const a = curve[i0], b = curve[i1];
+    return [a[0] + (b[0] - a[0]) * mix, a[1] + (b[1] - a[1]) * mix];
+  }
+  function curveBearing(curve, frac) {
+    if (!Array.isArray(curve) || curve.length < 2) return 0;
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const a = curvePointAt(curve, Math.max(0, f - 0.002));
+    const b = curvePointAt(curve, Math.min(1, f + 0.002));
+    if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return 0;
+    const toRad = Math.PI / 180;
+    const p1 = a[0] * toRad, p2 = b[0] * toRad;
+    let dlon = b[1] - a[1];
+    if (dlon > 180) dlon -= 360;
+    if (dlon < -180) dlon += 360;
+    const dl = dlon * toRad;
+    const y = Math.sin(dl) * Math.cos(p2);
+    const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+    return (Math.atan2(y, x) / toRad + 360) % 360;
+  }
+  function mapCurveFor(f) {
+    if (Array.isArray(f.curve) && f.curve.length > 1) return f.curve.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]);
+    const o = f.origin || {}, d = f.dest || {};
+    if ([o.lat, o.lon, d.lat, d.lon].every((v) => Number.isFinite(Number(v)))) return [[Number(o.lat), Number(o.lon)], [Number(d.lat), Number(d.lon)]];
+    return [];
+  }
+  function renderMapTabShell() {
+    return `
+      ${pageHead('LIVE TRACKING', 'Live <b>map</b>', 'Active flights only · live positions on real SimBrief OFP routes')}
+      <div class="map-wrap">
+        <div class="map-flight-chips" id="map-flight-chips"></div>
+        <div class="map-shell">
+          <div id="mobile-map" aria-label="Live flight map"></div>
+          <div class="map-empty hidden" id="map-empty"><b>No active flights right now</b><span>Live map shows active flights only. Scheduled flights are in Schedule; flown flights are in Completed flights.</span></div>
+          <div class="map-controls">
+            <button type="button" class="map-ctl" data-map-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="map-ctl" data-map-zoom="out" aria-label="Zoom out">−</button>
+            <button type="button" class="map-ctl fit" data-map-zoom="fit" aria-label="Fit active flights">Fit</button>
+          </div>
+        </div>
+        <div id="map-flight-card" class="map-card"></div>
+        <div class="map-updated" id="map-updated"></div>
+      </div>`;
+  }
+  function initMobileMap() {
+    if (!window.L) {
+      const el = $('#mobile-map');
+      if (el) el.innerHTML = '<div class="map-empty"><b>Map library could not load</b><span>Check your connection and reopen the app.</span></div>';
+      return;
+    }
+    const el = $('#mobile-map');
+    if (!el) return;
+    const map = L.map(el, {
+      zoomControl: false,
+      attributionControl: true,
+      minZoom: 2,
+      maxZoom: 11,
+      maxBounds: [[-85, -180], [85, 180]],
+      maxBoundsViscosity: 1.0,
+      center: [48, 8],
+      zoom: 4,
+      zoomSnap: 0.25,
+      wheelPxPerZoomLevel: 90,
+      worldCopyJump: false,
+    });
+    map.attributionControl.setPrefix(false);
+    map.createPane('mapLabels');
+    map.getPane('mapLabels').style.zIndex = 250;
+    map.getPane('mapLabels').style.pointerEvents = 'none';
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 16,
+      maxNativeZoom: 16,
+      attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
+    }).addTo(map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 16,
+      maxNativeZoom: 16,
+      pane: 'mapLabels',
+    }).addTo(map);
+    state.map = map;
+    state.mapRoutes = L.layerGroup().addTo(map);
+    state.mapMarkers = L.layerGroup().addTo(map);
+    state.mapFitKey = '';
+    $('#map-flight-chips')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-map-select]');
+      if (!btn) return;
+      state.mapSelId = btn.dataset.mapSelect;
+      updateMobileMap();
+    });
+    $('#map-flight-card')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-pick-flight]');
+      if (!btn) return;
+      state.selectedId = btn.dataset.pickFlight;
+      state.tab = 'home';
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    $$('[data-map-zoom]', el.closest('.map-shell') || document).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!state.map) return;
+        const action = btn.dataset.mapZoom;
+        if (action === 'in') state.map.zoomIn();
+        else if (action === 'out') state.map.zoomOut();
+        else fitMobileMap();
+      });
+    });
+    setTimeout(() => {
+      if (!state.map) return;
+      try { map.invalidateSize(); } catch { /* ignore */ }
+      updateMobileMap(true);
+    }, 80);
+  }
+  function destroyMobileMap() {
+    if (state.map) {
+      try { state.map.remove(); } catch { /* ignore */ }
+    }
+    state.map = null;
+    state.mapRoutes = null;
+    state.mapMarkers = null;
+    state.mapFitKey = '';
+  }
+  function fitMobileMap() {
+    if (!state.map) return;
+    const active = allFlights().filter((f) => f.status === 'live');
+    const pts = [];
+    for (const f of active) mapCurveFor(f).forEach((p) => pts.push(p));
+    if (!pts.length) { state.map.setView([25, 6], 2, { animate: false }); return; }
+    const bounds = L.latLngBounds(pts);
+    if (bounds.getNorth() - bounds.getSouth() < 0.25 && bounds.getEast() - bounds.getWest() < 0.25) {
+      state.map.setView(pts[0], 6, { animate: false });
+    } else {
+      state.map.fitBounds(bounds.pad(0.28), { maxZoom: 6, animate: false });
+    }
+  }
+  function mapCardHtml(f) {
+    const fc = f.forecast || {};
+    const timing = f.timing || {};
+    const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
+    const remaining = Number.isFinite(Number(fc.remainingNm)) ? `${Math.round(Number(fc.remainingNm))} nm to go` : '';
+    const etaMs = Number(fc.etaMs);
+    const eta = Number.isFinite(etaMs) ? fmtMs(etaMs) : fmtZ(f.eta_utc);
+    const timingHtml = timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}</span>` : '';
+    return `<div class="map-card-top">
+        <div class="chip-row"><span class="chip live">ACTIVE NOW</span>${timingHtml}</div>
+        <span class="mono small muted">${esc((f.aircraft && f.aircraft.reg) || '')}</span>
+      </div>
+      <div class="map-route">${esc(iata(f.origin))} <span style="color:var(--red)">→</span> ${esc(iata(f.dest))}</div>
+      <div class="map-sub">${esc(f.flight_number || '')} · ${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
+      <div class="progress-track" style="margin-top:4px"><span style="width:${progress.toFixed(1)}%"></span></div>
+      <div class="progress-meta"><span>${progress.toFixed(0)}% flown${remaining ? ` · ${esc(remaining)}` : ''}</span><span>ETA ${esc(eta)}</span></div>
+      ${flightStats(f)}
+      <div class="actions-row"><button type="button" class="btn ghost small" data-pick-flight="${esc(f.id)}">Open flight details</button></div>`;
+  }
+  function updateMobileMap(forceFit = false) {
+    if (!state.map || !state.mapRoutes || !state.mapMarkers) return;
+    const active = allFlights().filter((f) => f.status === 'live');
+    if (!active.some((f) => String(f.id) === String(state.mapSelId))) state.mapSelId = active[0] ? active[0].id : null;
+    const selected = active.find((f) => String(f.id) === String(state.mapSelId)) || null;
+    const chips = $('#map-flight-chips');
+    if (chips) {
+      chips.style.display = active.length ? 'flex' : 'none';
+      chips.innerHTML = active.map((f) => `<button type="button" class="map-chip${selected && String(f.id) === String(selected.id) ? ' active' : ''}" data-map-select="${esc(f.id)}"><b>${esc(f.flight_number)}</b>${esc(iata(f.origin))} → ${esc(iata(f.dest))}</button>`).join('');
+    }
+    $('#map-empty')?.classList.toggle('hidden', active.length > 0);
+    state.mapRoutes.clearLayers();
+    state.mapMarkers.clearLayers();
+    for (const f of active) {
+      const curve = mapCurveFor(f);
+      if (curve.length < 2) continue;
+      const isSel = selected && String(f.id) === String(selected.id);
+      L.polyline(curve, {
+        color: isSel ? '#ffffff' : '#aeb9c8',
+        weight: isSel ? 2.8 : 1.5,
+        opacity: isSel ? 0.95 : 0.42,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(state.mapRoutes);
+      for (const ap of [f.origin, f.dest]) {
+        const lat = Number(ap && ap.lat), lon = Number(ap && ap.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        L.circleMarker([lat, lon], { radius: 5, stroke: false, fill: true, fillColor: '#8b9299', fillOpacity: 0.95, interactive: false }).addTo(state.mapRoutes);
+        L.circleMarker([lat, lon], { radius: 2, stroke: false, fill: true, fillColor: '#e60005', fillOpacity: 1, interactive: false }).addTo(state.mapRoutes);
+      }
+      const frac = Math.max(0, Math.min(1, Number(f.progress) || 0));
+      const pos = curvePointAt(curve, frac);
+      if (!pos) continue;
+      const heading = curveBearing(curve, frac);
+      const size = isSel ? 30 : 23;
+      const icon = L.divIcon({
+        className: 'lx-map-icon',
+        html: `<div class="lx-plane${isSel ? ' selected' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${heading.toFixed(1)}deg)"><path d="${PLANE_PATH}" fill="#e60005" stroke="#ffffff" stroke-width="1.1" stroke-linejoin="round"/></svg></div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      });
+      const marker = L.marker(pos, { icon, zIndexOffset: isSel ? 1000 : 500, keyboard: false }).addTo(state.mapMarkers);
+      marker.on('click', () => {
+        state.mapSelId = f.id;
+        updateMobileMap();
+      });
+    }
+    const fitKey = active.map((f) => f.id).join(',');
+    if (forceFit || fitKey !== state.mapFitKey) {
+      state.mapFitKey = fitKey;
+      if (active.length) setTimeout(() => { if (state.map) fitMobileMap(); }, 90);
+      else if (state.map) state.map.setView([25, 6], 2, { animate: false });
+    }
+    const card = $('#map-flight-card');
+    if (card) {
+      card.innerHTML = selected
+        ? mapCardHtml(selected)
+        : '<div class="map-sub" style="margin:0">No active flights to show right now. When a flight becomes active, its live position and route appear on the map automatically.</div>';
+    }
+    const updated = $('#map-updated');
+    if (updated) {
+      const count = `${active.length} active flight${active.length === 1 ? '' : 's'}`;
+      updated.innerHTML = `${esc(count)} · updated ${esc(state.snap && state.snap.updated_at ? fmtZ(state.snap.updated_at) : 'N/A')} · <span class="map-legend-line"><i></i>SimBrief route</span>`;
     }
   }
 
@@ -994,13 +1264,18 @@
     });
     $('#pair-signout').addEventListener('click', signOut);
 
-    // Bottom navigation
+    // Bottom navigation + top alerts button
     $$('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.tab = btn.dataset.mtab;
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
+    });
+    $('#alerts-btn')?.addEventListener('click', () => {
+      state.tab = state.tab === 'alerts' ? 'home' : 'alerts';
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 
     // Notification click from service worker
@@ -1017,6 +1292,9 @@
     // Resume immediately when the app comes back to the foreground.
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.session && state.pair) pollState({ quiet: true });
+    });
+    window.addEventListener('resize', () => {
+      if (state.map) { try { state.map.invalidateSize(); } catch { /* ignore */ } }
     });
     window.addEventListener('beforeinstallprompt', (ev) => {
       ev.preventDefault();
