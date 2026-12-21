@@ -1326,6 +1326,10 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .watch-cd.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
 .watch-cd.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
 .watch-cd.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
+.cd-hero.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
+.cd-hero.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; }
+.cd-hero.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
+.cd-hero.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
 /* No aircraft photo: fall back to the timing-coloured fill so the white text stays readable. */
 .cd-hero:not(.has-photo) .watch-cd.timing-on-time {
   background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
@@ -1335,6 +1339,58 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 .cd-hero:not(.has-photo) .watch-cd.timing-late {
   background: linear-gradient(135deg, #cc0000 0%, #a60000 55%, #800000 100%);
+}
+/* Wide countdown variant (My flight): timing-coloured info half on the left and the
+   aircraft photo on the right in its own aspect ratio (no stretching across the whole bar). */
+.cd-hero.cd-wide.has-photo {
+  display: block;
+  min-height: 196px;
+  border: 2px solid var(--cd-color, #6fb43c);
+  background: #0b0e14;
+}
+.cd-hero.cd-wide.has-photo .cd-hero-bg {
+  left: auto;
+  right: 0;
+  width: 45%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 52%;
+}
+.cd-hero.cd-wide.has-photo::before {
+  inset: 0 0 0 auto;
+  width: 45%;
+  background: linear-gradient(90deg, rgba(8, 10, 15, 0.32) 0%, rgba(8, 10, 15, 0.12) 45%, rgba(8, 10, 15, 0.16) 100%);
+}
+.cd-hero.cd-wide .watch-cd {
+  width: 55%;
+  min-height: 192px;
+  align-content: space-between;
+  border: 0;
+  border-radius: 10px 0 0 10px;
+  padding: 16px 18px 15px;
+}
+.cd-hero.cd-wide.has-photo .watch-cd.timing-on-time {
+  background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
+}
+.cd-hero.cd-wide.has-photo .watch-cd.timing-early {
+  background: linear-gradient(135deg, #2f81c9 0%, #2368a8 55%, #1b4f82 100%);
+}
+.cd-hero.cd-wide.has-photo .watch-cd.timing-delayed {
+  background: linear-gradient(135deg, #c97e00 0%, #a86000 55%, var(--amber-ink) 100%);
+}
+.cd-hero.cd-wide.has-photo .watch-cd.timing-late {
+  background: linear-gradient(135deg, #cc0000 0%, #a60000 55%, #800000 100%);
+}
+.cd-hero.cd-wide .cd-hero-credit {
+  right: 10px;
+  bottom: 7px;
+  color: rgba(255, 255, 255, 0.72);
+}
+@media (max-width: 760px) {
+  .cd-hero.cd-wide.has-photo .cd-hero-bg,
+  .cd-hero.cd-wide.has-photo::before { width: 38%; }
+  .cd-hero.cd-wide .watch-cd { width: 62%; padding: 13px 14px 12px; min-height: 0; }
+  .cd-hero.cd-wide.has-photo { min-height: 0; }
 }
 .cd-main { min-width: 0; }
 .cd-label {

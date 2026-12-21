@@ -5102,7 +5102,7 @@ function setWeatherSide(side) {
 
 /* ---------- countdown card (shared by Flights details and My flight) ---------- */
 
-function renderCountdownCard(f) {
+function renderCountdownCard(f, { wide = false } = {}) {
   const t = f.track || {};
   const orig = f.origin.iata || f.origin.icao;
   const destIata = f.dest.iata || f.dest.icao;
@@ -5167,9 +5167,10 @@ function renderCountdownCard(f) {
         </div>
       </div>`;
   const photo = aircraftPhotoInfo(f);
-  if (!photo.src) return `<div class="cd-hero">${card}</div>`;
+  const wideCls = wide ? ' cd-wide' : '';
+  if (!photo.src) return `<div class="cd-hero${wideCls} timing-${watchTimingClass}">${card}</div>`;
   return `
-    <div class="cd-hero has-photo">
+    <div class="cd-hero has-photo${wideCls} timing-${watchTimingClass}">
       <img class="cd-hero-bg" src="${esc(photo.src)}" alt="${esc(photo.alt)}" loading="lazy" referrerpolicy="no-referrer"
            onerror="this.closest('.cd-hero')?.classList.remove('has-photo'); this.remove();" />
       ${photo.creditHtml}
@@ -5700,7 +5701,7 @@ function renderMyFlightPage() {
         </div>
       </header>
       ${renderFullRouteStrip(f)}
-      ${renderCountdownCard(f)}
+      ${renderCountdownCard(f, { wide: true })}
       <div class="mf-grid">
         <div class="mf-col mf-col-main">
           <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, turnaround, ground time</small></h2>

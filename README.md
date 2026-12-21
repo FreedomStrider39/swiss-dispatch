@@ -609,7 +609,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     level; elevation follows the departure airport on the ground and the destination airport
     when airborne. The **countdown card** has the operating aircraft's photo as its
     background (a soft dark scrim keeps the text readable): the card background is transparent
-    and the timing colour is its border only.
+    and the timing colour is its border only. On the wide **My flight** card the layout is
+    split instead: the left half uses the timing colour (green on time, blue early, orange
+    delayed, red late) and holds all timing values, while the aircraft photo sits on the
+    right in its own aspect ratio (never stretched across the whole bar).
   - **Weather** - full-size METAR boards for the **arrival and departure airports** (icon,
     temperature, condition, visibility/wind/QNH/dew point/clouds/category, raw METAR, observed
     time). The two boards cross-fade in and out every 12 s; the pane title above each board
