@@ -504,10 +504,11 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
     flight (the selected flight is drawn as the altitude trail + very dark grey unflown route
     with waypoint triangles and labels instead).
   - **Weather** - live precipitation radar overlay (RainViewer public radar tiles, latest frame).
-  - **Wind** - a real **animated wind map** (Windy style): hundreds of flowing particles
-    streaking downwind over the map, coloured by wind speed (calm blue-grey, cyan, green,
-    amber, orange for strong winds), driven by a bilinearly interpolated 12 degree global
-    grid of current surface wind from Open-Meteo (refreshed every 15 min).
+  - **Wind** - opens the real **Windy.com interactive animated wind map** embedded full-size
+    over the map stage (official `embed.windy.com` surface wind layer, centred on the current
+    map position). Our flight overlays are hidden while Windy is showing; toggle **Wind** off
+    (via the gear menu) to return to the SWISS flight map. Uses Windy.com's own forecast data
+    and animation, not a local approximation.
   - **Satellite** - switches the base map to Esri World Imagery satellite tiles with place
     labels; toggle off to return to the black Protomaps map.
   The `All / Active / Scheduled` filter applies to both map and list; search by
@@ -516,8 +517,10 @@ Turnaround coordination never pulls a flight earlier than the time the pilot fil
   distance and remaining nm, Est. off-blocks / Est. on-blocks / Air time, live ALT / GS / HDG
   when tracked, gates and an *Open flight* shortcut. Picking a flight from the list fits its
   whole route on the map. The list updates whenever the flights refresh (10 s while live, 60 s
-  idle). Drag to pan, wheel or +/- to zoom, Reset fits all your flights. Base map attribution:
-  Protomaps / OpenStreetMap; active layers add RainViewer / Open-Meteo / Esri credits.
+  idle). The map is locked to the world bounds and cannot be zoomed out further than the map
+  area (min zoom follows the container size). Drag to pan, wheel or +/- to zoom, Reset fits
+  all your flights. The in-map legend pill is gone (the gear menu holds the controls). Base map
+  attribution: Protomaps / OpenStreetMap; active layers add RainViewer / Windy.com / Esri credits.
 - **Flights page - read-only tracker for everyone**: the summary counts are also the status
   filters - **All flights / Active / Scheduled / Completed** (plus the Registration selector;
   an empty filter offers *Show all flights*). Order: **Active first** (oldest live flight on

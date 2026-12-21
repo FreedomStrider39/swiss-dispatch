@@ -5708,3 +5708,17 @@ details[open] > summary .drop-chev {
   background: linear-gradient(135deg, #2f81c9 0%, #2368a8 55%, #1b4f82 100%);
 }
 .st-pill.st-timing-early { --st-bg: var(--blue-soft); --st-border: var(--blue-line, rgba(44, 97, 135, 0.35)); --st-color: var(--blue); }
+
+
+/* ================= v0.7.4: Windy.com wind map embed ================= */
+.windy-frame { position: absolute; inset: 0; z-index: 880; background: #0b0f14; }
+.windy-frame[hidden] { display: none; }
+.windy-frame iframe { display: block; width: 100%; height: 100%; border: 0; }
+.windy-credit { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 3px 8px; border-radius: 999px; background: rgba(6, 12, 18, 0.78); color: #ffffff; font-size: 10px; font-weight: 600; text-decoration: none; }
+.windy-credit:hover { color: #ff6b6b; }
+.map-stage.windy-on .map-legend { display: none; }
+
+
+/* ================= v0.7.4: Windy mode hides our zoom controls; map locked ================= */
+.map-stage.windy-on [data-map-zoom-section] { display: none; }
+.map-legend { display: none; }

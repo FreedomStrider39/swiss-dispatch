@@ -178,11 +178,11 @@
                   <div class="map-menu-row" role="group" aria-label="Map layers">
                     <button type="button" class="map-btn active" id="map-routes-toggle" data-map-layer="routes" aria-pressed="true" title="Show the route arcs of your flights">Routes</button>
                     <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
-                    <button type="button" class="map-btn" id="map-wind-toggle" data-map-layer="wind" aria-pressed="false" title="Animated wind particles (Open-Meteo)">Wind</button>
+                    <button type="button" class="map-btn" id="map-wind-toggle" data-map-layer="wind" aria-pressed="false" title="Interactive wind map from Windy.com">Wind</button>
                     <button type="button" class="map-btn" id="map-satellite-toggle" data-map-layer="satellite" aria-pressed="false" title="Satellite imagery base map (Esri World Imagery)">Satellite</button>
                   </div>
                 </div>
-                <div class="map-menu-section">
+                <div class="map-menu-section" data-map-zoom-section>
                   <span class="map-menu-label">Zoom</span>
                   <div class="map-menu-row" role="group" aria-label="Map zoom">
                     <button type="button" class="map-btn" data-map-zoom="out" aria-label="Zoom out">&minus;</button>
@@ -192,11 +192,6 @@
                 </div>
               </div>
               <div class="map-status" id="map-status">Loading your flights&hellip;</div>
-              <div class="map-legend">
-                <span><i class="map-dot src-route"></i>SimBrief route</span>
-                <span><i class="map-dot src-plane"></i>Aircraft</span>
-                <span><i class="map-dot src-trail"></i>Altitude trail</span>
-              </div>
             </div>
             <aside class="map-side" aria-label="Live traffic details">
               <input type="search" id="map-search" class="map-search" placeholder="Search flight, route, registration or type" autocomplete="off" spellcheck="false" />
@@ -204,7 +199,7 @@
               <div class="map-list" id="map-list"></div>
             </aside>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Open-Meteo wind, Esri satellite</div>
+          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Windy.com wind, Esri satellite</div>
         </section>
       </div>
     </section>
