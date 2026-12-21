@@ -306,7 +306,7 @@ def test_mobile_wind_aware_eta_and_tod():
 
 
 def test_mobile_daily_ops_digest():
-    local = datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0)
+    local = datetime.now().astimezone().replace(hour=8, minute=30, second=0, microsecond=0)
     etd = datetime(local.year, local.month, local.day, 9, 0, tzinfo=timezone.utc).isoformat()
     flights = [{
         "id": 1, "flight_number": "LX777", "status": "upcoming", "etd_utc": etd,
@@ -318,10 +318,11 @@ def test_mobile_daily_ops_digest():
     key, payload = ev
     assert key == f"digest:{local.date().isoformat()}"
     assert payload["kind"] == "digest"
-    assert payload["title"] == "Today's ops - 1 flight"
-    assert "LX777 09:00Z ZRH->GVA" in payload["body"] and "1h 00m block" in payload["body"]
-    # Before 07:00 local -> no digest yet.
-    morning = local.replace(hour=6, minute=30)
+    assert payload["title"] == "Today's flights - 1 scheduled"
+    assert "LX777 at 09:00Z from ZRH to GVA" in payload["body"]
+    assert "1h 00m block" in payload["body"]
+    # Before 08:00 local -> no digest yet.
+    morning = local.replace(hour=7, minute=30)
     assert mobile._digest_event(flights, "u1", morning.timestamp() * 1000.0, {}) is None
     # Already sent today -> no duplicate.
     assert mobile._digest_event(flights, "u1", local.timestamp() * 1000.0, {key: "sent"}) is None

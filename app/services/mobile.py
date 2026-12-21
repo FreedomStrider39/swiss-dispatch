@@ -1430,9 +1430,9 @@ def _digest_event(
     now_ms: float,
     notified: dict,
 ) -> tuple[str, dict] | None:
-    """Morning Daily Ops digest at 07:00 local time when today has flights."""
+    """Morning Daily Ops digest around 08:00 local time when today has flights."""
     local_now = datetime.fromtimestamp(now_ms / 1000.0).astimezone()
-    if local_now.hour < 7:
+    if local_now.hour < 8:
         return None
     today = local_now.date()
     day_key = f"digest:{today.isoformat()}"
@@ -1458,15 +1458,17 @@ def _digest_event(
     for f in today_flights[:3]:
         origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
         dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
-        parts.append(f"{f.get('flight_number') or 'Flight'} {_hhmm_z(f.get('etd_utc'))} {origin}->{dest}")
-    more = f" +{len(today_flights) - 3} more" if len(today_flights) > 3 else ""
+        parts.append(
+            f"{f.get('flight_number') or 'Flight'} at {_hhmm_z(f.get('etd_utc'))} from {origin} to {dest}"
+        )
+    more = f" · +{len(today_flights) - 3} more" if len(today_flights) > 3 else ""
     block_min = sum(int(_num(f.get("block_min"))) for f in today_flights if math.isfinite(_num(f.get("block_min"))))
-    block_txt = f" - {block_min // 60}h {block_min % 60:02d}m block" if block_min > 0 else ""
+    block_txt = f" · {block_min // 60}h {block_min % 60:02d}m block" if block_min > 0 else ""
     n = len(today_flights)
     return day_key, {
         "kind": "digest",
-        "title": f"Today's ops - {n} flight{'s' if n != 1 else ''}",
-        "body": (f"{' | '.join(parts)}{more}{block_txt}")[:230],
+        "title": f"Today's flights - {n} scheduled",
+        "body": (f"{' · '.join(parts)}{more}{block_txt}")[:240],
         "tag": "daily-digest",
         "url": "./",
     }

@@ -20,7 +20,7 @@
   };
   const PREF_GROUPS = [
     ['Daily briefing', [
-      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights at 07:00 local time'],
+      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights around 08:00 local time'],
     ]],
     ['Departure & take-off', [
       ['departure', 'Departure reminders', '60, 30 and 10 minutes before ETD'],
