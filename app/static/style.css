@@ -5474,7 +5474,10 @@ details[open] > summary .drop-chev {
   gap: 5px;
   opacity: 0;
   transform: translateY(3px);
-  transition: opacity 0.55s ease, transform 0.55s ease;
+  /* Sequential fade: the outgoing face is gone before the incoming one appears, so the two
+     labels never overlap mid-transition. */
+  transition: opacity 0.26s ease, transform 0.26s ease;
+  transition-delay: 0s;
   pointer-events: none;
 }
 .st-face::before {
@@ -5485,10 +5488,11 @@ details[open] > summary .drop-chev {
   border-radius: 50%;
   background: currentColor;
 }
-.st-pill .st-timing { opacity: 1; transform: none; }
-.st-pill.show-status .st-timing { opacity: 0; transform: translateY(-3px); }
-.st-pill.show-status .st-status { opacity: 1; transform: none; }
-.st-pill .st-face.is-on { opacity: 1; transform: none; }
+.st-pill .st-timing { opacity: 1; transform: none; transition-delay: 0.26s; }
+.st-pill .st-status { transition-delay: 0s; }
+.st-pill.show-status .st-timing { opacity: 0; transform: translateY(-3px); transition-delay: 0s; }
+.st-pill.show-status .st-status { opacity: 1; transform: none; transition-delay: 0.26s; }
+.st-pill .st-face.is-on { opacity: 1; transform: none; transition-delay: 0s; }
 .st-pill.st-timing-on-time { --st-bg: var(--green-soft); --st-border: var(--green-line); --st-color: var(--green-ink); }
 .st-pill.st-timing-delayed { --st-bg: var(--amber-soft); --st-border: var(--amber-line); --st-color: var(--amber-ink); }
 .st-pill.st-timing-late { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
