@@ -389,35 +389,63 @@ def _cmd_arg(value: str) -> str:
 def build_restart_script(
     exe_path: Path, source_path: Path, pid: int | None = None, args: list[str] | None = None
 ) -> str:
-    """The tiny cmd script that swaps the exe after this process has exited and restarts it."""
+    """The tiny cmd script that swaps the exe after this process has exited and restarts it.
+
+    A PyInstaller one-file exe runs as a bootloader parent + child process: after the child
+    exits, the parent still holds the exe for a moment while it cleans up its temp folder, so
+    the moves are retried for up to ~30 s until Windows lets go of the file. If the swap
+    keeps failing, the existing exe is simply started again.
+    """
     pid = pid or os.getpid()
     exe = exe_path.resolve()
     source = source_path.resolve()
     old = exe.with_name(exe.name + ".old")
     extra = " ".join(_cmd_arg(a) for a in (args or []) if a != "--after-update")
     launch = 'start "" "%EXE%" --after-update' + (f" {extra}" if extra else "")
+    launch_plain = 'start "" "%EXE%"' + (f" {extra}" if extra else "")
     lines = [
         "@echo off",
         "setlocal",
-        f"set \"EXE={exe}\"",
-        f"set \"NEW={source}\"",
-        f"set \"OLD={old}\"",
+        f'set "EXE={exe}"',
+        f'set "NEW={source}"',
+        f'set "OLD={old}"',
+        "set tries=0",
         ":wait",
-        f"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul",
+        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul',
         "if not errorlevel 1 (",
         "  ping -n 2 127.0.0.1 >nul",
         "  goto wait",
         ")",
-        "if exist \"%OLD%\" del /f /q \"%OLD%\" >nul 2>&1",
-        "move /y \"%EXE%\" \"%OLD%\" >nul",
-        "move /y \"%NEW%\" \"%EXE%\" >nul",
+        "ping -n 2 127.0.0.1 >nul",
+        ":retry",
+        "set /a tries+=1",
+        'if exist "%OLD%" del /f /q "%OLD%" >nul 2>&1',
+        'move /y "%EXE%" "%OLD%" >nul 2>&1',
+        'if exist "%OLD%" goto first_ok',
+        "if %tries% GEQ 30 goto giveup",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto retry",
+        ":first_ok",
+        'move /y "%NEW%" "%EXE%" >nul 2>&1',
+        'if not exist "%NEW%" goto swapped',
+        'if not exist "%EXE%" move /y "%OLD%" "%EXE%" >nul 2>&1',
+        "if %tries% GEQ 30 goto giveup",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto retry",
+        ":swapped",
         launch,
         "ping -n 4 127.0.0.1 >nul",
-        "del /f /q \"%OLD%\" >nul 2>&1",
-        "del /f /q \"%~f0\" >nul 2>&1",
+        'del /f /q "%OLD%" >nul 2>&1',
+        'del /f /q "%~f0" >nul 2>&1',
+        "exit /b 0",
+        ":giveup",
+        'if exist "%OLD%" if not exist "%EXE%" move /y "%OLD%" "%EXE%" >nul 2>&1',
+        f'if exist "%EXE%" {launch_plain}',
+        'del /f /q "%~f0" >nul 2>&1',
+        "exit /b 0",
         "",
     ]
-    return "\r\n".join(lines)
+    return "\n".join(lines)
 
 
 def install_and_restart(exe_path: str | Path | None = None) -> dict:

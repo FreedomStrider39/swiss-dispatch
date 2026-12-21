@@ -228,12 +228,19 @@ def test_restart_script_waits_swaps_and_relaunches(tmp_path):
     assert ":wait" in script
     assert 'move /y "%EXE%" "%OLD%"' in script
     assert 'move /y "%NEW%" "%EXE%"' in script
-    assert 'start "" "%EXE%" --after-update\r\n' in script
-    assert script.index(":wait") < script.index('move /y "%EXE%"')
+    assert 'start "" "%EXE%" --after-update\n' in script
+    assert script.index(":wait") < script.index(":retry") < script.index('move /y "%EXE%"')
     assert script.index('move /y "%NEW%" "%EXE%"') < script.index('start "" "%EXE%"')
+    # PyInstaller's one-file bootloader holds the exe for a moment after the child exits:
+    # the moves must be retried (and the old exe restored / relaunched if they keep failing).
+    assert "set /a tries+=1" in script and "if %tries% GEQ 30 goto giveup" in script
+    assert "goto retry" in script and ":giveup" in script
+    assert 'if not exist "%EXE%" move /y "%OLD%" "%EXE%"' in script
+    # No blank lines (cmd would tolerate them, but keep the script compact).
+    assert "\n\n" not in script
     # Launch arguments survive the restart (headless/port flags), never duplicated --after-update.
     with_args = updater.build_restart_script(exe, new, pid=7, args=["--no-browser", "--port", "8163", "--after-update"])
-    assert 'start "" "%EXE%" --after-update --no-browser --port 8163\r\n' in with_args
+    assert 'start "" "%EXE%" --after-update --no-browser --port 8163\n' in with_args
     assert with_args.count("--after-update") == 1
 
 

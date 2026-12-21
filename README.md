@@ -136,6 +136,9 @@ WebView2 profile live in `%LOCALAPPDATA%\SWISSDispatch`, outside the exe).
   a tiny `cmd` helper waits for Dispatch to exit, renames the old exe to `SWISS Dispatch.exe.old`,
   moves the downloaded exe in its place and starts it again with the same launch arguments plus
   `--after-update` (which skips the "already running" check while the old port is released).
+  PyInstaller's one-file bootloader keeps the exe locked for a moment after the app exits, so
+  the helper retries the file moves for up to ~30 s (restoring/relaunching the old exe if it
+  still cannot swap) before giving up.
 - **Closing and reopening Dispatch also applies the update** (`desktop.py` calls
   `updater.apply_pending_update()` before starting the server, starts the new exe and exits).
   Versions are compared numerically (`0.10.0` > `0.9.9`); a pending file that is not newer than
@@ -158,8 +161,8 @@ WebView2 profile live in `%LOCALAPPDATA%\SWISSDispatch`, outside the exe).
 2. Install [Git for Windows](https://git-scm.com/download/win), then in the project folder:
    `git init`, `git add .`, `git commit -m "SWISS Dispatch"`, `git branch -M main`,
    `git remote add origin https://github.com/<owner>/swiss-dispatch.git`, `git push -u origin main`.
-3. Check the version in `app/version.py` (`__version__ = "0.2.0"`) and release it:
-   `git tag v0.2.0` and `git push origin v0.2.0`. `.github/workflows/release.yml` runs on every
+3. Check the version in `app/version.py` (`__version__ = "0.2.2"`) and release it:
+   `git tag v0.2.2` and `git push origin v0.2.2`. `.github/workflows/release.yml` runs on every
    `v*` tag (Windows runner): tests → `scripts/build_exe.py --version <tag> --repo
    <github.repository>` → SHA-256 + `latest.json` → `gh release create` with
    `SWISS-Dispatch.exe` and `latest.json` attached. The workflow can also be started manually
