@@ -6,6 +6,7 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.BitmapFactory;
 
 import org.json.JSONObject;
 
@@ -22,6 +23,7 @@ public class AlarmReceiver extends BroadcastReceiver {
             if (nm == null) return;
 
             if ("tod".equals(type)) {
+                if (!RelayService.prefEnabled(ctx, "tod")) return;
                 String flt = info.optString("flight_number", "Flight");
                 String origin = info.optString("origin", "N/A");
                 String dest = info.optString("dest", "N/A");
@@ -31,8 +33,9 @@ public class AlarmReceiver extends BroadcastReceiver {
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 PendingIntent full = PendingIntent.getActivity(ctx, 9001, act,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                Notification n = new Notification.Builder(ctx, RelayService.CH_ALARM)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                Notification n = new Notification.Builder(ctx, RelayService.channelFor(ctx, true))
+                        .setSmallIcon(R.drawable.ic_stat_swiss)
+                        .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
                         .setContentTitle("TOD reached - start descent")
                         .setContentText(flt + " " + origin + " -> " + dest + " - top of descent reached. Tap to open the alarm.")
                         .setStyle(new Notification.BigTextStyle().bigText(
@@ -55,6 +58,7 @@ public class AlarmReceiver extends BroadcastReceiver {
             }
 
             if ("departure".equals(type)) {
+                if (!RelayService.prefEnabled(ctx, "departure")) return;
                 String firedKey = info.optString("fired_key", "");
                 if (!firedKey.isEmpty()) {
                     if (RelayApi.prefs(ctx).getBoolean("fired:" + firedKey, false)) return;
@@ -72,8 +76,9 @@ public class AlarmReceiver extends BroadcastReceiver {
                 open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent pi = PendingIntent.getActivity(ctx, 3, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                Notification n = new Notification.Builder(ctx, RelayService.CH_ALERTS)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                Notification n = new Notification.Builder(ctx, RelayService.channelFor(ctx, false))
+                        .setSmallIcon(R.drawable.ic_stat_swiss)
+                        .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
                         .setContentTitle("Departure in " + t + " min")
                         .setContentText(body)
                         .setStyle(new Notification.BigTextStyle().bigText(body))

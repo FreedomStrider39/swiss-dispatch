@@ -310,6 +310,21 @@
   function syncNativeBridge() {
     if (!window.AndroidAlarm || !state.session || !state.pair) return;
     try {
+      // Keep alert toggles in sync between the PWA UI and the native Android settings screen.
+      if (window.AndroidAlarm.getPrefs) {
+        const np = JSON.parse(window.AndroidAlarm.getPrefs() || '{}');
+        if (np.initialized) {
+          let changed = false;
+          for (const k of Object.keys(DEFAULT_PREFS)) {
+            if (typeof np[k] === 'boolean' && state.prefs[k] !== np[k]) {
+              state.prefs[k] = np[k];
+              changed = true;
+            }
+          }
+          if (changed) savePrefs();
+        }
+      }
+      if (window.AndroidAlarm.setPrefs) window.AndroidAlarm.setPrefs(JSON.stringify(state.prefs));
       window.AndroidAlarm.syncSession(JSON.stringify({
         supabaseUrl: SB_URL,
         anonKey: SB_ANON,
@@ -1174,6 +1189,7 @@
         <p class="muted small" style="margin:8px 0 10px">${nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications plus exact TOD alarms even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.'}</p>
         <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
         <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
+        ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:8px">Customize notifications, sounds &amp; alarm ringtone</button>' : ''}
         <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
       </div>
 
@@ -1638,6 +1654,7 @@
       btn.addEventListener('click', () => { state.flightFilter = btn.dataset.ffilter; render(); });
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
+    $('#native-notify-settings', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
     $('#test-push', view)?.addEventListener('click', () => {
       if (isNativeApp()) {
         try { window.AndroidAlarm.testNotification?.(); state.cmdStatus = 'Android test notification sent'; }
@@ -1649,6 +1666,7 @@
       input.addEventListener('change', () => {
         state.prefs[input.dataset.pref] = input.checked;
         savePrefs();
+        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
         updatePrefsOnRelay().catch(() => {});
         render();
       });

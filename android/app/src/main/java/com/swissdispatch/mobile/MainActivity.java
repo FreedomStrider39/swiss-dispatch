@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -156,8 +157,9 @@ public class MainActivity extends Activity {
                 Intent open = new Intent(MainActivity.this, MainActivity.class);
                 PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 4, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                Notification n = new Notification.Builder(MainActivity.this, RelayService.CH_ALERTS)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                Notification n = new Notification.Builder(MainActivity.this, RelayService.channelFor(MainActivity.this, false))
+                        .setSmallIcon(R.drawable.ic_stat_swiss)
+                        .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
                         .setContentTitle("LX Dispatch Android test")
                         .setContentText("Native notifications are working. TOD alarms will ring on this phone.")
                         .setStyle(new Notification.BigTextStyle().bigText(
@@ -168,6 +170,37 @@ public class MainActivity extends Activity {
                 nm.notify(7777, n);
             } catch (Exception ignored) {
             }
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, NotificationSettingsActivity.class)));
+        }
+
+        @JavascriptInterface
+        public void setPrefs(String json) {
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                SharedPreferences.Editor ed = RelayApi.prefs(MainActivity.this).edit();
+                for (String key : RelayService.PREF_KEYS) {
+                    if (o.has(key)) ed.putBoolean("pref_" + key, o.optBoolean(key, true));
+                }
+                ed.apply();
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String getPrefs() {
+            JSONObject o = new JSONObject();
+            try {
+                for (String key : RelayService.PREF_KEYS) {
+                    o.put(key, RelayService.prefEnabled(MainActivity.this, key));
+                }
+                o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
+            } catch (Exception ignored) {
+            }
+            return o.toString();
         }
 
         @JavascriptInterface

@@ -202,6 +202,13 @@ and adds true native behaviour:
 - **Background foreground service** polling the Supabase relay every 10 s (token refresh
   included) for boarding, pushback, take-off, 10 NM/TOD, approach, landing, on-blocks, gate
   changes, delays and the 08:00 Daily Ops digest.
+- **Customizable notifications** inside the wrapper: **Customize notifications, sounds & alarm
+  ringtone** opens a native Android settings screen with per-alert toggles (digest, departure,
+  boarding/pushback, take-off, 10 NM/TOD, approach, landing, gate, delay), **flight alert
+  sound** picker, **TOD alarm ringtone** picker, vibration toggle, test notification, test TOD
+  alarm screen and reset to defaults. Toggles stay synced with the mobile Alerts tab.
+- **SWISS cross notification icon** on every status-bar notification and the app icon as the
+  large notification image.
 - Sign in / pair once in the wrapper; the PWA bridge hands the session to the native service.
   Grant Notification, Alarms & reminders, Full-screen alarm and battery-optimisation
   permissions from **Alerts → Allow Android notifications & alarms**.
@@ -233,7 +240,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.0 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.1 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

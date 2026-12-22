@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
@@ -80,6 +81,54 @@ public class RelayService extends Service {
         return null;
     }
 
+    static final String[] PREF_KEYS = {
+            "departure", "boarding", "takeoff", "tod10", "tod", "approach", "landing", "gate", "delay", "digest"
+    };
+
+    static boolean prefEnabled(Context ctx, String key) {
+        return RelayApi.prefs(ctx).getBoolean("pref_" + key, true);
+    }
+
+    static boolean vibrationEnabled(Context ctx) {
+        return RelayApi.prefs(ctx).getBoolean("pref_vibrate", true);
+    }
+
+    static Uri soundUriForKey(Context ctx, String prefKey, int defaultType) {
+        String v = RelayApi.prefs(ctx).getString(prefKey, "");
+        if (v == null || v.isEmpty()) return RingtoneManager.getDefaultUri(defaultType);
+        if ("silent".equals(v)) return null;
+        try { return Uri.parse(v); } catch (Exception e) { return RingtoneManager.getDefaultUri(defaultType); }
+    }
+
+    /** Dynamic channel id matching the currently chosen sound + vibration preference. */
+    static String channelFor(Context ctx, boolean alarm) {
+        Uri sound = soundUriForKey(ctx, alarm ? "alarm_sound_uri" : "alert_sound_uri",
+                alarm ? RingtoneManager.TYPE_ALARM : RingtoneManager.TYPE_NOTIFICATION);
+        String prefix = alarm ? "lx_alarm_" : "lx_alerts_";
+        String hash = sound == null ? "silent" : String.valueOf(sound.toString().hashCode());
+        if (vibrationEnabled(ctx)) hash += "_v"; else hash += "_nv";
+        String id = prefix + hash;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && nm.getNotificationChannel(id) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        id, alarm ? "TOD alarm" : "Flight alerts", NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription(alarm ? "Full-screen wake-up alarm at top of descent." : "Flight notifications and reminders.");
+                boolean vib = vibrationEnabled(ctx);
+                ch.enableVibration(vib);
+                if (vib && alarm) ch.setVibrationPattern(new long[]{500, 180, 500, 180, 750, 300});
+                if (sound != null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(alarm ? AudioAttributes.USAGE_ALARM : AudioAttributes.USAGE_NOTIFICATION).build();
+                    ch.setSound(sound, attrs);
+                }
+                if (alarm) ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+        return id;
+    }
+
     static void createChannels(Context ctx) {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -89,29 +138,9 @@ public class RelayService extends Service {
         service.setDescription("Keeps the LX Dispatch relay connected for live flights and alarms.");
         service.setShowBadge(false);
         nm.createNotificationChannel(service);
-
-        NotificationChannel alerts = new NotificationChannel(
-                CH_ALERTS, "Flight alerts", NotificationManager.IMPORTANCE_HIGH);
-        alerts.setDescription("Departure, boarding, take-off, gate, approach and arrival alerts.");
-        alerts.enableVibration(true);
-        Uri sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION).build();
-        alerts.setSound(sound, attrs);
-        nm.createNotificationChannel(alerts);
-
-        NotificationChannel alarm = new NotificationChannel(
-                CH_ALARM, "TOD alarm", NotificationManager.IMPORTANCE_HIGH);
-        alarm.setDescription("Full-screen wake-up alarm when top of descent is reached.");
-        alarm.enableVibration(true);
-        alarm.setVibrationPattern(new long[]{500, 180, 500, 180, 750, 300});
-        Uri alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-        if (alarmSound == null) alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        AudioAttributes alarmAttrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM).build();
-        alarm.setSound(alarmSound, alarmAttrs);
-        alarm.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(alarm);
+        // Create the currently selected customizable alert/alarm channels.
+        channelFor(ctx, false);
+        channelFor(ctx, true);
     }
 
     private Notification buildServiceNotification() {
@@ -119,7 +148,8 @@ public class RelayService extends Service {
         PendingIntent pi = PendingIntent.getActivity(this, 1, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CH_SERVICE)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_swiss)
+                .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
                 .setContentTitle("LX Dispatch")
                 .setContentText("Monitoring flights for alerts and TOD alarms")
                 .setContentIntent(pi)
@@ -195,8 +225,9 @@ public class RelayService extends Service {
             open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent pi = PendingIntent.getActivity(this, 2, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification n = new Notification.Builder(this, CH_ALERTS)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+            Notification n = new Notification.Builder(this, channelFor(this, false))
+                    .setSmallIcon(R.drawable.ic_stat_swiss)
+                    .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
                     .setContentTitle(title)
                     .setContentText(body)
                     .setStyle(new Notification.BigTextStyle().bigText(body))
@@ -276,7 +307,7 @@ public class RelayService extends Service {
             java.util.Calendar cal = java.util.Calendar.getInstance();
             String today = localDay(now);
             String digestKey = "digest:" + today;
-            if (cal.get(java.util.Calendar.HOUR_OF_DAY) >= 8 && !prefs.getBoolean("fired:" + digestKey, false)) {
+            if (prefEnabled(this, "digest") && cal.get(java.util.Calendar.HOUR_OF_DAY) >= 8 && !prefs.getBoolean("fired:" + digestKey, false)) {
                 List<JSONObject> todays = new ArrayList<>();
                 for (JSONObject f : own) {
                     long etd = parseIso(f.optString("etd_utc", ""));
@@ -348,7 +379,7 @@ public class RelayService extends Service {
         String arrGate = gates.optString("arrival", "");
 
         // 1) Future departure alarms (10/30/60 min before ETD) scheduled natively.
-        if (("upcoming".equals(status) || "live".equals(status)) && offUtc.isEmpty() && etdMs > 0) {
+        if (prefEnabled(this, "departure") && ("upcoming".equals(status) || "live".equals(status)) && offUtc.isEmpty() && etdMs > 0) {
             int[] thresholds = {10, 30, 60};
             for (int t : thresholds) {
                 long at = etdMs - t * 60000L;
@@ -390,7 +421,7 @@ public class RelayService extends Service {
         }
 
         // 2) Exact TOD alarm (native AlarmManager + full-screen alarm).
-        if ("live".equals(status) && airborne && !todPassed && todMs > now + 5000L) {
+        if (prefEnabled(this, "tod") && "live".equals(status) && airborne && !todPassed && todMs > now + 5000L) {
             String schedKey = "sched:tod:" + fid;
             long prev = prefs.getLong(schedKey, 0L);
             if (Math.abs(prev - todMs) > 60000L) {
@@ -416,7 +447,7 @@ public class RelayService extends Service {
 
         // 3) 10 NM before TOD.
         double distTod = fc.optDouble("distToTodNm", Double.NaN);
-        if (!first && "live".equals(status) && airborne && !todPassed
+        if (prefEnabled(this, "tod10") && !first && "live".equals(status) && airborne && !todPassed
                 && !Double.isNaN(distTod) && distTod > 0.5 && distTod <= 10) {
             String key = "tod10:" + fid + ":" + offUtc;
             if (!prefs.getBoolean("fired:" + key, false)) {
@@ -428,7 +459,7 @@ public class RelayService extends Service {
         }
 
         // 4) GSX boarding / pushback.
-        if (gsx != null && gsx.optBoolean("available", false) && ("upcoming".equals(status) || "live".equals(status))
+        if (prefEnabled(this, "boarding") && gsx != null && gsx.optBoolean("available", false) && ("upcoming".equals(status) || "live".equals(status))
                 && offUtc.isEmpty()) {
             String phase = gsx.optString("phase", "").toLowerCase(Locale.US);
             JSONObject gsxAp = gsx.optJSONObject("airport");
@@ -457,7 +488,7 @@ public class RelayService extends Service {
         }
 
         // 5) Take-off / airborne.
-        if ("live".equals(status) && !offUtc.isEmpty()) {
+        if (prefEnabled(this, "takeoff") && "live".equals(status) && !offUtc.isEmpty()) {
             String key = "takeoff:" + fid + ":" + offUtc;
             if (!prefs.getBoolean("fired:" + key, false)) {
                 if (!first) {
@@ -470,7 +501,7 @@ public class RelayService extends Service {
         }
 
         // 6) Approach soon (~20 min before landing).
-        if (!first && "live".equals(status) && airborne && !completed && etaMs > 0) {
+        if (prefEnabled(this, "approach") && !first && "live".equals(status) && airborne && !completed && etaMs > 0) {
             double minsToLand = (etaMs - now) / 60000.0;
             if (minsToLand > 0 && minsToLand <= 22) {
                 String key = "approach:" + fid + ":" + (offUtc.isEmpty() ? etdStr : offUtc);
@@ -486,7 +517,7 @@ public class RelayService extends Service {
 
         // 7) Landed / on blocks.
         String trackStatus = track.optString("status", "").toLowerCase(Locale.US);
-        if (!inUtc.isEmpty()) {
+        if (prefEnabled(this, "landing") && !inUtc.isEmpty()) {
             String key = "arrived:" + fid + ":" + inUtc;
             if (!prefs.getBoolean("fired:" + key, false)) {
                 if (!first) {
@@ -496,7 +527,7 @@ public class RelayService extends Service {
                 }
                 markFired(ed, key);
             }
-        } else if (!onUtc.isEmpty() || trackStatus.equals("landed") || trackStatus.equals("in_block")) {
+        } else if (prefEnabled(this, "landing") && (!onUtc.isEmpty() || trackStatus.equals("landed") || trackStatus.equals("in_block"))) {
             String anchor = onUtc.isEmpty() ? f.optString("eta_utc", "") : onUtc;
             String key = "landed:" + fid + ":" + anchor;
             if (!prefs.getBoolean("fired:" + key, false)) {
@@ -510,7 +541,7 @@ public class RelayService extends Service {
         }
 
         // 8) Gate assigned / changed.
-        if ("upcoming".equals(status) || "live".equals(status)) {
+        if (prefEnabled(this, "gate") && ("upcoming".equals(status) || "live".equals(status))) {
             String[][] gatePairs = {{"departure", depGate, origin}, {"arrival", arrGate, dest}};
             for (String[] gp : gatePairs) {
                 String side = gp[0], gate = gp[1], ap = gp[2];
@@ -533,7 +564,7 @@ public class RelayService extends Service {
 
         // 9) Delays 15+ minutes.
         double delay = timing.optDouble("delay_min", Double.NaN);
-        if (!first && ("upcoming".equals(status) || "live".equals(status)) && !Double.isNaN(delay) && delay >= 15) {
+        if (prefEnabled(this, "delay") && !first && ("upcoming".equals(status) || "live".equals(status)) && !Double.isNaN(delay) && delay >= 15) {
             int d = (int) Math.round(delay);
             String key = "delay:" + fid + ":" + etdStr + ":" + d;
             if (!prefs.getBoolean("fired:" + key, false)) {

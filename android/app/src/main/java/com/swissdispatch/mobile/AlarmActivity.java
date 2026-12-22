@@ -198,24 +198,25 @@ public class AlarmActivity extends Activity {
 
     private void startAlarmSound() {
         try {
-            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-            if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            ringtone = RingtoneManager.getRingtone(this, uri);
-            if (ringtone != null) {
-                if (Build.VERSION.SDK_INT >= 21) {
-                    ringtone.setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build());
+            Uri uri = RelayService.soundUriForKey(this, "alarm_sound_uri", RingtoneManager.TYPE_ALARM);
+            if (uri != null) {
+                ringtone = RingtoneManager.getRingtone(this, uri);
+                if (ringtone != null) {
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
+                    }
+                    if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
+                    ringtone.play();
                 }
-                if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
-                ringtone.play();
             }
         } catch (Exception ignored) {
         }
         try {
             vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-            if (vibrator != null && vibrator.hasVibrator()) {
+            if (RelayService.vibrationEnabled(this) && vibrator != null && vibrator.hasVibrator()) {
                 long[] pattern = {0, 600, 250, 600, 250, 900};
                 if (Build.VERSION.SDK_INT >= 26) {
                     vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));

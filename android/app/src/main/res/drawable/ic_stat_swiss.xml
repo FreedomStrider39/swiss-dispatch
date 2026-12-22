@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- White SWISS cross for status bar / notification small icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.1,2h5.8v7.1H22v5.8h-7.1V22H9.1v-7.1H2V9.1h7.1z" />
+</vector>

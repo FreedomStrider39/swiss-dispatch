@@ -43,6 +43,11 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <activity
+            android:name=".NotificationSettingsActivity"
+            android:exported="false"
+            android:label="Notification settings" />
+
         <service
             android:name=".RelayService"
             android:exported="false"
