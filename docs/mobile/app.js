@@ -447,8 +447,17 @@
       return detail && typeof detail === 'object' ? detail : null;
     } catch { return null; }
   }
+  function snapshotRenderKey(snap) {
+    try {
+      const copy = { ...(snap || {}) };
+      delete copy.updated_at;
+      return JSON.stringify(copy);
+    } catch { return String(Date.now()); }
+  }
   async function pollState({ quiet = false } = {}) {
     if (!state.session || !state.pair) return null;
+    if (state.polling) return null;
+    state.polling = true;
     try {
       const snap = await fetchSnapshot();
       if (!snap) {
@@ -465,10 +474,17 @@
         try { window.AndroidAlarm.ensureMonitoring?.(); } catch { /* ignore */ }
       }
       state.firstStateLoaded = true;
-      await fetchProfileDetail().catch(() => {});
-      updateChrome();
-      const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
-      if (!typingSearch) render();
+      const renderKey = snapshotRenderKey(snap);
+      const changed = renderKey !== state.lastRenderKey;
+      if (changed) {
+        state.lastRenderKey = renderKey;
+        await fetchProfileDetail().catch(() => {});
+        updateChrome();
+        const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
+        if (!typingSearch) render();
+      } else {
+        updateChrome();
+      }
       syncPushRegistration().catch(() => {});
       if (state.pendingAlarm) {
         state.pendingAlarm = false;
@@ -487,6 +503,8 @@
       state.syncError = e.message || 'Sync error';
       updateChrome();
       return null;
+    } finally {
+      state.polling = false;
     }
   }
   function startPolling() {
@@ -1185,11 +1203,9 @@
     const stats = [];
     stats.push(['ALT', Number.isFinite(alt) && pos.alt_ft != null ? (alt >= 10000 ? `FL${String(Math.round(alt / 100)).padStart(3, '0')}` : `${Math.round(alt)} ft`) : 'N/A']);
     stats.push(['GS', Number.isFinite(gs) && pos.gs_kt != null ? `${Math.round(gs)} kt` : 'N/A']);
-    stats.push(['REMAINING', Number.isFinite(Number(fc.remainingNm)) ? `${Math.round(Number(fc.remainingNm))} nm` : 'N/A']);
     stats.push(['DIST TO TOD', Number.isFinite(Number(fc.distToTodNm)) ? (fc.todPassed ? 'Passed' : `${Number(fc.distToTodNm).toFixed(1)} nm`) : 'N/A']);
     stats.push(['GATE', `${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`]);
-    stats.push(['AIRCRAFT', `${(f.aircraft && f.aircraft.reg) || 'N/A'}${f.aircraft && f.aircraft.type_icao ? ` · ${f.aircraft.type_icao}` : ''}`]);
-    return `<div class="stat-strip">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'AIRCRAFT' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
+    return `<div class="stat-strip">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
   }
   function pilotName() {
     return (state.snap && state.snap.pilot_name)
@@ -1816,9 +1832,9 @@
       </div>` : '';
     const batteryCard = `<div class="card">
         <div class="card-head"><h3>Battery saver</h3><span class="chip ${state.prefs.battery_saver !== false ? 'live' : 'completed'}">${state.prefs.battery_saver !== false ? 'ON' : 'OFF'}</span></div>
-        <p class="muted small" style="margin:0 0 8px">When ON, Android background monitoring stops automatically when there are no live or upcoming flights, polls every 60 seconds before departure, and polls every 10 seconds while a flight is live. Turn OFF to keep polling every 10 seconds even with no flights.</p>
+        <p class="muted small" style="margin:0 0 8px">When ON, Dispatch stops polling and background monitoring as soon as the app is not on screen (screen off or another app open). Turn OFF to keep background monitoring and alerts running while the app is in the background.</p>
         <div class="toggle-row">
-          <div><b>Battery saver</b><small>Pause background monitoring when there are no active flights</small></div>
+          <div><b>Battery saver</b><small>Stop polling and background monitoring when the app is in the background</small></div>
           <label class="switch"><input type="checkbox" data-pref="battery_saver" ${state.prefs.battery_saver !== false ? 'checked' : ''} /><i></i></label>
         </div>
       </div>`;
@@ -2608,7 +2624,15 @@
     }
     // Resume immediately when the app comes back to the foreground.
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && state.session && state.pair) pollState({ quiet: true });
+      const saverOn = state.prefs.battery_saver !== false;
+      if (document.hidden) {
+        if (saverOn) stopPolling();
+        return;
+      }
+      if (state.session && state.pair) {
+        if (saverOn) startPolling();
+        pollState({ quiet: true });
+      }
     });
     window.addEventListener('resize', () => {
       if (state.map) { try { state.map.invalidateSize(); } catch { /* ignore */ } }

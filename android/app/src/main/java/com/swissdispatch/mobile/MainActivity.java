@@ -35,10 +35,16 @@ public class MainActivity extends Activity {
     private boolean autoInstallPending = false;
     private boolean pendingOtherPermissions = false;
     private PermissionRequest pendingWebPermission;
+    private static volatile boolean appVisible = false;
+
+    static boolean isAppVisible() {
+        return appVisible;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        appVisible = true;
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF080B10);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
@@ -120,6 +126,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        appVisible = true;
+        if (webView != null) {
+            try {
+                webView.onResume();
+                webView.resumeTimers();
+            } catch (Exception ignored) {
+            }
+        }
         if (RelayApi.hasSession(this) && !RelayService.isRunning()) RelayService.start(this);
         if (AppUpdater.consumePendingInstall(this)) {
             AppUpdater.installDownloaded(this);
@@ -131,6 +145,26 @@ public class MainActivity extends Activity {
             return;
         }
         if (AppUpdater.autoUpdateEnabled(this)) maybePromptUpdate();
+    }
+
+    @Override
+    protected void onPause() {
+        appVisible = false;
+        if (RelayService.batterySaverEnabled(this)) {
+            // Battery saver ON: do not poll or run native monitoring in the background.
+            try {
+                stopService(new Intent(this, RelayService.class));
+            } catch (Exception ignored) {
+            }
+            if (webView != null) {
+                try {
+                    webView.onPause();
+                    webView.pauseTimers();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        super.onPause();
     }
 
     private void maybePromptUpdate() {

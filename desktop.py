@@ -200,12 +200,14 @@ class _DispatchApi:
     """Small JS bridge exposed as window.pywebview.api for window controls."""
 
     def __init__(self) -> None:
-        self.window = None
+        # Keep the window reference private (underscore) so pywebview's JS-API
+        # introspection does not recursively walk the whole Window/EventContainer graph.
+        self._window = None
 
     def minimize(self) -> bool:
         try:
-            if self.window is not None:
-                self.window.minimize()
+            if self._window is not None:
+                self._window.minimize()
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -234,7 +236,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             zoomable=True,
             js_api=api,
         )
-        api.window = window
+        api._window = window
 
         def push_window_state(minimized: bool) -> None:
             """Tell the UI it was minimised/restored so it can pause/resume timers and animations."""

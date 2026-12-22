@@ -558,10 +558,10 @@ input:focus { border-color: var(--red); }
 .countdown-box.timing-late { --cd-timing: #ff8b8f; }
 .countdown-box .countdown { color: var(--cd-timing, var(--ink)); }
 .countdown-box[class*="timing-"] .countdown-label { color: var(--cd-timing, var(--muted)); }
-.stat-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: rgba(255, 255, 255, .025); border: 1px solid var(--line); border-radius: 12px; padding: 9px 0; }
-.stat-strip .stat { background: transparent; border: 0; border-radius: 0; padding: 6px 5px; text-align: center; min-width: 0; }
-.stat-strip .stat:nth-child(3n+2), .stat-strip .stat:nth-child(3n+3) { border-left: 1px dashed rgba(255, 255, 255, .16); }
-.stat-strip .stat:nth-child(n+4) { border-top: 1px dashed rgba(255, 255, 255, .12); }
+.stat-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: rgba(255, 255, 255, .025); border: 1px solid var(--line); border-radius: 12px; padding: 9px 0; }
+.stat-strip .stat { background: transparent; border: 0; border-radius: 0; padding: 7px 6px; text-align: center; min-width: 0; }
+.stat-strip .stat:nth-child(2n) { border-left: 1px dashed rgba(255, 255, 255, .16); }
+.stat-strip .stat:nth-child(n+3) { border-top: 1px dashed rgba(255, 255, 255, .12); }
 .stat-strip .stat span { font-size: 8.5px; letter-spacing: .12em; }
 .stat-strip .stat b { font-size: 13px; text-align: center; }
 .stat-strip .stat b.txt { font-size: 12px; }

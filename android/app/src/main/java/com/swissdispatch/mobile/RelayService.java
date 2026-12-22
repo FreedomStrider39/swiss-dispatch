@@ -55,6 +55,8 @@ public class RelayService extends Service {
 
     static void start(Context ctx) {
         if (!RelayApi.hasSession(ctx) || running) return;
+        // Battery saver ON: never run native monitoring while the app is in the background.
+        if (batterySaverEnabled(ctx) && !MainActivity.isAppVisible()) return;
         Intent i = new Intent(ctx, RelayService.class);
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
         else ctx.startService(i);
@@ -70,6 +72,10 @@ public class RelayService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (batterySaverEnabled(this) && !MainActivity.isAppVisible()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(SERVICE_NOTIF_ID, buildServiceNotification(),
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -258,6 +264,10 @@ public class RelayService extends Service {
     }
 
     private void pollOnce() {
+        if (batterySaverEnabled(this) && !MainActivity.isAppVisible()) {
+            stopSelf();
+            return;
+        }
         try {
             AppUpdater.backgroundCheck(this);
         } catch (Exception ignored) {
