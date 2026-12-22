@@ -167,6 +167,9 @@ def build_prefill_url(
             if value in (None, "") or key in _PREFILL_RESERVED:
                 continue
             params.append((key, str(value)))
+    # Flight planner default: kilograms everywhere unless the flight explicitly says pounds.
+    if not any(key == "pounds" for key, _value in params):
+        params.append(("pounds", "0"))
     return f"{PREFILL_BASE}?{urlencode(params)}"
 
 

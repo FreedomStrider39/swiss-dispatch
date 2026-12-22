@@ -79,6 +79,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 class FlightIn(BaseModel):
     aircraft: str
     flight_number: str
+    callsign: str | None = None
     origin: str
     dest: str
     date: str
@@ -98,6 +99,7 @@ class FlightIn(BaseModel):
 class FlightPatch(BaseModel):
     aircraft: str | None = None
     flight_number: str | None = None
+    callsign: str | None = None
     origin: str | None = None
     dest: str | None = None
     date: str | None = None

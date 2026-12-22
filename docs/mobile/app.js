@@ -47,7 +47,7 @@
   };
   const PREF_GROUPS = [
     ['Daily briefing', [
-      ['digest', 'Daily Ops digest', 'Morning summary of today?s flights'],
+      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights'],
     ]],
     ['Departure & take-off', [
       ['departure', 'Departure reminders', 'How early to remind you before scheduled ETD'],
@@ -954,16 +954,16 @@
     const name = (s && s.name) || station;
     const cat = String((s && s.flight_category) || w.flight_category || 'N/A').toUpperCase();
     const temp = Number(w.temperature_c);
-    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}?C` : 'N/A';
+    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}°C` : 'N/A';
     const windDir = w.wind_dir;
     const windTxt = windDir != null
-      ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}?` : String(windDir)} ${w.wind_speed_kt != null ? Math.round(Number(w.wind_speed_kt)) : 'N/A'} kt${w.wind_gust_kt != null ? ` G${Math.round(Number(w.wind_gust_kt))}` : ''}`
+      ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}°` : String(windDir)} ${w.wind_speed_kt != null ? Math.round(Number(w.wind_speed_kt)) : 'N/A'} kt${w.wind_gust_kt != null ? ` G${Math.round(Number(w.wind_gust_kt))}` : ''}`
       : 'N/A';
     const visNum = Number(w.visibility_km);
     const visTxt = w.visibility_km != null && Number.isFinite(visNum) ? (visNum >= 10 ? '10+ km' : `${visNum} km`) : 'N/A';
     const cloudTxt = (Array.isArray(w.clouds) ? w.clouds : []).slice(0, 3)
       .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
-      .filter(Boolean).join(' ? ') || String(w.cloud_cover || 'N/A');
+      .filter(Boolean).join(' · ') || String(w.cloud_cover || 'N/A');
     return `<div class="wx-mobile-pane${idx === state.weatherIndex ? ' active' : ''}" data-wx-index="${idx}">
       <div class="wx-mobile-top">
         <div><span class="wx-mobile-city">${esc(name)}</span><b class="mono">${esc(station)}</b></div>
@@ -979,8 +979,8 @@
         <div><span>QNH</span><b>${esc(w.qnh_hpa != null ? `${w.qnh_hpa} hPa` : 'N/A')}</b></div>
         <div><span>HUMIDITY</span><b>${esc(w.humidity_pct != null ? `${w.humidity_pct}%` : 'N/A')}</b></div>
       </div>
-      <div class="wx-mobile-clouds">CLOUDS ? ${esc(cloudTxt)}</div>
-      <details class="wx-mobile-raw"><summary>Decoded METAR &amp; raw report${s && s.observed_at ? ` ? ${esc(fmtZ(s.observed_at))}` : ''}</summary><code>${esc((s && (s.raw || s.error)) || 'METAR unavailable')}</code></details>
+      <div class="wx-mobile-clouds">CLOUDS · ${esc(cloudTxt)}</div>
+      <details class="wx-mobile-raw"><summary>Decoded METAR &amp; raw report${s && s.observed_at ? ` · ${esc(fmtZ(s.observed_at))}` : ''}</summary><code>${esc((s && (s.raw || s.error)) || 'METAR unavailable')}</code></details>
     </div>`;
   }
   function weatherWidgetHtml() {
@@ -988,7 +988,7 @@
     if (!list.length) return '';
     if (state.weatherIndex >= list.length) state.weatherIndex = 0;
     return `<div class="card wx-mobile-card" data-card="weather">
-      <div class="card-head"><h3>Weather ? Switzerland</h3><span class="wx-mobile-dots">${list.map((_, i) => `<i class="${i === state.weatherIndex ? 'active' : ''}" data-wx-dot="${i}"></i>`).join('')}</span></div>
+      <div class="card-head"><h3>Weather · Switzerland</h3><span class="wx-mobile-dots">${list.map((_, i) => `<i class="${i === state.weatherIndex ? 'active' : ''}" data-wx-dot="${i}"></i>`).join('')}</span></div>
       <div class="wx-mobile-stage">${list.map((s, i) => weatherPaneHtml(s, i)).join('')}</div>
     </div>`;
   }
@@ -1044,10 +1044,10 @@
     const depLocal = fmtLocal(f.etd_utc, orig.tz);
     const arrLocal = fmtLocal(f.eta_utc, dest.tz);
     const blockTxt = f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A';
-    const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' ? ') || 'N/A';
+    const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' · ') || 'N/A';
     const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
     const photoCredit = ac.photo_credit || '';
-    const progressMeta = `${esc(iata(orig))} ? ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` ? ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    const progressMeta = `${esc(iata(orig))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `${backBtn}
       <section class="detail-top-card">
         <div class="detail-top-grid">
@@ -1057,7 +1057,7 @@
               <i class="detail-route-arrow">→</i>
               <div class="detail-code right"><b>${esc(iata(dest))}</b><span>${esc(airportName(dest))}</span><em>Gate ${esc(arrGate)}</em></div>
             </div>
-            <div class="detail-flight-line"><b class="mono">${esc(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` ? ${esc(ac.type_icao)}` : ''}</span></div>
+            <div class="detail-flight-line"><b class="mono">${esc(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` · ${esc(ac.type_icao)}` : ''}</span></div>
           </div>
           <div class="detail-photo-box">
             ${photo ? `<img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="detail-photo-ph">No aircraft photo</span>'}
@@ -1069,7 +1069,7 @@
         <div class="hero-top">
           <div class="chip-row">
             <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
-            ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+            ${f.status !== 'cancelled' && timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
           </div>
           <span class="mono small muted">${esc(ac.reg || '')}</span>
         </div>
@@ -1082,14 +1082,14 @@
       <div class="card">
         <div class="card-head"><h3>Flight information</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
         <div class="grid-2">
-          <div class="stat"><span>DEPARTURE</span><b>${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} ? ${esc(iata(orig))}</small></div>
-          <div class="stat"><span>ARRIVAL</span><b>${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} ? ${esc(iata(dest))}</small></div>
+          <div class="stat"><span>DEPARTURE</span><b>${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} · ${esc(iata(orig))}</small></div>
+          <div class="stat"><span>ARRIVAL</span><b>${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} · ${esc(iata(dest))}</small></div>
           <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc(ac.operator || ac.manufacturer || 'SWISS fleet')}</small></div>
           <div class="stat"><span>TYPE</span><b class="txt">${esc(typeTxt)}</b></div>
           <div class="stat"><span>CALLSIGN</span><b>${esc(f.callsign || 'N/A')}</b></div>
           <div class="stat"><span>BLOCK TIME</span><b>${esc(blockTxt)}</b></div>
-          <div class="stat"><span>DEPARTURE GATE</span><b class="txt">${esc(depGate)} ? ${esc(iata(orig))}</b></div>
-          <div class="stat"><span>ARRIVAL GATE</span><b class="txt">${esc(arrGate)} ? ${esc(iata(dest))}</b></div>
+          <div class="stat"><span>DEPARTURE GATE</span><b class="txt">${esc(depGate)} · ${esc(iata(orig))}</b></div>
+          <div class="stat"><span>ARRIVAL GATE</span><b class="txt">${esc(arrGate)} · ${esc(iata(dest))}</b></div>
           <div class="stat"><span>FLIGHT LEVEL</span><b>${esc(f.flight_level || 'N/A')}</b></div>
           <div class="stat"><span>ALTERNATE</span><b>${esc(f.alternate || 'N/A')}</b></div>
         </div>
@@ -1123,7 +1123,7 @@
         <div class="hero-top">
           <div class="chip-row">
             <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
-            ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+            ${f.status !== 'cancelled' && timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
           </div>
           <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
         </div>
@@ -1156,16 +1156,18 @@
     const t = f.track || {};
     const gates = f.gates || {};
     const isSelected = state.selectedId != null && String(state.selectedId) === String(f.id);
+    const isCancelled = f.status === 'cancelled';
     const dep = fmtZ(f.etd_utc);
     const arr = fmtZ(f.eta_utc);
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
-    return `<button type="button" class="flight-row timing-${esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
-      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="chip ${esc(f.status)}">${activeNow ? 'LIVE' : esc(statusLabel(f.status))}</span></div>
+    return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
+      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="chip ${esc(f.status)}">${isCancelled ? 'CANCELLED' : (activeNow ? 'LIVE' : esc(statusLabel(f.status)))}</span></div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
       <div class="fr-meta"><span class="mono">${esc(dep)} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
-      <div class="fr-meta"><span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}</span>${actual ? `<span class="mono">${esc(actual)}</span>` : ''}</div>
+      <div class="fr-meta"><span class="chip ${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')}">${isCancelled ? 'CANCELLED' : esc(timingLabel(timing))}</span>${actual ? `<span class="mono">${esc(actual)}</span>` : ''}</div>
     </button>`;
   }
+
   function dayHeading(iso) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return 'Upcoming';
@@ -1221,7 +1223,7 @@
     }
     let body = '';
     if (completed.length) body += `<div class="section-title">Completed flights <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`;
-    if (cancelled.length) body += `<div class="section-title">Cancelled <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`;
+    if (cancelled.length) body += `<div class="section-title">Cancelled flights <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`;
     if (!body) body = `<div class="card empty-card"><b>No completed flights yet</b><br><span class="small">Flights appear here as soon as they have been flown.</span></div>`;
     return head + tabs + body;
   }
@@ -1236,7 +1238,7 @@
       rows = rows.filter((f) => [f.flight_number, f.callsign, iata(f.origin), iata(f.dest), airportName(f.origin), airportName(f.dest), f.aircraft && f.aircraft.reg, f.aircraft && f.aircraft.type_icao, f.route]
         .some((v) => String(v || '').toLowerCase().includes(q)));
     }
-    const filters = [['all', 'All'], ['live', 'Live'], ['upcoming', 'Upcoming'], ['completed', 'Completed']];
+    const filters = [['all', 'All'], ['live', 'Live'], ['upcoming', 'Upcoming'], ['completed', 'Completed'], ['cancelled', 'Cancelled']];
     return `
       ${pageHead('FLIGHT BOARD', 'Flights', 'Every flight known to Dispatch · search or filter by status', `${all.length} total`)}
       <div class="search-row"><input id="flight-search" type="search" placeholder="Search flight, route, registration or type" value="${esc(state.query)}" autocomplete="off" spellcheck="false" /></div>
@@ -1341,7 +1343,7 @@
     const pushNotice = nativeApp
       ? `<div class="notice ok">Android native wrapper active: exact TOD alarms, full-screen lock-screen alarm, looping alarm sound, vibration and background relay polling are handled by the Android service. Tap below to grant Notification, Alarms &amp; reminders, Full-screen alarm and battery-permission prompts.</div>`
       : (!supported
-        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share ? Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
+        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
     const enabledCount = Object.values(state.prefs).filter(Boolean).length;
     const todEnabled = state.prefs.tod !== false;
@@ -1389,7 +1391,7 @@
       <details class="card alerts-drop" id="notify-types-drop"${state.alertsDropOpen ? ' open' : ''}>
         <summary class="alerts-drop-summary">
           <span><b>Notification types</b><small>${otherOn}/${otherCount} on</small></span>
-          <i class="drop-chev">?</i>
+          <i class="drop-chev">▾</i>
         </summary>
         <div class="alerts-drop-body">
           ${otherGroups.map(([group, items]) => `

@@ -45,10 +45,14 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 
 ### Highlights
 
-- **SimBrief-first filing** — import your latest OFP (preferred) or use the manual filing
-  dropdown. The SimBrief prefilled request is sent automatically after manual filing, with
-  identity fields fixed by Dispatch: Dispatcher `SWISS Intl.`, Pilot ID from your ID card,
-  Captain = your profile name, plus auto-filled FIN / Mode-S from the selected airframe.
+- **SimBrief-first filing** — import your latest OFP (preferred) or use the compact manual
+  filing form: flight number, callsign, depart, arrive, alternate, departure date + 24-hour
+  origin-local time, and aircraft. Filing sends the prefilled request to SimBrief with the
+  same values as filed (flight number, callsign, route airports, alternate, date/time,
+  aircraft) and opens the flight on **My schedule**. Units default to **kg**, and aircraft
+  equipment is auto-filled from the selected airframe: FIN, Mode-S hex, ICAO equipment
+  builder, transponder and PBN. Identity fields stay fixed by Dispatch: Dispatcher
+  `SWISS Intl.`, Pilot ID from your ID card, Captain = your profile name.
 - **Import SimBrief OFP into scheduled flights** — pulls the newest matching OFP for the flight,
   updates only the route + navlog, and shows a clear inline confirmation or error.
 - **Turnaround coordination** — aircraft departure locations are enforced, rotations are
@@ -92,8 +96,10 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 - **CTOT/ETD timing** — green **ON TIME** (0–14 min), orange **DELAYED** (15–44 min), red
   **LATE** (45+ min), blue **EARLY** (arrival beats schedule). Actual vs estimated times show
   the old time struck through in grey with the new time beside it.
-- **My schedule** — agenda order with Active now / Upcoming / Completed / Cancelled, amend,
-  soft cancel/restore and timing-coloured bars.
+- **My schedule** — agenda order with Live now / Upcoming / Completed / Cancelled flights
+  (its own section), amend, soft cancel/restore, timing-coloured bars and oval action
+  buttons with a red Cancel. Cancelled flights show **CANCELLED** as their status (never
+  ON TIME) on desktop and mobile.
 - **Mobile companion (installable PWA)** — monitor your active flight, schedule and all
   flights from your phone, anywhere in the world. Live alerts arrive via Web Push:
   departure reminders at 60 / 30 / 10 minutes, **10 NM before TOD**, and a **TOD reached
@@ -110,8 +116,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 2. **Set your SimBrief Pilot ID** in Settings (or your pilot ID card).
 3. **Choose your tracker** in Settings → Flight tracking: **ElevateX** (user ID/username) or
    **Volanta** (username). GSX Pro is detected automatically if running on the same PC.
-4. **File your first flight** on **Flight Plan** — import your latest SimBrief OFP or open the
-   **Manual flight planning** dropdown — then follow it on **My flight**.
+4. **File your first flight** on **Flight Plan** — import your latest SimBrief OFP or use the
+   compact manual form (24-hour clock, kg, auto-filled equipment) — filing opens **My
+   schedule**, then follow the flight on **My flight**.
 
 ### Requirements
 
@@ -273,7 +280,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.7 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.8 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

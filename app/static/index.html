@@ -217,399 +217,76 @@
           <div id="sb-preview" class="sb-preview hidden" aria-live="polite"></div>
         </section>
 
-        <details class="panel file-panel fdrop" id="file-panel" aria-labelledby="file-title">
+        <details class="panel file-panel fdrop" id="file-panel" aria-labelledby="file-title" open>
           <summary class="panel-head">
-            <h2 id="file-title">Manual flight planning</h2>
+            <h2 id="file-title">File flight plan</h2>
             <span id="file-mode" class="badge dim">manual filing</span>
-            <span class="head-note muted small">SimBrief ?New Flight? form parameters</span>
+            <span class="head-note muted small">24-hour clock &middot; kilograms &middot; auto-filled equipment &middot; sends to SimBrief</span>
             <span class="drop-chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.3 6 7.8l3.5-3.5"/></svg></span>
           </summary>
           <form id="flight-form" class="flight-form" autocomplete="off">
-            <section class="sb-section">
-              <div class="sb-section-head"><h3>Flight Info</h3></div>
-              <div class="form-grid">
-                <div class="field">
-                  <span class="field-label">Airline <span class="unit">(ICAO)</span></span>
-                  <span class="static-input" id="f-airline" title="SWISS International Air Lines">SWR</span>
-                </div>
-                <label class="field">Flight Number <span class="unit">(fltnum)</span>
-                  <input name="flight_number" id="f-flight-number" type="text" placeholder="0000" maxlength="8" spellcheck="false" required />
-                </label>
-                <div class="field">
-                  <label class="field-label" for="f-origin-search">Depart <span class="unit">(orig)</span></label>
-                  <div class="airport-picker" data-airport-picker="origin">
-                    <input type="hidden" name="origin" id="f-origin" />
-                    <input type="text" class="airport-search" id="f-origin-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-origin-suggest" aria-expanded="false" />
-                    <div class="airport-suggest" id="f-origin-suggest" role="listbox" hidden></div>
-                    <small class="airport-picked" id="f-origin-picked"></small>
-                  </div>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="f-dest-search">Arrive <span class="unit">(dest)</span></label>
-                  <div class="airport-picker" data-airport-picker="dest">
-                    <input type="hidden" name="dest" id="f-dest" />
-                    <input type="text" class="airport-search" id="f-dest-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-dest-suggest" aria-expanded="false" />
-                    <div class="airport-suggest" id="f-dest-suggest" role="listbox" hidden></div>
-                    <small class="airport-picked" id="f-dest-picked"></small>
-                  </div>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="f-alternate-search">Alternate <span class="unit">(altn)</span></label>
-                  <div class="airport-picker" data-airport-picker="alternate">
-                    <input type="hidden" name="alternate" id="f-alternate" />
-                    <input type="text" class="airport-search" id="f-alternate-search" placeholder="optional — ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-alternate-suggest" aria-expanded="false" />
-                    <div class="airport-suggest" id="f-alternate-suggest" role="listbox" hidden></div>
-                    <small class="airport-picked" id="f-alternate-picked"></small>
-                  </div>
-                </div>
-                <div class="field field-span3">
-                  <span class="field-label">Departure Time · EOBT <span class="unit">(origin LT)</span></span>
-                  <div class="datetime-row">
-                    <input type="date" name="date" id="f-date" aria-label="Departure date" required />
-                    <input type="time" name="etd_local" id="f-etd" aria-label="Departure time EOBT, origin local" required />
-                    <span class="tz-tag" id="f-origin-tz" title="Times are origin-local">origin LT</span>
-                  </div>
+            <div class="form-grid manual-plan-grid">
+              <label class="field">Flight Number
+                <input name="flight_number" id="f-flight-number" type="text" placeholder="LX1022" maxlength="8" spellcheck="false" required />
+              </label>
+              <label class="field">Callsign
+                <input name="callsign" data-sb="callsign" id="f-callsign" type="text" maxlength="12" placeholder="SWR1022" spellcheck="false" />
+              </label>
+              <div class="field">
+                <label class="field-label" for="f-origin-search">Depart</label>
+                <div class="airport-picker" data-airport-picker="origin">
+                  <input type="hidden" name="origin" id="f-origin" />
+                  <input type="text" class="airport-search" id="f-origin-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-origin-suggest" aria-expanded="false" />
+                  <div class="airport-suggest" id="f-origin-suggest" role="listbox" hidden></div>
+                  <small class="airport-picked" id="f-origin-picked"></small>
                 </div>
               </div>
-            </details>
-
-            <section class="sb-section">
-              <div class="sb-section-head"><h3>Aircraft Info</h3></div>
-              <div class="form-grid">
-                <label class="field">Aircraft <span class="unit">(type / reg)</span>
-                  <select name="aircraft" id="f-aircraft" required></select>
-                  <small id="f-aircraft-lock" class="aircraft-lock-note" aria-live="polite"></small>
-                </label>
-                <div class="field">
-                  <span class="field-label">Aircraft Type <span class="unit">(type)</span></span>
-                  <span class="static-input" id="f-type">—</span>
-                </div>
-                <div class="field">
-                  <span class="field-label">Registration <span class="unit">(reg)</span></span>
-                  <span class="static-input" id="f-reg">—</span>
-                </div>
-                <label class="field">ATC Callsign <span class="unit">(callsign)</span>
-                  <input data-sb="callsign" id="f-callsign" type="text" maxlength="12" placeholder="SWR1022" spellcheck="false" />
-                </label>
-                <label class="field">Climb Profile <span class="unit">(climb)</span>
-                  <input data-sb="climb" type="text" maxlength="24" placeholder="250/300/78" spellcheck="false" />
-                </label>
-                <label class="field">Cruise Profile <span class="unit">(cruisemode)</span>
-                  <select data-sb="cruisemode">
-                    <option value="">Default</option>
-                    <option value="LRC">LRC</option>
-                    <option value="CI">CI</option>
-                    <option value="MACH">Mach</option>
-                  </select>
-                </label>
-                <label class="field">Cost Index <span class="unit">(civalue)</span>
-                  <input name="cost_index" id="f-ci" type="text" maxlength="8" placeholder="AUTO" spellcheck="false" />
-                </label>
-                <label class="field">Descent Profile <span class="unit">(descent)</span>
-                  <input data-sb="descent" type="text" maxlength="24" placeholder="84/280/250" spellcheck="false" />
-                </label>
-                <label class="field">Fuel Factor <span class="unit">(fuelfactor)</span>
-                  <select data-sb="fuelfactor" id="f-fuelfactor">
-                    <option value="">Default</option>
-                  </select>
-                </label>
-                <label class="field">Fin Number <span class="unit">(fin)</span>
-                  <input data-sb="fin" type="text" maxlength="12" placeholder="999" spellcheck="false" />
-                </label>
-                <label class="field">SELCAL <span class="unit">(selcal)</span>
-                  <input data-sb="selcal" type="text" maxlength="8" placeholder="ABCD" spellcheck="false" />
-                </label>
-                <label class="field">Mode-S Code <span class="unit">(hexcode)</span>
-                  <input data-sb="hexcode" type="text" maxlength="8" placeholder="ZZZZZZ" spellcheck="false" />
-                </label>
-                <label class="field">ICAO Equipment Builder <span class="unit">(equipment)</span>
-                  <input data-sb="equipment" type="text" maxlength="40" placeholder="SDFGHRWY" spellcheck="false" />
-                </label>
-                <label class="field">Transponder Builder <span class="unit">(transponder)</span>
-                  <input data-sb="transponder" type="text" maxlength="12" placeholder="LB1" spellcheck="false" />
-                </label>
-                <label class="field">PBN Capability Builder <span class="unit">(pbn)</span>
-                  <input data-sb="pbn" type="text" maxlength="40" placeholder="A1B1C1D1L1O1S1" spellcheck="false" />
-                </label>
-                <label class="field">Extra FPL Info (Item 18) <span class="unit">(extrarmk)</span>
-                  <input data-sb="extrarmk" type="text" maxlength="120" placeholder="DAT/V RMK/SIMBRIEF" spellcheck="false" />
-                </label>
-              </div>
-            </section>
-
-            <details class="sb-details">
-              <summary>Selections <span class="summary-note">OFP layout, units, maps, taxi times, flight rules</span></summary>
-              <div class="form-grid">
-                <label class="field">OFP Layout <span class="unit">(planformat)</span>
-                  <select data-sb="planformat">
-                    <option value="">Default</option>
-                    <option value="LIDO">LIDO</option>
-                    <option value="PDF">PDF</option>
-                    <option value="PLAIN">Plain text</option>
-                  </select>
-                </label>
-                <label class="field">Units <span class="unit">(pounds)</span>
-                  <select data-sb="pounds">
-                    <option value="">Default</option>
-                    <option value="0">Kilograms</option>
-                    <option value="1">Pounds</option>
-                  </select>
-                </label>
-                <label class="field">Flight Maps <span class="unit">(maps)</span>
-                  <select data-sb="maps">
-                    <option value="">Default</option>
-                    <option value="1">Detailed</option>
-                    <option value="0.5">Route Only</option>
-                    <option value="0">Simple</option>
-                    <option value="-1">None</option>
-                  </select>
-                </label>
-                <label class="field">Alternates Count <span class="unit">(altncount)</span>
-                  <select data-sb="altncount">
-                    <option value="">Default</option>
-                    <option value="0">None</option>
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="3">3</option>
-                    <option value="4">4</option>
-                  </select>
-                </label>
-                <label class="field">Taxi Out <span class="unit">(taxiout, min)</span>
-                  <input data-sb="taxiout" type="number" min="0" max="180" step="1" placeholder="20" />
-                </label>
-                <label class="field">Taxi In <span class="unit">(taxiin, min)</span>
-                  <input data-sb="taxiin" type="number" min="0" max="180" step="1" placeholder="8" />
-                </label>
-                <label class="field">Flight Rules <span class="unit">(flightrules)</span>
-                  <select data-sb="flightrules">
-                    <option value="">Default</option>
-                    <option value="i">IFR</option>
-                    <option value="v">VFR</option>
-                    <option value="y">IFR to VFR</option>
-                    <option value="z">VFR to IFR</option>
-                  </select>
-                </label>
-                <label class="field">Type of Flight <span class="unit">(flighttype)</span>
-                  <select data-sb="flighttype">
-                    <option value="">Default</option>
-                    <option value="s">Scheduled</option>
-                    <option value="n">Non-scheduled</option>
-                    <option value="g">General Aviation</option>
-                    <option value="m">Military</option>
-                    <option value="x">Training</option>
-                  </select>
-                </label>
-                <div class="field field-wide">
-                  <span class="field-label">OFP Options</span>
-                  <div class="check-row">
-                    <label class="check"><input type="checkbox" data-sb="navlog" /> Navlog</label>
-                    <label class="check"><input type="checkbox" data-sb="etops" /> ETOPS</label>
-                    <label class="check"><input type="checkbox" data-sb="stepclimbs" /> Stepclimbs</label>
-                    <label class="check"><input type="checkbox" data-sb="tlr" /> Runway analysis (TLR)</label>
-                    <label class="check"><input type="checkbox" data-sb="notams" /> NOTAMs</label>
-                    <label class="check"><input type="checkbox" data-sb="firnot" /> FIR NOTAMs</label>
-                  </div>
+              <div class="field">
+                <label class="field-label" for="f-dest-search">Arrive</label>
+                <div class="airport-picker" data-airport-picker="dest">
+                  <input type="hidden" name="dest" id="f-dest" />
+                  <input type="text" class="airport-search" id="f-dest-search" placeholder="ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-dest-suggest" aria-expanded="false" />
+                  <div class="airport-suggest" id="f-dest-suggest" role="listbox" hidden></div>
+                  <small class="airport-picked" id="f-dest-picked"></small>
                 </div>
               </div>
-            </details>
-
-            <details class="sb-details">
-              <summary>Optional Entries <span class="summary-note">Scheduled block time, runways, altitude, passengers, weights</span></summary>
-              <div class="form-grid">
-                <div class="field">
-                  <span class="field-label">Scheduled Block Time <span class="unit">(stehour : stemin)</span></span>
-                  <div class="time-pair">
-                    <input type="number" id="f-block-h" min="0" max="48" step="1" placeholder="0" aria-label="Scheduled block time hours" />
-                    <span>:</span>
-                    <input type="number" id="f-block-m" min="0" max="59" step="1" placeholder="00" aria-label="Scheduled block time minutes" />
-                  </div>
+              <div class="field">
+                <label class="field-label" for="f-alternate-search">Alternate</label>
+                <div class="airport-picker" data-airport-picker="alternate">
+                  <input type="hidden" name="alternate" id="f-alternate" />
+                  <input type="text" class="airport-search" id="f-alternate-search" placeholder="optional ICAO, IATA or city" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-autocomplete="list" aria-controls="f-alternate-suggest" aria-expanded="false" />
+                  <div class="airport-suggest" id="f-alternate-suggest" role="listbox" hidden></div>
+                  <small class="airport-picked" id="f-alternate-picked"></small>
                 </div>
-                <label class="field">Departure Runway <span class="unit">(origrwy)</span>
-                  <select data-sb="origrwy" data-runway="orig" id="f-origrwy">
-                    <option value="">AUTO</option>
-                  </select>
-                </label>
-                <label class="field">Arrival Runway <span class="unit">(destrwy)</span>
-                  <select data-sb="destrwy" data-runway="dest" id="f-destrwy">
-                    <option value="">AUTO</option>
-                  </select>
-                </label>
-                <label class="field">Altitude <span class="unit">(fl, ft)</span>
-                  <input name="flight_level" id="f-fl" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                </label>
-                <label class="field">Passengers <span class="unit">(pax)</span>
-                  <input name="pax" id="f-pax" type="number" min="0" max="999" step="1" placeholder="AUTO" />
-                </label>
-                <label class="field">Freight <span class="unit">(cargo)</span>
-                  <input data-sb="cargo" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                </label>
-                <label class="field">Payload <span class="unit">(manualpayload)</span>
-                  <input data-sb="manualpayload" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                </label>
-                <label class="field">Zero Fuel Weight · ZFW <span class="unit">(manualzfw)</span>
-                  <input data-sb="manualzfw" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                </label>
               </div>
-            </details>
-
-            <details class="sb-details">
-              <summary>Fuel Planning <span class="summary-note">Contingency, reserve, taxi, extra and tankering fuel</span></summary>
-              <div class="form-grid">
-                <label class="field">Contingency Fuel <span class="unit">(contpct)</span>
-                  <select data-sb="contpct" id="f-contpct">
-                    <option value="">Default</option>
-                  </select>
-                </label>
-                <label class="field">Reserve Fuel <span class="unit">(resvrule)</span>
-                  <select data-sb="resvrule">
-                    <option value="">Default</option>
-                    <option value="auto">Auto</option>
-                    <option value="0">None</option>
-                    <option value="faa">FAA (Auto)</option>
-                    <option value="45/0">FAA (Domestic)</option>
-                    <option value="30/0.10">FAA (Flag)</option>
-                    <option value="b043">FAA (B043)</option>
-                    <option value="b343">FAA (B343)</option>
-                    <option value="15">15 Minutes</option>
-                    <option value="30">30 Minutes</option>
-                    <option value="35">35 Minutes</option>
-                    <option value="40">40 Minutes</option>
-                    <option value="45">45 Minutes</option>
-                    <option value="60">60 Minutes</option>
-                    <option value="75">75 Minutes</option>
-                    <option value="90">90 Minutes</option>
-                    <option value="105">105 Minutes</option>
-                    <option value="120">120 Minutes</option>
-                  </select>
-                </label>
-                <label class="field">Taxi Fuel <span class="unit">(taxifuel)</span>
-                  <input data-sb="taxifuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                </label>
-                <label class="field">Extra Fuel Type <span class="unit">(addedfuel_label)</span>
-                  <select data-sb="addedfuel_label">
-                    <option value="">Default</option>
-                    <option value="extra">EXTRA</option>
-                    <option value="acf90">ACF90</option>
-                    <option value="acf99">ACF99</option>
-                    <option value="addnl">ADDNL</option>
-                    <option value="apu">APU</option>
-                    <option value="cont">CONT</option>
-                    <option value="hold">HOLD</option>
-                    <option value="naifr">NAIFR</option>
-                    <option value="opn">OPN</option>
-                  </select>
-                </label>
-                <label class="field">Block Fuel · FOB <span class="unit">(minfob)</span>
-                  <span class="field-inline">
-                    <input data-sb="minfob" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="minfob_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">Arrival Fuel · FOD <span class="unit">(minfod)</span>
-                  <span class="field-inline">
-                    <input data-sb="minfod" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="minfod_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">MEL Fuel <span class="unit">(melfuel)</span>
-                  <span class="field-inline">
-                    <input data-sb="melfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="melfuel_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">ATC Fuel <span class="unit">(atcfuel)</span>
-                  <span class="field-inline">
-                    <input data-sb="atcfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="atcfuel_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">WXX Fuel <span class="unit">(wxxfuel)</span>
-                  <span class="field-inline">
-                    <input data-sb="wxxfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="wxxfuel_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">Extra Fuel <span class="unit">(addedfuel)</span>
-                  <span class="field-inline">
-                    <input data-sb="addedfuel" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="addedfuel_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                    </select>
-                  </span>
-                </label>
-                <label class="field">Tankering <span class="unit">(tankering)</span>
-                  <span class="field-inline">
-                    <input data-sb="tankering" type="text" maxlength="12" placeholder="AUTO" spellcheck="false" />
-                    <select data-sb="tankering_units" class="unit-select">
-                      <option value="">Default</option>
-                      <option value="wgt">KG</option>
-                      <option value="min">Min</option>
-                      <option value="fod">FOD</option>
-                    </select>
-                  </span>
-                </label>
+              <div class="field">
+                <span class="field-label">Time of Departure &mdash; 24-hour clock <span class="unit">(origin LT)</span></span>
+                <div class="datetime-row">
+                  <input type="date" name="date" id="f-date" aria-label="Departure date" required />
+                  <input type="text" name="etd_local" id="f-etd" class="time-24" inputmode="numeric" maxlength="5" placeholder="HH:MM" autocomplete="off" aria-label="Departure time in 24-hour clock, origin local" required />
+                  <span class="tz-tag" id="f-origin-tz" title="Times are origin-local">origin LT</span>
+                </div>
               </div>
-            </details>
-
-            <details class="sb-details">
-              <summary>Text Entries <span class="summary-note">Pilot ID, crew names, dispatcher and remarks</span></summary>
-              <div class="form-grid">
-                <label class="field">Pilot ID <span class="unit">(pid)</span>
-                  <input data-sb="pid" type="text" maxlength="12" placeholder="000000" spellcheck="false" />
-                </label>
-                <label class="field">Captain Name <span class="unit">(cpt)</span>
-                  <input data-sb="cpt" type="text" maxlength="40" placeholder="Default" spellcheck="false" />
-                </label>
-                <label class="field">First Officer Name <span class="unit">(fo)</span>
-                  <input data-sb="fo" type="text" maxlength="40" placeholder="Random" spellcheck="false" />
-                </label>
-                <label class="field">Dispatcher Name <span class="unit">(dxname)</span>
-                  <input data-sb="dxname" type="text" maxlength="40" placeholder="Random" spellcheck="false" />
-                </label>
-                <label class="field field-wide">Dispatcher Remarks <span class="unit">(manualrmk)</span>
-                  <textarea name="notes" id="f-notes" rows="2" maxlength="200" placeholder="CUSTOM DISPATCH REMARKS,&#10;SEPARATE EACH REMARK WITH A NEW LINE"></textarea>
-                </label>
-              </div>
-            </details>
-
-            <section class="sb-section">
-              <div class="sb-section-head"><h3>Route</h3></div>
-              <div class="form-grid">
-                <label class="field field-wide">Selected Route <span class="unit">(route)</span>
-                  <textarea name="route" id="f-route" class="mono" rows="2" maxlength="600" placeholder="ENTER YOUR ROUTE HERE" spellcheck="false"></textarea>
-                </label>
-              </div>
-            </section>
-
+              <label class="field">Aircraft
+                <select name="aircraft" id="f-aircraft" required></select>
+                <small id="f-aircraft-lock" class="aircraft-lock-note" aria-live="polite"></small>
+                <small id="f-aircraft-equip" class="aircraft-equip-note"></small>
+              </label>
+              <input type="hidden" name="route" id="f-route" />
+              <input type="hidden" name="flight_level" id="f-fl" />
+              <input type="hidden" name="cost_index" id="f-ci" />
+              <input type="hidden" name="pax" id="f-pax" />
+              <textarea name="notes" id="f-notes" hidden></textarea>
+              <input type="hidden" id="f-block-h" />
+              <input type="hidden" id="f-block-m" />
+            </div>
             <div class="form-actions">
               <button type="submit" id="f-submit" class="btn primary">File flight plan</button>
-              <button type="button" id="f-cancel" class="btn ghost hidden">Cancel amendment</button>
-              <span id="form-hint" class="hint">Departure Time (EOBT) is origin local (LT). Off-blocks coordinate automatically after the inbound flight + minimum turnaround.</span>
+              <button type="button" id="f-cancel" class="btn danger hidden">Cancel amendment</button>
+              <span id="form-hint" class="hint">Enter the origin-local departure time on the 24-hour clock. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.</span>
             </div>
           </form>
-        </section>
+        </details>
       </div>
     </section>
 

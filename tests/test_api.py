@@ -1639,7 +1639,8 @@ def test_import_simbrief_into_scheduled_flight(monkeypatch):
         client.patch("/api/settings", json={"simbrief_user": "123456"})
         flight = file_flight(client)
         assert not flight["route"]
-        assert not flight["simbrief_params"].get("callsign")
+        assert flight["simbrief_params"].get("callsign") == "SWR1022"
+        assert flight["simbrief_params"].get("equipment") == "SDFGHRWY"
         res = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
         assert res.status_code == 200, res.text
         updated = res.json()["flight"]
@@ -1651,8 +1652,11 @@ def test_import_simbrief_into_scheduled_flight(monkeypatch):
         assert updated["pax"] is None
         assert updated["block_min"] == flight["block_min"]
         assert updated["etd_utc"] == flight["etd_utc"]
-        # Only the internal navlog snapshot travels along (for the route map / forecast).
-        assert list(updated["simbrief_params"].keys()) == ["_ofp_plan"]
+        # The filed callsign/equipment stay; the internal navlog snapshot travels along
+        # for the route map / forecast.
+        assert updated["simbrief_params"]["callsign"] == "SWR1022"
+        assert updated["simbrief_params"]["equipment"] == "SDFGHRWY"
+        assert "_ofp_plan" in updated["simbrief_params"]
         assert updated["ofp_plan"]["fixes"][1]["id"] == "DEGES"
         assert calls[0] == ("123456", f"DISPATCH_{flight['id']}")
         assert calls[1] == ("123456", None)
@@ -1784,7 +1788,9 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             assert patched["flight_level"] == "FL370"
             assert patched["cost_index"] == "AUTO"
             assert patched["pax"] == 150
-            assert patched["simbrief_params"] == {"callsign": "SWR1029", "fin": "999"}
+            assert patched["simbrief_params"]["callsign"] == "SWR1029"
+            assert patched["simbrief_params"]["fin"] == "999"
+            assert patched["simbrief_params"]["pounds"] == "0"
             for bad in (
                 {"alternate": "TOOLONGALT"},
                 {"pax": 1000},
@@ -1864,7 +1870,7 @@ def test_timing_codes_thresholds_and_actuals():
 
     # Cancelled/diverted flights are always red LATE.
     assert flight_timing({**base, "track_status": "diverted"})["code"] == "late"
-    assert flight_timing({**base, "track_status": "cancelled"})["label"] == "LATE"
+    assert flight_timing({**base, "track_status": "cancelled"})["label"] == "CANCELLED"
 
     # An early departure is not EARLY by itself; a delayed arrival still wins.
     early_dep = flight_timing({**base, "actual_out_utc": "2027-06-15T04:20:00Z"})
@@ -2625,3 +2631,60 @@ def test_flight_gates_are_manual_only():
         assert rerouted.status_code == 200, rerouted.text
         rg = rerouted.json()["flight"]["gates"]
         assert rg["departure"] is None and rg["arrival"] is None and rg["departure_filed"] is None
+
+
+def test_manual_filing_sends_filed_time_callsign_equipment_kg_to_simbrief():
+    with TestClient(app) as client:
+        flight = file_flight(
+            client,
+            aircraft="HB-JBA",
+            flight_number="LX2819",
+            callsign="SWR9AB",
+            origin="LSZH",
+            dest="LSGG",
+            alternate="EDDB",
+            date=DAY,
+            etd_local="14:05",
+        )
+        # 14:05 CEST in Zurich = 12:05Z, exactly as filed on the 24-hour clock.
+        assert flight["filed_etd_utc"] == "2027-06-15T12:05:00Z"
+        assert flight["etd_utc"] == "2027-06-15T12:05:00Z"
+        assert flight["etd_local"] == "14:05"
+        assert flight["callsign"] == "SWR9AB"
+        assert flight["alternate"] == "EDDB"
+        sb = flight["simbrief_params"]
+        assert sb["callsign"] == "SWR9AB"
+        assert sb["pounds"] == "0"
+        assert sb["fin"] == "JBA"
+        assert sb["hexcode"] == "4B17DE"
+        assert sb["equipment"] == "SDFGHRWY"
+        assert sb["transponder"] == "LB1"
+        assert sb["pbn"] == "A1B1C1D1L1O1S1"
+        query = parse_qs(urlparse(flight["simbrief_url"]).query)
+        assert query["fltnum"] == ["2819"]
+        assert query["orig"] == ["LSZH"] and query["dest"] == ["LSGG"]
+        assert query["altn"] == ["EDDB"]
+        assert query["date"] == ["15JUN27"]
+        assert query["steh"] == ["14"] and query["stem"] == ["5"]
+        assert query["callsign"] == ["SWR9AB"]
+        assert query["reg"] == ["HB-JBA"]
+        assert query["fin"] == ["JBA"]
+        assert query["hexcode"] == ["4B17DE"]
+        assert query["equipment"] == ["SDFGHRWY"]
+        assert query["transponder"] == ["LB1"]
+        assert query["pbn"] == ["A1B1C1D1L1O1S1"]
+        assert query["pounds"] == ["0"]
+
+
+def test_cancelled_flight_reports_cancelled_status_and_timing():
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        res = client.patch(f"/api/flights/{flight['id']}?at={AT}", json={"cancelled": True})
+        assert res.status_code == 200, res.text
+        cancelled = res.json()["flight"]
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["timing"]["code"] == "cancelled"
+        assert cancelled["timing"]["label"] == "CANCELLED"
+        listing = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        assert listing[0]["status"] == "cancelled"
+        assert listing[0]["timing"]["label"] == "CANCELLED"

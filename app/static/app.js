@@ -89,6 +89,9 @@ function toneForDelay(minutes) {
 function timingChip(f) {
   const timing = f?.timing;
   if (!timing) return '';
+  if (f?.status === 'cancelled' || timing.code === 'cancelled') {
+    return '<span class="timing-chip cancelled" title="Flight cancelled">CANCELLED</span>';
+  }
   const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const cls = code === 'on_time' ? 'on-time' : code;
   const delay = Number(timing.delay_min || 0);
@@ -144,7 +147,7 @@ function cycleStatusPills() {
 }
 setInterval(cycleStatusPills, 4000);
 
-const DEFAULT_FORM_HINT = 'Departure Time (EOBT) is origin local (LT). Off-blocks coordinate automatically after the inbound flight + minimum turnaround.';
+const DEFAULT_FORM_HINT = 'Enter the origin-local departure time on the 24-hour clock. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
 
 const EVENT_LABEL = {
   filed: 'Filed',
@@ -1090,7 +1093,8 @@ function updateEtdHint() {
   const tag = $('#f-origin-tz');
   if (tag) {
     const tz = airport?.tz || 'UTC';
-    const utcIso = airport ? localToUtcIso(f.date.value, f.etd_local.value, tz) : null;
+    const normTime = normalizeTime24(f.etd_local.value);
+    const utcIso = airport && normTime ? localToUtcIso(f.date.value, normTime, tz) : null;
     if (utcIso) {
       tag.textContent = fmtZulu(utcIso);
       tag.classList.add('zulu');
@@ -1147,6 +1151,55 @@ function currentAircraft() {
   const form = $('#flight-form');
   if (!form) return null;
   return allFleetAircraft().find((ac) => ac.reg === form.elements.aircraft.value) || null;
+}
+
+function aircraftEquipmentInfo(ac) {
+  if (!ac) return { fin: '', hexcode: '', equipment: '', transponder: '', pbn: '', pounds: '0' };
+  const reg = String(ac.reg || '').trim().toUpperCase();
+  const fin = reg.includes('-') ? reg.split('-').pop() : reg;
+  const hex = String(ac.icao24 || '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+  return {
+    fin,
+    hexcode: hex,
+    equipment: String(ac.equipment || '').trim().toUpperCase() || 'SDFGHRWY',
+    transponder: String(ac.transponder || '').trim().toUpperCase() || (hex ? 'LB1' : 'LB'),
+    pbn: String(ac.pbn || '').trim().toUpperCase() || 'A1B1C1D1L1O1S1',
+    pounds: '0',
+  };
+}
+
+function aircraftEquipmentSummary(ac) {
+  const eq = aircraftEquipmentInfo(ac);
+  if (!ac) return 'Select an aircraft to auto-fill FIN, Mode-S, equipment, transponder and PBN.';
+  const bits = [
+    eq.fin ? `FIN ${eq.fin}` : '',
+    eq.hexcode ? `Mode-S ${eq.hexcode}` : '',
+    eq.equipment ? `Equipment ${eq.equipment}` : '',
+    eq.transponder ? `Transponder ${eq.transponder}` : '',
+    eq.pbn ? `PBN ${eq.pbn}` : '',
+    'units KG',
+  ].filter(Boolean);
+  return `Auto-filled from ${ac.reg}: ${bits.join(' · ')}`;
+}
+
+function normalizeTime24(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const compact = raw.replace(/\s+/g, '').replace(/[h.]/gi, ':');
+  let hour = NaN;
+  let minute = NaN;
+  if (/^\d{1,2}:\d{2}$/.test(compact)) {
+    const parts = compact.split(':');
+    hour = Number(parts[0]);
+    minute = Number(parts[1]);
+  } else if (/^\d{3,4}$/.test(compact)) {
+    minute = Number(compact.slice(-2));
+    hour = Number(compact.slice(0, -2));
+  } else {
+    return null;
+  }
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
 function computedCallsign() {
@@ -1216,6 +1269,8 @@ function updateTypeField() {
   if (typeEl) typeEl.textContent = ac ? `${ac.type_icao} · ${ac.type_name || ''}`.trim() : 'N/A';
   const regEl = $('#f-reg');
   if (regEl) regEl.textContent = ac ? ac.reg : 'N/A';
+  const equipEl = $('#f-aircraft-equip');
+  if (equipEl) equipEl.textContent = aircraftEquipmentSummary(ac);
   updateCallsignPlaceholder();
 }
 
@@ -1292,8 +1347,13 @@ function collectSbParams() {
   if (id.cpt) out.cpt = id.cpt;
   const ac = typeof currentAircraft === 'function' ? currentAircraft() : null;
   if (!out.callsign) { const cs = computedCallsign(); if (cs) out.callsign = cs; }
-  if (!out.fin && ac) out.fin = String(ac.reg || '').split('-').pop() || '';
-  if (!out.hexcode && ac?.icao24) out.hexcode = String(ac.icao24).toUpperCase();
+  if (ac) {
+    const eq = aircraftEquipmentInfo(ac);
+    for (const key of ['fin', 'hexcode', 'equipment', 'transponder', 'pbn']) {
+      if (!out[key] && eq[key]) out[key] = eq[key];
+    }
+  }
+  if (!out.pounds) out.pounds = '0';
   return out;
 }
 
@@ -1598,6 +1658,7 @@ function resetForm(prefill = null) {
   const aircraft = prefill?.aircraft || f.aircraft.value || '';
   setSelectValue(f.aircraft, aircraft);
   f.flight_number.value = '';
+  if (f.callsign) { f.callsign.value = ''; f.callsign.dataset.autoCallsign = '1'; }
   f.date.value = prefill?.date || state.meta?.today || '';
   f.etd_local.value = '';
   setBlockTime(null);
@@ -1647,6 +1708,10 @@ function fillForm(flight) {
     setAirportPicker('alternate', '', null);
   }
   setSbParams(sb);
+  if (f.callsign) {
+    f.callsign.value = flight.callsign || sb.callsign || computedCallsign();
+    f.callsign.dataset.autoCallsign = '0';
+  }
   updateTypeField();
   applySimBriefIdentity();
   applyAircraftSimBriefInfo({ force: false });
@@ -1686,6 +1751,10 @@ function fillManualFromImport(preview) {
     setAirportPicker('alternate', '', null);
   }
   setSbParams(sb);
+  if (f.callsign) {
+    f.callsign.value = preview.filing?.callsign || preview.callsign || computedCallsign();
+    f.callsign.dataset.autoCallsign = '0';
+  }
   updateTypeField();
   applySimBriefIdentity();
   applyAircraftSimBriefInfo({ force: false });
@@ -1735,14 +1804,16 @@ function readForm() {
     sbParams.stehour = String(Math.floor(blockMin / 60));
     sbParams.stemin = String(blockMin % 60).padStart(2, '0');
   }
+  const callsign = String(fd.get('callsign') || '').trim().toUpperCase() || computedCallsign();
   return {
     aircraft: String(fd.get('aircraft') || ''),
     flight_number: String(fd.get('flight_number') || '').trim(),
+    callsign: callsign || null,
     origin: String(fd.get('origin') || ''),
     dest: String(fd.get('dest') || ''),
     alternate: textOrNull(fd.get('alternate')),
     date: String(fd.get('date') || ''),
-    etd_local: String(fd.get('etd_local') || ''),
+    etd_local: normalizeTime24(fd.get('etd_local')) || String(fd.get('etd_local') || ''),
     block_min: blockMin,
     flight_level: textOrNull(fd.get('flight_level')),
     cost_index: textOrNull(fd.get('cost_index')),
@@ -1791,6 +1862,14 @@ async function submitFlight(ev) {
       return;
     }
     await resolvePickedAirport('alternate', { optional: true });
+    const etdInput = $('#f-etd');
+    const normalizedTime = normalizeTime24(etdInput?.value);
+    if (!normalizedTime) {
+      toast('Enter the departure time on the 24-hour clock, for example 14:30.');
+      etdInput?.focus();
+      return;
+    }
+    if (etdInput) etdInput.value = normalizedTime;
     const payload = readForm();
     const res = editingId
       ? await api(`/api/flights/${editingId}`, {
@@ -1836,7 +1915,10 @@ async function submitFlight(ev) {
         date: dateInTz(flight.eta_utc, flight.dest.tz || 'UTC'),
       });
     await loadFlights();
-    if (editingId) openFlightInRotation(flight.id);
+    state.selectedId = flight.id;
+    setTab('myschedule');
+    renderMySchedulePage();
+    window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
     toast(e.message);
   } finally {
@@ -2044,7 +2126,9 @@ async function fileImportedPlan() {
     setImportStatus(`Filed ${flight.flight_number} — ${flight.origin.icao} → ${flight.dest.icao}.`);
     state.selectedId = flight.id;
     await loadFlights();
-    openFlightInRotation(flight.id);
+    setTab('myschedule');
+    renderMySchedulePage();
+    window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
     toast(e.message);
   } finally {
@@ -2116,6 +2200,7 @@ function withEffectiveStatus(f) {
 }
 
 function timingClassOf(f) {
+  if (f?.status === 'cancelled') return 'cancelled';
   const code = f?.timing?.code;
   return ['on_time', 'early', 'delayed', 'late'].includes(code) ? code.replace('_', '-') : 'on-time';
 }
@@ -2635,9 +2720,10 @@ function renderRow(f) {
   const selected = f.id === state.selectedId;
   const orig = f.origin.iata || f.origin.icao;
   const destIata = f.dest.iata || f.dest.icao;
-  const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code)
-    ? f.timing.code
-    : 'on_time';
+  const cancelled = f.status === 'cancelled';
+  const timingCode = cancelled
+    ? 'cancelled'
+    : (['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time');
   const timingClass = timingCode.replace('_', '-');
   const oTz = f.origin.tz || 'UTC';
   const dTz = f.dest.tz || 'UTC';
@@ -2654,7 +2740,6 @@ function renderRow(f) {
   const smallAlt = isZuluMode()
     ? `${fmtTime(f.etd_utc, oTz)} ${esc(orig)} → ${fmtTime(f.eta_utc, dTz)} ${esc(destIata)}`
     : `${fmtZulu(f.etd_utc)}–${fmtZulu(f.eta_utc)}`;
-  const cancelled = f.status === 'cancelled';
   return `
     <article class="leg timing-${timingClass} ${esc(f.status)}${selected ? ' selected' : ''}" data-flight-id="${f.id}"
              data-timing="${timingCode}"
@@ -7210,8 +7295,8 @@ function renderAircraftSchedule(ac) {
       dayFlights.forEach((f) => {
         const orig = f.origin.iata || f.origin.icao;
         const dest = f.dest.iata || f.dest.icao;
-        const statusLabel = f.status === 'live' ? 'IN FLIGHT' : f.status === 'completed' ? 'COMPLETED' : 'SCHEDULED';
-        const statusCls = f.status === 'live' ? 'red' : f.status === 'completed' ? 'green' : 'dim';
+        const statusLabel = f.status === 'live' ? 'IN FLIGHT' : f.status === 'completed' ? 'COMPLETED' : f.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
+        const statusCls = f.status === 'live' ? 'red' : f.status === 'completed' ? 'green' : f.status === 'cancelled' ? 'red' : 'dim';
         const pilot = flightPilotName(f) ? ` · Pilot ${esc(flightPilotName(f))}` : '';
         const coord = f.coordinated ? ` · ETD coordinated from ${esc(f.filed_etd_local)} LT` : '';
         html += `
@@ -8814,7 +8899,8 @@ function bindEvents() {
   $('#f-date').addEventListener('input', updateEtdHint);
   $('#f-date').addEventListener('change', updateEtdHint);
   $('#f-etd').addEventListener('input', updateEtdHint);
-  $('#f-etd').addEventListener('change', updateEtdHint);
+  $('#f-etd').addEventListener('change', () => { const n = normalizeTime24($('#f-etd').value); if (n) $('#f-etd').value = n; updateEtdHint(); });
+  $('#f-etd').addEventListener('blur', () => { const n = normalizeTime24($('#f-etd').value); if (n) $('#f-etd').value = n; updateEtdHint(); });
   $('#f-cancel').addEventListener('click', () => resetForm());
 
   $('#sb-import-btn').addEventListener('click', importFromSimbrief);

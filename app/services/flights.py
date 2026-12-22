@@ -1240,6 +1240,33 @@ def _callsign_for(conn: sqlite3.Connection, flight_number: str) -> str:
     return f"{airline.get('icao') or 'SWR'}{digits or flight_number}"
 
 
+def aircraft_equipment_defaults(aircraft: dict) -> dict:
+    """Auto-fill SimBrief aircraft equipment fields from the Dispatch airframe."""
+    aircraft = aircraft or {}
+    reg = str(aircraft.get("reg") or "").strip().upper()
+    fin = reg.split("-")[-1] if "-" in reg else reg
+    hexcode = "".join(ch for ch in str(aircraft.get("icao24") or "").upper() if ch in "0123456789ABCDEF")
+    type_code = str(aircraft.get("type_icao") or "").strip().upper()
+    # The SWISS / Edelweiss / Helvetic fleet is made up of modern transport-category
+    # aircraft: RVSM, GNSS, ADS-B and PBN capable. Fill the standard ICAO builders so
+    # SimBrief receives the same equipment the Dispatch airframe already knows.
+    equipment = str(aircraft.get("equipment") or "").strip().upper() or "SDFGHRWY"
+    transponder = str(aircraft.get("transponder") or "").strip().upper() or ("LB1" if hexcode else "LB")
+    pbn = str(aircraft.get("pbn") or "").strip().upper() or "A1B1C1D1L1O1S1"
+    out = {
+        "fin": str(aircraft.get("fin") or "").strip().upper() or fin,
+        "equipment": equipment,
+        "transponder": transponder,
+        "pbn": pbn,
+        "pounds": "0",
+    }
+    if hexcode:
+        out["hexcode"] = hexcode
+    if type_code:
+        out["type_icao"] = type_code
+    return {k: v for k, v in out.items() if v}
+
+
 def _airport(conn: sqlite3.Connection, raw) -> dict:
     icao = str(raw or "").strip().upper()
     if not icao:
@@ -1279,7 +1306,7 @@ def _resolve_filing(
     if raw_number is None or str(raw_number).strip() == "":
         raw_number = base["flight_number"] if base is not None else ""
     flight_number = _normalize_flight_number(conn, raw_number)
-    callsign = _callsign_for(conn, flight_number)
+    callsign = ""
 
     raw_origin = data.get("origin")
     if raw_origin in (None, ""):
@@ -1410,6 +1437,36 @@ def _resolve_filing(
             if special not in simbrief_params and special in base_params:
                 simbrief_params[special] = base_params[special]
 
+    # Callsign: use the one entered on the plan, or keep the existing one, or derive it.
+    raw_cs = data.get("callsign")
+    if raw_cs in (None, "") and isinstance(data.get("simbrief_params"), dict):
+        raw_cs = data["simbrief_params"].get("callsign")
+    if raw_cs not in (None, ""):
+        cs = re.sub(r"\s+", "", str(raw_cs)).upper()
+        if not re.fullmatch(r"[A-Z0-9]{3,8}", cs):
+            raise ValueError("Callsign must be 3-8 letters/digits, e.g. SWR1022")
+        callsign = cs
+    elif base is not None and base.get("callsign"):
+        callsign = str(base["callsign"]).upper()
+    elif simbrief_params.get("callsign"):
+        cs = re.sub(r"\s+", "", str(simbrief_params["callsign"])).upper()
+        callsign = cs if re.fullmatch(r"[A-Z0-9]{3,8}", cs) else _callsign_for(conn, flight_number)
+    else:
+        callsign = _callsign_for(conn, flight_number)
+    if callsign:
+        simbrief_params["callsign"] = callsign
+
+    # Flight planner defaults: kilograms everywhere and aircraft equipment filled from
+    # the selected airframe (fin, Mode-S, ICAO equipment, transponder, PBN).
+    simbrief_params.setdefault("pounds", "0")
+    if str(simbrief_params.get("pounds") or "").strip() == "":
+        simbrief_params["pounds"] = "0"
+    for key, value in aircraft_equipment_defaults(aircraft).items():
+        if key == "type_icao":
+            continue
+        if not str(simbrief_params.get(key) or "").strip():
+            simbrief_params[key] = value
+
     return {
         "aircraft": aircraft,
         "flight_number": flight_number,
@@ -1488,7 +1545,12 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
     delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
     early_min = 0
-    if track_status in ("cancelled", "diverted"):
+    if opsmeta.is_cancelled(record.get("simbrief_params_json")) or track_status == "cancelled":
+        return {
+            "code": "cancelled", "label": "CANCELLED", "delay_min": 0,
+            "early_min": 0, "basis": "cancelled",
+        }
+    if track_status == "diverted":
         code, label = "late", "LATE"
     elif delay > TIMING_DELAYED_MAX_MIN:
         code, label = "late", "LATE"
@@ -1824,10 +1886,20 @@ def flight_payload(
     # Missing aircraft details fill themselves from the selected Dispatch airframe.
     if not prefill_extras.get("callsign") and pf.get("callsign"):
         prefill_extras["callsign"] = pf["callsign"]
-    if not prefill_extras.get("fin") and pf.get("ac_reg"):
-        prefill_extras["fin"] = str(pf["ac_reg"]).split("-")[-1]
-    if not prefill_extras.get("hexcode") and pf.get("ac_icao24"):
-        prefill_extras["hexcode"] = str(pf["ac_icao24"]).upper()
+    ac_defaults = aircraft_equipment_defaults({
+        "reg": pf.get("ac_reg"),
+        "icao24": pf.get("ac_icao24"),
+        "type_icao": pf.get("ac_type"),
+        "fin": prefill_extras.get("fin"),
+        "equipment": prefill_extras.get("equipment"),
+        "transponder": prefill_extras.get("transponder"),
+        "pbn": prefill_extras.get("pbn"),
+    })
+    for key in ("fin", "hexcode", "equipment", "transponder", "pbn"):
+        if not str(prefill_extras.get(key) or "").strip() and ac_defaults.get(key):
+            prefill_extras[key] = ac_defaults[key]
+    if not str(prefill_extras.get("pounds") or "").strip():
+        prefill_extras["pounds"] = "0"
 
     simbrief_url = None
     try:
@@ -1839,7 +1911,7 @@ def flight_payload(
             reg=pf["ac_reg"] or "",
             orig=pf["origin_icao"] or "",
             dest=pf["dest_icao"] or "",
-            etd_utc=pf["etd_utc"],
+            etd_utc=pf.get("filed_etd_utc") or pf["etd_utc"],
             origin_tz=origin_tz,
             pax=prefill_pax,
             cost_index=prefill_cost_index,
