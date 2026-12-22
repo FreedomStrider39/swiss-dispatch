@@ -320,7 +320,7 @@ public class RelayService extends Service {
     }
 
     private void processFlight(JSONObject f, JSONObject gsx, SharedPreferences prefs,
-                               SharedPreferences.Editor ed, boolean first, long now) {
+                               SharedPreferences.Editor ed, boolean first, long now) throws Exception {
         String fid = String.valueOf(f.opt("id"));
         String status = f.optString("status", "");
         String flt = f.optString("flight_number", "Flight");
