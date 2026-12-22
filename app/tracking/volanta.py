@@ -216,6 +216,15 @@ def normalize_live_item(
     # Volanta publishes altitude in feet and ground speed in knots.
     alt = _safe_float(position.get("altitude"))
     alt_ft = int(round(alt)) if alt is not None else None
+    ground_speed = _safe_float(position.get("groundSpeed"))
+    heading_raw = None
+    for key in ("heading", "trueHeading", "hdg", "track"):
+        heading_raw = _safe_float(position.get(key))
+        if heading_raw is None:
+            heading_raw = _safe_float(item.get(key))
+        if heading_raw is not None:
+            break
+    heading_deg = round(heading_raw, 1) if heading_raw is not None else None
     on_ground_raw = position.get("onGround")
     on_ground = on_ground_raw if isinstance(on_ground_raw, bool) else None
     if phase is None:
@@ -242,6 +251,8 @@ def normalize_live_item(
         lat=lat,
         lon=lon,
         alt_ft=alt_ft,
+        ground_speed_kt=round(ground_speed, 1) if ground_speed is not None else None,
+        heading_deg=heading_deg,
         on_ground=on_ground,
         observed_at=observed,
         source="volanta",

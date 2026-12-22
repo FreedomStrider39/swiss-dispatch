@@ -164,6 +164,15 @@ def apply_state(
         elif predeparture and flight.get(column):
             updates[column] = None
 
+    # First movement (pushback / taxi) without an explicit AOBT still marks the actual
+    # off-blocks time so the UI can strike out the estimate and show the actual time.
+    if (
+        not state.out_utc
+        and state.status in ("taxi", "airborne", "landed", "in_block")
+        and not flight.get("actual_out_utc")
+    ):
+        updates["actual_out_utc"] = state.off_utc or state.on_utc or iso(now)
+
     if state.status and flight.get("track_status") != state.status:
         updates["track_status"] = state.status
 

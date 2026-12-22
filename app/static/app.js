@@ -5669,7 +5669,7 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
     // level-off / shallow climb, until the aircraft actually reaches cruise altitude.
     let cruiseAltFt = Number(flight?.ofp_plan?.briefing?.cruise_alt_ft);
     const flMatch = /^FL\s*(\d{1,3})$/i.exec(String(flight?.flight_level || '').trim());
-    if (Number.isFinite(Number(flMatch && flMatch[1]))) cruiseAltFt = Number(flMatch[1]) * 100;
+    if (flMatch && Number.isFinite(Number(flMatch[1]))) cruiseAltFt = Number(flMatch[1]) * 100;
     if (Number.isFinite(cruiseAltFt) && cruiseAltFt > 0
       && ((Number.isFinite(alt) && alt < cruiseAltFt - 400)
         || String(flight?.forecast?.stage || '').toUpperCase().startsWith('CLB'))) {
@@ -6024,6 +6024,11 @@ function countdownTimeChanges(f, nowMs = Date.now()) {
   const fc = flightForecast(f, nowMs);
   let offMs = NaN;
   if (t.out_utc) offMs = Date.parse(t.out_utc);
+  else if (['taxi', 'airborne', 'landed', 'in_block'].includes(String(t.status || '').toLowerCase())) {
+    // Tracker already shows movement (pushback/taxi) but no AOBT yet: use the first
+    // known movement timestamp so the estimate is struck out and the actual is shown.
+    offMs = Date.parse(t.updated_at || '') || nowMs;
+  }
   let onMs = NaN;
   if (t.in_utc) onMs = Date.parse(t.in_utc);
   else if (fc.completed && t.on_utc) onMs = Date.parse(t.on_utc);
@@ -6032,7 +6037,7 @@ function countdownTimeChanges(f, nowMs = Date.now()) {
   }
   const differs = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
   return {
-    offMs: differs(offMs, offBaseMs) ? offMs : NaN,
+    offMs: Number.isFinite(offMs) ? offMs : NaN,
     onMs: differs(onMs, etaMs) ? onMs : NaN,
     etaMs: fc.etaMs,
     etaSource: fc.etaSource,
@@ -10415,34 +10420,50 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     if (routeCurve.length) [lat, lon] = liveMapCurveAt(routeCurve, 0.99);
     else if (dLat != null && dLon != null) { lat = dLat; lon = dLon; }
   } else if (f.status === 'live' && hasPos) {
-    // The airplane icon follows the real in-game position (lat/lon), even when the
-    // pilot flies direct-to or deviates from the filed route. The route line itself
-    // stays exactly as filed.
+    // The airplane icon follows the real in-game position (lat/lon), even on the ground
+    // during pushback/taxi and when the pilot flies direct-to or deviates from the route.
+    // The route line itself stays exactly as filed. The progress fraction only advances
+    // once airborne - ground movement must never move the progress bar.
     lat = pLat; lon = pLon;
-    if (routeCurve.length) frac = liveMapNearestCurveFrac(routeCurve, pLat, pLon);
-    else frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
-    airborne = !(pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1');
+    const trackStatus = String(f.track?.status || '').toLowerCase();
+    const og = pos.on_ground;
+    const posGround = og === 1 || og === true || og === '1' || og === 'true';
+    const posAir = og === 0 || og === false || og === '0' || og === 'false';
+    const onGround = posGround || ['scheduled', 'boarding', 'taxi', 'on_stand'].includes(trackStatus)
+      || (!posAir && !f.track?.off_utc && !['airborne', 'landed', 'in_block'].includes(trackStatus));
+    airborne = !onGround;
+    if (airborne) {
+      if (routeCurve.length) frac = liveMapNearestCurveFrac(routeCurve, pLat, pLon);
+      else frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
+    } else {
+      frac = 0;
+    }
   } else if (f.status === 'live') {
-    const startMs = Date.parse(f.track?.off_utc || f.track?.out_utc || f.etd_utc) || now;
-    const endMs = Date.parse(f.eta_utc) || startMs;
-    frac = endMs > startMs ? Math.max(0, Math.min(1, (now - startMs) / (endMs - startMs))) : 0;
-    if (routeCurve.length) [lat, lon] = liveMapCurveAt(routeCurve, frac);
-    airborne = true;
+    // No live tracker position yet: stay at the last known position (or the departure
+    // airport). Never fabricate movement along the route from the clock.
+    const prev = (LIVE_MAP.flights || []).find((x) => Number(x.flightId) === Number(f.id));
+    if (prev && Number.isFinite(Number(prev.lat)) && Number.isFinite(Number(prev.lon))) {
+      lat = Number(prev.lat); lon = Number(prev.lon); frac = Number(prev.frac) || 0; heading = Number(prev.heading) || 0;
+    } else {
+      lat = oLat; lon = oLon; frac = 0;
+    }
+    airborne = false;
   } else if (routeCurve.length) {
     [lat, lon] = liveMapCurveAt(routeCurve, 0);
   }
 
-  // Heading tangent to the curve, so the plane points along the white line.
-  if (routeCurve.length) {
+  // Heading: use the real tracker heading when we have an exact position; only fall
+  // back to the route tangent for planned / completed flights without live telemetry.
+  const exactPos = f.status === 'live' && hasPos;
+  const posHeading = Number(pos.hdg);
+  if (!exactPos && routeCurve.length) {
     const a = liveMapCurveAt(routeCurve, Math.max(0, frac - 0.01));
     const b = liveMapCurveAt(routeCurve, Math.min(1, frac + 0.01));
     if (a && b && (a[0] !== b[0] || a[1] !== b[1])) {
       heading = liveMapBearing(a[0], a[1], b[0], b[1]);
     }
   }
-  const posHeading = Number(pos.hdg);
   if (Number.isFinite(posHeading)) heading = posHeading;
-  else if (!routeCurve.length && Number.isFinite(posHeading)) heading = posHeading;
 
   const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
@@ -10512,100 +10533,22 @@ function liveMapPlaceAircraft(a) {
 // continuously along the route between polls. Position is monotonic forward: a
 // backwards tracker jitter can never pull the icon backwards.
 function liveMapPrepareAnimation(records, now) {
-  const prevSync = LIVE_MAP.sync || {};
+  // Exact tracker positions only: the map icon never dead-reckons or creeps along the
+  // route. On the ground (pushback / taxi) it stays exactly where the tracker says.
   const nextSync = {};
   for (const a of records) {
-    if (a.status !== 'live' || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
+    if (a.status !== 'live') continue;
     const track = a.ref?.track || {};
-    if (a.actual) {
-      const pos = track.position || {};
-      const dataAt = Date.parse(track.updated_at || '');
-      const gs = Number(a.gs_kt);
-      const heading = Number.isFinite(Number(pos.hdg)) ? Number(pos.hdg) : Number(a.heading) || 0;
-      const at = Number.isFinite(dataAt) ? Math.min(now, dataAt) : now;
-      nextSync[a.flightId] = {
-        actual: true,
-        lat: a.lat,
-        lon: a.lon,
-        at,
-        heading,
-        gs: Number.isFinite(gs) ? gs : 0,
-      };
-      // Show exact tracker position at receipt, then dead-reckon along its real heading.
-      const dtSec = Math.max(0, Math.min(12, (now - at) / 1000));
-      let lat = a.lat, lon = a.lon;
-      if (Number.isFinite(gs) && gs > 1 && dtSec > 0) {
-        [lat, lon] = liveMapDestination(lat, lon, heading, gs * dtSec / 3600);
-      }
-      a.lat = lat;
-      a.lon = lon;
-      a.heading = Math.round(heading * 10) / 10;
-      liveMapPlaceAircraft(a);
-      continue;
-    }
-    const target = Math.max(0, Math.min(1, Number(a.frac) || 0));
-    const routeNm = Math.max(1, Number(a.totalNm) || 1);
-    const dataAt = Date.parse(track.updated_at || '');
-    const dataAge = Number.isFinite(dataAt) ? now - dataAt : Infinity;
     const pos = track.position || {};
-    const hasPos = Number.isFinite(Number(pos.lat)) && Number.isFinite(Number(pos.lon));
-    const fresh = hasPos && Number.isFinite(dataAt)
-      && dataAge >= -2000 && dataAge <= LIVE_MAP_FRESH_MS;
-    const gs = Number(a.gs_kt);
-    let rate = LIVE_MAP_MIN_FRAC_RATE;
-    if (fresh && Number.isFinite(gs) && gs > 1) {
-      rate = Math.max(rate, (gs / 3600) / routeNm / 1000);
-    } else if (hasPos && (!fresh || (Number.isFinite(gs) && gs <= 1))) {
-      // Parked/taxiing or a quiet tracker: keep the icon creeping forwards slowly.
-      rate = LIVE_MAP_MIN_FRAC_RATE;
-    } else {
-      // No tracker position (or tracker gives no ground speed): follow elapsed schedule.
-      const etaMs = Date.parse(a.ref?.eta_utc || '');
-      const remainingMs = etaMs - now;
-      const remainingFrac = Math.max(0, LIVE_MAP_MAX_LIVE_FRAC - target);
-      if (remainingMs > 1000 && remainingFrac > 0) {
-        rate = Math.max(rate, remainingFrac / remainingMs);
-      }
-    }
-
-    const prev = prevSync[a.flightId];
-    let frac = target;
-    let syncAt = now;
-    if (fresh) {
-      const synced = Math.min(LIVE_MAP_MAX_LIVE_FRAC, target + rate * Math.max(0, dataAge));
-      if (prev && Number.isFinite(prev.frac)) {
-        const predicted = Math.min(
-          LIVE_MAP_MAX_LIVE_FRAC,
-          prev.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, prev.rate || 0) * Math.max(0, now - prev.at),
-        );
-        if (predicted > synced) {
-          // We are slightly ahead of the latest tracker sample: creep at the floor rate
-          // until fresh data catches up, never jumping backwards.
-          frac = predicted;
-          rate = LIVE_MAP_MIN_FRAC_RATE;
-        } else {
-          frac = synced;
-        }
-      } else {
-        frac = synced;
-      }
-    } else if (prev && Number.isFinite(prev.frac)) {
-      const predicted = Math.min(
-        LIVE_MAP_MAX_LIVE_FRAC,
-        prev.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, prev.rate || 0) * Math.max(0, now - prev.at),
-      );
-      if (hasPos) {
-        // Tracker sample is stale: keep moving slowly from where we were, never backwards.
-        frac = predicted;
-        rate = LIVE_MAP_MIN_FRAC_RATE;
-      } else {
-        // No tracker position at all: elapsed-time schedule is the anchor.
-        frac = Math.max(predicted, target);
-      }
-    }
-    frac = Math.max(0, Math.min(LIVE_MAP_MAX_LIVE_FRAC, frac));
-    nextSync[a.flightId] = { frac, at: syncAt, rate };
-    a.frac = frac;
+    nextSync[a.flightId] = {
+      actual: Boolean(a.actual),
+      lat: a.lat,
+      lon: a.lon,
+      at: now,
+      heading: Number(a.heading) || 0,
+      gs: Number.isFinite(Number(a.gs_kt)) ? Number(a.gs_kt) : 0,
+      ground: pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1',
+    };
     liveMapPlaceAircraft(a);
   }
   LIVE_MAP.sync = nextSync;
@@ -10619,35 +10562,17 @@ function liveMapAnimationTick(ts) {
     return;
   }
   LIVE_MAP.animTs = ts;
-  const now = Date.now();
   let anyLive = false;
   for (const a of LIVE_MAP.flights) {
     if (a.status !== 'live') continue;
     anyLive = true;
     const cache = LIVE_MAP.sync[a.flightId];
-    if (!cache || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
-    if (cache.actual) {
-      const ageSec = Math.max(0, Math.min(20, (now - cache.at) / 1000));
-      let lat = cache.lat, lon = cache.lon;
-      if (Number.isFinite(cache.gs) && cache.gs > 1 && ageSec > 0) {
-        [lat, lon] = liveMapDestination(cache.lat, cache.lon, cache.heading, cache.gs * ageSec / 3600);
-      }
-      a.lat = lat;
-      a.lon = lon;
+    if (!cache) continue;
+    if (a.actual) {
+      // Pin to the exact receiver position; no extrapolation between polls.
+      a.lat = cache.lat;
+      a.lon = cache.lon;
       a.heading = Math.round((cache.heading || 0) * 10) / 10;
-      liveMapPlaceAircraft(a);
-      continue;
-    }
-    const dt = Math.max(0, now - cache.at);
-    if (dt <= 0) continue;
-    const next = Math.min(
-      LIVE_MAP_MAX_LIVE_FRAC,
-      cache.frac + Math.max(LIVE_MAP_MIN_FRAC_RATE, cache.rate || 0) * dt,
-    );
-    cache.at = now;
-    if (next > cache.frac) cache.frac = next;
-    if (Math.abs(cache.frac - a.frac) > 1e-12) {
-      a.frac = cache.frac;
       liveMapPlaceAircraft(a);
     }
   }
