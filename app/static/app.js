@@ -179,6 +179,8 @@ const state = {
     try { return JSON.parse(localStorage.getItem('lx_gsx_gate_applied') || '{}') || {}; } catch { return {}; }
   })(),
   mfHoldUntil: 0,
+  mfMapHover: false,
+  mfView: 'overview',  // My flight section: overview | details | briefing
   selectedId: null,
   chainFilter: '',
   chainStatus: 'all',   // Flights list filter: all | live | upcoming | completed
@@ -2210,6 +2212,25 @@ function withEffectiveStatus(f) {
   return status === f.status ? f : { ...f, status };
 }
 
+// True only while a live flight is actually in the air. A live flight that has
+// already landed / is waiting at the stand for deboarding is ON STAND, not IN FLIGHT.
+function flightIsAirborne(f) {
+  if (!f || f.status !== 'live') return false;
+  const t = f.track || {};
+  if (t.in_utc || t.on_utc) return false;
+  const ts = String(t.status || '').toLowerCase();
+  if (['landed', 'in_block', 'scheduled', 'boarding', 'taxi', 'cancelled', 'diverted'].includes(ts)) return false;
+  if (ts === 'airborne') return true;
+  const pos = t.position || {};
+  if (pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1') return false;
+  if (pos.on_ground === 0 || pos.on_ground === false || pos.on_ground === '0') return true;
+  try {
+    const phase = flightPhaseFor(f);
+    if (['takeoff', 'climbing', 'cruise', 'descent', 'approach', 'landing'].includes(phase)) return true;
+  } catch (e) { /* ignore */ }
+  return false;
+}
+
 function timingClassOf(f) {
   if (f?.status === 'cancelled') return 'cancelled';
   const code = f?.timing?.code;
@@ -3549,8 +3570,8 @@ function flightForecast(f, nowMs = Date.now()) {
   const oatC = Number(pos.oat_c);
   const vsFpm = Number(pos.vs_fpm);
   const hasPos = Number.isFinite(lat) && Number.isFinite(lon);
-  const airborne = Number.isFinite(offMs) || trackStatus === 'airborne'
-    || (Number.isFinite(altFt) && pos.on_ground === 0);
+  const airborne = !completed && (Number.isFinite(offMs) || trackStatus === 'airborne'
+    || (Number.isFinite(altFt) && pos.on_ground === 0));
   const out = {
     completed, airborne, hasPlan: fixes.length > 1,
     plannedEtaMs: Number.isFinite(etaPlannedMs) ? etaPlannedMs : NaN,
@@ -3569,7 +3590,17 @@ function flightForecast(f, nowMs = Date.now()) {
   };
   if (completed) {
     const actual = Number.isFinite(inMs) ? inMs : (Number.isFinite(onMs) ? onMs : etaPlannedMs);
-    return { ...out, etaMs: actual, etaSource: 'actual' };
+    const done = { ...out, etaMs: actual, etaSource: 'actual' };
+    if (fixes.length > 1) {
+      const doneNm = Number(fixes[fixes.length - 1].d) || 0;
+      if (doneNm > 0) {
+        done.totalNm = doneNm;
+        done.alongNm = doneNm;
+        done.flownNm = doneNm;
+        done.remainingNm = 0;
+      }
+    }
+    return done;
   }
   if (fixes.length < 2) {
     out.etaMs = Number.isFinite(estInMs) && airborne ? estInMs : etaPlannedMs;
