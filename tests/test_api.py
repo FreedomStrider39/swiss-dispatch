@@ -2746,3 +2746,31 @@ def test_return_flight_automatically_uses_scheduled_turnaround_gap():
         assert turn["auto_return_turn"] is True
         assert turn["auto_return_turn_min"] == 65
         assert turn["auto_return_next_flight"] == "LX2101"
+
+
+def test_turnaround_or_full_stop_choice_persists_without_voiding_release():
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        # Sign a release so we can verify this planning choice is ops-only.
+        signed = client.post(
+            f"/api/flights/{flight['id']}/release?at={AT}",
+            json={"signature": "Test Pilot", "signature_image": SIG_PNG},
+        )
+        assert signed.status_code == 200, signed.text
+        full_stop = client.patch(
+            f"/api/flights/{flight['id']}?at={AT}", json={"full_stop": True}
+        )
+        assert full_stop.status_code == 200, full_stop.text
+        body = full_stop.json()["flight"]
+        assert body["full_stop"] is True
+        assert body["turnaround_planned"] is False
+        assert body["released"] is True
+        assert full_stop.json()["release_voided"] is False
+        turnaround = client.patch(
+            f"/api/flights/{flight['id']}?at={AT}", json={"turnaround": True}
+        )
+        assert turnaround.status_code == 200, turnaround.text
+        body = turnaround.json()["flight"]
+        assert body["full_stop"] is False
+        assert body["turnaround_planned"] is True
+        assert body["released"] is True

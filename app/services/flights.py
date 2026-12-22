@@ -115,6 +115,14 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
             if str(value).strip().lower() in ("1", "true", "yes", "on"):
                 cleaned[opsmeta.CANCELLED_KEY] = "1"
             continue
+        if name == opsmeta.FULL_STOP_KEY:
+            if str(value).strip().lower() in ("1", "true", "yes", "on"):
+                cleaned[opsmeta.FULL_STOP_KEY] = "1"
+            continue
+        if name == opsmeta.TURNAROUND_KEY:
+            if str(value).strip().lower() in ("1", "true", "yes", "on"):
+                cleaned[opsmeta.TURNAROUND_KEY] = "1"
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -2050,6 +2058,8 @@ def flight_payload(
         "released_at_utc": pf.get("released_at_utc"),
         "released_by": pf.get("released_by"),
         "released": bool(pf.get("released_at_utc") and pf.get("released_by")),
+        "full_stop": opsmeta.is_full_stop(simbrief_params),
+        "turnaround_planned": opsmeta.is_turnaround_planned(simbrief_params),
         "release_signature": (
             pf.get("release_signature")
             if (pf.get("released_at_utc") and pf.get("released_by"))
@@ -2200,7 +2210,7 @@ def update_flight(
     # Past (completed) flights are read-only for amendments; only ops settings such as gates and
     # the ground-time after this flight remain editable (they never change the flown route).
     ops_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min") for k in patch
+        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround") for k in patch
     )
     if _flight_status(now, base) == "completed" and not ops_only_patch:
         raise ValueError("Completed flights cannot be amended.")
@@ -2222,11 +2232,17 @@ def update_flight(
         fields["simbrief_params"] = opsmeta.params_with_cancelled(
             fields["simbrief_params"], bool(patch.get("cancelled"))
         )
+    if "full_stop" in patch or "turnaround" in patch:
+        fields["simbrief_params"] = opsmeta.params_with_turnaround_choice(
+            fields["simbrief_params"],
+            full_stop=bool(patch["full_stop"]) if "full_stop" in patch else None,
+            turnaround=bool(patch["turnaround"]) if "turnaround" in patch else None,
+        )
     _enforce_live_floor(conn, fields, now, base)
     # Gates, ground time and the cancel flag are ops settings: they never change the route,
     # so they are not re-validated against the aircraft chain (and never void the release).
     gates_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "cancelled") for k in patch
+        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround") for k in patch
     )
     if not gates_only_patch:
         _validate_aircraft_route(conn, fields, exclude_flight_id=flight_id, base=base)

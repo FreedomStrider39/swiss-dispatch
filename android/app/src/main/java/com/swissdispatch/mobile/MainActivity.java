@@ -228,6 +228,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void ensureMonitoring() {
+            if (RelayApi.hasSession(MainActivity.this)) RelayService.start(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void clearSession() {
             RelayApi.prefs(MainActivity.this).edit().clear().apply();
             stopService(new Intent(MainActivity.this, RelayService.class));
@@ -288,6 +293,7 @@ public class MainActivity extends Activity {
                     if (o.has(key)) ed.putInt("pref_" + key, o.optInt(key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
                 if (o.has("auto_update")) ed.putBoolean("pref_auto_update", o.optBoolean("auto_update", false));
+                if (o.has("battery_saver")) ed.putBoolean("pref_battery_saver", o.optBoolean("battery_saver", true));
                 ed.apply();
             } catch (Exception ignored) {
             }
@@ -305,6 +311,7 @@ public class MainActivity extends Activity {
                     o.put(key, RelayService.intPref(MainActivity.this, key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
                 o.put("auto_update", RelayApi.prefs(MainActivity.this).getBoolean("pref_auto_update", false));
+                o.put("battery_saver", RelayApi.prefs(MainActivity.this).getBoolean("pref_battery_saver", true));
                 o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
             } catch (Exception ignored) {
             }

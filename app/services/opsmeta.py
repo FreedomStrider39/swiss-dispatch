@@ -16,7 +16,9 @@ import json
 PLAN_KEY = "_ofp_plan"
 TURN_KEY = "_turn_min"
 CANCELLED_KEY = "_cancelled"
-SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY)
+FULL_STOP_KEY = "_full_stop"
+TURNAROUND_KEY = "_turnaround"
+SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY)
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
 
 
@@ -82,6 +84,31 @@ def params_with_cancelled(params, cancelled: bool) -> dict:
         out[CANCELLED_KEY] = "1"
     else:
         out.pop(CANCELLED_KEY, None)
+    return out
+
+
+def is_full_stop(params) -> bool:
+    data = parse_params(params)
+    return str(data.get(FULL_STOP_KEY) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_turnaround_planned(params) -> bool:
+    data = parse_params(params)
+    return str(data.get(TURNAROUND_KEY) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def params_with_turnaround_choice(params, *, full_stop: bool | None = None, turnaround: bool | None = None) -> dict:
+    out = parse_params(params)
+    if full_stop is True:
+        out[FULL_STOP_KEY] = "1"
+        out.pop(TURNAROUND_KEY, None)
+    elif full_stop is False:
+        out.pop(FULL_STOP_KEY, None)
+    if turnaround is True:
+        out[TURNAROUND_KEY] = "1"
+        out.pop(FULL_STOP_KEY, None)
+    elif turnaround is False:
+        out.pop(TURNAROUND_KEY, None)
     return out
 
 

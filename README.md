@@ -57,6 +57,11 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   Dispatcher `SWISS Intl.`, Pilot ID from your ID card, Captain = your profile name.
 - **Import SimBrief OFP into scheduled flights** — pulls the newest matching OFP for the flight,
   updates only the route + navlog, and shows a clear inline confirmation or error.
+- **Turnaround or full stop prompt** — when a newly filed flight has no return/next flight
+  on the same aircraft, opening My flight asks **Turnaround & return flight?**. Choosing
+  **No - full stop** stores a full-stop plan and hides turnaround ground-time/services/next-leg
+  planning for that flight; **Yes** keeps turnaround planning active. The choice is ops-only
+  and never voids a signed release.
 - **Turnaround coordination** — aircraft departure locations are enforced, rotations are
   chained automatically, minimum turnaround + outstation buffers are applied and downstream
   ETDs are revised when an earlier leg shifts. When the next leg on the same aircraft is a
@@ -249,6 +254,10 @@ and adds true native behaviour:
   GitHub checks/downloads. The PWA UI itself still updates automatically from GitHub Pages,
   and the Windows exe checks/downloads updates automatically and offers **Restart to update**
   in the top bar.
+- **Battery saver** — default ON: Android background monitoring polls every 10 s while a
+  flight is live, every 60 s when only upcoming flights exist, and stops the foreground service
+  automatically when there are no live/upcoming own flights. Toggle it in **Settings**. While
+  the app is open it re-arms monitoring as soon as an upcoming/live flight appears.
 - **Exact AlarmManager TOD alarm** + departure reminders at the selected lead time (or the
   legacy 10/30/60 min sequence) scheduled natively.
 - **Full-screen lock-screen alarm** with looping system alarm ringtone, vibration, STOP ALARM
@@ -301,7 +310,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.15 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.16 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

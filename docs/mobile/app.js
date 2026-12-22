@@ -17,7 +17,7 @@
     departure: true, departure_min: 0, boarding: true, takeoff: true,
     tod10: true, tod10_nm: 10, tod: true, approach: true, approach_min: 20, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
-    aircraft: true, aircraft_min: 15, auto_update: false,
+    aircraft: true, aircraft_min: 15, auto_update: false, battery_saver: true,
   };
   const PREF_OPTIONS = {
     digest: {
@@ -307,6 +307,9 @@
       state.syncAt = Date.now();
       state.syncError = '';
       syncNativeBridge();
+      if (isNativeApp() && snapshotHasOwnActive(snap)) {
+        try { window.AndroidAlarm.ensureMonitoring?.(); } catch { /* ignore */ }
+      }
       state.firstStateLoaded = true;
       await fetchProfileDetail().catch(() => {});
       updateChrome();
@@ -519,6 +522,16 @@
       const pid = f.pilot && f.pilot.id;
       if (!pid || !uid) return true; // local/unowned flight on this desktop
       return pid === uid;            // signed-in pilot's own flights only
+    });
+  }
+  function snapshotHasOwnActive(snap) {
+    if (!snap || !Array.isArray(snap.flights)) return false;
+    const uid = ownUid();
+    return snap.flights.some((f) => {
+      if (!f || !['live', 'upcoming'].includes(f.status)) return false;
+      const pid = f.pilot && f.pilot.id;
+      if (!pid || !uid) return true;
+      return pid === uid;
     });
   }
   function allFlights() { return (state.snap && state.snap.flights) || []; }
@@ -1464,9 +1477,18 @@
         ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
         ${!isIOS && !state.installPrompt ? `<div class="notice">Open this page in Chrome, then use the browser menu <b>${String.fromCharCode(0x22EE)} → Install app / Add to Home screen</b>.</div>` : ''}
       </div>` : '';
+    const batteryCard = `<div class="card">
+        <div class="card-head"><h3>Battery saver</h3><span class="chip ${state.prefs.battery_saver !== false ? 'live' : 'completed'}">${state.prefs.battery_saver !== false ? 'ON' : 'OFF'}</span></div>
+        <p class="muted small" style="margin:0 0 8px">When ON, Android background monitoring stops automatically when there are no live or upcoming flights, polls every 60 seconds before departure, and polls every 10 seconds while a flight is live. Turn OFF to keep polling every 10 seconds even with no flights.</p>
+        <div class="toggle-row">
+          <div><b>Battery saver</b><small>Pause background monitoring when there are no active flights</small></div>
+          <label class="switch"><input type="checkbox" data-pref="battery_saver" ${state.prefs.battery_saver !== false ? 'checked' : ''} /><i></i></label>
+        </div>
+      </div>`;
     return `
-      ${pageHead('SETTINGS', 'Settings', 'App updates, phone install, pairing and account')}
+      ${pageHead('SETTINGS', 'Settings', 'App updates, battery, phone install, pairing and account')}
       ${updateCard}
+      ${batteryCard}
       ${installCard}
       <div class="card">
         <div class="card-head"><h3>Companion</h3><span class="chip completed">Paired</span></div>

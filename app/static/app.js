@@ -3124,13 +3124,31 @@ function renderServicesDropdown(f) {
 // My flight: one collapsible Turnaround dropdown in the Briefing (right) column holding
 // everything about the turnaround before departure, after this flight and the services.
 function renderTurnaroundDropdown(f) {
+  const orig = f.origin.iata || f.origin.icao;
+  const dest = f.dest.iata || f.dest.icao;
+  if (f.full_stop) {
+    return `
+    <details class="fcard mf-turnaround-card fdrop" data-card="turnaround-main" data-sec="turnaround-main"${detailOpenAttr('turnaround-main', true)}>
+      <summary class="mf-turnaround-summary">
+        <span class="mf-turnaround-title">Turnaround</span>
+        <span class="mf-turnaround-route mono">${esc(orig)} → ${esc(dest)}</span>
+        <span class="mf-turnaround-meta muted small">FULL STOP · no turnaround planned</span>
+        ${dropChev()}
+      </summary>
+      <div class="mf-turnaround-body">
+        <div class="full-stop-card">
+          <b>Full stop at ${esc(dest)}</b>
+          <small>No turnaround or return flight is planned for ${esc(f.aircraft?.reg || 'this aircraft')} at ${esc(dest)}. Turnaround ground time, next-sector planning and turnaround services are not planned for this flight.</small>
+          <button type="button" class="btn small ghost" data-turn-change="turnaround" data-flight-id="${f.id}">Planning a return? Plan turnaround</button>
+        </div>
+      </div>
+    </details>`;
+  }
   const before = renderTurnSection(f);
   const after = renderGroundTimeCard(f);
   const services = renderServicesDropdown(f);
   const parts = [before, after, services].filter(Boolean);
   if (!parts.length) return '';
-  const orig = f.origin.iata || f.origin.icao;
-  const dest = f.dest.iata || f.dest.icao;
   const own = Number(f.turn_min || 0);
   const ruleMin = f.arrival_briefing?.turnaround?.min_turn;
   const meta = own > 0
@@ -6307,6 +6325,66 @@ function myFlightFormBusy() {
   return typing || Date.now() < (state.mfHoldUntil || 0);
 }
 
+function nextAircraftLeg(f) {
+  if (!f) return null;
+  const reg = String(f.aircraft?.reg || '').toUpperCase();
+  const filed = Date.parse(f.filed_etd_utc || f.etd_utc || '');
+  if (!reg || !Number.isFinite(filed)) return null;
+  return (state.flights || []).find((x) => x.id !== f.id
+    && x.status !== 'cancelled'
+    && String(x.aircraft?.reg || '').toUpperCase() === reg
+    && Date.parse(x.filed_etd_utc || x.etd_utc || '') > filed) || null;
+}
+
+function closeTurnChoice() {
+  $('#turn-choice-modal')?.classList.add('hidden');
+}
+
+function maybePromptTurnaround(f) {
+  if (!f || state.editingId || !isMyFlight(f)) return;
+  if (!['upcoming', 'live'].includes(f.status)) return;
+  if (f.full_stop || f.turnaround_planned) return;
+  if (nextAircraftLeg(f)) return;
+  if (state.turnPromptFlight === f.id) return;
+  state.turnPromptFlight = f.id;
+  const modal = $('#turn-choice-modal');
+  if (!modal) return;
+  const sub = $('#turn-choice-sub');
+  const body = $('#turn-choice-body');
+  if (sub) sub.textContent = `${f.flight_number} ${f.origin.iata || f.origin.icao} → ${f.dest.iata || f.dest.icao} on ${f.aircraft?.reg || 'your aircraft'} has no return/next flight filed.`;
+  if (body) {
+    body.innerHTML = `
+      <div class="tf-row"><span>Flight</span><b>${esc(f.flight_number)}</b></div>
+      <div class="tf-row"><span>Aircraft</span><b>${esc(f.aircraft?.reg || 'N/A')}</b></div>
+      <div class="tf-row"><span>Arrival</span><b>${esc(f.dest?.name || f.dest?.icao || '')} · ${esc(fmtZ(f.eta_utc))}</b></div>
+      <div style="margin-top:4px" class="muted small">Will you do a turnaround and fly a return/next flight with this aircraft? Choose <b>No — full stop</b> to stop planning a turnaround after arrival.</div>`;
+  }
+  modal.dataset.flightId = String(f.id);
+  modal.classList.remove('hidden');
+}
+
+async function answerTurnChoice(choice) {
+  const modal = $('#turn-choice-modal');
+  const fid = Number(modal?.dataset.flightId || 0);
+  if (!fid) return;
+  const flight = findFlight(fid);
+  closeTurnChoice();
+  try {
+    const body = choice === 'full_stop' ? { full_stop: true } : { turnaround: true };
+    const data = await api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify(body) });
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+    await loadFlights();
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    renderMyFlightPage();
+    toast(choice === 'full_stop'
+      ? `${flight?.flight_number || 'Flight'} set as FULL STOP ? no turnaround planned`
+      : `${flight?.flight_number || 'Flight'} ? turnaround & return flight planned`, 'ok');
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
 function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
@@ -6393,6 +6471,7 @@ function renderMyFlightPage() {
       </div>
     </article>`;
   host.dataset.rendered = '1';
+  maybePromptTurnaround(f);
   ensureOfpPlan(f);
   updateMyFlightRouteMap(f);
   if (state.activeTab === 'myflight') scheduleWeatherCycle();
@@ -6439,6 +6518,20 @@ function ensureMyFlightRouteMap() {
   MF_ROUTE_RENDERER = L.canvas({ padding: 0.4 });
   MF_ROUTE_LAYER = L.layerGroup().addTo(map);
   MF_ROUTE_MAP = map;
+  // While the pilot is wheel-zooming / dragging the map, pause My flight background
+  // re-renders so the page does not blink and the zoom stays smooth.
+  const hold = () => { state.mfHoldUntil = Math.max(state.mfHoldUntil || 0, Date.now() + 1600); };
+  ['mousedown', 'touchstart', 'pointerdown'].forEach((evt) => {
+    el.addEventListener(evt, hold, { passive: true });
+  });
+  el.addEventListener('wheel', (ev) => {
+    // Keep the page still while the map zooms under the cursor.
+    if (ev.cancelable) ev.preventDefault();
+    hold();
+  }, { passive: false });
+  ['zoomstart', 'zoom', 'zoomend', 'movestart', 'move', 'moveend', 'dragstart', 'drag', 'dragend'].forEach((evt) => {
+    map.on(evt, hold);
+  });
   if ('ResizeObserver' in window) {
     const ro = new ResizeObserver(() => {
       const sizeKey = `${el.clientWidth}x${el.clientHeight}`;
@@ -9095,6 +9188,21 @@ function bindEvents() {
       MF_ROUTE_LABELS = !MF_ROUTE_LABELS;
       const lf = pickMyFlight();
       if (lf) updateMyFlightRouteMap(lf);
+      return;
+    }
+    const turnChange = ev.target.closest('[data-turn-change]');
+    if (turnChange) {
+      const fid = Number(turnChange.dataset.flightId || 0);
+      if (fid) {
+        api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify({ turnaround: true }) })
+          .then(async () => { await loadFlights(); const host = $('#myflight-page'); if (host) host.dataset.rendered = '0'; renderMyFlightPage(); toast('Turnaround & return planning enabled', 'ok'); })
+          .catch((e) => toast(e.message));
+      }
+      return;
+    }
+    const turnChoice = ev.target.closest('[data-turn-choice]');
+    if (turnChoice) {
+      answerTurnChoice(turnChoice.dataset.turnChoice);
       return;
     }
     const schedEdit = ev.target.closest('#myschedule-page [data-edit]');

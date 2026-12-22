@@ -647,6 +647,20 @@
     </div>
   </div>
 
+  <div id="turn-choice-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="turn-choice-title">
+    <div class="modal-card turn-choice-card">
+      <div class="modal-head">
+        <h2 id="turn-choice-title">Turnaround &amp; return flight?</h2>
+        <p id="turn-choice-sub" class="muted small"></p>
+      </div>
+      <div id="turn-choice-body" class="turn-choice-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" data-turn-choice="full_stop">No ? full stop</button>
+        <button type="button" class="btn primary" data-turn-choice="turnaround">Yes ? turnaround &amp; return</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>

@@ -42,6 +42,10 @@ public class RelayService extends Service {
     private static volatile String lastPollError = "";
     private static volatile String lastAlertTitle = "";
     private static volatile String lastAlertError = "";
+    private static volatile long lastStateFetchAt = 0L;
+    private static volatile int lastOwnActiveCount = -1;
+    private static volatile boolean lastOwnHasLive = false;
+    private static volatile boolean lastOwnOnlyUpcoming = false;
     private ScheduledExecutorService executor;
     private boolean scheduled = false;
 
@@ -149,6 +153,10 @@ public class RelayService extends Service {
         return 15;
     }
 
+    static boolean batterySaverEnabled(Context ctx) {
+        return RelayApi.prefs(ctx).getBoolean("pref_battery_saver", true);
+    }
+
     static boolean vibrationEnabled(Context ctx) {
         return RelayApi.prefs(ctx).getBoolean("pref_vibrate", true);
     }
@@ -253,11 +261,22 @@ public class RelayService extends Service {
                 lastPollError = "Not paired / signed in";
                 return;
             }
+            long nowMs = System.currentTimeMillis();
+            if (batterySaverEnabled(this) && lastOwnOnlyUpcoming && !lastOwnHasLive
+                    && lastStateFetchAt > 0 && nowMs - lastStateFetchAt < 60000L) {
+                return;
+            }
             JSONObject state = RelayApi.fetchState(this);
+            lastStateFetchAt = System.currentTimeMillis();
             if (state != null) {
                 handleState(state);
                 lastStateFlights = state.optJSONArray("flights") == null ? 0 : state.optJSONArray("flights").length();
                 lastPollError = "";
+                if (batterySaverEnabled(this) && lastOwnActiveCount == 0) {
+                    // No live or upcoming own flights: stop monitoring to save battery.
+                    stopSelf();
+                    return;
+                }
             } else {
                 lastPollError = "No live state row for this pairing code yet";
             }
@@ -418,6 +437,17 @@ public class RelayService extends Service {
             if (!pid.isEmpty() && !userId.isEmpty() && !pid.equals(userId)) continue;
             own.add(f);
         }
+
+        int liveOwn = 0;
+        int upcomingOwn = 0;
+        for (JSONObject f : own) {
+            String st = f.optString("status", "");
+            if ("live".equals(st)) liveOwn++;
+            else if ("upcoming".equals(st)) upcomingOwn++;
+        }
+        lastOwnActiveCount = liveOwn + upcomingOwn;
+        lastOwnHasLive = liveOwn > 0;
+        lastOwnOnlyUpcoming = liveOwn == 0 && upcomingOwn > 0;
 
         // Daily digest around 08:00 local time.
         try {

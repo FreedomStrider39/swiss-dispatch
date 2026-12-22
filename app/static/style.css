@@ -5558,7 +5558,7 @@ details[open] > summary .drop-chev {
 .mf-turnaround-body > .fcard:first-child { border-top: 0; padding-top: 0; }
 .mf-route-wrap { padding-top: 0; }
 .mf-route-card { gap: 10px; }
-.mf-route-wrap .mf-route-map { width: 100%; height: 440px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #060f17; cursor: grab; }
+.mf-route-wrap .mf-route-map { width: 100%; height: 440px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #060f17; cursor: grab; overscroll-behavior: contain; touch-action: none; }
 .mf-route-wrap .mf-route-map.leaflet-container { height: 440px; }
 .mf-route-map:active { cursor: grabbing; }
 .mf-route-map.leaflet-container { background: #060f17; font-family: var(--sans); outline: none; }
@@ -6226,3 +6226,14 @@ details[open] > summary .drop-chev {
 .mobile-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 6px 0 8px; }
 #mobile-pair-status.ok { color: var(--green, #2e8b3d); }
 #mobile-pair-status.error { color: var(--red, #cc0000); }
+
+/* Turnaround / full stop prompt + full-stop turnaround card */
+.turn-choice-card { width: min(520px, 100%); }
+.turn-choice-body { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 4px; font-size: 13px; line-height: 1.5; }
+.turn-choice-body .tf-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); }
+.turn-choice-body .tf-row span { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.turn-choice-body .tf-row b { font-family: var(--mono); }
+.full-stop-card { padding: 12px 14px; border-radius: 11px; border: 1px solid var(--line); background: var(--surface); }
+.full-stop-card b { display: block; font-size: 13px; margin-bottom: 3px; }
+.full-stop-card small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.full-stop-card .btn { margin-top: 10px; }
