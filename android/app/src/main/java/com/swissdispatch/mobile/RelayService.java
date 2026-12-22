@@ -93,6 +93,26 @@ public class RelayService extends Service {
         return RelayApi.prefs(ctx).getBoolean("pref_vibrate", true);
     }
 
+    static int snoozeMinutes(Context ctx) {
+        int v = RelayApi.prefs(ctx).getInt("pref_snooze_min", 5);
+        return (v == 5 || v == 10 || v == 15 || v == 20) ? v : 5;
+    }
+
+    static int snoozeMax(Context ctx) {
+        int v = RelayApi.prefs(ctx).getInt("pref_snooze_max", 3);
+        return (v == 1 || v == 2 || v == 3 || v == 5) ? v : 3;
+    }
+
+    static boolean puzzleEnabled(Context ctx) {
+        return RelayApi.prefs(ctx).getBoolean("pref_puzzle", false);
+    }
+
+    static String puzzleLevel(Context ctx) {
+        String v = RelayApi.prefs(ctx).getString("pref_puzzle_level", "medium");
+        if ("easy".equals(v) || "hard".equals(v)) return v;
+        return "medium";
+    }
+
     static Uri soundUriForKey(Context ctx, String prefKey, int defaultType) {
         String v = RelayApi.prefs(ctx).getString(prefKey, "");
         if (v == null || v.isEmpty()) return RingtoneManager.getDefaultUri(defaultType);
@@ -435,7 +455,9 @@ public class RelayService extends Service {
                 scheduleAlarm(this, todMs, "tod", info);
                 ed.putLong(schedKey, todMs);
             }
-        } else {
+        } else if (!("live".equals(status) && airborne) || "completed".equals(status) || "cancelled".equals(status)) {
+            // Flight no longer airborne: cancel any pending TOD alarm. When TOD has simply
+            // passed, keep a snoozed alarm scheduled by AlarmActivity untouched.
             long prev = prefs.getLong("sched:tod:" + fid, 0L);
             if (prev != 0L) {
                 JSONObject info = new JSONObject();

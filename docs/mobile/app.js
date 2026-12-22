@@ -27,9 +27,11 @@
       ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
       ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
     ]],
-    ['Descent & landing', [
+    ['TOD alarm', [
       ['tod10', '10 NM before TOD', 'Heads-up 10 NM before top of descent'],
-      ['tod', 'TOD reached wake-up alarm', 'Alarm when top of descent is reached'],
+      ['tod', 'TOD wake-up alarm', 'Full-screen alarm, looping ringtone, snooze & puzzle (Android)'],
+    ]],
+    ['Descent & landing', [
       ['approach', 'Approach soon', 'About 20 minutes before landing'],
       ['landing', 'Landing & on blocks', 'Touchdown, then arrival at the gate'],
     ]],

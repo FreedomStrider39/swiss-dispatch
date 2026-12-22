@@ -76,17 +76,25 @@ public class NotificationSettingsActivity extends Activity {
         addSection(root, "Sounds & vibration");
         alertSoundBtn = addSoundRow(root, "Flight alert sound", "departure, gate, takeoff, approach...", "alert_sound_uri",
                 RingtoneManager.TYPE_NOTIFICATION, REQ_ALERT_SOUND);
+        addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
+
+        addSection(root, "TOD alarm");
         alarmSoundBtn = addSoundRow(root, "TOD alarm ringtone", "loops on the full-screen wake-up alarm", "alarm_sound_uri",
                 RingtoneManager.TYPE_ALARM, REQ_ALARM_SOUND);
-        addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
+        addSwitchRow(root, "TOD wake-up alarm", "Full-screen alarm and looping ringtone", "pref_tod", true);
+        addSwitchRow(root, "10 NM before TOD", "Heads-up before top of descent", "pref_tod10", true);
+        addIntChoiceRow(root, "Snooze duration", "How long snooze delays the next alarm", "pref_snooze_min",
+                new int[]{5, 10, 15, 20}, " min", 5);
+        addIntChoiceRow(root, "Maximum snoozes", "Maximum times you can snooze this alarm", "pref_snooze_max",
+                new int[]{1, 2, 3, 5}, "", 3);
+        addSwitchRow(root, "Puzzle to stop alarm", "Solve a maths puzzle to switch off the alarm (hard sleepers)", "pref_puzzle", false);
+        addPuzzleLevelRow(root);
 
         addSection(root, "Alerts to receive");
         addSwitchRow(root, "Daily Ops digest", "Today's schedule around 08:00 local", "pref_digest", true);
         addSwitchRow(root, "Departure reminders", "60 / 30 / 10 minutes before ETD", "pref_departure", true);
         addSwitchRow(root, "Boarding & pushback", "GSX boarding started / pushback", "pref_boarding", true);
         addSwitchRow(root, "Take-off / airborne", "Wheels up with ETA and TOD", "pref_takeoff", true);
-        addSwitchRow(root, "10 NM before TOD", "Heads-up before top of descent", "pref_tod10", true);
-        addSwitchRow(root, "TOD wake-up alarm", "Full-screen alarm and looping ringtone", "pref_tod", true);
         addSwitchRow(root, "Approach soon", "About 20 minutes before landing", "pref_approach", true);
         addSwitchRow(root, "Landing & on blocks", "Touchdown and arrival at the gate", "pref_landing", true);
         addSwitchRow(root, "Gate assigned / changed", "Departure or arrival gate updates", "pref_gate", true);
@@ -119,6 +127,10 @@ public class NotificationSettingsActivity extends Activity {
             SharedPreferences.Editor ed = RelayApi.prefs(this).edit();
             for (String key : RelayService.PREF_KEYS) ed.putBoolean("pref_" + key, true);
             ed.putBoolean("pref_vibrate", true);
+            ed.putBoolean("pref_puzzle", false);
+            ed.putString("pref_puzzle_level", "medium");
+            ed.putInt("pref_snooze_min", 5);
+            ed.putInt("pref_snooze_max", 3);
             ed.remove("alert_sound_uri");
             ed.remove("alarm_sound_uri");
             ed.apply();
@@ -182,6 +194,77 @@ public class NotificationSettingsActivity extends Activity {
         sw.setOnCheckedChangeListener((buttonView, isChecked) ->
                 RelayApi.prefs(this).edit().putBoolean(prefKey, isChecked).apply());
         row.addView(sw);
+        root.addView(row);
+    }
+
+    private void addIntChoiceRow(LinearLayout root, String label, String desc, String prefKey,
+                                 int[] values, String suffix, int def) {
+        LinearLayout row = rowContainer();
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText(desc);
+        sub.setTextColor(0xFF9AA6B6);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        texts.addView(sub);
+        row.addView(texts);
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        int current = RelayApi.prefs(this).getInt(prefKey, def);
+        btn.setText(current + suffix);
+        btn.setOnClickListener(v -> {
+            int cur = RelayApi.prefs(this).getInt(prefKey, def);
+            int next = values[0];
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] == cur) { next = values[(i + 1) % values.length]; break; }
+            }
+            RelayApi.prefs(this).edit().putInt(prefKey, next).apply();
+            btn.setText(next + suffix);
+        });
+        row.addView(btn);
+        root.addView(row);
+    }
+
+    private void addPuzzleLevelRow(LinearLayout root) {
+        final String[] levels = {"easy", "medium", "hard"};
+        LinearLayout row = rowContainer();
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText("Puzzle difficulty");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("Easy = one sum ? Medium = two-step sum ? Hard = two puzzles in a row");
+        sub.setTextColor(0xFF9AA6B6);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        texts.addView(sub);
+        row.addView(texts);
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setText(RelayService.puzzleLevel(this));
+        btn.setOnClickListener(v -> {
+            String cur = RelayService.puzzleLevel(this);
+            String next = "easy";
+            for (int i = 0; i < levels.length; i++) {
+                if (levels[i].equals(cur)) { next = levels[(i + 1) % levels.length]; break; }
+            }
+            RelayApi.prefs(this).edit().putString("pref_puzzle_level", next).apply();
+            btn.setText(next);
+        });
+        row.addView(btn);
         root.addView(row);
     }
 
