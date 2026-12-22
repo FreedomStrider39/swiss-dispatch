@@ -190,6 +190,8 @@ const state = {
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
   planTried: {},        // flight id -> last plan fetch attempt (ms, throttled)
+  simbriefGen: null,    // { fid, startedAt, tries } while waiting for SimBrief generate & auto-import
+  simbriefGenTimer: null,
   ofpImportNotice: null, // {fid, ok, text} confirmation/error shown by the SimBrief import buttons
   watchTab: 'live',     // Flights tracker detail tab: live | weather
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
@@ -1833,7 +1835,7 @@ function readForm() {
 // Opens SimBrief's prefilled New Flight page (sends the request with the manual flight plan).
 function sendFlightPlanToSimbrief(flight) {
   const url = flight?.simbrief_url;
-  if (!url) return;
+  if (!url) return false;
   try {
     const a = document.createElement('a');
     a.href = url;
@@ -1842,11 +1844,104 @@ function sendFlightPlanToSimbrief(flight) {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast(
-      `SimBrief request sent for ${flight.flight_number} — generate the OFP there, then use "Import SimBrief OFP" on My flight to pull it back`,
-      'ok',
-    );
-  } catch (e) { /* ignore popup errors */ }
+    return true;
+  } catch (e) { return false; }
+}
+
+function stopSimbriefAutoImport() {
+  if (state.simbriefGenTimer) clearTimeout(state.simbriefGenTimer);
+  state.simbriefGenTimer = null;
+  state.simbriefGen = null;
+}
+
+function refreshMyFlightIfVisible() {
+  if (state.activeTab !== 'myflight') return;
+  const host = $('#myflight-page');
+  if (host && !myFlightFormBusy()) {
+    host.dataset.rendered = '0';
+    renderMyFlightPage();
+  }
+}
+
+function startSimbriefAutoImport(fid) {
+  fid = Number(fid);
+  if (!fid) return;
+  if (state.simbriefGenTimer) clearTimeout(state.simbriefGenTimer);
+  state.simbriefGen = { fid, startedAt: Date.now(), tries: 0 };
+  state.ofpImportNotice = {
+    fid, ok: true,
+    text: 'Waiting for the SimBrief OFP - generate it in the SimBrief page; Dispatch will import it automatically.',
+  };
+  refreshMyFlightIfVisible();
+  if (state.activeTab === 'myschedule') renderMySchedulePage();
+  const tick = async () => {
+    const st = state.simbriefGen;
+    if (!st || Number(st.fid) !== fid) return;
+    const elapsed = Date.now() - st.startedAt;
+    if (elapsed > 6 * 60 * 1000) {
+      stopSimbriefAutoImport();
+      state.ofpImportNotice = {
+        fid, ok: false,
+        text: 'SimBrief OFP not generated in time. Generate it on SimBrief then press Import SimBrief OFP.',
+      };
+      refreshMyFlightIfVisible();
+      if (state.activeTab === 'myschedule') renderMySchedulePage();
+      toast('Timed out waiting for the SimBrief OFP', 'error');
+      return;
+    }
+    st.tries += 1;
+    try {
+      const res = await api(`/api/flights/${fid}/import-simbrief?static_only=true`, { method: 'POST' });
+      if (!state.simbriefGen || Number(state.simbriefGen.fid) !== fid) return;
+      stopSimbriefAutoImport();
+      const flight = findFlight(fid);
+      state.ofpImportNotice = {
+        fid, ok: true,
+        text: 'SimBrief OFP generated and imported automatically (route, navlog, briefing and PERF).',
+      };
+      await loadFlights();
+      refreshMyFlightIfVisible();
+      if (state.activeTab === 'myschedule') renderMySchedulePage();
+      if (res.release_voided) {
+        toast(`${flight?.flight_number || 'Flight'} release voided - the SimBrief OFP route changed, review and sign again`);
+      }
+      toast(`SimBrief OFP generated & imported into ${flight?.flight_number || 'flight'}`, 'ok');
+      return;
+    } catch (e) {
+      const msg = String(e?.message || '');
+      if (/Set your SimBrief|Completed flights|Only the pilot|cannot be amended/i.test(msg)) {
+        stopSimbriefAutoImport();
+        state.ofpImportNotice = { fid, ok: false, text: msg };
+        refreshMyFlightIfVisible();
+        if (state.activeTab === 'myschedule') renderMySchedulePage();
+        toast(msg, 'error');
+        return;
+      }
+      state.simbriefGenTimer = setTimeout(tick, 3000);
+    }
+  };
+  state.simbriefGenTimer = setTimeout(tick, 2500);
+}
+
+// Open SimBrief prefilled and wait for the generated OFP, then import it automatically.
+function generateSimbriefOfp(fid) {
+  const flight = findFlight(fid);
+  if (!flight) return;
+  if (!flight.simbrief_url) {
+    toast('Set your SimBrief Pilot ID in Settings first.', 'error');
+    return;
+  }
+  if (state.simbriefGen && Number(state.simbriefGen.fid) === Number(fid)) {
+    toast('Already waiting for SimBrief - generate the OFP in the SimBrief window.');
+    return;
+  }
+  const opened = sendFlightPlanToSimbrief(flight);
+  if (!opened) {
+    toast('Could not open SimBrief - use the Generate on SimBrief link.', 'error');
+    return;
+  }
+  startSimbriefAutoImport(fid);
+  toast(`SimBrief opened for ${flight.flight_number} - generate the OFP there; Dispatch will import it automatically`, 'ok');
 }
 
 async function submitFlight(ev) {
@@ -1891,7 +1986,7 @@ async function submitFlight(ev) {
     const flight = res.flight;
     const shifts = res.shifts || [];
     if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
-    // After a manual filing/amendment, send the prefill request to SimBrief automatically.
+    // After a manual filing/amendment, open SimBrief prefilled; the OFP will be imported automatically.
     sendFlightPlanToSimbrief(flight);
 
     const coord = flight.coordinated
@@ -1929,6 +2024,7 @@ async function submitFlight(ev) {
     state.selectedId = flight.id;
     setTab('myschedule');
     renderMySchedulePage();
+    startSimbriefAutoImport(flight.id);
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
     toast(e.message, 'error');
@@ -6127,11 +6223,15 @@ function renderOfpLinks(f) {
   } else {
     links.push('<span class="muted small">Set your SimBrief Pilot ID in Settings to open the OFP.</span>');
   }
-  if (f.simbrief_url) {
-    links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate on SimBrief ↗</a>`);
+  const generating = Boolean(state.simbriefGen && Number(state.simbriefGen.fid) === Number(f.id));
+  if (f.simbrief_url && f.status !== 'completed' && f.status !== 'cancelled') {
+    links.push(generating
+      ? `<button type="button" class="btn small ghost" disabled title="Waiting for the SimBrief OFP generated for this flight"><span class="spinner-dot"></span> Waiting for SimBrief OFP...</button>
+         <button type="button" class="btn small ghost" data-cancel-simbrief-gen="${f.id}" title="Stop waiting for SimBrief">Cancel</button>`
+      : `<button type="button" class="btn small primary" data-generate-simbrief="${f.id}" title="Open SimBrief prefilled, generate the OFP there and import it automatically into Dispatch">Generate OFP &amp; auto-import</button>`);
   }
   if (f.status !== 'completed' && f.status !== 'cancelled') {
-    links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight — updates only the route">Import SimBrief OFP</button>`);
+    links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight - updates only the route">Import SimBrief OFP</button>`);
   }
   const notice = state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id)
     ? `<span class="ofp-import-status ${state.ofpImportNotice.ok ? 'ok' : 'error'}" role="status">${esc(state.ofpImportNotice.text)}</span>`
@@ -6142,6 +6242,7 @@ function renderOfpLinks(f) {
 async function importSimbriefIntoFlight(fid) {
   const flight = findFlight(fid);
   if (!flight) return;
+  if (state.simbriefGen && Number(state.simbriefGen.fid) === Number(fid)) stopSimbriefAutoImport();
   if (!isMyFlight(flight)) {
     toast('Only the pilot flying this flight can change it.');
     return;
@@ -9543,6 +9644,19 @@ function bindEvents() {
     if (msOpen) {
       state.myFlightId = Number(msOpen.dataset.msOpen);
       setTab('myflight');
+      return;
+    }
+    const genBtn = ev.target.closest('[data-generate-simbrief]');
+    if (genBtn) {
+      generateSimbriefOfp(Number(genBtn.dataset.generateSimbrief));
+      return;
+    }
+    const cancelGen = ev.target.closest('[data-cancel-simbrief-gen]');
+    if (cancelGen) {
+      stopSimbriefAutoImport();
+      state.ofpImportNotice = { fid: Number(cancelGen.dataset.cancelSimbriefGen), ok: true, text: 'Stopped waiting for SimBrief.' };
+      refreshMyFlightIfVisible();
+      if (state.activeTab === 'myschedule') renderMySchedulePage();
       return;
     }
     const importBtn = ev.target.closest('[data-import-simbrief]');

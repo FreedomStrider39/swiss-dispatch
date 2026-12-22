@@ -976,14 +976,18 @@ def patch_flight(flight_id: int, payload: FlightPatch, at: str | None = None) ->
 
 
 @app.post("/api/flights/{flight_id}/import-simbrief")
-async def import_flight_simbrief(flight_id: int, at: str | None = None) -> dict:
-    """Import the latest SimBrief OFP route into an already scheduled flight."""
+async def import_flight_simbrief(flight_id: int, at: str | None = None, static_only: bool = False) -> dict:
+    """Import the latest SimBrief OFP route into an already scheduled flight.
+
+    ``static_only=true`` waits for the OFP generated for this flight's own
+    DISPATCH_<id> request (used by the in-app generate & auto-import flow).
+    """
     clock = _clock(at)
     try:
         with session() as conn:
             _cloud_pre(conn)
             _assert_flight_owner(conn, flight_id)
-            result = await flights_service.import_simbrief(conn, flight_id, clock)
+            result = await flights_service.import_simbrief(conn, flight_id, clock, static_only=static_only)
             result["cloud_error"] = _cloud_post(conn)
             return result
     except (LookupError, ValueError) as exc:

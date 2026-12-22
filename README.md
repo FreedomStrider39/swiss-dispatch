@@ -71,6 +71,11 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   Deboarding service and from GSX's "Deboarding completed" status message, so the flight leaves
   LIVE and becomes COMPLETED as soon as deboarding finishes. Fleet status shows IN FLIGHT only
   while airborne; a live aircraft parked at the stand is ON STAND.
+- **Generate OFP & auto-import** - My flight and manual filing open SimBrief's prefilled New Flight
+  page and then poll for the OFP generated for this flight's own `DISPATCH_<id>` request. As soon
+  as SimBrief finishes generating, Dispatch imports the route, navlog, briefing and PERF data
+  automatically (with Cancel and a 6-minute timeout). SimBrief itself requires its login page for
+  generation; Dispatch never bypasses the SimBrief login.
 - **Turnaround or full stop prompt** — when a newly filed flight has no return/next flight
   on the same aircraft, opening My flight asks **Turnaround & return flight?**. Choosing
   **No - full stop** stores a full-stop plan and hides turnaround ground-time/services/next-leg
@@ -332,7 +337,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.23 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.24 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

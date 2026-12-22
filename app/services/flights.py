@@ -2524,7 +2524,7 @@ def list_flights(
 
 
 async def _fetch_matching_ofp(
-    conn: sqlite3.Connection, flight_id: int, base: dict, pilot: str
+    conn: sqlite3.Connection, flight_id: int, base: dict, pilot: str, static_only: bool = False
 ) -> dict:
     """Fetch the newest SimBrief OFP matching this flight (latest or static_id).
 
@@ -2556,7 +2556,8 @@ async def _fetch_matching_ofp(
     candidates: list[tuple[int, int, dict]] = []
     errors: list[Exception] = []
     latest_error: Exception | None = None
-    for static_id in (static_id_for(flight_id), None):
+    static_candidates = (static_id_for(flight_id),) if static_only else (static_id_for(flight_id), None)
+    for static_id in static_candidates:
         try:
             payload = await simbrief_service._fetch_ofp_json(pilot, static_id=static_id)
         except simbrief_service.SimBriefError as exc:
@@ -2584,7 +2585,7 @@ async def _fetch_matching_ofp(
 
 
 async def import_simbrief(
-    conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
+    conn: sqlite3.Connection, flight_id: int, now: datetime | None = None, static_only: bool = False
 ) -> dict:
     """Import the latest SimBrief OFP route into an already scheduled flight.
 
@@ -2604,7 +2605,7 @@ async def import_simbrief(
     dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
     base_origin = str(origin_row.get("icao") or "").upper()
     base_dest = str(dest_row.get("icao") or "").upper()
-    payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
+    payload = await _fetch_matching_ofp(conn, flight_id, base, pilot, static_only=static_only)
 
     fleet = rows(
         conn,
