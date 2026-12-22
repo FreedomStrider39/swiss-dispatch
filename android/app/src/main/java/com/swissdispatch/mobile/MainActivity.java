@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -33,6 +34,7 @@ public class MainActivity extends Activity {
     private String lastUpdatePrompted = "";
     private boolean autoInstallPending = false;
     private boolean pendingOtherPermissions = false;
+    private PermissionRequest pendingWebPermission;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,7 +58,30 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " LXDispatchAndroid/1.0");
 
         webView.addJavascriptInterface(new Bridge(), "AndroidAlarm");
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean wantsCamera = false;
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                            wantsCamera = true;
+                            break;
+                        }
+                    }
+                    if (!wantsCamera) {
+                        request.deny();
+                        return;
+                    }
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        pendingWebPermission = request;
+                        requestPermissions(new String[]{Manifest.permission.CAMERA}, 4102);
+                    }
+                });
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -160,6 +185,23 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4102) {
+            PermissionRequest pending = pendingWebPermission;
+            pendingWebPermission = null;
+            if (pending != null) {
+                try {
+                    boolean granted = grantResults.length > 0
+                            && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                    if (granted) {
+                        pending.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        pending.deny();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return;
+        }
         if (requestCode == 4101 && pendingOtherPermissions) {
             pendingOtherPermissions = false;
             requestOtherDispatchPermissions();

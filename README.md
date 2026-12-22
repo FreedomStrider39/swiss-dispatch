@@ -278,6 +278,10 @@ and adds true native behaviour:
   GitHub checks/downloads. The PWA UI itself still updates automatically from GitHub Pages,
   and the Windows exe checks/downloads updates automatically and offers **Restart to update**
   in the top bar.
+- **In-app QR pairing scanner** - Pair your phone now has **Open camera & scan QR code**.
+  It opens the phone camera inside the app, scans the desktop QR with the bundled jsQR decoder,
+  extracts the pairing token and pairs automatically without opening GitHub in a browser. Android
+  wrapper grants WebView camera permission on demand.
 - **Mobile timing/status pill** - the phone app fades between the timing label (ON TIME / EARLY /
   DELAYED / LATE) and the flight status (LIVE / UPCOMING / COMPLETED), and the TOD card only says
   "TOD alarm armed" when the TOD alarm and notifications are actually enabled. The GSX banner was
@@ -340,7 +344,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.27 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.28 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

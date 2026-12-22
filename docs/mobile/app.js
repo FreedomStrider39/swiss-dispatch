@@ -80,6 +80,9 @@
   const state = {
     session: null,
     pair: '',
+    pairScanStream: null,
+    pairScanRaf: 0,
+    pairScanLast: 0,
     snap: null,
     tab: 'home',
     scheduleView: 'scheduled',
@@ -582,6 +585,7 @@
 
   // ---------- screens ----------
   function showScreen(which) {
+    if (which !== 'pair') stopPairScanner();
     $('#auth-screen').classList.toggle('hidden', which !== 'auth');
     $('#pair-screen').classList.toggle('hidden', which !== 'pair');
     $('#app-shell').classList.toggle('hidden', which !== 'app');
@@ -2044,6 +2048,131 @@
     showScreen('auth');
   }
 
+  function extractPairToken(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    try {
+      const url = new URL(text);
+      const m = String(url.hash || '').match(/pair=([^&]+)/);
+      if (m) { try { return decodeURIComponent(m[1]); } catch { return m[1]; } }
+    } catch { /* not a URL */ }
+    const m = text.match(/pair=([^&]+)/);
+    if (m) { try { return decodeURIComponent(m[1]); } catch { return m[1]; } }
+    if (/^[A-Za-z0-9_-]{6,80}$/.test(text)) return text;
+    return '';
+  }
+
+  function stopPairScanner() {
+    if (state.pairScanRaf) {
+      try { cancelAnimationFrame(state.pairScanRaf); } catch { /* ignore */ }
+    }
+    state.pairScanRaf = 0;
+    const stream = state.pairScanStream;
+    state.pairScanStream = null;
+    if (stream) {
+      try { stream.getTracks().forEach((tr) => tr.stop()); } catch { /* ignore */ }
+    }
+    const video = $('#pair-scan-video');
+    if (video) {
+      try { video.pause(); } catch { /* ignore */ }
+      video.srcObject = null;
+      video.classList.add('hidden');
+    }
+    const btn = $('#pair-scan-btn');
+    if (btn) btn.textContent = 'Open camera & scan QR code';
+  }
+
+  async function startPairScanner() {
+    const btn = $('#pair-scan-btn');
+    const video = $('#pair-scan-video');
+    const status = $('#pair-scan-status');
+    const setStatus = (text) => { if (status) status.textContent = text || ''; };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('Camera is not available in this browser. Enter the pairing code manually below.');
+      return;
+    }
+    if (typeof window.jsQR !== 'function') {
+      setStatus('QR scanner failed to load. Check your connection and try again, or enter the code manually.');
+      return;
+    }
+    try {
+      setStatus('Opening camera...');
+      if (btn) btn.disabled = true;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      state.pairScanStream = stream;
+      video.srcObject = stream;
+      video.classList.remove('hidden');
+      try { await video.play(); } catch { /* autoplay may still start */ }
+      if (btn) { btn.disabled = false; btn.textContent = 'Close camera'; }
+      setStatus('Point the camera at the QR code shown in SWISS Dispatch on your PC.');
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const tick = () => {
+        if (!state.pairScanStream) return;
+        const now = performance.now();
+        if (now - state.pairScanLast > 180 && video.readyState >= 2 && video.videoWidth) {
+          state.pairScanLast = now;
+          try {
+            const w = Math.min(480, video.videoWidth);
+            const scale = w / video.videoWidth;
+            const h = Math.max(1, Math.round(video.videoHeight * scale));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.drawImage(video, 0, 0, w, h);
+            const img = ctx.getImageData(0, 0, w, h);
+            const found = window.jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
+            if (found && found.data) {
+              const token = extractPairToken(found.data);
+              if (token) {
+                stopPairScanner();
+                setStatus('QR code found - pairing phone...');
+                pairWithCode(token, { fromScanner: true });
+                return;
+              }
+              setStatus('That QR code is not a SWISS Dispatch pairing code.');
+            }
+          } catch { /* keep scanning */ }
+        }
+        state.pairScanRaf = requestAnimationFrame(tick);
+      };
+      state.pairScanRaf = requestAnimationFrame(tick);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      stopPairScanner();
+      const msg = e && e.name === 'NotAllowedError'
+        ? 'Camera permission was denied. Allow camera access for LX Dispatch, or enter the pairing code manually.'
+        : `Could not open the camera: ${(e && e.message) || 'unknown error'}. You can still enter the pairing code manually.`;
+      setStatus(msg);
+    }
+  }
+
+  async function pairWithCode(rawCode, { fromScanner = false } = {}) {
+    const code = String(rawCode || '').trim();
+    const err = $('#pair-error');
+    if (err) err.textContent = '';
+    if (!code) return;
+    stopPairScanner();
+    state.pair = code;
+    showScreen('app');
+    $('#view').innerHTML = '<div class="card empty-card">Checking pairing code.</div>';
+    const snap = await pollState().catch(() => null);
+    if (!snap) {
+      state.pair = '';
+      state.snap = null;
+      if (err) err.textContent = 'No live data found for that code. Open Settings > Mobile companion on the desktop, copy the pairing code, and make sure Dispatch is running.';
+      showScreen('pair');
+      return;
+    }
+    try { localStorage.setItem(LS.pair, code); } catch { /* ignore */ }
+    syncNativeBridge();
+    startPolling();
+    render();
+    toast(fromScanner ? 'QR code scanned - phone paired automatically' : 'Phone paired with SWISS Dispatch', 'ok');
+  }
+
   async function boot() {
     if (!SB_URL || !SB_ANON) {
       document.body.innerHTML = '<div class="screen"><div class="screen-inner"><div class="panel"><b>Mobile configuration missing.</b><p class="muted small">config.js has no Supabase URL/key.</p></div></div></div>';
@@ -2087,28 +2216,19 @@
       }
     });
 
-    // Pair form
+    // Pair form + in-app QR camera scanner
+    $('#pair-scan-btn').addEventListener('click', () => {
+      const status = $('#pair-scan-status');
+      if (state.pairScanStream) {
+        stopPairScanner();
+        if (status) status.textContent = '';
+      } else {
+        startPairScanner();
+      }
+    });
     $('#pair-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const code = $('#pair-code').value.trim();
-      const err = $('#pair-error');
-      err.textContent = '';
-      if (!code) return;
-      state.pair = code;
-      showScreen('app');
-      $('#view').innerHTML = '<div class="card empty-card">Checking pairing code…</div>';
-      const snap = await pollState().catch(() => null);
-      if (!snap) {
-        state.pair = '';
-        state.snap = null;
-        err.textContent = 'No live data found for that code. Open Settings → Mobile companion on the desktop, copy the pairing code, and make sure Dispatch is running.';
-        showScreen('pair');
-        return;
-      }
-      try { localStorage.setItem(LS.pair, code); } catch { /* ignore */ }
-      syncNativeBridge();
-      startPolling();
-      render();
+      await pairWithCode($('#pair-code').value);
     });
     $('#pair-signout').addEventListener('click', signOut);
 

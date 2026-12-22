@@ -489,3 +489,8 @@ input:focus { border-color: var(--red); }
 .st-pill.show-status.st-status-completed { --st-bg: rgba(255, 255, 255, 0.06); --st-border: var(--line); --st-color: var(--muted); }
 .st-pill.st-status-cancelled { --st-bg: rgba(229, 72, 77, 0.12); --st-border: rgba(229, 72, 77, 0.4); --st-color: #ff8b8f; }
 .fr-top .st-pill { flex: none; }
+
+/* Pair screen camera QR scanner */
+.pair-scan-video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 14px; border: 1px solid var(--line); background: #000; margin: 0 0 10px; }
+.pair-scan-video.hidden { display: none; }
+.pair-scan-status { min-height: 16px; margin: -2px 2px 12px; color: var(--muted); font-size: 12px; line-height: 1.4; }
