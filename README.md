@@ -57,7 +57,10 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   updates only the route + navlog, and shows a clear inline confirmation or error.
 - **Turnaround coordination** — aircraft departure locations are enforced, rotations are
   chained automatically, minimum turnaround + outstation buffers are applied and downstream
-  ETDs are revised when an earlier leg shifts. Configurable ground time after any flight
+  ETDs are revised when an earlier leg shifts. When the next leg on the same aircraft is a
+  **return flight**, the turnaround is automatically set to the scheduled ground gap
+  (never below the aircraft/airport minimum) and shown as **AUTO** with the next return leg;
+  manual ground-time overrides still win. Configurable ground time after any flight
   (`1 min` to `7 days`).
 - **Flight release** — embedded SimBrief OFP and briefing PDF viewer, generated release sheet,
   signature (draw or paste first) then name, and automatic release voiding when operational
@@ -81,7 +84,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   moved to Completed. A wrong GSX gate can be corrected manually in My flight; the manual
   correction is remembered across restarts until GSX selects a different stand. The
   pre-flight checklist step now reads “Confirm gates (GSX default)”.
-- **Home live map** — active flights only, each drawn along its real **SimBrief OFP navlog
+- **Home live map** — active flights only (mobile Live map now uses the same white routes
+  and white/red-tail planes; selecting a flight no longer draws a round halo around it), each
+  drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
   (`#E60005`) planes that glide forward continuously along that route, synced to the live
   tracker position and ground speed and never stopping or moving backwards. Grey/red departure
@@ -228,13 +233,14 @@ For Android, an installable wrapper APK is built by GitHub Actions and attached 
 release as **`LX-Dispatch-android.apk`** (see the Releases page). It hosts the same mobile UI
 and adds true native behaviour:
 
-- **In-app auto-update** — the Android wrapper checks GitHub Releases on launch and every
-  few hours in the background, downloads the new `LX-Dispatch-android.apk`, verifies its
-  SHA-256 and prompts **Install update** (Android asks you to allow install unknown apps the
-  first time and to confirm the install). **Alerts & Settings** also has an **Android app
-  update** card with status / Check / Install. The PWA UI itself still updates automatically
-  from GitHub Pages, and the Windows exe checks/downloads updates automatically and offers
-  **Restart to update** in the top bar.
+- **Optional in-app updates + Settings tab** — the mobile app now has a dedicated
+  **Settings** bottom tab with **App updates**: a manual **Check for updates** button that
+  downloads the new `LX-Dispatch-android.apk`, verifies its SHA-256 and offers **Install
+  update** (Android asks to allow install unknown apps the first time and to confirm the
+  install). **Automatic update checks** is an on/off switch (off by default) for background
+  GitHub checks/downloads. The PWA UI itself still updates automatically from GitHub Pages,
+  and the Windows exe checks/downloads updates automatically and offers **Restart to update**
+  in the top bar.
 - **Exact AlarmManager TOD alarm** + departure reminders at the selected lead time (or the
   legacy 10/30/60 min sequence) scheduled natively.
 - **Full-screen lock-screen alarm** with looping system alarm ringtone, vibration, STOP ALARM
@@ -287,7 +293,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.10 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.11 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

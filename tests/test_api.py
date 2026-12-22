@@ -2017,7 +2017,7 @@ def test_turnaround_delay_absorbed_by_slack():
         # Filed 13:05 Palma LT = 11:05Z: 85' after scheduled arrival, 40' of slack over the 45' minimum.
         b = file_flight(
             client, aircraft="HB-JBA", flight_number="LX111",
-            origin="LEPA", dest="LSZH", etd_local="13:05", block_min=100,
+            origin="LEPA", dest="LSGG", etd_local="13:05", block_min=100,
         )
         assert b["etd_utc"] == "2027-06-15T11:05:00Z" and b["coordinated"] is False
         assert b["turn"]["slack_min"] == 40
@@ -2688,3 +2688,31 @@ def test_cancelled_flight_reports_cancelled_status_and_timing():
         listing = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
         assert listing[0]["status"] == "cancelled"
         assert listing[0]["timing"]["label"] == "CANCELLED"
+
+
+def test_return_flight_automatically_uses_scheduled_turnaround_gap():
+    with TestClient(app) as client:
+        outbound = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX2100",
+            origin="LSZH", dest="EDDB", etd_local="06:30", block_min=70,
+        )
+        assert outbound["eta_utc"] == "2027-06-15T05:40:00Z"
+        # Return leg on the same aircraft, filed 08:45 Berlin = 06:45Z -> 65 min after arrival.
+        # A220 at EDDB rule minimum is 35' + 10' outstation = 45'; the scheduled 65' gap wins.
+        back = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX2101",
+            origin="EDDB", dest="LSZH", etd_local="08:45", block_min=70,
+        )
+        assert back["filed_etd_utc"] == "2027-06-15T06:45:00Z"
+        assert back["etd_utc"] == "2027-06-15T06:45:00Z"
+        assert back["coordinated"] is False
+        assert back["turn"]["min_turn"] == 65
+        assert back["turn"]["auto_return_turn"] is True
+        assert back["turn"]["auto_return_turn_min"] == 65
+        assert back["turn"]["slack_min"] == 0
+        updated = client.get(f"/api/flights/{outbound['id']}?at={AT}").json()
+        turn = updated["arrival_briefing"]["turnaround"]
+        assert turn["min_turn"] == 65
+        assert turn["auto_return_turn"] is True
+        assert turn["auto_return_turn_min"] == 65
+        assert turn["auto_return_next_flight"] == "LX2101"

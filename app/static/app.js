@@ -2829,11 +2829,13 @@ function renderTurn(f) {
   const turnAirport = turn.turn_airport || f.origin.icao;
   const gapDetail = custom > 0
     ? `${esc(fmtGroundDuration(custom))} custom ground time set after ${esc(turn.from_flight)}`
-    : (extra > 0
-      ? `${turn.base_turn_min}' base + ${extra}' outstation buffer at ${esc(turnAirport)} (not a SWISS base)`
-      : `${turn.base_turn_min}' base at home base ${esc(turnAirport)}`);
+    : (turn.auto_return_turn
+      ? `${esc(turn.auto_return_turn_min)}' automatic return turnaround (scheduled gap after ${esc(turn.from_flight)})`
+      : (extra > 0
+        ? `${turn.base_turn_min}' base + ${extra}' outstation buffer at ${esc(turnAirport)} (not a SWISS base)`
+        : `${turn.base_turn_min}' base at home base ${esc(turnAirport)}`));
   const note = turn.coordinated
-    ? `Your filed time was <b>${turn.shift_min} min too early</b> for the previous flight, so Dispatch moved it to <b>${fmtZ(turn.earliest_push_utc)}</b> (previous landing + ${turn.min_turn} min gap at ${esc(turnAirport)}${custom ? ', custom ground time' : extra ? `, incl. +${extra}' outstation` : ''}).`
+    ? `Your filed time was <b>${turn.shift_min} min too early</b> for the previous flight, so Dispatch moved it to <b>${fmtZ(turn.earliest_push_utc)}</b> (previous landing + ${turn.min_turn} min gap at ${esc(turnAirport)}${custom ? ', custom ground time' : turn.auto_return_turn ? ', automatic return turnaround' : extra ? `, incl. +${extra}' outstation` : ''}).`
     : `There is <b>${sign}${turn.slack_min} min</b> of spare time after the previous flight.`;
 
   return `
@@ -5461,25 +5463,30 @@ function groundTimeParts(minutes) {
 function renderGroundTimeCard(f) {
   const own = Number(f.turn_min || 0);
   const hasOwn = own > 0;
-  const [val, unit] = hasOwn ? groundTimeParts(own) : [45, 'minutes'];
   const dest = f.dest.iata || f.dest.icao;
   const briefing = f.arrival_briefing || {};
   const arrivalTurn = briefing.turnaround || {};
   const ruleMin = arrivalTurn.min_turn != null ? arrivalTurn.min_turn : null;
+  const autoReturn = Number(arrivalTurn.auto_return_turn_min || 0);
+  const effectiveMin = autoReturn > 0 ? autoReturn : ruleMin;
+  const autoNext = arrivalTurn.auto_return_next_flight || briefing.turnaround_plan?.basis?.next_flight_number || 'return flight';
+  const [val, unit] = hasOwn ? groundTimeParts(own) : groundTimeParts(effectiveMin != null ? effectiveMin : 45);
   const ap = briefing.airport || {};
   const isHome = Boolean(ap.is_home_base ?? arrivalTurn.is_home_base);
   const extra = Number(arrivalTurn.outstation_extra_min || 0);
   const turnIcao = ap.icao || f.dest.icao || '';
-  const turnDetail = ruleMin == null
-    ? ''
-    : (isHome
-      ? `${arrivalTurn.base_turn_min} min base · home base`
-      : (extra > 0
-        ? `${arrivalTurn.base_turn_min} min base + ${extra} min outstation buffer`
-        : `${arrivalTurn.base_turn_min} min base · outstation`));
+  const turnDetail = (autoReturn > 0 && !hasOwn)
+    ? `Automatic return turnaround: ${autoNext} departs ${autoReturn} min after scheduled arrival`
+    : (ruleMin == null
+      ? ''
+      : (isHome
+        ? `${arrivalTurn.base_turn_min} min base ${DOT} home base`
+        : (extra > 0
+          ? `${arrivalTurn.base_turn_min} min base + ${extra} min outstation buffer`
+          : `${arrivalTurn.base_turn_min} min base ${DOT} outstation`)));
   const roleBadge = isHome
     ? `<span class="badge green" title="SWISS home base (ZRH or GVA): full SWISS ground handling, engineering and crew support, so no extra buffer is added.">HOME BASE</span>`
-    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` · +${esc(extra)}′` : ''}</span>`;
+    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` ${DOT} +${esc(extra)}${PR}` : ''}</span>`;
   const roleNote = ruleMin != null && !isHome
     ? `<div class="ops-role-note"><b>Outstation</b> means ${esc(turnIcao)} is not one of the SWISS home bases (ZRH / GVA), so local handling ${extra > 0 ? `adds a ${esc(extra)} min buffer to` : 'applies to'} the base turnaround${extra > 0 ? '' : ' (no extra buffer for this turnaround)'}.</div>`
     : '';
@@ -5490,21 +5497,31 @@ function renderGroundTimeCard(f) {
         <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
         ${basis.estimated
           ? `<strong>${esc(basis.label)}</strong>`
-          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
+          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} ${AR} ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block ${DOT} departs ${esc(basis.departure_local)} LT ${DOT} ${esc(basis.time_of_day_label)}</span></div>`}
       </div>` : '';
+  const badgeLabel = hasOwn ? 'CUSTOM' : (autoReturn > 0 ? 'AUTO' : 'RULE');
+  const badgeCls = hasOwn || autoReturn > 0 ? 'blue' : 'dim';
+  const metaText = hasOwn
+    ? `${esc(fmtGroundDuration(own))} ground time`
+    : (autoReturn > 0 ? `${autoReturn} min return` : (ruleMin != null ? `${ruleMin} min minimum` : 'standard turnaround'));
+  const hint = hasOwn
+    ? `Custom ground time: ${esc(f.aircraft.reg)} cannot depart ${esc(dest)} again before this flight is in-blocks plus <b>${esc(fmtGroundDuration(own))}</b>.`
+    : (autoReturn > 0
+      ? `Automatic return turnaround: ${esc(autoNext)} departs ${autoReturn} min after scheduled arrival on ${esc(f.aircraft.reg)} ${D} no manual ground time needed.`
+      : `Using the aircraft/airport rule (${ruleMin != null ? `${ruleMin} min` : 'standard turnaround'}). Set any ground time from 1 minute to 7 days.`);
   return `
     <section class="fcard gt-card" data-card="ground-time">
       <header class="fcard-head">
         <h4>Turnaround after this flight <span class="fsec-airport">${esc(dest)}</span></h4>
-        <span class="badge ${hasOwn ? 'blue' : 'dim'}">${hasOwn ? 'CUSTOM' : 'RULE'}</span>
+        <span class="badge ${badgeCls}">${badgeLabel}</span>
         ${ruleMin != null ? roleBadge : ''}
-        <span class="fcard-meta">${hasOwn ? `${esc(fmtGroundDuration(own))} ground time` : (ruleMin != null ? `${esc(ruleMin)} min minimum` : 'standard turnaround')}</span>
+        <span class="fcard-meta">${metaText}</span>
       </header>
       ${ruleMin != null ? `
       <div class="ops-facts single">
         <div class="ops-fact">
           <span class="label">Turnaround there</span>
-          <strong class="mono">${esc(ruleMin)} min</strong>
+          <strong class="mono">${esc(effectiveMin)} min</strong>
           <small>${esc(turnDetail)}</small>
         </div>
       </div>` : ''}
@@ -5526,9 +5543,7 @@ function renderGroundTimeCard(f) {
           ${hasOwn ? '<button type="button" class="btn small ghost" data-gt-reset>Use rule</button>' : ''}
         </div>
       </form>
-      <div class="gt-hint muted small" id="ground-time-status" aria-live="polite">${hasOwn
-        ? `Custom ground time: ${esc(f.aircraft.reg)} cannot depart ${esc(dest)} again before this flight is in-blocks plus <b>${esc(fmtGroundDuration(own))}</b>.`
-        : `Using the aircraft/airport rule (${ruleMin != null ? `${esc(ruleMin)} min` : 'standard turnaround'}). Set any ground time from 1 minute to 7 days.`}</div>
+      <div class="gt-hint muted small" id="ground-time-status" aria-live="polite">${hint}</div>
     </section>`;
 }
 
@@ -10222,9 +10237,6 @@ function drawFlightMapSelection() {
     });
   }
 
-  a._selectedHalo = L.circleMarker([a.lat, a.lon], {
-    radius: 17, color: '#ffffff', weight: 1.5, opacity: 0.55, fill: false, interactive: false,
-  }).addTo(layer);
   a._selectedMarker = L.marker([a.lat, a.lon], {
     icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
     interactive: false,

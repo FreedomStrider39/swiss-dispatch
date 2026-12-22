@@ -5911,7 +5911,7 @@ details[open] > summary .drop-chev {
 /* ================= v0.5.4: white dotted SimBrief routes, white/red planes, red home dots ================= */
 .fmap-plane path { fill: #ffffff; stroke: #d40000; stroke-width: 1.6; }
 .fmap-plane.is-selected path, .fmap-plane.fmap-live path { stroke: #e2001a; stroke-width: 1.8; }
-.fmap-plane.is-selected { filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9)); }
+
 .fmap-base-icon { background: transparent; border: 0; }
 .fmap-base-label { display: inline-block; padding: 1px 5px; border-radius: 5px; background: rgba(6, 12, 18, 0.88); border: 1px solid rgba(226, 0, 26, 0.65); color: #ffffff; font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; line-height: 1.2; white-space: nowrap; }
 .leaflet-tooltip.fmap-waypoint-tip { background: rgba(6, 12, 18, 0.92); border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 5px; box-shadow: none; color: #ffffff; font-family: var(--mono); font-size: 9.5px; font-weight: 700; padding: 1px 5px; white-space: nowrap; }
@@ -5926,7 +5926,7 @@ details[open] > summary .drop-chev {
 .fmap-plane svg { display: block; overflow: visible; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55)); }
 .fmap-plane .fp-body { fill: #ffffff; stroke: none; }
 .fmap-plane .fp-tail { fill: #e2001a; stroke: none; }
-.fmap-plane.is-selected svg { filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.55)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7)); }
+
 .map-dot.src-trail { background: linear-gradient(90deg, #e5484d, #f5a623, #f7e26b, #6fe08a, #4fb0ff, #7c6cff, #c26bff); }
 .map-dot.src-route { width: 16px; height: 0; border-radius: 0; border-top: 2px dotted #ffffff; background: transparent; }
 .map-dot.src-plane { background: #ffffff; box-shadow: inset 0 0 0 1.5px #e2001a; }

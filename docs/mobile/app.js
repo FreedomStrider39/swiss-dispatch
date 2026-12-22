@@ -17,7 +17,7 @@
     departure: true, departure_min: 0, boarding: true, takeoff: true,
     tod10: true, tod10_nm: 10, tod: true, approach: true, approach_min: 20, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
-    aircraft: true, aircraft_min: 15,
+    aircraft: true, aircraft_min: 15, auto_update: false,
   };
   const PREF_OPTIONS = {
     digest: {
@@ -559,6 +559,7 @@
     else if (state.tab === 'schedule') view.innerHTML = renderScheduleTab();
     else if (state.tab === 'flights') view.innerHTML = renderFlightsTab();
     else if (state.tab === 'news') view.innerHTML = renderNewsTab();
+    else if (state.tab === 'settings') view.innerHTML = renderSettingsTab();
     else view.innerHTML = renderAlertsTab();
     bindViewEvents(view);
     animateProgressBars();
@@ -1359,31 +1360,8 @@
     const otherGroups = PREF_GROUPS.filter(([group]) => group !== 'TOD alarm');
     const otherCount = otherGroups.reduce((n, [, items]) => n + items.length, 0);
     const otherOn = otherGroups.reduce((n, [, items]) => n + items.filter(([k]) => state.prefs[k] !== false).length, 0);
-    const standalone = nativeApp || window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
-    const upd = nativeApp ? androidUpdateStatus() : {};
-    const updReady = Boolean(upd.ready);
-    const updChip = updReady ? 'Ready' : (upd.downloading ? 'Downloading' : (upd.checking ? 'Checking' : (upd.available ? 'Available' : 'Up to date')));
-    const updChipCls = updReady ? 'live' : (upd.available || upd.downloading ? 'delayed' : 'completed');
-    const updCard = nativeApp ? `<div class="card">
-        <div class="card-head"><h3>Android app update</h3><span class="chip ${updChipCls}">${esc(updChip)}</span></div>
-        <p class="muted small" style="margin:0 0 9px">Installed v${esc(upd.current || CFG.version || '')}${upd.latest && upd.latest !== upd.current ? ` ? latest v${esc(upd.latest)}` : ''}. LX Dispatch checks GitHub automatically, downloads new APKs in the background and asks you to confirm the install.</p>
-        ${upd.error ? `<div class="notice warn">${esc(upd.error)}</div>` : ''}
-        ${updReady ? `<div class="notice ok">Update v${esc(upd.version || upd.latest || '')} is downloaded and ready to install.</div>` : ''}
-        <button type="button" id="android-update-action" class="btn ${updReady ? 'primary' : 'ghost'} block" ${upd.downloading || upd.checking ? 'disabled' : ''}>${updReady ? `Install update v${esc(upd.version || upd.latest || '')}` : 'Check for app update'}</button>
-      </div>` : '';
-    const installCard = !standalone ? `<div class="card install-card">
-        <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
-        <p class="muted small" style="margin:0 0 9px">${isIOS
-          ? 'In Safari tap <b>Share → Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications below (iOS 16.4+ required for Web Push).'
-          : 'Add LX Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
-        ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
-        ${!isIOS && !state.installPrompt ? '<div class="notice">Open this page in Chrome, then use the browser menu <b>⋮ → Install app / Add to Home screen</b>.</div>' : ''}
-      </div>` : '';
     return `
-      ${pageHead('ALERTS & SETTINGS', 'Alerts', 'Notifications, TOD wake-up alarm, MSFS remote control and app settings')}
-      ${updCard}
-      ${installCard}
+      ${pageHead('ALERTS', 'Alerts', 'Notifications, TOD wake-up alarm and simulator control')}
       <div class="card">
         <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
         ${pushNotice}
@@ -1421,6 +1399,43 @@
         </div>
       </details>
 
+    `;
+  }
+
+  function renderSettingsTab() {
+    const nativeApp = isNativeApp();
+    const standalone = nativeApp || window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    const upd = nativeApp ? androidUpdateStatus() : {};
+    const updReady = Boolean(upd.ready);
+    const updChip = updReady ? 'Ready' : (upd.downloading ? 'Downloading' : (upd.checking ? 'Checking' : (upd.available ? 'Available' : 'Up to date')));
+    const updChipCls = updReady ? 'live' : (upd.available || upd.downloading || upd.checking ? 'delayed' : 'completed');
+    const updateCard = nativeApp ? `<div class="card">
+        <div class="card-head"><h3>App updates</h3><span class="chip ${updChipCls}">${esc(updChip)}</span></div>
+        <p class="muted small" style="margin:0 0 9px">Installed v${esc(upd.current || CFG.version || '')}${upd.latest && upd.latest !== upd.current ? ` ${DOT} latest v${esc(upd.latest)}` : ''}. Check for a new Android build below, or turn on automatic checks.</p>
+        <div class="toggle-row">
+          <div><b>Automatic update checks</b><small>Check GitHub in the background and download new APKs automatically. Off = manual checks only.</small></div>
+          <label class="switch"><input type="checkbox" data-pref="auto_update" ${state.prefs.auto_update ? 'checked' : ''} /><i></i></label>
+        </div>
+        ${upd.error ? `<div class="notice warn">${esc(upd.error)}</div>` : ''}
+        ${updReady ? `<div class="notice ok">Update v${esc(upd.version || upd.latest || '')} is downloaded and ready to install.</div>` : ''}
+        <button type="button" id="android-update-action" class="btn ${updReady ? 'primary' : 'ghost'} block" style="margin-top:10px" ${upd.downloading || upd.checking ? 'disabled' : ''}>${upd.downloading ? 'Downloading update...' : (upd.checking ? 'Checking for updates...' : (updReady ? `Install update v${esc(upd.version || upd.latest || '')}` : 'Check for updates'))}</button>
+      </div>` : `<div class="card">
+        <div class="card-head"><h3>App updates</h3><span class="chip completed">Web app</span></div>
+        <p class="muted small" style="margin:0">The web app updates automatically from GitHub Pages. Install the Android app for background notifications and manual APK update checks.</p>
+      </div>`;
+    const installCard = !standalone ? `<div class="card install-card">
+        <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
+        <p class="muted small" style="margin:0 0 9px">${isIOS
+          ? `In Safari tap <b>Share ${AR} Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications. (iOS 16.4+ required for Web Push).`
+          : 'Add LX Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
+        ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
+        ${!isIOS && !state.installPrompt ? `<div class="notice">Open this page in Chrome, then use the browser menu <b>${String.fromCharCode(0x22EE)} ${AR} Install app / Add to Home screen</b>.</div>` : ''}
+      </div>` : '';
+    return `
+      ${pageHead('SETTINGS', 'Settings', 'App updates, phone install, pairing and account')}
+      ${updateCard}
+      ${installCard}
       <div class="card">
         <div class="card-head"><h3>Companion</h3><span class="chip completed">Paired</span></div>
         <div class="pair-mini"><span class="muted small">Pairing code</span><code>${esc(state.pair)}</code></div>
@@ -1430,7 +1445,8 @@
           <button type="button" id="repair-btn" class="btn ghost small">Change pairing code</button>
           <button type="button" id="signout-btn" class="btn danger small">Sign out</button>
         </div>
-      </div>`;
+      </div>
+      <div class="muted small" style="text-align:center;padding:4px 8px">LX Dispatch ${esc(CFG.version || '')} ${DOT} SWISS Virtual Operations</div>`;
   }
 
   // ---------- Web Push subscription ----------
@@ -1711,9 +1727,9 @@
       if (curve.length < 2) continue;
       const isSel = selected && String(f.id) === String(selected.id);
       L.polyline(curve, {
-        color: isSel ? '#ffffff' : '#aeb9c8',
-        weight: isSel ? 2.8 : 1.5,
-        opacity: isSel ? 0.95 : 0.42,
+        color: '#ffffff',
+        weight: isSel ? 2.2 : 1.5,
+        opacity: isSel ? 0.95 : 0.78,
         lineCap: 'round',
         lineJoin: 'round',
         interactive: false,
@@ -1731,7 +1747,7 @@
       const size = isSel ? 30 : 23;
       const icon = L.divIcon({
         className: 'lx-map-icon',
-        html: `<div class="lx-plane${isSel ? ' selected' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${heading.toFixed(1)}deg)"><path d="${PLANE_PATH}" fill="#e60005" stroke="#ffffff" stroke-width="1.1" stroke-linejoin="round"/></svg></div>`,
+        html: `<div class="lx-plane${isSel ? ' selected' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${heading.toFixed(1)}deg)"><path class="lx-body" d="${PLANE_PATH}"/><path class="lx-tail" d="M8.85 20.05 12 18.9l3.15 1.15 1.35 1.75-4.5-.75-4.5.75z"/></svg></div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
       });
@@ -1869,8 +1885,9 @@
           window.AndroidAlarm.checkUpdate?.();
           toast('Checking for app update...', 'ok');
         }
-        setTimeout(() => { if (state.tab === 'alerts') render(); }, 1800);
-        setTimeout(() => { if (state.tab === 'alerts') render(); }, 6000);
+        setTimeout(() => { if (state.tab === 'settings' || state.tab === 'alerts') render(); }, 1200);
+        setTimeout(() => { if (state.tab === 'settings' || state.tab === 'alerts') render(); }, 4000);
+        setTimeout(() => { if (state.tab === 'settings' || state.tab === 'alerts') render(); }, 9000);
       } catch { /* ignore */ }
     });
     const notifyDrop = $('#notify-types-drop', view);
@@ -1888,6 +1905,11 @@
         savePrefs();
         try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
         updatePrefsOnRelay().catch(() => {});
+        if (input.dataset.pref === 'auto_update' && input.checked) {
+          try { window.AndroidAlarm?.checkUpdate?.(); } catch { /* ignore */ }
+          setTimeout(() => { if (state.tab === 'settings') render(); }, 1800);
+          setTimeout(() => { if (state.tab === 'settings') render(); }, 6000);
+        }
         render();
       });
     });

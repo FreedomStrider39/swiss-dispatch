@@ -58,7 +58,7 @@ input:focus { border-color: var(--red); }
 .sync-pill.live { color: var(--green); border-color: rgba(111, 180, 60, 0.35); }
 .sync-pill.error { color: #ff7b7f; border-color: rgba(229, 72, 77, 0.4); }
 .view { padding: 14px 14px calc(92px + env(safe-area-inset-bottom)); max-width: 720px; margin: 0 auto; }
-.bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(11, 15, 22, 0.96); backdrop-filter: blur(16px); border-top: 1px solid var(--line); }
+.bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(11, 15, 22, 0.96); backdrop-filter: blur(16px); border-top: 1px solid var(--line); }
 .nav-btn { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; cursor: pointer; }
 .nav-btn svg { width: 21px; height: 21px; fill: currentColor; }
 .nav-btn.active { color: #fff; background: rgba(230, 0, 5, 0.14); }
@@ -427,8 +427,10 @@ input:focus { border-color: var(--red); }
 .leaflet-control-attribution a { color: rgba(255, 255, 255, 0.75) !important; }
 .lx-map-icon { background: transparent; border: 0; }
 .lx-plane { width: 100%; height: 100%; display: grid; place-items: center; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.75)); }
-.lx-plane svg { display: block; width: 100%; height: 100%; }
-.lx-plane.selected svg { filter: drop-shadow(0 0 5px rgba(230, 0, 5, 0.85)); }
+.lx-plane svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55)); }
+.lx-plane .lx-body { fill: #ffffff; stroke: none; }
+.lx-plane .lx-tail { fill: #e2001a; stroke: none; }
+
 .map-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
 .map-card .map-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .map-card .map-route { font-family: Consolas, monospace; font-size: 22px; font-weight: 800; line-height: 1.1; }

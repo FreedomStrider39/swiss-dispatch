@@ -229,6 +229,25 @@ def in_block(conn: sqlite3.Connection, flight: dict) -> tuple[datetime, str]:
     return parse_iso(flight["eta_utc"]), "planned"
 
 
+def return_turn_gap_min(previous: dict | None, next_flight: dict | None) -> int | None:
+    """Scheduled ground gap when ``next_flight`` is the return leg of ``previous`` on the same aircraft."""
+    if not previous or not next_flight:
+        return None
+    try:
+        if int(previous.get("dest_id") or 0) != int(next_flight.get("origin_id") or 0):
+            return None
+        if int(previous.get("origin_id") or 0) != int(next_flight.get("dest_id") or 0):
+            return None
+    except (TypeError, ValueError):
+        return None
+    prev_eta = previous.get("eta_utc")
+    next_filed = next_flight.get("filed_etd_utc")
+    if not prev_eta or not next_filed:
+        return None
+    gap = minutes_between(parse_iso(prev_eta), parse_iso(next_filed))
+    return gap if gap > 0 else None
+
+
 def coordinate_chain(
     conn: sqlite3.Connection, aircraft: dict, now: datetime
 ) -> list[dict]:
@@ -252,13 +271,19 @@ def coordinate_chain(
             turn = turnaround_for(conn, aircraft, flight["origin_id"])
             min_turn = int(turn["min_turn"])
             override = turn_override_min(previous)
+            auto_return_gap = None if override else return_turn_gap_min(previous, flight)
+            auto_return_turn = bool(auto_return_gap and auto_return_gap >= min_turn)
             if override:
                 min_turn = override
+            elif auto_return_turn:
+                min_turn = auto_return_gap
             earliest = ready + timedelta(minutes=min_turn)
             if etd < earliest:
                 shift = max(0, minutes_between(filed, earliest))
                 if override:
                     where = f" after {_label(previous)} (custom ground time)"
+                elif auto_return_turn:
+                    where = f" after {_label(previous)} (automatic return turnaround)"
                 elif turn["outstation_extra_min"]:
                     where = (
                         f" at {turn['airport_icao']} outstation: "
@@ -339,7 +364,14 @@ def turn_for(
     previous = flights[index - 1]
     turn = turnaround_for(conn, aircraft, flight["origin_id"])
     override = turn_override_min(previous)
-    min_turn = override or int(turn["min_turn"])
+    auto_return_gap = None if override else return_turn_gap_min(previous, flight)
+    auto_return_turn = bool(auto_return_gap and auto_return_gap >= int(turn["min_turn"]))
+    if override:
+        min_turn = override
+    elif auto_return_turn:
+        min_turn = auto_return_gap
+    else:
+        min_turn = int(turn["min_turn"])
     ready, basis = in_block(conn, previous)
     earliest = ready + timedelta(minutes=min_turn)
     etd = parse_iso(flight["etd_utc"])
@@ -355,6 +387,8 @@ def turn_for(
         "base_turn_min": turn["base_turn_min"],
         "outstation_extra_min": turn["outstation_extra_min"],
         "custom_min_turn": override,
+        "auto_return_turn": auto_return_turn,
+        "auto_return_turn_min": auto_return_gap if auto_return_turn else None,
         "turn_airport": turn["airport_icao"],
         "home_base": turn["home_base"],
         "home_bases": turn.get("home_bases") or [turn["home_base"]],

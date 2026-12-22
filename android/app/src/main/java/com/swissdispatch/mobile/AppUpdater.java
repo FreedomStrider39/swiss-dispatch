@@ -84,6 +84,10 @@ public final class AppUpdater {
         return false;
     }
 
+    static boolean autoUpdateEnabled(Context ctx) {
+        return RelayApi.prefs(ctx).getBoolean("pref_auto_update", false);
+    }
+
     static boolean canInstall(Context ctx) {
         if (Build.VERSION.SDK_INT >= 26) {
             try {
@@ -158,6 +162,7 @@ public final class AppUpdater {
     /** Called from the foreground relay service: check every few hours and download in background. */
     static void backgroundCheck(Context ctx) {
         Context app = ctx.getApplicationContext();
+        if (!autoUpdateEnabled(app)) return;
         SharedPreferences sp = prefs(app);
         long now = System.currentTimeMillis();
         if (now - sp.getLong("checked_at", 0L) < BACKGROUND_CHECK_MS && !isReady(app)) return;

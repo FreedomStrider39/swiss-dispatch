@@ -75,7 +75,9 @@ public class MainActivity extends Activity {
         }
         handleUpdateIntent(getIntent());
         webView.loadUrl(mobileUrlFromIntent(getIntent()));
-        AppUpdater.checkAsync(this, false, this::maybePromptUpdate);
+        if (AppUpdater.autoUpdateEnabled(this)) {
+            AppUpdater.checkAsync(this, false, this::maybePromptUpdate);
+        }
     }
 
     private void handleUpdateIntent(Intent intent) {
@@ -97,7 +99,7 @@ public class MainActivity extends Activity {
             AppUpdater.installDownloaded(this);
             return;
         }
-        maybePromptUpdate();
+        if (AppUpdater.autoUpdateEnabled(this)) maybePromptUpdate();
     }
 
     private void maybePromptUpdate() {
@@ -256,6 +258,7 @@ public class MainActivity extends Activity {
                     String key = RelayService.INT_PREF_KEYS[i];
                     if (o.has(key)) ed.putInt("pref_" + key, o.optInt(key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
+                if (o.has("auto_update")) ed.putBoolean("pref_auto_update", o.optBoolean("auto_update", false));
                 ed.apply();
             } catch (Exception ignored) {
             }
@@ -272,6 +275,7 @@ public class MainActivity extends Activity {
                     String key = RelayService.INT_PREF_KEYS[i];
                     o.put(key, RelayService.intPref(MainActivity.this, key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
+                o.put("auto_update", RelayApi.prefs(MainActivity.this).getBoolean("pref_auto_update", false));
                 o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
             } catch (Exception ignored) {
             }

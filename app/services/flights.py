@@ -992,6 +992,9 @@ def _arrival_briefing(
             "base_turn_min": turn["base_turn_min"],
             "outstation_extra_min": turn["outstation_extra_min"],
             "custom_min": turn.get("custom_turn_min"),
+            "auto_return_turn": bool(turn.get("auto_return_turn")),
+            "auto_return_turn_min": turn.get("auto_return_turn_min"),
+            "auto_return_next_flight": turn.get("auto_return_next_flight"),
             "category": cat,
             "category_label": turn["category_label"],
             "role": role,
@@ -1778,6 +1781,7 @@ def flight_payload(
     )
     next_leg_info = None
     next_row = _next_leg(conn, pf)
+    auto_return_turn_min = None
     if next_row:
         next_dest = row(
             conn, "SELECT icao, iata FROM airport WHERE id = ?", (next_row["dest_id"],)
@@ -1788,7 +1792,27 @@ def flight_payload(
             "dest_iata": next_dest.get("iata"),
             "block_min": int(next_row.get("block_min") or 0),
             "etd_utc": next_row.get("etd_utc"),
+            "filed_etd_utc": next_row.get("filed_etd_utc"),
         }
+        # Return leg on the same aircraft: automatically use the scheduled gap as the
+        # turnaround time (never below the aircraft/airport minimum). Manual overrides win.
+        if not turn_override:
+            try:
+                is_return = int(next_row.get("dest_id") or 0) == int(pf.get("origin_id") or 0)
+            except (TypeError, ValueError):
+                is_return = False
+            if is_return and pf.get("eta_utc") and next_row.get("filed_etd_utc"):
+                gap = minutes_between(parse_iso(pf["eta_utc"]), parse_iso(next_row["filed_etd_utc"]))
+                rule_min = int(dest_turn.get("min_turn") or 0)
+                if gap > 0 and gap >= rule_min:
+                    auto_return_turn_min = gap
+                    dest_turn = {
+                        **dest_turn,
+                        "min_turn": gap,
+                        "auto_return_turn": True,
+                        "auto_return_turn_min": gap,
+                        "auto_return_next_flight": next_row.get("flight_number"),
+                    }
     arrival_briefing = _arrival_briefing(
         dest_airport, dest_runways, dest_turn,
         next_leg=next_leg_info, fallback_eta_utc=pf.get("eta_utc"),
