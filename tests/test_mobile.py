@@ -329,3 +329,14 @@ def test_mobile_daily_ops_digest():
     # Another pilot's flight is not included in my digest.
     other = [{**flights[0], "pilot": {"id": "someone-else"}}]
     assert mobile._digest_event(other, "u1", local.timestamp() * 1000.0, {}) is None
+
+
+def test_mobile_pairing_qr_endpoint():
+    with TestClient(app) as client:
+        res = client.get("/api/mobile/qr")
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("image/svg+xml")
+        body = res.text
+        assert "<svg" in body and "<path" in body
+        # The token is refreshed together with /api/mobile/info (no stale QR cache).
+        assert "no-store" in res.headers.get("cache-control", "")

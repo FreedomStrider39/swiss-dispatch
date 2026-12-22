@@ -6,3 +6,4 @@ tzdata>=2024.1
 pywebview>=5.0
 pywebpush>=2.0
 SimConnect>=0.4.26
+qrcode>=7.4

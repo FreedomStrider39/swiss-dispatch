@@ -123,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         "pywebpush",
         "--hidden-import",
         "py_vapid",
+        "--collect-submodules",
+        "qrcode",
         # Native desktop window (WebView2 via pywebview + pythonnet / .NET).
         "--collect-all",
         "webview",

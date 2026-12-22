@@ -70,7 +70,31 @@ public class MainActivity extends Activity {
         if (RelayApi.hasSession(this)) {
             RelayService.start(this);
         }
-        webView.loadUrl(MOBILE_URL);
+        webView.loadUrl(mobileUrlFromIntent(getIntent()));
+    }
+
+    private static String mobileUrlFromIntent(Intent intent) {
+        if (intent == null) return MOBILE_URL;
+        Uri data = intent.getData();
+        if (data == null) return MOBILE_URL;
+        String scheme = data.getScheme();
+        String host = data.getHost();
+        String path = data.getPath();
+        if ("https".equals(scheme) && "freedomstrider39.github.io".equals(host)
+                && path != null && path.startsWith("/swiss-dispatch/mobile")) {
+            StringBuilder url = new StringBuilder(MOBILE_URL);
+            if (data.getQuery() != null) url.append('?').append(data.getQuery());
+            if (data.getFragment() != null) url.append('#').append(data.getFragment());
+            return url.toString();
+        }
+        return MOBILE_URL;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (webView != null) webView.loadUrl(mobileUrlFromIntent(intent));
     }
 
     @Override

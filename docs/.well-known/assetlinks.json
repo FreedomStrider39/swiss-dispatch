@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.swissdispatch.mobile",
+      "sha256_cert_fingerprints": [
+        "57:65:D5:41:10:8D:C1:1C:93:B3:48:C2:B7:25:A5:76:D0:03:D9:59:16:79:7D:21:27:95:D6:05:E1:AE:FB:95"
+      ]
+    }
+  }
+]

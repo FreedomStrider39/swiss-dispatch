@@ -7883,6 +7883,8 @@ async function loadMobileInfo() {
     const info = await api('/api/mobile/info');
     codeEl.textContent = info.token || 'N/A';
     if (linkEl) linkEl.href = info.pwa_url || '#';
+    const qrEl = $('#mobile-pair-qr');
+    if (qrEl) qrEl.src = `/api/mobile/qr?t=${Date.now()}`;
     const parts = [];
     parts.push(info.configured
       ? `Relay configured · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`

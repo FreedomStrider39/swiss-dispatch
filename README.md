@@ -129,9 +129,14 @@ minimal impact on sim FPS. When minimized it pauses its timers/polling; live pol
 
 **Download LX Dispatch Mobile:** [LX-Dispatch-android.apk](https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/LX-Dispatch-android.apk)
 
-1. On the desktop open **Settings → Mobile companion**, copy the pairing code.
+1. On the desktop open **Settings → Mobile companion**. A **pairing QR code** is shown there
+   (scan it with the phone camera / Google Lens — with the Android app installed the verified
+   app link opens the app and pairs automatically; otherwise it opens the pairing link).
+   You can still copy the pairing code/link manually.
 2. Install the Android APK, sign in with the **same Supabase pilot account** used on the
-   desktop, and enter the pairing code.
+   desktop, and enter the pairing code if it was not passed by the QR link.
+3. Desktop Settings/Profile/Release dialogs now sit above the Home flight map (Leaflet panes
+   can no longer push modals behind the map).
 3. Install it: Android Chrome **⋮ → Install app / Add to Home screen**; iPhone Safari
    **Share → Add to Home Screen** (iOS 16.4+ is required for Web Push).
 4. In the mobile app open **Alerts** and tap **Enable phone notifications**. Use **Send test
@@ -254,7 +259,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.5 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.6 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

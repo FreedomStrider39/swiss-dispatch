@@ -2440,7 +2440,7 @@ details[open] > summary .drop-chev {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 2500;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -6165,6 +6165,27 @@ details[open] > summary .drop-chev {
 
 
 /* Mobile companion pairing block in Settings. */
+.mobile-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin: 10px 0 4px;
+  padding: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(127, 127, 127, 0.06));
+}
+.mobile-qr {
+  flex: 0 0 auto;
+  width: 132px;
+  height: 132px;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 4px;
+  display: block;
+}
+.mobile-qr-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mobile-qr-text small { line-height: 1.45; }
 .mobile-pair-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);

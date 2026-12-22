@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import mimetypes
 import re
 import time
@@ -11,6 +12,8 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+import qrcode
+import qrcode.image.svg
 from pydantic import BaseModel
 
 from . import config
@@ -697,6 +700,27 @@ async def mobile_info() -> dict:
     """Pairing token, mobile PWA link and relay status for the desktop Settings."""
     with session() as conn:
         return mobile_service.pairing_info(conn)
+
+
+@app.get("/api/mobile/qr")
+def mobile_pair_qr() -> Response:
+    """Pairing QR code (PNG) encoding the LX Dispatch Mobile pairing link."""
+    with session() as conn:
+        info = mobile_service.pairing_info(conn)
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=10,
+        border=2,
+    )
+    qr.add_data(info["pwa_url"])
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    return Response(
+        content=img.to_string(),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
 
 
 @app.post("/api/mobile/pair/reset")
