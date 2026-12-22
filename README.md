@@ -228,6 +228,13 @@ For Android, an installable wrapper APK is built by GitHub Actions and attached 
 release as **`LX-Dispatch-android.apk`** (see the Releases page). It hosts the same mobile UI
 and adds true native behaviour:
 
+- **In-app auto-update** — the Android wrapper checks GitHub Releases on launch and every
+  few hours in the background, downloads the new `LX-Dispatch-android.apk`, verifies its
+  SHA-256 and prompts **Install update** (Android asks you to allow install unknown apps the
+  first time and to confirm the install). **Alerts & Settings** also has an **Android app
+  update** card with status / Check / Install. The PWA UI itself still updates automatically
+  from GitHub Pages, and the Windows exe checks/downloads updates automatically and offers
+  **Restart to update** in the top bar.
 - **Exact AlarmManager TOD alarm** + departure reminders at the selected lead time (or the
   legacy 10/30/60 min sequence) scheduled natively.
 - **Full-screen lock-screen alarm** with looping system alarm ringtone, vibration, STOP ALARM
@@ -280,7 +287,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.8 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.9 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

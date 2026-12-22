@@ -351,6 +351,14 @@
   // ---------- data selectors ----------
   function ownUid() { return state.session && state.session.user ? state.session.user.id : null; }
 
+  function androidUpdateStatus() {
+    try {
+      const raw = window.AndroidAlarm && window.AndroidAlarm.getUpdateStatus ? window.AndroidAlarm.getUpdateStatus() : '';
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch { return {}; }
+  }
+
   // Android wrapper bridge: hands the Supabase session/pairing to the native foreground
   // service so exact AlarmManager TOD alarms and notifications keep working in background.
   function syncNativeBridge() {
@@ -1353,6 +1361,17 @@
     const otherOn = otherGroups.reduce((n, [, items]) => n + items.filter(([k]) => state.prefs[k] !== false).length, 0);
     const standalone = nativeApp || window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
     const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    const upd = nativeApp ? androidUpdateStatus() : {};
+    const updReady = Boolean(upd.ready);
+    const updChip = updReady ? 'Ready' : (upd.downloading ? 'Downloading' : (upd.checking ? 'Checking' : (upd.available ? 'Available' : 'Up to date')));
+    const updChipCls = updReady ? 'live' : (upd.available || upd.downloading ? 'delayed' : 'completed');
+    const updCard = nativeApp ? `<div class="card">
+        <div class="card-head"><h3>Android app update</h3><span class="chip ${updChipCls}">${esc(updChip)}</span></div>
+        <p class="muted small" style="margin:0 0 9px">Installed v${esc(upd.current || CFG.version || '')}${upd.latest && upd.latest !== upd.current ? ` ? latest v${esc(upd.latest)}` : ''}. LX Dispatch checks GitHub automatically, downloads new APKs in the background and asks you to confirm the install.</p>
+        ${upd.error ? `<div class="notice warn">${esc(upd.error)}</div>` : ''}
+        ${updReady ? `<div class="notice ok">Update v${esc(upd.version || upd.latest || '')} is downloaded and ready to install.</div>` : ''}
+        <button type="button" id="android-update-action" class="btn ${updReady ? 'primary' : 'ghost'} block" ${upd.downloading || upd.checking ? 'disabled' : ''}>${updReady ? `Install update v${esc(upd.version || upd.latest || '')}` : 'Check for app update'}</button>
+      </div>` : '';
     const installCard = !standalone ? `<div class="card install-card">
         <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
         <p class="muted small" style="margin:0 0 9px">${isIOS
@@ -1363,6 +1382,7 @@
       </div>` : '';
     return `
       ${pageHead('ALERTS & SETTINGS', 'Alerts', 'Notifications, TOD wake-up alarm, MSFS remote control and app settings')}
+      ${updCard}
       ${installCard}
       <div class="card">
         <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
@@ -1840,6 +1860,19 @@
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
     $('#native-notify-settings', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
+    $('#android-update-action', view)?.addEventListener('click', () => {
+      try {
+        const st = androidUpdateStatus();
+        if (st.ready) {
+          window.AndroidAlarm.installUpdate?.();
+        } else {
+          window.AndroidAlarm.checkUpdate?.();
+          toast('Checking for app update...', 'ok');
+        }
+        setTimeout(() => { if (state.tab === 'alerts') render(); }, 1800);
+        setTimeout(() => { if (state.tab === 'alerts') render(); }, 6000);
+      } catch { /* ignore */ }
+    });
     const notifyDrop = $('#notify-types-drop', view);
     notifyDrop?.addEventListener('toggle', () => { state.alertsDropOpen = notifyDrop.open; });
     $('#test-push', view)?.addEventListener('click', () => {

@@ -3,6 +3,7 @@ package com.swissdispatch.mobile;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
+import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -29,6 +30,8 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String MOBILE_URL = "https://freedomstrider39.github.io/swiss-dispatch/mobile/";
     private WebView webView;
+    private String lastUpdatePrompted = "";
+    private boolean autoInstallPending = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,7 +73,46 @@ public class MainActivity extends Activity {
         if (RelayApi.hasSession(this)) {
             RelayService.start(this);
         }
+        handleUpdateIntent(getIntent());
         webView.loadUrl(mobileUrlFromIntent(getIntent()));
+        AppUpdater.checkAsync(this, false, this::maybePromptUpdate);
+    }
+
+    private void handleUpdateIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra("auto_install_update", false)) {
+            intent.removeExtra("auto_install_update");
+            autoInstallPending = true;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (AppUpdater.consumePendingInstall(this)) {
+            AppUpdater.installDownloaded(this);
+            return;
+        }
+        if (autoInstallPending) {
+            autoInstallPending = false;
+            AppUpdater.installDownloaded(this);
+            return;
+        }
+        maybePromptUpdate();
+    }
+
+    private void maybePromptUpdate() {
+        if (isFinishing()) return;
+        org.json.JSONObject st = AppUpdater.status(this);
+        if (!st.optBoolean("ready", false)) return;
+        String version = st.optString("version", "");
+        if (version.isEmpty() || version.equals(lastUpdatePrompted)) return;
+        lastUpdatePrompted = version;
+        new AlertDialog.Builder(this)
+                .setTitle("Update ready")
+                .setMessage("LX Dispatch v" + version + " has been auto-downloaded. Install it now?")
+                .setPositiveButton("Install update", (dialog, which) -> AppUpdater.installDownloaded(MainActivity.this))
+                .setNegativeButton("Later", null)
+                .show();
     }
 
     private static String mobileUrlFromIntent(Intent intent) {
@@ -94,6 +136,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        handleUpdateIntent(intent);
         if (webView != null) webView.loadUrl(mobileUrlFromIntent(intent));
     }
 
@@ -233,6 +276,21 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             return o.toString();
+        }
+
+        @JavascriptInterface
+        public String getUpdateStatus() {
+            return AppUpdater.status(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            runOnUiThread(() -> AppUpdater.checkAsync(MainActivity.this, true, MainActivity.this::maybePromptUpdate));
+        }
+
+        @JavascriptInterface
+        public void installUpdate() {
+            runOnUiThread(() -> AppUpdater.installDownloaded(MainActivity.this));
         }
 
         @JavascriptInterface

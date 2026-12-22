@@ -231,6 +231,10 @@ public class RelayService extends Service {
 
     private void pollOnce() {
         try {
+            AppUpdater.backgroundCheck(this);
+        } catch (Exception ignored) {
+        }
+        try {
             if (!RelayApi.hasSession(this)) return;
             JSONObject state = RelayApi.fetchState(this);
             if (state != null) handleState(state);

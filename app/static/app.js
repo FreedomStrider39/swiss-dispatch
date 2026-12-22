@@ -2594,23 +2594,27 @@ function legProgress(f) {
     };
   }
 
-  // Not landed yet: parked at the start until actually airborne.
-  const grounded = ['scheduled', 'boarding', 'taxi'].includes(status);
+  // Not landed yet: parked at the start until the aircraft is actually airborne.
+  // A planned ETD passing on the clock (or a gate/taxi state) must never move the plane.
+  const grounded = ['scheduled', 'boarding', 'taxi', 'on_stand', 'delayed', 'cancelled'].includes(status);
+  const posGround = t && t.position && typeof t.position === 'object'
+    ? t.position.on_ground
+    : undefined;
+  const posAirborne = posGround === false || posGround === 0 || posGround === '0' || posGround === 'false';
+  const airborne = Number.isFinite(offMs) || status === 'airborne' || (posAirborne && !grounded);
   let startMs = NaN;
   if (Number.isFinite(offMs)) startMs = offMs;                  // actual take-off time
-  else if (grounded || Number.isFinite(outMs)) startMs = NaN;   // on the ground: not airborne yet
-  else if (Number.isFinite(etdMs)) startMs = etdMs;             // no tracker signal: planned off-blocks
-  const airborne = Number.isFinite(offMs) || status === 'airborne' || !hasTrack;
+  else if (airborne && Number.isFinite(etdMs)) startMs = etdMs;  // airborne without an off time yet
   if (!Number.isFinite(startMs) || !Number.isFinite(plannedEnd) || plannedEnd <= startMs || !airborne) {
-    let title = 'Flight progression';
+    let title = 'Not airborne yet — waiting for take-off';
     if (grounded || Number.isFinite(outMs)) {
-      const what = status === 'taxi' ? 'taxiing' : status === 'boarding' ? 'boarding' : 'off-blocks';
+      const what = status === 'taxi' ? 'taxiing' : (status === 'boarding' || status === 'on_stand') ? 'boarding' : 'off-blocks';
       const when = Number.isFinite(outMs)
         ? ` ${fmtZulu(t.out_utc)}`
         : (Number.isFinite(etdMs) ? ` · planned ${fmtZulu(f.etd_utc)}` : '');
       title = `Not airborne yet — ${what}${when}`;
     } else if (Number.isFinite(etdMs) && nowMs < etdMs) {
-      const until = Math.max(0, Math.round((startMs - nowMs) / 60000));
+      const until = Math.max(0, Math.round((etdMs - nowMs) / 60000));
       title = `Not airborne yet — take-off in ${fmtFlightMinutes(until)}`;
     }
     return {
