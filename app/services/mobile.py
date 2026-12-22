@@ -51,9 +51,9 @@ PROFILE_ROW_KEY = "mobile_profile_row_id"
 PROFILE_HASH_KEY = "mobile_profile_hash"
 TIMING_MARKS_KEY = "mobile_timing_marks"
 NOTIFIED_KEY = "mobile_notified"
-WORKER_SECONDS = 4.0
+WORKER_SECONDS = 1.5
 SUBS_REFRESH_SECONDS = 15.0
-TRACKER_INTERVAL = 3.0
+TRACKER_INTERVAL = 1.0
 STATE_KIND_PREFIX = "mobile_state_"
 PUSH_KIND_PREFIX = "mobile_push_"
 CMD_KIND_PREFIX = "mobile_cmd_"
@@ -596,6 +596,14 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
             effective_ratio = rem_plan_s / rem_s
         eta_ms = now_ms + rem_s * 1000.0 + taxi_in_s * 1000.0
         out["etaSource"] = "live"
+        tracker_eta_ms = (
+            est_in_ms
+            if math.isfinite(est_in_ms)
+            else (est_on_ms + taxi_in_s * 1000.0 if math.isfinite(est_on_ms) else float("nan"))
+        )
+        if math.isfinite(tracker_eta_ms) and tracker_eta_ms > now_ms - 60000.0:
+            eta_ms = tracker_eta_ms
+            out["etaSource"] = "tracker"
         if tod_idx > 0:
             tod_dist_nm = tod_d_nm
             if along_nm >= tod_d_nm - 0.5:
@@ -1006,7 +1014,19 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "profile_hash": profile_hash,
         "vapid_public_key": public_b64,
         "flights": flight_snaps,
-        "tracker": tracker_health(),
+        "tracker": (
+            (lambda th: (
+                {**th, "error": None}
+                if (not any(
+                        str(f.get("status") or "") == "live"
+                        and not (f.get("track") or {}).get("on_utc")
+                        and not (f.get("track") or {}).get("in_utc")
+                        and str((f.get("track") or {}).get("status") or "").lower() not in ("landed", "in_block", "cancelled", "diverted")
+                        for f in flight_snaps)
+                    and "not found" in str(th.get("error") or "").lower())
+                else th
+            ))(tracker_health())
+        ),
         "gsx": {
             "available": bool(gsx.get("available")),
             "phase": gsx.get("phase") or "",

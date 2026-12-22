@@ -104,10 +104,6 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>
           Fleet
         </button>
-        <button type="button" class="nav-tab" role="tab" id="nav-assistant" data-tab="assistant" aria-controls="tab-assistant" aria-selected="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>
-          Assistant
-        </button>
       </div>
     </nav>
   </header>
@@ -175,7 +171,7 @@
                   <span class="map-menu-label">Layers</span>
                   <div class="map-menu-row" role="group" aria-label="Map layers">
                     <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
-                    <button type="button" class="map-btn" id="map-satellite-toggle" data-map-layer="satellite" aria-pressed="false" title="Satellite imagery base map (Esri World Imagery)">Satellite</button>
+                    
                   </div>
                 </div>
                 <div class="map-menu-section" data-map-zoom-section>
@@ -193,7 +189,7 @@
               <div class="map-list" id="map-list"></div>
             </aside>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layers: RainViewer radar, Esri satellite</div>
+          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layer: RainViewer radar</div>
         </section>
       </div>
     </section>
@@ -371,54 +367,22 @@
           <input id="fleet-search" class="fleet-search" type="search" placeholder="Search registration, type, MSN or operator…" aria-label="Search fleet" autocomplete="off" spellcheck="false" />
         </div>
 
+        <div class="fleet-view-tabs" role="tablist" aria-label="Fleet view">
+          <button type="button" class="fleet-view-tab active" data-fleet-view="list" role="tab" aria-selected="true">List</button>
+          <button type="button" class="fleet-view-tab" data-fleet-view="map" role="tab" aria-selected="false">Map</button>
+        </div>
+
+        <div id="fleet-map-view" class="fleet-map-view hidden">
+          <div class="fleet-map-stage">
+            <div id="fleet-map" class="flight-map fleet-map" aria-label="Fleet map showing where active aircraft are stationed"></div>
+          </div>
+          <aside id="fleet-map-side" class="fleet-map-side" aria-label="Active aircraft"></aside>
+        </div>
+
         <div id="fleet-board" class="fleet-groups"><div class="empty">Loading…</div></div>
       </div>
     </section>
 
-    <!-- ============================== ASSISTANT ============================== -->
-    <section id="tab-assistant" class="tab-panel" role="tabpanel" aria-labelledby="nav-assistant">
-      <div class="page-wrap assistant-wrap">
-        <header class="fleet-header">
-          <div>
-            <span class="page-eyebrow">SWISS · Dispatcher Assistant</span>
-            <h1>Assistant</h1>
-            <p class="page-sub">Plan flights, organise your day, or ask anything about your schedule, delays and turnarounds.</p>
-          </div>
-          <div class="page-actions">
-            <button type="button" id="assistant-clear" class="btn ghost">Clear chat</button>
-          </div>
-        </header>
-
-        <section class="panel assistant-panel" aria-label="Chat with the dispatcher assistant">
-          <div class="assistant-top">
-            <div class="assistant-id">
-              <span class="assistant-avatar" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M4.2 7.5l2.6 1.5"/><path d="M17.2 15l2.6 1.5"/><path d="M4.2 16.5l2.6-1.5"/><path d="M17.2 9l2.6-1.5"/><circle cx="12" cy="12" r="3"/></svg>
-              </span>
-              <div>
-                <strong>Dispatcher Assistant</strong>
-              </div>
-            </div>
-            <span class="badge dim" id="assistant-model">NVIDIA NIM</span>
-          </div>
-
-          <div id="assistant-messages" class="assistant-messages" aria-live="polite"></div>
-
-          <div id="assistant-suggestions" class="assistant-suggestions" aria-label="Suggested prompts">
-            <button type="button" class="assistant-chip" data-assistant-prompt="Plan tomorrow's flying for me">Plan tomorrow's flying</button>
-            <button type="button" class="assistant-chip" data-assistant-prompt="What should I do next and why?">What should I do next?</button>
-            <button type="button" class="assistant-chip" data-assistant-prompt="Explain my delays and turnarounds today">Explain my delays</button>
-            <button type="button" class="assistant-chip" data-assistant-prompt="Suggest a short rotation for HB-IJB using airports I have">Suggest a rotation</button>
-          </div>
-
-          <form id="assistant-form" class="assistant-form" autocomplete="off">
-            <textarea id="assistant-input" rows="1" maxlength="2000" placeholder="Message the dispatcher assistant… (Shift+Enter for a new line)" aria-label="Message the dispatcher assistant"></textarea>
-            <button type="submit" id="assistant-send" class="btn primary">Send</button>
-          </form>
-          <p class="assistant-foot muted small">The assistant can file, amend and cancel flights, and change settings or aircraft gaps when you ask. It never changes API keys.</p>
-        </section>
-      </div>
-    </section>
   </main>
 
   <footer class="footer">
@@ -430,6 +394,7 @@
         <strong>SWISS Dispatch</strong>
         <p>Personal OCC-style dispatch for SWISS sim flying — manual or SimBrief-imported flight plan filing with automatic turnaround coordination. All times UTC (Z) unless marked local (LT). Not affiliated with or endorsed by Swiss International Air Lines.</p>
       </div>
+      <span id="app-version" class="footer-version" title="SWISS Dispatch version"></span>
     </div>
   </footer>
 
@@ -468,21 +433,6 @@
           <label>SimBrief Pilot ID
             <input name="simbrief_user" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456" />
             <small class="muted">Used to import your latest SimBrief OFP on the Flight Plan tab and for the OFP fetch link.</small>
-          </label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Dispatcher Assistant · NVIDIA NIM</legend>
-          <label>NVIDIA API key
-            <span class="key-row">
-              <input name="nvidia_api_key" type="password" autocomplete="new-password" placeholder="nvapi-…" />
-              <button type="button" class="btn tiny ghost hidden" data-clear-secret="nvidia_api_key">Clear saved</button>
-            </span>
-            <small class="muted">Create an API key at <code>build.nvidia.com</code>. Stored locally in <code>dispatch.db</code> and never sent back to the browser.</small>
-          </label>
-          <label>Model
-            <input name="nvidia_model" type="text" spellcheck="false" placeholder="meta/llama-3.3-70b-instruct" />
-            <small class="muted">Any NVIDIA NIM chat model ID available to your key (default <code>meta/llama-3.3-70b-instruct</code>).</small>
           </label>
         </fieldset>
 

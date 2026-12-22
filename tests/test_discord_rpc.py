@@ -62,16 +62,18 @@ def _live_flight():
     }
 
 
-def test_discord_live_activity_has_operating_status_and_gate():
+def test_discord_live_activity_elevatex_style():
     now = time.time() * 1000
     act = build_activity([_live_flight()], now)
-    assert act["details"].startswith("Operating LX1165")
-    assert "STR → ZRH" in act["details"]
-    assert "Gate 14 → A9" in act["state"]
-    assert "ON TIME" in act["state"]
-    assert "ETA " in act["state"]
-    assert act["assets"]["large_image"] == "swiss_dispatch"
-    assert act["timestamps"]["end"] > now / 1000
+    assert act["details"].startswith("LX1165")
+    assert "STR-ZRH" in act["details"]
+    assert "HB-JCG" in act["details"]
+    assert act["assets"]["large_image"] == "mweb-swiss_1_"
+    assert act["timestamps"]["start"] > 0
+    states = {build_activity([_live_flight()], now + off)["state"] for off in (0, 10000, 20000)}
+    assert any("NM remaining" in s for s in states)
+    assert any(s.startswith("Overhead ") for s in states)
+    assert any(s.startswith("Estimated time en-route:") for s in states)
 
 
 def test_discord_idle_lines_rotate_when_no_live_flight():
@@ -111,7 +113,7 @@ def test_discord_ipc_handshake_and_set_activity_framing():
     assert frames[1][0] == 1 and frames[1][1]["cmd"] == "SET_ACTIVITY"
     assert frames[1][1]["args"]["activity"] == activity
     assert frames[2][1]["cmd"] == "SET_ACTIVITY"
-    assert "activity" not in frames[2][1]["args"]
+    assert frames[2][1]["args"].get("activity") is None
 
 
 def test_discord_rpc_settings_toggle():

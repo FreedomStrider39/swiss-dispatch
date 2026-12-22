@@ -72,11 +72,6 @@ SUPABASE_ANON_KEY = os.getenv(
 ).strip()
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
-# Dispatcher Assistant · NVIDIA NIM (OpenAI-compatible chat completions).
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "").strip()
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct").strip()
-NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
-
 
 def _default_pilot_name() -> str:
     # The base build carries no personal data: the pilot name stays empty until a pilot
@@ -93,4 +88,4 @@ DISCORD_RPC_ENABLED = os.getenv("DISCORD_RPC", "1").strip().lower() not in (
 )
 
 # Minimum seconds between tracker polls (unless an "at" sim clock is passed).
-TRACKER_TTL_SEC = int(os.getenv("DISPATCH_TRACKER_TTL", "3"))
+TRACKER_TTL_SEC = int(os.getenv("DISPATCH_TRACKER_TTL", "1"))

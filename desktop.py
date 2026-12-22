@@ -181,6 +181,35 @@ def _window_icon() -> str | None:
     return None
 
 
+def _cleanup_webview_children() -> None:
+    """Kill any WebView2 child processes tied to Dispatch's own profile after exit.
+
+    Only processes whose command line contains %LOCALAPPDATA%\\SWISSDispatch\\webview are
+    touched, so Windows Search / Widgets / other WebView2 apps are never affected.
+    """
+    if os.name != "nt":
+        return
+    profile = _storage_dir("webview")
+    if not profile:
+        return
+    profile_esc = profile.replace("'", "''")
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | "
+        f"Where-Object {{ $_.CommandLine -like '*{profile_esc}*' }} | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _storage_dir(name: str) -> str:
     """Persistent profile folder for the app window (keeps localStorage: briefing notes, chat).
 
@@ -259,7 +288,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
         storage = _storage_dir("webview")
         webview.start(
             gui="edgechromium",
-            private_mode=False,  # keep localStorage (briefing notes, assistant chat)
+            private_mode=False,  # keep localStorage (briefing notes, UI preferences)
             storage_path=storage or None,
             icon=icon,
         )
@@ -717,6 +746,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
         thread.join(timeout=3)
+        _cleanup_webview_children()
         if _is_frozen() and sys.stdin is not None:
             try:
                 input("Press Enter to close...")
@@ -752,6 +782,8 @@ def main(argv: list[str] | None = None) -> int:
         thread.join(timeout=8)
     except KeyboardInterrupt:
         pass
+    # Make sure closing the window leaves no WebView2/renderer children behind.
+    _cleanup_webview_children()
     return 0
 
 

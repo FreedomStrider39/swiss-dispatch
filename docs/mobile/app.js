@@ -262,7 +262,7 @@
     const labels = {
       on_stand: 'ON STAND', pushback: 'PUSHBACK', taxi_out: 'TAXI', takeoff: 'TAKEOFF',
       climbing: 'CLIMBING', cruise: 'CRUISE', descent: 'DESCENT', approach: 'APPROACH',
-      landing: 'LANDING', taxi_in: 'TAXI', at_stand: 'AT STAND',
+      landing: 'LANDED', taxi_in: 'TAXI', at_stand: 'AT STAND',
     };
     let phase = 'on_stand';
     if (Number.isFinite(inMs) || track === 'in_block') phase = 'at_stand';
@@ -286,14 +286,22 @@
         }
         const lowNear = (Number.isFinite(agl) && agl <= 6000 && (!Number.isFinite(distNm) || distNm <= 35))
           || (Number.isFinite(distNm) && distNm <= 15 && (!Number.isFinite(agl) || agl <= 12000));
-        if (Number.isFinite(vs) && vs <= -300) phase = lowNear ? 'approach' : 'descent';
-        else if (Number.isFinite(vs) && vs >= 300) phase = 'climbing';
-        else if (lowNear && Number.isFinite(agl) && agl <= 3000 && (!Number.isFinite(gs) || gs < 300)) phase = 'approach';
+        const stageNow = String(fc.stage || '').toUpperCase();
+        const todPassedNow = Boolean(fc.todPassed);
+        const under10k = Number.isFinite(alt) ? alt < 10000 : (Number.isFinite(agl) && agl < 10000);
+        if (Number.isFinite(gs) && gs <= 100 && (onGround || lowNear
+          || (Number.isFinite(agl) && agl <= 1500)
+          || (Number.isFinite(distNm) && distNm <= 10))) phase = 'landing';
+        else if (Number.isFinite(vs) && vs < -200) phase = under10k ? 'approach' : 'descent';
+        else if (Number.isFinite(vs) && vs < 0 && under10k) phase = 'approach';
+        else if (Number.isFinite(vs) && vs > 1000) phase = 'climbing';
+        else if (lowNear && under10k) phase = 'approach';
+        else if (todPassedNow || stageNow.startsWith('DSC') || stageNow.startsWith('APP')) phase = under10k ? 'approach' : 'descent';
         else {
           let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
           const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
           if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
-          if (String(fc.stage || '').toUpperCase().startsWith('CLB')
+          if (stageNow.startsWith('CLB')
             || (Number.isFinite(cruiseAlt) && cruiseAlt > 0 && Number.isFinite(alt) && alt < cruiseAlt - 400)) phase = 'climbing';
           else phase = 'cruise';
         }
@@ -301,8 +309,8 @@
     } else {
       if (g === 'pushback') phase = 'pushback';
       else if (Number.isFinite(outMs) || track === 'taxi') {
-        if (g !== 'stand') phase = (onGround && Number.isFinite(gs) && gs > 50) ? 'takeoff' : 'taxi_out';
-      } else if (onGround && Number.isFinite(gs) && gs > 50) phase = 'takeoff';
+        if (g !== 'stand') phase = (onGround && Number.isFinite(gs) && gs > 45) ? 'takeoff' : 'taxi_out';
+      } else if (onGround && Number.isFinite(gs) && gs > 45) phase = 'takeoff';
     }
     if (phase === 'on_stand') {
       if (g === 'stand' && gsxRaw) return gsxRaw.toUpperCase();
@@ -511,7 +519,7 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     clearInterval(state.weatherTimer);
-    state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
+    state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 2000);
     state.weatherTimer = setInterval(toggleWeatherPane, 8000);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;
@@ -734,7 +742,12 @@
   function liveTrackerMissing() {
     const tr = (state.snap && state.snap.tracker) || null;
     if (!tr || tr.detected !== false) return null;
-    const live = ownFlights().filter((f) => f.status === 'live');
+    const live = ownFlights().filter((f) => {
+      if (f.status !== 'live') return false;
+      const tr = f.track || {};
+      if (tr.on_utc || tr.in_utc) return false;
+      return !['landed', 'in_block', 'cancelled', 'diverted'].includes(String(tr.status || '').toLowerCase());
+    });
     if (!live.length) return null;
     const name = String(tr.name || '').toLowerCase() === 'volanta' ? 'Volanta' : 'ElevateX';
     return { name, error: tr.error || '', flights: live };
@@ -1084,12 +1097,13 @@
     return parts.join(' · ');
   }
   function countdownRemainingHtml(f, now, schedMs, extraClass = '') {
+    const t = f.track || {};
     const fc = f.forecast || {};
     let etaMs = Number(fc.etaMs);
     if (!Number.isFinite(etaMs)) etaMs = schedMs;
-    const remMs = etaMs - now;
-    const overdue = remMs < 0;
-    return `<div class="countdown-secondary${extraClass ? ' ' + extraClass : ''}"><div class="countdown-label">${overdue ? 'Flight time overdue' : 'Flight time remaining'}</div><div class="countdown">${esc(fmtDuration(Math.abs(remMs)))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
+    const arrived = f.status === 'completed' || Boolean(t.on_utc) || Boolean(t.in_utc);
+    const remMs = arrived ? 0 : Math.max(0, etaMs - now);
+    return `<div class="countdown-secondary${extraClass ? ' ' + extraClass : ''}"><div class="countdown-label">Flight time remaining</div><div class="countdown">${esc(fmtDuration(remMs))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
   }
   function countdownBlock(f) {
     const now = Date.now();

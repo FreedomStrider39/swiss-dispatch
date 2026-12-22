@@ -40,8 +40,6 @@ _RUNTIME_OVERRIDE_KEYS = (
     "elevatex_api_key",
     "volanta_username",
     "volanta_api_token",
-    "nvidia_api_key",
-    "nvidia_model",
     "discord_rpc",
     "cloud_access_token",
     "cloud_refresh_token",

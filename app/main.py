@@ -23,7 +23,6 @@ from . import updater as updater_service
 from .db import init_db, row, rows, session, set_setting
 from .services import airframes as airframes_service
 from .services import applog
-from .services import assistant as assistant_service
 from .services import cloud as cloud_service
 from .services import discord_rpc as discord_rpc_service
 from .services import flights as flights_service
@@ -51,7 +50,7 @@ MILESTONE_KEYS = (
     "close_offset_min",
     "push_offset_min",
 )
-SECRET_SETTING_KEYS = ("elevatex_api_key", "volanta_api_token", "nvidia_api_key")
+SECRET_SETTING_KEYS = ("elevatex_api_key", "volanta_api_token")
 TEXT_SETTING_KEYS = (
     "pilot_name",
     "simbrief_user",
@@ -60,8 +59,6 @@ TEXT_SETTING_KEYS = (
     "elevatex_api_key",
     "volanta_username",
     "volanta_api_token",
-    "nvidia_api_key",
-    "nvidia_model",
 )
 
 
@@ -162,8 +159,6 @@ class SettingsPatch(BaseModel):
     elevatex_api_key: str | None = None
     volanta_username: str | None = None
     volanta_api_token: str | None = None
-    nvidia_api_key: str | None = None
-    nvidia_model: str | None = None
     discord_rpc: bool | None = None
 
 
@@ -224,15 +219,6 @@ class ReleaseIn(BaseModel):
     signature_image: str | None = None
 
 
-class AssistantMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str
-
-
-class AssistantChatIn(BaseModel):
-    messages: list[AssistantMessage]
-
-
 class ClientLogIn(BaseModel):
     level: str | None = None
     message: str | None = None
@@ -259,7 +245,6 @@ def _settings_payload(conn) -> dict:
             "elevatex_api_key": bool(runtime_settings.elevatex_api_key(conn)),
             "volanta_username": bool(runtime_settings.volanta_username(conn)),
             "volanta_api_token": bool(runtime_settings.volanta_api_token(conn)),
-            "nvidia_api_key": bool(runtime_settings.nvidia_api_key(conn)),
         },
         "stored_secrets": {key: bool(raw.get(key)) for key in SECRET_SETTING_KEYS},
         "env_defaults": runtime_settings.env_defaults(),
@@ -298,6 +283,9 @@ def _cloud_pre(conn, include_flights: bool = True) -> None:
         raise HTTPException(status_code=401, detail="Sign in with your pilot profile first.")
     try:
         cloud_service.pull(conn, include_flights=include_flights)
+        # Release the SQLite write transaction before the endpoint awaits network work /
+        # holds the connection open (otherwise other requests can hit database is locked).
+        conn.commit()
     except cloud_service.CloudError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -307,6 +295,7 @@ def _cloud_post(conn, deleted_flight_ids: list[str] | None = None) -> str | None
         return None
     try:
         cloud_service.sync_after_mutation(conn, deleted_flight_ids=deleted_flight_ids)
+        conn.commit()
         return None
     except cloud_service.CloudError as exc:
         return str(exc)
@@ -523,8 +512,6 @@ def meta() -> dict:
         volanta_configured = bool(runtime_settings.volanta_username(conn))
         cloud_user = cloud_service.current_user(conn)
         pilot_name = (cloud_user or {}).get("display_name") or runtime_settings.pilot_name(conn)
-        assistant_configured = bool(runtime_settings.nvidia_api_key(conn))
-        assistant_model = runtime_settings.nvidia_model(conn)
         auth = cloud_service.status(conn)
         auth["cloud_error"] = cloud_error
         profile = _profile_payload(conn)
@@ -551,10 +538,9 @@ def meta() -> dict:
         "simbrief_configured": simbrief_configured,
         "elevatex_configured": elevatex_configured,
         "volanta_configured": volanta_configured,
-        "assistant_configured": assistant_configured,
-        "assistant_model": assistant_model,
         "auth": auth,
         "profile": profile,
+        "version": app_version(),
     }
 
 
@@ -855,7 +841,8 @@ async def get_flights(
                     break
                 except TrackerError as exc:
                     tracker_error = str(exc)
-                    applog.log(f"Tracker error polling {aircraft.get('reg')}: {exc}", "WARNING")
+                    if "not found" not in tracker_error.lower():
+                        applog.log(f"Tracker error polling {aircraft.get('reg')}: {exc}", "WARNING")
                     break
 
             # GSX: once the aircraft is parked at the stand after landing, complete the
@@ -898,6 +885,26 @@ async def get_flights(
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
         items = flights_service.list_flights(conn, clock, reg)
+        suppressed_user_error = False
+
+        # Only surface a wrong-ID warning while a flight is actually still flying; an
+        # idle pilot or an arrived flight (landed / awaiting deboarding / completed)
+        # is no longer in ElevateX/Volanta's active feed.
+        def _still_flying(item):
+            if str(item.get("status") or "") != "live":
+                return False
+            tr = item.get("track") or {}
+            if tr.get("on_utc") or tr.get("in_utc"):
+                return False
+            if str(tr.get("status") or "").lower() in ("landed", "in_block", "cancelled", "diverted"):
+                return False
+            return True
+
+        _no_flying = not any(_still_flying(f) for f in items)
+        if tracker_error and "not found" in tracker_error.lower() and ("user" in tracker_error.lower() or "username" in tracker_error.lower()):
+            if _no_flying:
+                tracker_error = None
+                suppressed_user_error = True
         floors = flights_service.live_floors(conn, clock)
         if reg:
             wanted_reg = str(reg).strip().upper()
@@ -908,6 +915,10 @@ async def get_flights(
         auth_state = cloud_service.status(conn)
     health = tracker_health()
     health["name"] = tracker_name
+    _health_err_l = str(health.get("error") or "").lower()
+    if "not found" in _health_err_l and ("user" in _health_err_l or "username" in _health_err_l):
+        if suppressed_user_error or _no_flying:
+            health["error"] = None
     if tracker_error:
         health["error"] = tracker_error
         health["detected"] = False
@@ -923,35 +934,6 @@ async def get_flights(
         },
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
     }
-
-
-@app.post("/api/assistant/chat")
-async def assistant_chat(payload: AssistantChatIn) -> dict:
-    """Chat with the dispatcher assistant via NVIDIA NIM."""
-    messages: list[dict] = []
-    for item in payload.messages:
-        content = (item.content or "").strip()
-        if not content:
-            continue
-        if len(content) > 4000:
-            raise HTTPException(
-                status_code=400,
-                detail="Message is too long (maximum 4000 characters).",
-            )
-        messages.append({"role": item.role, "content": content})
-    if not messages or messages[-1]["role"] != "user":
-        raise HTTPException(status_code=400, detail="Send a message to the assistant.")
-    messages = messages[-24:]
-    with session() as conn:
-        _cloud_pre(conn)
-        try:
-            result = await assistant_service.chat(conn, messages)
-        except assistant_service.AssistantError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        cloud_error = _cloud_post(conn) if result.get("changed") else None
-    if cloud_error:
-        result["cloud_error"] = cloud_error
-    return result
 
 
 @app.get("/api/metar")
@@ -1251,11 +1233,6 @@ def patch_settings(payload: SettingsPatch) -> dict:
                         status_code=400,
                         detail="Volanta username may only contain letters, numbers, dots, underscores and hyphens.",
                     )
-            if key == "nvidia_model" and len(text) > 100:
-                raise HTTPException(
-                    status_code=400,
-                    detail="NVIDIA model ID must be at most 100 characters.",
-                )
             if text == "":
                 # Empty means "clear the override and fall back to .env / default".
                 conn.execute("DELETE FROM settings WHERE key = ?", (key,))

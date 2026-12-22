@@ -1010,7 +1010,7 @@ def _arrival_briefing(
             "limited_handling": turn["limited_handling"],
         },
         "turnaround_plan": plan,
-        # Legacy flat lists kept for API/assistant compatibility.
+        # Legacy flat lists kept for API compatibility.
         "tasks": [item["name"] for item in standard],
         "tasks_as_required": [item["name"] for item in additional if item["required"]],
         "notes": plan["notes"],
@@ -2605,6 +2605,7 @@ async def import_simbrief(
     dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
     base_origin = str(origin_row.get("icao") or "").upper()
     base_dest = str(dest_row.get("icao") or "").upper()
+    conn.commit()  # release any SQLite read/write lock before awaiting SimBrief
     payload = await _fetch_matching_ofp(conn, flight_id, base, pilot, static_only=static_only)
 
     fleet = rows(
@@ -2662,6 +2663,7 @@ async def refresh_ofp_plan(
     pilot = runtime_settings.simbrief_user(conn)
     if not pilot:
         raise ValueError("Set your SimBrief Pilot ID in Settings to load the OFP wind/TOD plan.")
+    conn.commit()  # release any SQLite lock before awaiting SimBrief
     payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
     plan = simbrief_service.extract_ofp_plan(payload)
     if not plan:

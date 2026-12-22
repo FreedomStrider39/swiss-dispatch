@@ -209,9 +209,9 @@ class DiscordIPC:
     def set_activity(self, activity: dict | None) -> None:
         if not self.connected:
             raise ConnectionError("Discord IPC is not connected")
-        args: dict[str, Any] = {"pid": os.getpid()}
-        if activity is not None:
-            args["activity"] = activity
+        # Always send the activity key; Discord expects activity:null to clear the
+        # presence cleanly when Dispatch closes.
+        args: dict[str, Any] = {"pid": os.getpid(), "activity": activity}
         payload = {
             "cmd": "SET_ACTIVITY",
             "args": args,
@@ -332,7 +332,7 @@ def _clip(text: str, limit: int = 128) -> str:
 
 def _assets() -> dict:
     return {
-        "large_image": "swiss_dispatch",
+        "large_image": "mweb-swiss_1_",
         "large_text": "SWISS Dispatch",
     }
 
@@ -376,8 +376,88 @@ def idle_activity(now_ms: float | None = None) -> dict:
     }
 
 
+_GEO_CACHE: dict[tuple[float, float], tuple[float, str]] = {}
+
+
+def _reverse_geocode(lat: float, lon: float) -> str:
+    """Reverse-geocoded place for 'Overhead ?': city + country, or the sea/ocean name.
+
+    Cached by a 0.5-degree grid cell (~30 nm) so the Discord worker does not hammer
+    Nominatim; failures are cached briefly and fall back to the OFP waypoint / dest city.
+    """
+    key = (round(lat * 2) / 2, round(lon * 2) / 2)
+    now = time.time()
+    cached = _GEO_CACHE.get(key)
+    if cached and now - cached[0] < (3600 if cached[1] else 300):
+        return cached[1]
+    label = ""
+    try:
+        import httpx
+
+        res = httpx.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={
+                "format": "jsonv2", "lat": key[0], "lon": key[1],
+                "zoom": 10, "addressdetails": 1, "accept-language": "en",
+            },
+            headers={"User-Agent": "SWISSDispatch/0.15 (personal sim dispatch)"},
+            timeout=2.5,
+            follow_redirects=True,
+        )
+        if res.status_code == 200:
+            data = res.json()
+            addr = data.get("address") if isinstance(data.get("address"), dict) else {}
+            cat = str(data.get("category") or "").lower()
+            typ = str(data.get("type") or "").lower()
+            sea_types = {"sea", "ocean", "bay", "strait", "channel", "gulf", "lagoon", "sound"}
+            if cat in ("natural", "waterway") and typ in sea_types:
+                label = str(data.get("name") or addr.get("sea") or "").strip()
+            else:
+                city = (
+                    addr.get("city") or addr.get("town") or addr.get("village")
+                    or addr.get("municipality") or addr.get("city_district")
+                    or addr.get("county") or addr.get("state") or ""
+                )
+                country = addr.get("country") or ""
+                if city and country:
+                    label = f"{city}, {country}"
+                else:
+                    label = str(city or country or data.get("name") or "").strip()
+    except Exception:  # noqa: BLE001 - offline / rate limited: use waypoint fallback
+        label = ""
+    _GEO_CACHE[key] = (now, label)
+    return label
+
+
+def _location_label(f: dict) -> str:
+    """'Overhead ?' place: city + country, sea name, or nearest OFP waypoint fallback."""
+    pos = (f.get("track") or {}).get("position") or {}
+    lat, lon = _num(pos.get("lat")), _num(pos.get("lon"))
+    if math.isfinite(lat) and math.isfinite(lon):
+        place = _reverse_geocode(lat, lon)
+        if place:
+            return place
+    fixes = ((f.get("ofp_plan") or {}).get("fixes") or []) if isinstance(f.get("ofp_plan"), dict) else []
+    if math.isfinite(lat) and math.isfinite(lon) and isinstance(fixes, list):
+        best = None
+        best_d = float("inf")
+        for fix in fixes:
+            if not isinstance(fix, dict):
+                continue
+            flat, flon = _num(fix.get("lat")), _num(fix.get("lon"))
+            if not (math.isfinite(flat) and math.isfinite(flon)):
+                continue
+            d = (flat - lat) ** 2 + ((flon - lon) * math.cos(math.radians(lat))) ** 2
+            if d < best_d:
+                best_d = d
+                best = fix
+        if best is not None and best_d < 4.0:
+            return str(best.get("name") or best.get("id") or "").strip()
+    dest = f.get("dest") or {}
+    return str(dest.get("city") or dest.get("name") or _iata(dest) or "").strip()
+
 def build_activity(flights: list[dict], now_ms: float | None = None) -> dict:
-    """Build the Discord activity payload: live flight, else a rotating idle line."""
+    """Discord presence: live flight (ElevateX-style) or rotating idle lines."""
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
     live = [f for f in flights if str(f.get("status") or "") == "live"]
     live.sort(key=lambda f: str(f.get("etd_utc") or ""))
@@ -390,33 +470,55 @@ def build_activity(flights: list[dict], now_ms: float | None = None) -> dict:
         fc = flight_forecast(f, now_ms) or {}
     except Exception:  # noqa: BLE001
         fc = {}
-    flight_no = f.get("flight_number") or "LX"
-    details = f"Operating {flight_no} \u00b7 {_iata(f.get('origin'))} \u2192 {_iata(f.get('dest'))}"
-    reg = str((f.get("aircraft") or {}).get("reg") or "").strip()
-    if reg:
-        details = f"{details} ? {reg}"
-    bits = [_phase_label(f, fc), _timing_label(f)]
-    gate = _gate_text(f)
-    if gate:
-        bits.append(gate)
+    flight_no = str(f.get("flight_number") or f.get("callsign") or "LX").strip()
+    origin = _iata(f.get("origin"))
+    dest = _iata(f.get("dest"))
+    ac = f.get("aircraft") if isinstance(f.get("aircraft"), dict) else {}
+    ac_type = str(ac.get("type_icao") or ac.get("type") or "").strip()
+    reg = str(ac.get("reg") or "").strip()
+    aircraft_txt = f"{ac_type} ({reg})" if ac_type and reg else (reg or ac_type)
+    details = f"{flight_no} · {origin}-{dest}"
+    if aircraft_txt:
+        details = f"{details} · {aircraft_txt}"
+
     total_nm = _num(fc.get("totalNm"))
     along_nm = _num(fc.get("alongNm"))
-    if fc.get("airborne") and math.isfinite(total_nm) and total_nm > 0 and math.isfinite(along_nm):
-        pct = max(0, min(100, round(along_nm / total_nm * 100)))
-        bits.append(f"{pct}%")
-    eta_ms = _num(fc.get("etaMs"))
-    if not math.isfinite(eta_ms):
-        eta_ms = _ms(f.get("eta_utc"))
-    if math.isfinite(eta_ms):
-        bits.append(f"ETA {_zulu(eta_ms)}")
+    remaining_nm = _num(fc.get("remainingNm"))
+    if not math.isfinite(remaining_nm) and math.isfinite(total_nm) and math.isfinite(along_nm):
+        remaining_nm = max(0.0, total_nm - along_nm)
+    if math.isfinite(remaining_nm):
+        state_remaining = f"{int(round(remaining_nm)):,} NM remaining"
+    else:
+        state_remaining = f"En route to {dest}"
+    location = _location_label(f)
+    state_location = f"Overhead {location}" if location else ""
+    ete_min = _num(fc.get("eteMin"))
+    if not math.isfinite(ete_min):
+        eta_now = _num(fc.get("etaMs"))
+        if not math.isfinite(eta_now):
+            eta_now = _ms(f.get("eta_utc"))
+        ete_min = max(0.0, (eta_now - now_ms) / 60000.0) if math.isfinite(eta_now) else float("nan")
+    if math.isfinite(ete_min):
+        total_min = max(0, int(round(ete_min)))
+        state_ete = f"Estimated time en-route: {total_min // 60}h {total_min % 60}m"
+    else:
+        state_ete = ""
+    # Rotate like ElevateX: remaining distance -> overhead location -> estimated en-route time.
+    states = [s for s in (state_remaining, state_location, state_ete) if s]
+    state = states[int(now_ms // 10000) % len(states)] if states else state_remaining
+
     activity: dict[str, Any] = {
         "details": _clip(details),
-        "state": _clip(" ? ".join(b for b in bits if b)),
+        "state": _clip(state),
         "assets": _assets(),
         "instance": False,
     }
-    if math.isfinite(eta_ms) and eta_ms > now_ms:
-        activity["timestamps"] = {"end": int(eta_ms / 1000)}
+    t = f.get("track") or {}
+    started_ms = _ms(t.get("off_utc"))
+    if not math.isfinite(started_ms):
+        started_ms = _ms(t.get("out_utc"))
+    if math.isfinite(started_ms) and started_ms < now_ms:
+        activity["timestamps"] = {"start": int(started_ms / 1000)}
     return activity
 
 

@@ -263,6 +263,13 @@ class ElevateXTracker(Tracker):
             raise TrackerError("ElevateX returned non-JSON") from exc
 
         states = normalize_payload(payload, aircraft, user_id)
+        if not states and user_id:
+            items = _items(payload)
+            if items and not any(_matches_user(item, user_id) for item in items):
+                raise TrackerError(
+                    f"ElevateX user ID not found: '{user_id}' is not in the live feed. "
+                    "Check your ElevateX user ID or username in Settings."
+                )
         for state in states:
             if not state.observed_at:
                 state.observed_at = iso(now)
