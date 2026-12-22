@@ -15,7 +15,7 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
-body { min-height: 100vh; min-height: 100dvh; }
+body { min-height: 100vh; min-height: 100dvh; overscroll-behavior-y: none; }
 button, input { font: inherit; }
 .hidden { display: none !important; }
 a { color: var(--blue); }
@@ -58,7 +58,7 @@ input:focus { border-color: var(--red); }
 .sync-pill.live { color: var(--green); border-color: rgba(111, 180, 60, 0.35); }
 .sync-pill.error { color: #ff7b7f; border-color: rgba(229, 72, 77, 0.4); }
 .view { padding: 14px 14px calc(92px + env(safe-area-inset-bottom)); max-width: 720px; margin: 0 auto; }
-.bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(11, 15, 22, 0.96); backdrop-filter: blur(16px); border-top: 1px solid var(--line); }
+.bottom-nav { position: fixed !important; left: 0; right: 0; bottom: 0 !important; top: auto !important; z-index: 30; display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: rgba(11, 15, 22, 0.96); backdrop-filter: blur(16px); border-top: 1px solid var(--line); transform: translateZ(0); will-change: transform; }
 .nav-btn { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; cursor: pointer; }
 .nav-btn svg { width: 21px; height: 21px; fill: currentColor; }
 .nav-btn.active { color: #fff; background: rgba(230, 0, 5, 0.14); }
