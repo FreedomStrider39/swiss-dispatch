@@ -184,6 +184,13 @@ def build_prefill_url(
             if value in (None, "") or key in _PREFILL_RESERVED:
                 continue
             params.append((key, str(value)))
+    # Always request the detailed navlog and SimBrief Runway Analysis/TLR so the imported
+    # OFP carries waypoints + exact takeoff/landing PERF data for the PERF tabs.
+    sent_keys = {key for key, _ in params}
+    if "navlog" not in sent_keys:
+        params.append(("navlog", "1"))
+    if "tlr" not in sent_keys:
+        params.append(("tlr", "1"))
     # Flight planner default: kilograms everywhere unless the flight explicitly says pounds.
     pounds_value = ""
     for key, value in params:

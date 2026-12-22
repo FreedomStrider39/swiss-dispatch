@@ -66,6 +66,8 @@ def test_prefill_url_contains_expected_params():
     assert query["taxiout"] == ["25"]
     assert query["taxiin"] == ["10"]
     assert query["static_id"] == ["DISPATCH_7"]
+    assert query["navlog"] == ["1"]
+    assert query["tlr"] == ["1"]
 
 
 def test_ofp_url_needs_userid():
