@@ -1687,19 +1687,20 @@ def _is_live_flight(record: dict, now: datetime) -> bool:
     return any(record.get(column) for column in LIVE_ACTUAL_COLUMNS)
 
 
-def live_floor(
+def live_floors(
     conn: sqlite3.Connection, now: datetime | None = None
-) -> dict | None:
-    """The latest live flight's ETD.
+) -> list[dict]:
+    """Active registrations: each live flight's aircraft with its last scheduled flight + turnaround.
 
-    While one of your flights is live, a newly filed leg may not be placed
-    before it in the rotation. The live flight's coordinated ETD is the floor.
+    While a registration has a live flight, a new flight plan cannot be filed on that
+    registration (or any other active registration) before the last scheduled flight for
+    that aircraft lands plus its turnaround time.
     """
     now = now or now_utc()
-    best: dict | None = None
+    active_by_aircraft: dict[int, dict] = {}
     for record in rows(
         conn,
-        "SELECT id, flight_number, callsign, etd_utc, track_status, "
+        "SELECT id, aircraft_id, flight_number, callsign, etd_utc, track_status, "
         "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json "
         "FROM flight ORDER BY etd_utc, id",
     ):
@@ -1707,14 +1708,60 @@ def live_floor(
             continue
         if not _is_live_flight(record, now):
             continue
-        etd = parse_iso(record["etd_utc"])
-        if best is None or etd > parse_iso(best["etd_utc"]):
-            best = {
-                "flight_id": record["id"],
-                "flight_number": record["flight_number"] or record["callsign"],
-                "etd_utc": iso(etd),
-            }
-    return best
+        active_by_aircraft[int(record["aircraft_id"])] = record
+    out: list[dict] = []
+    for aircraft_id, live in active_by_aircraft.items():
+        ac_row = row(conn, "SELECT * FROM aircraft WHERE id = ?", (aircraft_id,))
+        if not ac_row:
+            continue
+        legs = chain.chain_flights(conn, aircraft_id)
+        if not legs:
+            continue
+        last = legs[-1]
+        try:
+            eta = parse_iso(last["eta_utc"])
+        except (TypeError, ValueError):
+            eta = parse_iso(last["etd_utc"])
+        override = chain.turn_override_min(last)
+        turn = chain.turnaround_for(conn, ac_row, last["dest_id"])
+        turn_min = override if override else int(turn["min_turn"])
+        unlock = eta + timedelta(minutes=turn_min)
+        dest_ap = row(conn, "SELECT icao, iata, tz FROM airport WHERE id = ?", (last["dest_id"],)) or {}
+        dest_tz = dest_ap.get("tz") or "UTC"
+        unlock_local = unlock.astimezone(ZoneInfo(dest_tz)).strftime("%H:%M")
+        out.append({
+            "aircraft_id": aircraft_id,
+            "registration": ac_row["reg"],
+            "flight_id": live["id"],
+            "flight_number": live["flight_number"] or live["callsign"],
+            "etd_utc": iso(parse_iso(live["etd_utc"])),
+            "last_flight_id": last["id"],
+            "last_flight_number": last["flight_number"] or last["callsign"],
+            "last_etd_utc": last["etd_utc"],
+            "last_eta_utc": iso(eta),
+            "turnaround_min": turn_min,
+            "turnaround_airport": dest_ap.get("iata") or dest_ap.get("icao") or turn.get("airport_icao") or "",
+            "turnaround_airport_icao": dest_ap.get("icao") or turn.get("airport_icao") or "",
+            "turnaround_tz": dest_tz,
+            "unlock_utc": iso(unlock),
+            "unlock_local": unlock_local,
+        })
+    return out
+
+
+def live_floor(
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+    aircraft_id: int | None = None,
+) -> dict | None:
+    """Active-registration lock for one aircraft (or the latest active registration)."""
+    floors = live_floors(conn, now)
+    if aircraft_id is not None:
+        for floor in floors:
+            if int(floor.get("aircraft_id") or 0) == int(aircraft_id):
+                return floor
+        return None
+    return floors[-1] if floors else None
 
 
 def _enforce_live_floor(
@@ -1723,18 +1770,25 @@ def _enforce_live_floor(
     now: datetime,
     base: dict | None = None,
 ) -> None:
-    floor = live_floor(conn, now)
+    aircraft_id = fields["aircraft"]["id"]
+    floor = live_floor(conn, now, aircraft_id)
     if not floor:
         return
     filed = fields["filed_etd_utc"]
     # Allow non-time edits to an existing leg that was already filed before
-    # the live flight; only reject newly placing/ moving a leg earlier.
+    # the unlock time; only reject newly placing/moving a leg earlier.
     if base is not None and base["filed_etd_utc"] == filed:
         return
-    if parse_iso(filed) < parse_iso(floor["etd_utc"]):
+    if parse_iso(filed) < parse_iso(floor["unlock_utc"]):
+        reg = floor.get("registration") or fields["aircraft"].get("reg") or "this aircraft"
+        unlock_z = floor["unlock_utc"][11:16].replace(":", "") + "Z"
+        eta_z = str(floor.get("last_eta_utc") or "")[11:16].replace(":", "") + "Z"
         raise ValueError(
-            f"{floor['flight_number']} is live (ETD {floor['etd_utc']}). "
-            f"File this flight at or after {floor['etd_utc']}."
+            f"{reg} is active ({floor.get('flight_number')} live) - new flight plans cannot "
+            f"be filed on {reg} or on any active registration until {unlock_z} "
+            f"({floor.get('unlock_local')} {floor.get('turnaround_airport')} LT): last "
+            f"scheduled flight {floor.get('last_flight_number')} lands {eta_z} + "
+            f"{floor.get('turnaround_min')} min turnaround."
         )
 
 

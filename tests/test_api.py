@@ -2507,32 +2507,56 @@ def test_live_flight_blocks_filing_before_its_etd():
             floor = live["filing_floor"]
             assert floor["flight_id"] == a["id"]
             assert floor["flight_number"] == "LX1022"
+            assert floor["registration"] == "HB-IJL"
             assert floor["etd_utc"] == "2027-06-15T04:30:00Z"
+            # Last scheduled flight on HB-IJL lands 05:40Z + 55' EDDB turnaround = 06:35Z.
+            assert floor["last_flight_number"] == "LX1022"
+            assert floor["turnaround_min"] == 55
+            assert floor["unlock_utc"] == "2027-06-15T06:35:00Z"
+            assert any(f["registration"] == "HB-IJL" for f in live["filing_floors"])
 
-            # Filing anything before the live flight's ETD is rejected.
+            # A new flight on the active registration before the unlock time is rejected.
             early_payload = {
-                "aircraft": "HB-IJN",
-                "flight_number": "LX1100",
-                "origin": "LSZH",
-                "dest": "LSGG",
+                "aircraft": "HB-IJL",
+                "flight_number": "LX1023",
+                "origin": "EDDB",
+                "dest": "LSZH",
                 "date": DAY,
-                "etd_local": "06:00",  # 04:00Z, before LX1022's 04:30Z
-                "block_min": 40,
+                "etd_local": "08:05",  # 06:05Z, before LX1022 + 55' turnaround
+                "block_min": 70,
             }
             early = client.post(
                 "/api/flights?at=2027-06-15T05:00:00Z", json=early_payload
             )
             assert early.status_code == 400
-            assert "LX1022" in early.json()["detail"]
-            assert "live" in early.json()["detail"].lower()
+            detail = early.json()["detail"]
+            assert "HB-IJL" in detail
+            assert "any active registration" in detail.lower()
+            assert "LX1022" in detail and "turnaround" in detail.lower()
+            assert "0635Z" in detail
 
-            # Filing at/after the live flight's ETD is allowed.
-            later_payload = {**early_payload, "etd_local": "06:45"}  # 04:45Z
+            # An unrelated inactive registration may still file an earlier flight.
+            other = client.post(
+                "/api/flights?at=2027-06-15T05:00:00Z",
+                json={
+                    "aircraft": "HB-IJN",
+                    "flight_number": "LX1100",
+                    "origin": "LSZH",
+                    "dest": "LSGG",
+                    "date": DAY,
+                    "etd_local": "06:00",  # 04:00Z
+                    "block_min": 40,
+                },
+            )
+            assert other.status_code == 200, other.text
+
+            # Filing on HB-IJL at/after its last flight + turnaround is allowed.
+            later_payload = {**early_payload, "etd_local": "08:45"}  # 06:45Z
             later = client.post(
                 "/api/flights?at=2027-06-15T05:00:00Z", json=later_payload
             )
             assert later.status_code == 200, later.text
-            assert later.json()["flight"]["filed_etd_utc"] == "2027-06-15T04:45:00Z"
+            assert later.json()["flight"]["filed_etd_utc"] == "2027-06-15T06:45:00Z"
 
             # Even an amendment of the live flight that would move it before
             # its own ETD is rejected once the change moves the filed time.

@@ -820,13 +820,19 @@ async def get_flights(
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
         items = flights_service.list_flights(conn, clock, reg)
-        floor = flights_service.live_floor(conn, clock)
+        floors = flights_service.live_floors(conn, clock)
+        if reg:
+            wanted_reg = str(reg).strip().upper()
+            floor = next((f for f in floors if str(f.get("registration") or "").upper() == wanted_reg), None)
+        else:
+            floor = floors[-1] if floors else None
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
     return {
         "now_utc": iso(clock),
         "flights": items,
         "filing_floor": floor,
+        "filing_floors": floors,
         "tracker": {"name": tracker_name, "events": tracker_events, "error": tracker_error},
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
     }

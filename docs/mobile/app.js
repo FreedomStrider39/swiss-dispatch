@@ -1412,7 +1412,7 @@
     const updChipCls = updReady ? 'live' : (upd.available || upd.downloading || upd.checking ? 'delayed' : 'completed');
     const updateCard = nativeApp ? `<div class="card">
         <div class="card-head"><h3>App updates</h3><span class="chip ${updChipCls}">${esc(updChip)}</span></div>
-        <p class="muted small" style="margin:0 0 9px">Installed v${esc(upd.current || CFG.version || '')}${upd.latest && upd.latest !== upd.current ? ` ${DOT} latest v${esc(upd.latest)}` : ''}. Check for a new Android build below, or turn on automatic checks.</p>
+        <p class="muted small" style="margin:0 0 9px">Installed v${esc(upd.current || CFG.version || '')}${upd.latest && upd.latest !== upd.current ? ` · latest v${esc(upd.latest)}` : ''}. Check for a new Android build below, or turn on automatic checks.</p>
         <div class="toggle-row">
           <div><b>Automatic update checks</b><small>Check GitHub in the background and download new APKs automatically. Off = manual checks only.</small></div>
           <label class="switch"><input type="checkbox" data-pref="auto_update" ${state.prefs.auto_update ? 'checked' : ''} /><i></i></label>
@@ -1427,10 +1427,10 @@
     const installCard = !standalone ? `<div class="card install-card">
         <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
         <p class="muted small" style="margin:0 0 9px">${isIOS
-          ? `In Safari tap <b>Share ${AR} Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications. (iOS 16.4+ required for Web Push).`
+          ? `In Safari tap <b>Share → Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications. (iOS 16.4+ required for Web Push).`
           : 'Add LX Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
         ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
-        ${!isIOS && !state.installPrompt ? `<div class="notice">Open this page in Chrome, then use the browser menu <b>${String.fromCharCode(0x22EE)} ${AR} Install app / Add to Home screen</b>.</div>` : ''}
+        ${!isIOS && !state.installPrompt ? `<div class="notice">Open this page in Chrome, then use the browser menu <b>${String.fromCharCode(0x22EE)} → Install app / Add to Home screen</b>.</div>` : ''}
       </div>` : '';
     return `
       ${pageHead('SETTINGS', 'Settings', 'App updates, phone install, pairing and account')}
@@ -1446,7 +1446,7 @@
           <button type="button" id="signout-btn" class="btn danger small">Sign out</button>
         </div>
       </div>
-      <div class="muted small" style="text-align:center;padding:4px 8px">LX Dispatch ${esc(CFG.version || '')} ${DOT} SWISS Virtual Operations</div>`;
+      <div class="muted small" style="text-align:center;padding:4px 8px">LX Dispatch ${esc(CFG.version || '')} · SWISS Virtual Operations</div>`;
   }
 
   // ---------- Web Push subscription ----------

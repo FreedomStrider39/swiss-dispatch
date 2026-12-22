@@ -61,7 +61,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   **return flight**, the turnaround is automatically set to the scheduled ground gap
   (never below the aircraft/airport minimum) and shown as **AUTO** with the next return leg;
   manual ground-time overrides still win. Configurable ground time after any flight
-  (`1 min` to `7 days`).
+  (`1 min` to `7 days`). Active registrations are locked for filing until the last scheduled
+  flight on that aircraft lands + its turnaround time, with a message naming the registration
+  and unlock time; unrelated inactive registrations can still file.
 - **Flight release** — embedded SimBrief OFP and briefing PDF viewer, generated release sheet,
   signature (draw or paste first) then name, and automatic release voiding when operational
   fields change.
@@ -85,8 +87,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   correction is remembered across restarts until GSX selects a different stand. The
   pre-flight checklist step now reads “Confirm gates (GSX default)”.
 - **Home live map** — active flights only (mobile Live map now uses the same white routes
-  and white/red-tail planes; selecting a flight no longer draws a round halo around it), each
-  drawn along its real **SimBrief OFP navlog
+  and white/red-tail planes; selecting a flight no longer draws a round halo around it).
+  On the desktop Home map a flight's route stays hidden until that plane is selected, then
+  appears exactly as before; each route is drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
   (`#E60005`) planes that glide forward continuously along that route, synced to the live
   tracker position and ground speed and never stopping or moving backwards. Grey/red departure
@@ -293,7 +296,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.11 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.12 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

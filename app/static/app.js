@@ -170,6 +170,7 @@ const state = {
   settings: null,
   flights: [],
   filingFloor: null,
+  filingFloors: [],
   tracker: { name: 'elevatex', events: [], error: null },
   gsx: null,
   gsxSig: '',
@@ -1568,6 +1569,7 @@ function updateAircraftAvailability() {
     ? `${locked.size} aircraft locked at this time by other planned flights.`
     : 'Aircraft is available at this time.';
   if (!locked.size) noteEl.classList.add('ok');
+  renderFormFloor();
 }
 
 function refreshFleetSelects() {
@@ -2386,6 +2388,7 @@ async function loadFlights({ force = false } = {}) {
     state.flights = data.flights || [];
     state.tracker = data.tracker || {};
     state.filingFloor = data.filing_floor || null;
+    state.filingFloors = Array.isArray(data.filing_floors) ? data.filing_floors : (data.filing_floor ? [data.filing_floor] : []);
     refreshToday();
     loadGsxStatus();
     const err = state.tracker.error || null;
@@ -2432,18 +2435,29 @@ function selectFlight(id) {
 function renderFormFloor() {
   const hint = $('#form-hint');
   if (!hint) return;
-  const floor = state.filingFloor;
+  const regSelect = $('#f-aircraft');
+  const reg = String(regSelect?.value || '').trim().toUpperCase();
+  const floors = Array.isArray(state.filingFloors) ? state.filingFloors : (state.filingFloor ? [state.filingFloor] : []);
+  const floor = state.editingId ? null : floors.find((f) => String(f.registration || '').toUpperCase() === reg);
   if (!floor) {
     hint.classList.remove('floor-warning');
     hint.textContent = DEFAULT_FORM_HINT;
     return;
   }
-  const flight = findFlight(floor.flight_id);
-  const local = flight ? ` · ${esc(flight.etd_local)} ${esc(flight.origin.iata || flight.origin.icao)} LT` : '';
+  const lastFlight = findFlight(floor.last_flight_id);
+  const lastDest = lastFlight?.dest || {};
+  const tz = lastDest.tz || floor.turnaround_tz || 'UTC';
+  const airport = lastDest.iata || lastDest.icao || floor.turnaround_airport || '';
+  const unlockLocal = fmtTime(floor.unlock_utc, tz);
+  const etaLocal = fmtTime(floor.last_eta_utc, tz);
   hint.classList.add('floor-warning');
   hint.innerHTML =
-    `<b>${esc(floor.flight_number)} is live</b> — new flight plans cannot be filed before its ETD ` +
-    `<span class="mono">${esc(fmtZulu(floor.etd_utc))}</span>${local}.`;
+    `<b>${esc(floor.registration)} is active</b> — new flight plans cannot be filed on ` +
+    `${esc(floor.registration)} or on any active registration until ` +
+    `<span class="mono">${esc(fmtZulu(floor.unlock_utc))}</span> ` +
+    `(${esc(unlockLocal)} ${esc(airport)} LT): last scheduled flight ` +
+    `<b>${esc(floor.last_flight_number)}</b> lands <span class="mono">${esc(fmtZ(floor.last_eta_utc))}</span> ` +
+    `(${esc(etaLocal)} LT) + ${esc(floor.turnaround_min)} min turnaround.`;
 }
 
 const CHAIN_STATUS_FILTERS = ['all', 'live', 'upcoming', 'completed'];
@@ -5480,13 +5494,13 @@ function renderGroundTimeCard(f) {
     : (ruleMin == null
       ? ''
       : (isHome
-        ? `${arrivalTurn.base_turn_min} min base ${DOT} home base`
+        ? `${arrivalTurn.base_turn_min} min base · home base`
         : (extra > 0
           ? `${arrivalTurn.base_turn_min} min base + ${extra} min outstation buffer`
-          : `${arrivalTurn.base_turn_min} min base ${DOT} outstation`)));
+          : `${arrivalTurn.base_turn_min} min base · outstation`)));
   const roleBadge = isHome
     ? `<span class="badge green" title="SWISS home base (ZRH or GVA): full SWISS ground handling, engineering and crew support, so no extra buffer is added.">HOME BASE</span>`
-    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` ${DOT} +${esc(extra)}${PR}` : ''}</span>`;
+    : `<span class="badge amber" title="Outstation = any airport other than the SWISS home bases Zurich (LSZH) and Geneva (LSGG). Local handling is not SWISS's own, so Dispatch adds a buffer to the minimum turnaround.">OUTSTATION${extra > 0 ? ` · +${esc(extra)}′` : ''}</span>`;
   const roleNote = ruleMin != null && !isHome
     ? `<div class="ops-role-note"><b>Outstation</b> means ${esc(turnIcao)} is not one of the SWISS home bases (ZRH / GVA), so local handling ${extra > 0 ? `adds a ${esc(extra)} min buffer to` : 'applies to'} the base turnaround${extra > 0 ? '' : ' (no extra buffer for this turnaround)'}.</div>`
     : '';
@@ -5497,7 +5511,7 @@ function renderGroundTimeCard(f) {
         <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
         ${basis.estimated
           ? `<strong>${esc(basis.label)}</strong>`
-          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} ${AR} ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block ${DOT} departs ${esc(basis.departure_local)} LT ${DOT} ${esc(basis.time_of_day_label)}</span></div>`}
+          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
       </div>` : '';
   const badgeLabel = hasOwn ? 'CUSTOM' : (autoReturn > 0 ? 'AUTO' : 'RULE');
   const badgeCls = hasOwn || autoReturn > 0 ? 'blue' : 'dim';
@@ -10169,7 +10183,10 @@ function redrawFlightMapWaypoints() {
   layer.clearLayers();
   const flights = liveMapFiltered();
   const seenAirports = new Set();
+  // Only the selected flight shows its route; unselected planes stay as dots-free markers
+  // with airport dots, and the route appears when the flight is selected.
   for (const a of flights) {
+    if (!LIVE_MAP.selectedId || a.id !== LIVE_MAP.selectedId) continue;
     const pts = flightMapSimpleCurve(a);
     if (pts.length > 1) {
       addFlightMapRoute(layer, pts, {
