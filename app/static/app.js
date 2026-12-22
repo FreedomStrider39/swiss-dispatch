@@ -181,7 +181,8 @@ const state = {
   filingBusy: false,
   mfHoldUntil: 0,
   mfMapHover: false,
-  mfView: 'overview',  // My flight section: overview | details | briefing
+  mfView: 'overview',  // My flight section: overview | departure | arrival
+  mfPerfPick: {},      // My flight PERF selected runway per flight/side
   selectedId: null,
   chainFilter: '',
   chainStatus: 'all',   // Flights list filter: all | live | upcoming | completed
@@ -5668,7 +5669,8 @@ async function ensureOfpPlan(f) {
   const hasFixes = Boolean(f?.ofp_plan && Array.isArray(f.ofp_plan.fixes) && f.ofp_plan.fixes.length > 1);
   const hasFreqs = Boolean(f?.ofp_plan?.freqs);
   const hasBriefing = Boolean(f?.ofp_plan?.briefing && f.ofp_plan.briefing.fuel && f.ofp_plan.briefing.weights);
-  if (!f || (hasFixes && hasFreqs && hasBriefing)) return;
+  const hasPerf = Boolean(f?.ofp_plan?.perf && f.ofp_plan.perf.takeoff && f.ofp_plan.perf.landing);
+  if (!f || (hasFixes && hasFreqs && hasBriefing && hasPerf)) return;
   // A manual filing has no filed route / SimBrief OFP yet; do not poll SimBrief until an
   // OFP exists or the route is imported. Imported flights always carry a route.
   if (!f.route && !hasFixes) return;
@@ -6479,255 +6481,225 @@ function mfStat(label, value, sub = '') {
   return `<div class="mf-detail-item mf-brief-stat"><span>${esc(label)}</span><b>${esc(mfValueOr(value))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
 }
 
-function renderMyFlightDetailsView(f) {
-  const g = f.gates || {};
-  const t = f.track || {};
-  const b = f.ofp_plan?.briefing || {};
-  const sb = f.simbrief_params || {};
-  const turn = f.arrival_briefing?.turnaround || {};
-  const turnText = f.full_stop
-    ? 'FULL STOP - no turnaround planned'
-    : (f.turnaround_planned ? 'Turnaround / return flight planned'
-      : (turn.min_turn ? `${turn.min_turn} min minimum turnaround` : 'Not specified'));
-  const releaseText = f.released
-    ? `Signed by ${f.released_by || 'PIC'} at ${fmtZ(f.released_at_utc)}`
-    : 'Not signed yet';
-  const timingText = f.status === 'cancelled' ? 'CANCELLED'
-    : `${f.timing?.label || 'N/A'}${Number(f.timing?.delay_min) > 0 && f.timing?.code !== 'on_time' ? ` +${f.timing.delay_min} min` : ''}`;
-  const localTime = (iso) => iso ? `${fmtTime(iso, f.origin.tz || 'UTC')} ${f.origin.iata || f.origin.icao} LT` : 'N/A';
-  const destLocal = (iso) => iso ? `${fmtTime(iso, f.dest.tz || 'UTC')} ${f.dest.iata || f.dest.icao} LT` : 'N/A';
-  const actuals = [
-    ['AOBT off-blocks', t.out_utc ? fmtZ(t.out_utc) : 'N/A'],
-    ['ATOT take-off', t.off_utc ? fmtZ(t.off_utc) : 'N/A'],
-    ['ALDT landing', t.on_utc ? fmtZ(t.on_utc) : 'N/A'],
-    ['AIBT on-blocks', t.in_utc ? fmtZ(t.in_utc) : 'N/A'],
-  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
-  return `
-    <div class="mf-section-view">
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>Flight details</h4><span class="fcard-meta">Identity, route and schedule</span></header>
-        <div class="mf-detail-grid">
-          ${mfDetailItem('Flight number', f.flight_number, 'mono')}
-          ${mfDetailItem('Callsign', f.callsign, 'mono')}
-          ${mfDetailItem('Airline', f.airline?.name || f.airline?.icao || 'N/A')}
-          ${mfDetailItem('Pilot', flightPilotName(f))}
-          ${mfDetailItem('Aircraft', `${f.aircraft?.reg || 'N/A'} ${f.aircraft?.type_icao ? `(${f.aircraft.type_icao})` : ''}`)}
-          ${mfDetailItem('Type', [f.aircraft?.type_icao, f.aircraft?.type_name].filter(Boolean).join(' - ') || 'N/A')}
-          ${mfDetailItem('Origin', `${f.origin.iata || ''} ${f.origin.icao} - ${f.origin.name || ''}`)}
-          ${mfDetailItem('Destination', `${f.dest.iata || ''} ${f.dest.icao} - ${f.dest.name || ''}`)}
-          ${mfDetailItem('Alternate', f.alternate || b.alternate?.icao || 'N/A', 'mono')}
-          ${mfDetailItem('Status', STATUS_LABEL[f.status] || f.status)}
-          ${mfDetailItem('Timing', timingText)}
-          ${mfDetailItem('Deboarding', f.deboarding_done_utc ? `Completed ${fmtZ(f.deboarding_done_utc)}` : (f.deboarding_required ? 'Required - in progress' : 'N/A'))}
-        </div>
-      </section>
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>Times</h4><span class="fcard-meta">Filed plan and actuals</span></header>
-        <div class="mf-detail-grid">
-          ${mfDetailItem('Filed off-blocks', `${localTime(f.filed_etd_utc)} / ${fmtZ(f.filed_etd_utc)}`, 'mono')}
-          ${mfDetailItem('Scheduled off-blocks', `${localTime(f.etd_utc)} / ${fmtZ(f.etd_utc)}`, 'mono')}
-          ${mfDetailItem('On-blocks', `${destLocal(f.eta_utc)} / ${fmtZ(f.eta_utc)}`, 'mono')}
-          ${mfDetailItem('Block time', fmtFlightMinutes(f.block_min), 'mono')}
-          ${mfDetailItem('Air time', fmtFlightMinutes(f.air_time_min), 'mono')}
-          ${mfDetailItem('Distance', f.distance_nm != null ? fmtNm(f.distance_nm) : (b.route_distance_nm ? fmtNm(b.route_distance_nm) : 'N/A'), 'mono')}
-          ${mfDetailItem('Created', f.created_at ? fmtZ(f.created_at) : 'N/A', 'mono')}
-          ${mfDetailItem('Last updated', f.updated_at ? fmtZ(f.updated_at) : 'N/A', 'mono')}
-        </div>
-        <div class="mf-detail-grid mf-actuals">${actuals}</div>
-      </section>
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>Operations</h4><span class="fcard-meta">Gates, release and turnaround</span></header>
-        <div class="mf-detail-grid">
-          ${mfDetailItem('Departure gate', g.departure || 'N/A', 'mono')}
-          ${mfDetailItem('Arrival gate', g.arrival || 'N/A', 'mono')}
-          ${mfDetailItem('Cruise level', f.flight_level || (b.cruise_alt_ft ? `FL${String(Math.round(b.cruise_alt_ft / 100)).padStart(3, '0')}` : 'N/A'), 'mono')}
-          ${mfDetailItem('Cost index', f.cost_index || b.cost_index || 'N/A', 'mono')}
-          ${mfDetailItem('Passengers', f.pax != null ? String(f.pax) : (b.passengers != null ? String(b.passengers) : 'N/A'), 'mono')}
-          ${mfDetailItem('Turnaround plan', turnText)}
-          ${mfDetailItem('Min turnaround at destination', turn.min_turn ? `${turn.min_turn} min` : 'N/A', 'mono')}
-          ${mfDetailItem('Ground time override', f.turn_min ? `${f.turn_min} min` : 'Auto', 'mono')}
-          ${mfDetailItem('Release', releaseText)}
-          ${mfDetailItem('Recalc note', f.recalc_note || 'None')}
-        </div>
-        ${f.route ? `<div class="mf-detail-route"><span>Filed route</span><b class="mono">${esc(f.route)}</b></div>` : ''}
-        ${f.notes ? `<div class="mf-detail-note"><span>Remarks</span><div>${esc(f.notes)}</div></div>` : ''}
-      </section>
-    </div>`;
+function mfPerfNum(value, unit = '') {
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return 'N/A';
+  const text = Math.abs(n) >= 1000 ? Math.round(n).toLocaleString('en-US') : String(Math.round(n * 10) / 10);
+  return unit ? `${text} ${unit}` : text;
 }
 
-function renderMyFlightBriefingView(f) {
-  const plan = f.ofp_plan || {};
-  const b = plan.briefing || {};
-  const fixes = Array.isArray(plan.fixes) ? plan.fixes : [];
-  const fuel = b.fuel || {};
-  const wt = b.weights || {};
-  const times = b.times || {};
-  const ac = b.aircraft || {};
-  const sb = f.simbrief_params || {};
-  const unit = b.units || (String(sb.pounds || '0') === '1' ? 'lbs' : 'kg');
-  const fv = (v) => mfBriefNum(v, unit);
-  const pax = b.passengers != null ? b.passengers : (f.pax != null ? f.pax : wt.pax_count);
-  const cruise = f.flight_level || (b.cruise_alt_ft ? `FL${String(Math.round(Number(b.cruise_alt_ft) / 100)).padStart(3, '0')}` : 'N/A');
-  const cruiseSub = b.cruise_alt_ft ? `${Number(b.cruise_alt_ft).toLocaleString('en-US')} ft` : '';
-  const costIndex = f.cost_index || b.cost_index || 'N/A';
-  const rampFuel = fuel.ramp != null ? fuel.ramp : (fuel.takeoff != null ? fuel.takeoff : f.fuel_burn_kg);
-  const refreshBtn = `<button type="button" class="btn tiny ghost" data-ofp-refresh="${f.id}" title="Fetch the latest SimBrief OFP briefing data">Refresh OFP</button>`;
-  if (!fixes.length) {
+function mfPerfSpeed(value) {
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return 'N/A';
+  return String(Math.round(n));
+}
+
+function mfPerfWind(dir, speed) {
+  const d = Number(dir), s = Number(speed);
+  if (dir == null || speed == null || !Number.isFinite(d) || !Number.isFinite(s)) return 'N/A';
+  return `${String(Math.round(d)).padStart(3, '0')}\u00b0 / ${Math.round(s)} kt`;
+}
+
+function mfPerfHeading(active, initial) {
+  if (!state.detailOpen) state.detailOpen = {};
+  if (state.detailOpen[initial] === undefined) state.detailOpen[initial] = true;
+  return `<details class="fcard mf-detail-card fdrop" data-sec="${initial}"${state.detailOpen[initial] ? ' open' : ''}>
+    <summary class="mf-perf-summary"><h4>${active}</h4><span class="drop-chev">&#9662;</span></summary>
+    <div class="mf-perf-body">`;
+}
+
+function renderMyFlightPerfView(f, side) {
+  const perf = f.ofp_plan?.perf || null;
+  const isDep = side !== 'arrival';
+  const data = perf ? (isDep ? perf.takeoff : perf.landing) : null;
+  const cond = data?.conditions || {};
+  const runways = Array.isArray(data?.runways) ? data.runways : [];
+  const unit = f.ofp_plan?.briefing?.units || (String(f.simbrief_params?.pounds || '0') === '1' ? 'lbs' : 'kg');
+  const ap = isDep ? f.origin : f.dest;
+  const apName = isDep ? (f.ofp_plan?.briefing?.origin?.name || ap?.name || '') : (f.ofp_plan?.briefing?.dest?.name || ap?.name || '');
+  const refreshBtn = `<button type="button" class="btn tiny ghost" data-ofp-refresh="${f.id}" title="Recalculate the SimBrief OFP performance for this flight">Refresh from SimBrief</button>`;
+  if (!data || (!cond.airport && !runways.length) || (!isDep && !data.dry && !data.wet && !runways.length)) {
     return `<div class="mf-section-view"><section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>SimBrief briefing</h4><span class="fcard-meta">No OFP navlog on file</span>${refreshBtn}</header>
-      <div class="empty small">Generate the flight plan on SimBrief, then refresh to load fuel, weights, cruise data and the full waypoint list.</div>
+      <header class="fcard-head"><h4>${isDep ? 'Departure PERF' : 'Arrival PERF'}</h4><span class="fcard-meta">No SimBrief performance data on file</span>${refreshBtn}</header>
+      <div class="empty small">Generate the OFP on SimBrief for this flight, then press <b>Refresh from SimBrief</b>. Dispatch reads SimBrief's exact takeoff and landing performance (V-speeds, flex/thrust, runway lengths and landing distances).</div>
     </section></div>`;
   }
-  const fuelRows = [
-    ['Fuel on board (ramp)', fv(rampFuel)],
-    ['Take-off fuel', fv(fuel.takeoff)],
-    ['Trip fuel', fv(fuel.trip != null ? fuel.trip : f.fuel_burn_kg)],
-    ['Taxi fuel', fv(fuel.taxi)],
-    ['Contingency fuel', fv(fuel.contingency)],
-    ['Alternate fuel', fv(fuel.alternate)],
-    ['Reserve fuel', fv(fuel.reserve)],
-    ['Extra fuel', fv(fuel.extra)],
-    ['Landing fuel', fv(fuel.landing)],
-    ['Avg fuel flow', fuel.avg_flow != null ? `${mfBriefNum(fuel.avg_flow, unit)}/h` : 'N/A'],
-    ['Max tanks', fv(fuel.max_tanks)],
-    ['Contingency rule', b.cont_rule || 'N/A'],
-  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
-  const weightRows = [
-    ['Operating empty weight', fv(wt.oew)],
-    ['Payload', fv(wt.payload)],
-    ['Cargo', fv(wt.cargo)],
-    ['Passengers', b.passengers != null ? String(b.passengers) : (wt.pax_count != null ? String(wt.pax_count) : 'N/A')],
-    ['Bags', wt.bag_count != null ? String(wt.bag_count) : 'N/A'],
-    ['Est. ZFW / max', `${fv(wt.est_zfw)} / ${fv(wt.max_zfw)}`],
-    ['Est. TOW / max', `${fv(wt.est_tow)} / ${fv(wt.max_tow)}`],
-    ['Est. LDW / max', `${fv(wt.est_ldw)} / ${fv(wt.max_ldw)}`],
-    ['Est. ramp weight', fv(wt.est_ramp)],
-    ['Pax weight / bag', `${fv(wt.pax_weight)} / ${fv(wt.bag_weight)}`],
-  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
-  const planRows = [
-    ['Route', b.route || f.route || 'N/A'],
-    ['SID / STAR', [b.sid, b.star].filter(Boolean).join(' / ') || 'N/A'],
-    ['Flight rules / type', [b.flight_rules, b.flight_type].filter(Boolean).join(' / ') || 'N/A'],
-    ['Cruise profile', b.cruise_profile || 'N/A'],
-    ['Climb profile', b.climb_profile || sb.climb || 'N/A'],
-    ['Descent profile', b.descent_profile || sb.descent || 'N/A'],
-    ['Step climb', b.stepclimb || 'N/A'],
-    ['Route / air distance', `${mfBriefNum(b.route_distance_nm, 'nm')} / ${mfBriefNum(b.air_distance_nm, 'nm')}`],
-    ['Cruise TAS / Mach', `${mfBriefNum(b.cruise_tas_kt, 'kt')} / ${b.cruise_mach || 'N/A'}`],
-    ['Average wind', b.avg_wind_dir ? `${b.avg_wind_dir} / ${mfBriefNum(b.avg_wind_kt, 'kt')} (${mfBriefNum(b.avg_wind_comp_kt, 'kt')} comp)` : 'N/A'],
-    ['FIR', [b.fir_orig, b.fir_enroute, b.fir_dest].filter(Boolean).join(' - ') || 'N/A'],
-    ['Planned taxi out / in', `${times.taxi_out_s != null ? mfHms(times.taxi_out_s) : 'N/A'} / ${times.taxi_in_s != null ? mfHms(times.taxi_in_s) : 'N/A'}`],
-    ['Planned enroute time', times.enroute_s != null ? mfHms(times.enroute_s) : (f.block_min ? fmtFlightMinutes(f.block_min) : 'N/A')],
-    ['Endurance / reserve', `${times.endurance_s != null ? mfHms(times.endurance_s) : 'N/A'} / ${times.reserve_s != null ? mfHms(times.reserve_s) : 'N/A'}`],
-  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
-  const equipmentRows = [
-    ['Registration', ac.reg || f.aircraft?.reg || 'N/A'],
-    ['FIN', ac.fin || sb.fin || 'N/A'],
-    ['Type / engines', [ac.type_icao || f.aircraft?.type_icao, ac.type_name || f.aircraft?.type_name, ac.engines].filter(Boolean).join(' - ') || 'N/A'],
-    ['Equip navigation', ac.equip_navigation || sb.equipment || 'N/A'],
-    ['Transponder', ac.transponder || sb.transponder || 'N/A'],
-    ['PBN', sb.pbn || 'N/A'],
-    ['Max passengers', ac.max_passengers != null ? String(ac.max_passengers) : 'N/A'],
-  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
-  const airportCard = (label, ap, extra = []) => {
-    if (!ap || !ap.icao) return '';
-    const rows = [
-      ['Runway', ap.rwy || 'N/A'],
-      ['Elevation', ap.elev_ft != null ? `${Number(ap.elev_ft).toLocaleString('en-US')} ft` : 'N/A'],
-      ['Transition alt / level', `${ap.trans_alt_ft != null ? Number(ap.trans_alt_ft).toLocaleString('en-US') : 'N/A'} / ${ap.trans_level_ft != null ? Number(ap.trans_level_ft).toLocaleString('en-US') : 'N/A'} ft`],
-      ...extra,
-    ];
-    return `<div class="mf-brief-airport"><h5>${esc(label)} <b class="mono">${esc(ap.icao)}</b> <span class="muted small">${esc(ap.name || '')}</span></h5>
-      <div class="mf-detail-grid">${rows.map(([k, v]) => mfDetailItem(k, v, 'mono')).join('')}</div></div>`;
-  };
-  const ilsText = (list) => (Array.isArray(list) && list.length)
-    ? list.map((x) => `RWY ${x.rwy || '?'} ${x.freq || '?'}`).join(' ? ')
-    : 'N/A';
-  const airportsHtml = [
-    airportCard('Departure', b.origin || {}, [['ILS frequencies', ilsText(plan.freqs?.orig?.ils)]]),
-    airportCard('Destination', b.dest || {}, [['ILS frequencies', ilsText(plan.freqs?.dest?.ils)]]),
-    airportCard('Alternate', b.alternate || {}, [
-      ['Distance / burn', `${mfBriefNum(b.alternate?.distance_nm, 'nm')} / ${fv(b.alternate?.burn)}`],
-      ['Alternate route', b.alternate?.route || 'N/A'],
-    ]),
-  ].filter(Boolean).join('');
-  const wpRows = fixes.map((x, idx) => {
-    const lat = Number(x.lat), lon = Number(x.lon);
-    const coords = Number.isFinite(lat) && Number.isFinite(lon)
-      ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : 'N/A';
-    const alt = Number(x.alt);
-    const altTxt = Number.isFinite(alt)
-      ? (alt >= 10000 ? `FL${String(Math.round(alt / 100)).padStart(3, '0')} (${alt.toLocaleString('en-US')} ft)` : `${alt.toLocaleString('en-US')} ft`)
-      : 'N/A';
-    const wind = x.wd != null && x.ws != null
-      ? `${String(Math.round(Number(x.wd))).padStart(3, '0')}/${Math.round(Number(x.ws))}` : 'N/A';
-    const isTod = String(x.st || '').toUpperCase() === 'TOD' || String(x.id || '').toUpperCase() === 'TOD';
-    const rowCls = isTod ? 'mf-wp-tod' : ((idx === 0 || idx === fixes.length - 1) ? 'mf-wp-ap' : '');
-    return `<tr class="${rowCls}">
-      <td class="mono">${idx + 1}</td>
-      <td><b class="mono">${esc(x.id || 'N/A')}</b>${x.freq ? `<small class="mf-wp-freq">${esc(x.freq)}</small>` : ''}</td>
-      <td class="mono">${esc(x.via || '-')}</td>
-      <td class="mono">${esc(coords)}</td>
-      <td class="mono">${esc(altTxt)}</td>
-      <td class="mono">${x.gs != null ? esc(String(Math.round(Number(x.gs)))) : '-'}</td>
-      <td class="mono">${esc(wind)}</td>
-      <td class="mono">${x.oat != null ? `${esc(String(Math.round(Number(x.oat))))}&deg;C` : '-'}</td>
-      <td class="mono">${x.d != null ? `${Number(x.d).toFixed(1)}` : '-'}</td>
-      <td class="mono">${x.t != null ? esc(mfHms(x.t)) : '-'}</td>
-      <td><span class="mf-wp-stage">${esc(x.st || '-')}</span></td>
+  const plannedId = String(cond.runway || runways[0]?.id || '');
+  const pickKey = `${f.id}:${side}`;
+  let selectedId = String((state.mfPerfPick || {})[pickKey] || plannedId || runways[0]?.id || '');
+  if (!runways.some((r) => String(r.id) === selectedId)) selectedId = plannedId;
+  const selected = runways.find((r) => String(r.id) === selectedId) || runways[0] || {};
+  const surface = String(cond.surface || '').toLowerCase();
+  const landingDist = isDep ? null : ((surface.includes('wet') || surface.includes('ice') || surface.includes('snow')) && data.wet ? data.wet : (data.dry || data.wet || {}));
+  const otherLandingDist = isDep ? null : (data.dry === landingDist ? data.wet : data.dry);
+  const rwyButtons = runways.map((r) => {
+    const id = String(r.id || '');
+    const isSel = id === selectedId;
+    const isPlan = id === plannedId;
+    return `<button type="button" class="mf-perf-rwy-btn${isSel ? ' active' : ''}${isPlan ? ' planned' : ''}" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}" title="${isPlan ? 'SimBrief planned runway' : 'Show SimBrief data for this runway'}">
+      <b>RWY ${esc(id)}</b>${isPlan ? '<small>PLANNED</small>' : ''}</button>`;
+  }).join('');
+  const conditionItems = isDep ? [
+    mfDetailItem('Takeoff weight', mfPerfNum(cond.weight, unit), 'mono'),
+    mfDetailItem('Wind', mfPerfWind(cond.wind_dir, cond.wind_kt), 'mono'),
+    mfDetailItem('Temperature', cond.temp_c != null ? `${mfPerfNum(cond.temp_c)}\u00b0C` : 'N/A', 'mono'),
+    mfDetailItem('Altimeter', cond.altimeter ? `${esc(cond.altimeter)} inHg` : 'N/A', 'mono'),
+    mfDetailItem('Surface', String(cond.surface || 'N/A').toUpperCase(), 'mono'),
+    mfDetailItem('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A', 'mono'),
+    mfDetailItem('Runway wind', `${selected.headwind_kt != null && Number(selected.headwind_kt) >= 0 ? 'HW' : 'TW'} ${Math.abs(Number(selected.headwind_kt) || 0)} kt \u00b7 XW ${Math.abs(Number(selected.crosswind_kt) || 0)} kt`, 'mono'),
+    mfDetailItem('Field elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
+  ].join('') : [
+    mfDetailItem('Landing weight', mfPerfNum(cond.weight, unit), 'mono'),
+    mfDetailItem('Wind', mfPerfWind(cond.wind_dir, cond.wind_kt), 'mono'),
+    mfDetailItem('Temperature', cond.temp_c != null ? `${mfPerfNum(cond.temp_c)}\u00b0C` : 'N/A', 'mono'),
+    mfDetailItem('Altimeter', cond.altimeter ? `${esc(cond.altimeter)} inHg` : 'N/A', 'mono'),
+    mfDetailItem('Surface', String(cond.surface || 'N/A').toUpperCase(), 'mono'),
+    mfDetailItem('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A', 'mono'),
+    mfDetailItem('Landing flap', cond.flap || selected.flap || 'N/A', 'mono'),
+    mfDetailItem('Runway wind', `${selected.headwind_kt != null && Number(selected.headwind_kt) >= 0 ? 'HW' : 'TW'} ${Math.abs(Number(selected.headwind_kt) || 0)} kt \u00b7 XW ${Math.abs(Number(selected.crosswind_kt) || 0)} kt`, 'mono'),
+  ].join('');
+  let speedCards = '';
+  let configHtml = '';
+  let fieldHtml = '';
+  let landingCards = '';
+  if (isDep) {
+    speedCards = `
+      <div class="mf-perf-speed"><span>V1</span><b class="mono">${esc(mfPerfSpeed(selected.v1))}</b><small>Decision speed</small></div>
+      <div class="mf-perf-speed"><span>VR</span><b class="mono">${esc(mfPerfSpeed(selected.vr))}</b><small>Rotate</small></div>
+      <div class="mf-perf-speed"><span>V2</span><b class="mono">${esc(mfPerfSpeed(selected.v2))}</b><small>Takeoff safety${selected.v2_id ? ` \u00b7 ${esc(String(selected.v2_id))}` : ''}</small></div>
+      <div class="mf-perf-speed"><span>${esc(selected.other_id || 'OTHER')}</span><b class="mono">${esc(mfPerfSpeed(selected.other))}</b><small>SimBrief extra speed</small></div>`;
+    configHtml = [
+      mfDetailItem('Flap setting', selected.flap || 'N/A', 'mono'),
+      mfDetailItem('Thrust setting', selected.thrust || 'N/A', 'mono'),
+      mfDetailItem('Flex temperature', selected.flex_temp != null ? `${mfPerfNum(selected.flex_temp)}\u00b0C` : 'N/A', 'mono'),
+      mfDetailItem('Max temperature', selected.max_temp != null ? `${mfPerfNum(selected.max_temp)}\u00b0C` : 'N/A', 'mono'),
+      mfDetailItem('Bleed', selected.bleed || 'N/A', 'mono'),
+      mfDetailItem('Anti-ice', selected.anti_ice || 'N/A', 'mono'),
+      mfDetailItem('Max takeoff weight', mfPerfNum(selected.max_weight, unit), 'mono'),
+      mfDetailItem('Limit code', selected.limit_code || 'N/A', 'mono'),
+      mfDetailItem('Thrust value', [selected.thrust_value, selected.thrust_id].filter(Boolean).join(' ') || 'N/A', 'mono'),
+    ].join('');
+    fieldHtml = [
+      mfDetailItem('TORA', mfPerfNum(selected.tora_ft, 'ft'), 'mono'),
+      mfDetailItem('TODA', mfPerfNum(selected.toda_ft, 'ft'), 'mono'),
+      mfDetailItem('ASDA', mfPerfNum(selected.asda_ft, 'ft'), 'mono'),
+      mfDetailItem('LDA', mfPerfNum(selected.lda_ft, 'ft'), 'mono'),
+      mfDetailItem('Runway length', mfPerfNum(selected.length_ft, 'ft'), 'mono'),
+      mfDetailItem('Elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
+      mfDetailItem('Magnetic course', selected.mag_course ? `${esc(selected.mag_course)}\u00b0` : 'N/A', 'mono'),
+      mfDetailItem('ILS / LOC', selected.ils ? `${esc(selected.ils)} MHz` : 'N/A', 'mono'),
+      mfDetailItem('Accelerate-stop / V1', mfPerfNum(selected.dist_decide, 'ft'), 'mono'),
+      mfDetailItem('Accelerate-reject', mfPerfNum(selected.dist_reject, 'ft'), 'mono'),
+      mfDetailItem('Continue distance', mfPerfNum(selected.dist_continue, 'ft'), 'mono'),
+      mfDetailItem('Stop margin', mfPerfNum(selected.dist_margin, 'ft'), 'mono'),
+    ].join('');
+  } else {
+    const vref = landingDist?.vref ?? data.dry?.vref ?? data.wet?.vref ?? selected.vref;
+    speedCards = `
+      <div class="mf-perf-speed"><span>VREF</span><b class="mono">${esc(mfPerfSpeed(vref))}</b><small>${esc(String(cond.flap || landingDist?.flap || 'Landing'))} flap</small></div>
+      <div class="mf-perf-speed"><span>DRY DIST</span><b class="mono">${esc(mfPerfNum(data.dry?.factored_ft))}</b><small>Factored ft</small></div>
+      <div class="mf-perf-speed"><span>WET DIST</span><b class="mono">${esc(mfPerfNum(data.wet?.factored_ft))}</b><small>Factored ft</small></div>
+      <div class="mf-perf-speed"><span>LDA</span><b class="mono">${esc(mfPerfNum(selected.lda_ft))}</b><small>Landing distance available ft</small></div>`;
+    const distCard = (label, d) => {
+      if (!d || (d.actual_ft == null && d.factored_ft == null && d.vref == null)) return '';
+      return `<div class="mf-perf-subcard"><h5>${esc(label)}</h5><div class="mf-detail-grid">
+        ${mfDetailItem('Landing weight', mfPerfNum(d.weight, unit), 'mono')}
+        ${mfDetailItem('Flap', d.flap || 'N/A', 'mono')}
+        ${mfDetailItem('Brake setting', d.brake || 'N/A', 'mono')}
+        ${mfDetailItem('Reverser credit', d.reverser || 'N/A', 'mono')}
+        ${mfDetailItem('VREF', mfPerfNum(d.vref, 'kt'), 'mono')}
+        ${mfDetailItem('Actual distance', mfPerfNum(d.actual_ft, 'ft'), 'mono')}
+        ${mfDetailItem('Factored distance', mfPerfNum(d.factored_ft, 'ft'), 'mono')}
+        ${mfDetailItem('Runway length available', mfPerfNum(selected.lda_ft, 'ft'), 'mono')}
+      </div></div>`;
+    };
+    landingCards = distCard('Landing distance - dry runway', data.dry) + distCard('Landing distance - wet runway', data.wet);
+    if (otherLandingDist === landingDist) landingCards += '';
+    configHtml = [
+      mfDetailItem('Planned landing weight', mfPerfNum(cond.weight, unit), 'mono'),
+      mfDetailItem('Landing flap', cond.flap || 'N/A', 'mono'),
+      mfDetailItem('Selected landing distance', landingDist === data.wet ? 'Wet' : (landingDist === data.dry ? 'Dry' : 'N/A'), 'mono'),
+      mfDetailItem('VREF (selected)', mfPerfNum(landingDist?.vref, 'kt'), 'mono'),
+      mfDetailItem('Max landing weight dry', mfPerfNum(selected.max_weight_dry, unit), 'mono'),
+      mfDetailItem('Max landing weight wet', mfPerfNum(selected.max_weight_wet, unit), 'mono'),
+    ].join('');
+    fieldHtml = [
+      mfDetailItem('LDA', mfPerfNum(selected.lda_ft, 'ft'), 'mono'),
+      mfDetailItem('TORA', mfPerfNum(selected.tora_ft, 'ft'), 'mono'),
+      mfDetailItem('TODA', mfPerfNum(selected.toda_ft, 'ft'), 'mono'),
+      mfDetailItem('ASDA', mfPerfNum(selected.asda_ft, 'ft'), 'mono'),
+      mfDetailItem('Runway length', mfPerfNum(selected.length_ft, 'ft'), 'mono'),
+      mfDetailItem('Elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
+      mfDetailItem('Magnetic course', selected.mag_course ? `${esc(selected.mag_course)}\u00b0` : 'N/A', 'mono'),
+      mfDetailItem('ILS / LOC', selected.ils ? `${esc(selected.ils)} MHz` : 'N/A', 'mono'),
+    ].join('');
+  }
+  const rwyTableRows = runways.map((r) => {
+    const id = String(r.id || '');
+    const isSel = id === selectedId;
+    const isPlan = id === plannedId;
+    if (isDep) {
+      return `<tr class="${isSel ? 'selected' : ''}${isPlan ? ' planned' : ''}">
+        <td><button type="button" class="mf-perf-link" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}"><b class="mono">RWY ${esc(id)}</b>${isPlan ? ' <em>PLAN</em>' : ''}</button></td>
+        <td class="mono">${esc(mfPerfNum(r.tora_ft))}</td>
+        <td class="mono">${esc(mfPerfNum(r.toda_ft))}</td>
+        <td class="mono">${esc(mfPerfNum(r.asda_ft))}</td>
+        <td class="mono">${esc(mfPerfNum(r.lda_ft))}</td>
+        <td class="mono">${esc(mfPerfNum(r.elev_ft))}</td>
+        <td class="mono">${esc(mfPerfSpeed(r.v1))} / ${esc(mfPerfSpeed(r.vr))} / ${esc(mfPerfSpeed(r.v2))}</td>
+        <td class="mono">${esc(r.flap || '-')}</td>
+        <td class="mono">${r.flex_temp != null ? esc(mfPerfNum(r.flex_temp)) + '\u00b0C' : '-'}</td>
+        <td class="mono">${esc(mfPerfNum(r.max_weight))}</td>
+      </tr>`;
+    }
+    return `<tr class="${isSel ? 'selected' : ''}${isPlan ? ' planned' : ''}">
+      <td><button type="button" class="mf-perf-link" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}"><b class="mono">RWY ${esc(id)}</b>${isPlan ? ' <em>PLAN</em>' : ''}</button></td>
+      <td class="mono">${esc(mfPerfNum(r.lda_ft))}</td>
+      <td class="mono">${esc(mfPerfNum(r.length_ft))}</td>
+      <td class="mono">${esc(mfPerfNum(r.elev_ft))}</td>
+      <td class="mono">${esc(String(r.headwind_kt != null && Number(r.headwind_kt) >= 0 ? 'HW' : 'TW'))} ${esc(Math.abs(Number(r.headwind_kt) || 0))} / XW ${esc(Math.abs(Number(r.crosswind_kt) || 0))}</td>
+      <td class="mono">${r.ils ? esc(r.ils) : '-'}</td>
+      <td class="mono">${esc(mfPerfNum(r.max_weight_dry))}</td>
+      <td class="mono">${esc(mfPerfNum(r.max_weight_wet))}</td>
     </tr>`;
   }).join('');
-  return `
-    <div class="mf-section-view">
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>SimBrief briefing</h4><span class="fcard-meta">OFP overview - ${fixes.length} waypoints</span>${refreshBtn}</header>
-        <div class="mf-brief-hero">
-          ${mfStat('Fuel on board', fv(rampFuel), 'Ramp fuel')}
-          ${mfStat('Passengers', pax != null ? String(pax) : 'N/A', wt.pax_count_actual != null && String(wt.pax_count_actual) !== String(pax) ? `${wt.pax_count_actual} actual` : 'Planned load')}
-          ${mfStat('Cruise altitude', cruise, cruiseSub || b.cruise_profile || '')}
-          ${mfStat('Cost index', costIndex, b.cruise_profile ? `Profile ${b.cruise_profile}` : '')}
-          ${mfStat('Route distance', mfBriefNum(b.route_distance_nm, 'nm'), b.air_distance_nm ? `${mfBriefNum(b.air_distance_nm, 'nm')} air` : '')}
-          ${mfStat('Fuel burn', fv(fuel.trip != null ? fuel.trip : f.fuel_burn_kg), b.cont_rule || 'Trip fuel')}
-        </div>
-        ${b.route ? `<div class="mf-detail-route"><span>Route</span><b class="mono">${esc(b.route)}</b></div>` : ''}
-      </section>
-      <div class="mf-brief-two">
-        <section class="fcard mf-detail-card">
-          <header class="fcard-head"><h4>Fuel</h4><span class="fcard-meta">All figures in ${esc(unit)}</span></header>
-          <div class="mf-detail-grid mf-detail-grid-2">${fuelRows}</div>
-        </section>
-        <section class="fcard mf-detail-card">
-          <header class="fcard-head"><h4>Weights &amp; load</h4><span class="fcard-meta">SimBrief estimate</span></header>
-          <div class="mf-detail-grid mf-detail-grid-2">${weightRows}</div>
-        </section>
+  return `<div class="mf-section-view mf-perf-view">
+    <section class="fcard mf-detail-card mf-perf-head-card">
+      <header class="fcard-head">
+        <div><span class="mf-perf-eyebrow">${isDep ? 'DEPARTURE PERF' : 'ARRIVAL PERF'} \u00b7 ${esc(ap?.icao || cond.airport || '')}</span><h4>${esc(apName || (isDep ? 'Takeoff performance' : 'Landing performance'))}</h4></div>
+        <span class="fcard-meta">SimBrief TLR \u00b7 exact OFP performance</span>${refreshBtn}
+      </header>
+      <div class="mf-perf-rwy-picker"><span>Runway selection</span><div class="mf-perf-rwy-btns">${rwyButtons}</div></div>
+      <div class="mf-detail-grid mf-perf-conditions">${conditionItems}</div>
+      <div class="mf-perf-source">All speeds, weights and distances below are SimBrief's TLR calculations for this OFP. Select another runway to view its SimBrief performance; press <b>Refresh from SimBrief</b> to recalculate after changing the plan.</div>
+    </section>
+    <section class="fcard mf-detail-card">
+      <header class="fcard-head"><h4>${isDep ? 'Takeoff V-speeds' : 'Landing speeds'}</h4><span class="fcard-meta">Runway ${esc(selectedId)}</span></header>
+      <div class="mf-perf-speeds">${speedCards}</div>
+      ${isDep ? `<div class="mf-perf-subtitle">Takeoff configuration</div><div class="mf-detail-grid mf-detail-grid-3">${configHtml}</div>` : `<div class="mf-perf-subtitle">Landing configuration</div><div class="mf-detail-grid mf-detail-grid-3">${configHtml}</div>`}
+    </section>
+    ${isDep ? `<section class="fcard mf-detail-card">
+      <header class="fcard-head"><h4>Field performance</h4><span class="fcard-meta">Runway ${esc(selectedId)} \u00b7 distances in feet</span></header>
+      <div class="mf-detail-grid mf-detail-grid-4">${fieldHtml}</div>
+    </section>` : `${landingCards}<section class="fcard mf-detail-card">
+      <header class="fcard-head"><h4>Runway performance</h4><span class="fcard-meta">Runway ${esc(selectedId)} \u00b7 distances in feet</span></header>
+      <div class="mf-detail-grid mf-detail-grid-4">${fieldHtml}</div>
+    </section>`}
+    <section class="fcard mf-detail-card">
+      <header class="fcard-head"><h4>All runways</h4><span class="fcard-meta">${runways.length} runways \u00b7 SimBrief data</span></header>
+      <div class="mf-wp-table-wrap mf-perf-table-wrap">
+        <table class="mf-wp-table mf-perf-table">
+          <thead><tr>${isDep
+            ? '<th>Runway</th><th>TORA ft</th><th>TODA ft</th><th>ASDA ft</th><th>LDA ft</th><th>Elev ft</th><th>V1 / VR / V2</th><th>Flap</th><th>Flex</th><th>Max weight</th>'
+            : '<th>Runway</th><th>LDA ft</th><th>Length ft</th><th>Elev ft</th><th>Head / crosswind kt</th><th>ILS</th><th>Max dry</th><th>Max wet</th>'}</tr></thead>
+          <tbody>${rwyTableRows}</tbody>
+        </table>
       </div>
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>Flight plan &amp; aircraft</h4><span class="fcard-meta">SimBrief OFP data</span></header>
-        <div class="mf-brief-two-inner">
-          <div class="mf-detail-grid mf-detail-grid-2">${planRows}</div>
-          <div class="mf-detail-grid mf-detail-grid-2">${equipmentRows}</div>
-        </div>
-      </section>
-      ${airportsHtml ? `<section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>Airports &amp; navaids</h4><span class="fcard-meta">Runways, transition levels and ILS</span></header>
-        <div class="mf-brief-airports">${airportsHtml}</div>
-      </section>` : ''}
-      <section class="fcard mf-detail-card">
-        <header class="fcard-head"><h4>OFP waypoints</h4><span class="fcard-meta">${fixes.length} fixes - coordinates, altitude, winds</span></header>
-        <div class="mf-wp-table-wrap">
-          <table class="mf-wp-table">
-            <thead><tr>
-              <th>#</th><th>Waypoint</th><th>Via</th><th>Coordinates</th><th>Altitude</th>
-              <th>GS kt</th><th>Wind</th><th>OAT</th><th>Dist nm</th><th>Elapsed</th><th>Stage</th>
-            </tr></thead>
-            <tbody>${wpRows}</tbody>
-          </table>
-        </div>
-      </section>
-    </div>`;
+    </section>
+  </div>`;
 }
 
-async function refreshOfpBriefing(fid) {
+async function refreshOfpPerf(fid) {
   if (!fid || state.planFetch[fid]) return;
   state.planFetch[fid] = true;
   try {
@@ -6737,9 +6709,9 @@ async function refreshOfpBriefing(fid) {
     const host = $('#myflight-page');
     if (host) host.dataset.rendered = '0';
     renderMyFlightPage();
-    toast('SimBrief briefing refreshed', 'ok');
+    toast('SimBrief performance refreshed', 'ok');
   } catch (e) {
-    toast(e.message);
+    toast(e.message, 'error');
   } finally {
     delete state.planFetch[fid];
   }
@@ -6774,7 +6746,7 @@ function renderMyFlightPage() {
   const t = f.track || {};
   const isCancelled = f.status === 'cancelled';
   const liveStatus = liveFlightStatusLabel(f);
-  const mfView = ['overview', 'details', 'briefing'].includes(state.mfView) ? state.mfView : 'overview';
+  const mfView = ['overview', 'departure', 'arrival'].includes(state.mfView) ? state.mfView : 'overview';
   const opsCol = `
       ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
@@ -6801,9 +6773,9 @@ function renderMyFlightPage() {
           ${sideCol}
         </aside>
       </div>`;
-  const viewHtml = mfView === 'details'
-    ? renderMyFlightDetailsView(f)
-    : (mfView === 'briefing' ? renderMyFlightBriefingView(f) : overviewView);
+  const viewHtml = mfView === 'departure'
+    ? renderMyFlightPerfView(f, 'departure')
+    : (mfView === 'arrival' ? renderMyFlightPerfView(f, 'arrival') : overviewView);
   const mfTab = (key, label, sub) => `<button type="button" class="mf-nav-btn${mfView === key ? ' active' : ''}" data-mf-view="${key}" aria-pressed="${mfView === key}">
       <b>${label}</b><small>${sub}</small></button>`;
   host.innerHTML = `
@@ -6838,8 +6810,8 @@ function renderMyFlightPage() {
       ${renderFullRouteStrip(f)}
       <nav class="mf-nav" role="tablist" aria-label="My flight sections">
         ${mfTab('overview', 'Overview', 'Live, timeline &amp; operations')}
-        ${mfTab('details', 'Details', 'Flight &amp; schedule data')}
-        ${mfTab('briefing', 'Briefing', 'OFP fuel, pax, waypoints')}
+        ${mfTab('departure', 'Departure PERF', 'Takeoff, V-speeds &amp; field')}
+        ${mfTab('arrival', 'Arrival PERF', 'Landing, VREF &amp; distances')}
       </nav>
       ${viewHtml}
     </article>`;
@@ -9581,7 +9553,7 @@ function bindEvents() {
     const mfViewBtn = ev.target.closest('[data-mf-view]');
     if (mfViewBtn) {
       const next = mfViewBtn.dataset.mfView;
-      if (['overview', 'details', 'briefing'].includes(next)) {
+      if (['overview', 'departure', 'arrival'].includes(next)) {
         state.mfView = next;
         const host = $('#myflight-page');
         if (host) host.dataset.rendered = '0';
@@ -9591,7 +9563,20 @@ function bindEvents() {
     }
     const ofpRefresh = ev.target.closest('[data-ofp-refresh]');
     if (ofpRefresh) {
-      refreshOfpBriefing(Number(ofpRefresh.dataset.ofpRefresh));
+      refreshOfpPerf(Number(ofpRefresh.dataset.ofpRefresh));
+      return;
+    }
+    const perfRwy = ev.target.closest('[data-mf-perf-runway]');
+    if (perfRwy) {
+      const side = perfRwy.dataset.mfPerfRunway === 'arrival' ? 'arrival' : 'departure';
+      const pf = pickMyFlight();
+      if (pf) {
+        if (!state.mfPerfPick) state.mfPerfPick = {};
+        state.mfPerfPick[`${pf.id}:${side}`] = perfRwy.dataset.runway || '';
+        const host = $('#myflight-page');
+        if (host) host.dataset.rendered = '0';
+        renderMyFlightPage();
+      }
       return;
     }
     if (ev.target.closest('[data-mf-route-labels]')) {

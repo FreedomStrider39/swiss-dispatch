@@ -674,6 +674,127 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "dest": _airport_brief(dest_raw),
         "alternate": _airport_brief(altn_raw, include_altn=True),
     }
+    # SimBrief TLR performance data (takeoff/landing runways, V-speeds, flex/thrust,
+    # field lengths and landing distances) for the My flight Departure/Arrival PERF tabs.
+    def _perf_text(value) -> str | None:
+        if isinstance(value, dict):
+            return None
+        text_value = _text(value)
+        return text_value or None
+
+    def _perf_num(value):
+        if isinstance(value, dict):
+            return None
+        return _num_or_none(value)
+
+    tlr_takeoff = _dict(tlr.get("takeoff"))
+    tlr_landing = _dict(tlr.get("landing"))
+    to_cond_raw = _dict(tlr_takeoff.get("conditions"))
+    ld_cond_raw = _dict(tlr_landing.get("conditions"))
+    takeoff_conditions = {
+        "airport": _perf_text(to_cond_raw.get("airport_icao")),
+        "runway": _perf_text(to_cond_raw.get("planned_runway")),
+        "weight": _perf_num(to_cond_raw.get("planned_weight")),
+        "wind_dir": _perf_num(to_cond_raw.get("wind_direction")),
+        "wind_kt": _perf_num(to_cond_raw.get("wind_speed")),
+        "temp_c": _perf_num(to_cond_raw.get("temperature")),
+        "altimeter": _perf_text(to_cond_raw.get("altimeter")),
+        "surface": _perf_text(to_cond_raw.get("surface_condition")),
+    }
+    takeoff_runways = []
+    for item in tlr_takeoff.get("runway") or []:
+        if not isinstance(item, dict):
+            continue
+        takeoff_runways.append({
+            "id": _perf_text(item.get("identifier")),
+            "length_ft": _perf_num(item.get("length")),
+            "tora_ft": _perf_num(item.get("length_tora")),
+            "toda_ft": _perf_num(item.get("length_toda")),
+            "asda_ft": _perf_num(item.get("length_asda")),
+            "lda_ft": _perf_num(item.get("length_lda")),
+            "elev_ft": _perf_num(item.get("elevation")),
+            "gradient": _perf_num(item.get("gradient")),
+            "mag_course": _perf_text(item.get("magnetic_course")),
+            "headwind_kt": _perf_num(item.get("headwind_component")),
+            "crosswind_kt": _perf_num(item.get("crosswind_component")),
+            "ils": _perf_text(item.get("ils_frequency")),
+            "flap": _perf_text(item.get("flap_setting")),
+            "thrust": _perf_text(item.get("thrust_setting")),
+            "bleed": _perf_text(item.get("bleed_setting")),
+            "anti_ice": _perf_text(item.get("anti_ice_setting")),
+            "flex_temp": _perf_num(item.get("flex_temperature")),
+            "max_temp": _perf_num(item.get("max_temperature")),
+            "max_weight": _perf_num(item.get("max_weight")),
+            "limit_code": _perf_text(item.get("limit_code")),
+            "v1": _perf_num(item.get("speeds_v1")),
+            "vr": _perf_num(item.get("speeds_vr")),
+            "v2": _perf_num(item.get("speeds_v2")),
+            "v2_id": _perf_text(item.get("speeds_v2_id")),
+            "other": _perf_num(item.get("speeds_other")),
+            "other_id": _perf_text(item.get("speeds_other_id")),
+            "thrust_value": _perf_text(item.get("thrust_value")),
+            "thrust_id": _perf_text(item.get("thrust_value_id")),
+            "dist_decide": _perf_num(item.get("distance_decide")),
+            "dist_reject": _perf_num(item.get("distance_reject")),
+            "dist_margin": _perf_num(item.get("distance_margin")),
+            "dist_continue": _perf_num(item.get("distance_continue")),
+        })
+    landing_conditions = {
+        "airport": _perf_text(ld_cond_raw.get("airport_icao")),
+        "runway": _perf_text(ld_cond_raw.get("planned_runway")),
+        "weight": _perf_num(ld_cond_raw.get("planned_weight")),
+        "flap": _perf_text(ld_cond_raw.get("flap_setting")),
+        "wind_dir": _perf_num(ld_cond_raw.get("wind_direction")),
+        "wind_kt": _perf_num(ld_cond_raw.get("wind_speed")),
+        "temp_c": _perf_num(ld_cond_raw.get("temperature")),
+        "altimeter": _perf_text(ld_cond_raw.get("altimeter")),
+        "surface": _perf_text(ld_cond_raw.get("surface_condition")),
+    }
+
+    def _landing_distance(raw: dict) -> dict:
+        return {
+            "weight": _perf_num(raw.get("weight")),
+            "flap": _perf_text(raw.get("flap_setting")),
+            "brake": _perf_text(raw.get("brake_setting")),
+            "reverser": _perf_text(raw.get("reverser_credit")),
+            "vref": _perf_num(raw.get("speeds_vref")),
+            "actual_ft": _perf_num(raw.get("actual_distance")),
+            "factored_ft": _perf_num(raw.get("factored_distance")),
+        } if raw else {}
+
+    landing_runways = []
+    for item in tlr_landing.get("runway") or []:
+        if not isinstance(item, dict):
+            continue
+        landing_runways.append({
+            "id": _perf_text(item.get("identifier")),
+            "length_ft": _perf_num(item.get("length")),
+            "tora_ft": _perf_num(item.get("length_tora")),
+            "toda_ft": _perf_num(item.get("length_toda")),
+            "asda_ft": _perf_num(item.get("length_asda")),
+            "lda_ft": _perf_num(item.get("length_lda")),
+            "elev_ft": _perf_num(item.get("elevation")),
+            "gradient": _perf_num(item.get("gradient")),
+            "mag_course": _perf_text(item.get("magnetic_course")),
+            "headwind_kt": _perf_num(item.get("headwind_component")),
+            "crosswind_kt": _perf_num(item.get("crosswind_component")),
+            "ils": _perf_text(item.get("ils_frequency")),
+            "max_weight_dry": _perf_num(item.get("max_weight_dry")),
+            "max_weight_wet": _perf_num(item.get("max_weight_wet")),
+        })
+    perf = {}
+    if takeoff_conditions or takeoff_runways:
+        perf["takeoff"] = {
+            "conditions": takeoff_conditions,
+            "runways": takeoff_runways,
+        }
+    if landing_conditions or landing_runways or tlr_landing.get("distance_dry") or tlr_landing.get("distance_wet"):
+        perf["landing"] = {
+            "conditions": landing_conditions,
+            "dry": _landing_distance(_dict(tlr_landing.get("distance_dry"))),
+            "wet": _landing_distance(_dict(tlr_landing.get("distance_wet"))),
+            "runways": landing_runways,
+        }
     return {
         "src": "simbrief",
         "off_utc": iso(datetime.fromtimestamp(est_off, UTC)) if est_off else None,
@@ -687,6 +808,7 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "fixes": fixes,
         "freqs": freqs,
         "briefing": briefing,
+        "perf": perf or None,
     }
 
 

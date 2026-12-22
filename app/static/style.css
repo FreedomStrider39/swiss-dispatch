@@ -6290,3 +6290,43 @@ details[open] > summary .drop-chev {
   .mf-brief-two { grid-template-columns: 1fr; }
   .mf-brief-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+
+/* ================= v0.15.23: My flight Departure/Arrival PERF (SimBrief TLR layout) ================= */
+.mf-perf-eyebrow { display: block; margin-bottom: 2px; font-size: 9px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--red); }
+.mf-perf-head-card .fcard-head { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.mf-perf-head-card .fcard-head h4 { margin: 0; }
+.mf-perf-rwy-picker { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.mf-perf-rwy-picker > span { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.mf-perf-rwy-btns { display: flex; flex-wrap: wrap; gap: 5px; }
+.mf-perf-rwy-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; font-size: 11px; }
+.mf-perf-rwy-btn b { font-family: Consolas, "SFMono-Regular", Menlo, monospace; }
+.mf-perf-rwy-btn small { padding: 1px 4px; border-radius: 999px; background: var(--red-soft); color: var(--red-dark); font-size: 8px; font-weight: 700; letter-spacing: 0.04em; }
+.mf-perf-rwy-btn:hover { border-color: var(--line-2); }
+.mf-perf-rwy-btn.active { border-color: var(--red); background: var(--red-soft); color: var(--red-dark); }
+.mf-perf-conditions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mf-perf-source { margin-top: 10px; font-size: 10.5px; line-height: 1.45; color: var(--muted); }
+.mf-perf-speeds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.mf-perf-speed { padding: 12px 11px; border: 1px solid var(--line); border-radius: 11px; background: linear-gradient(180deg, var(--panel-2), var(--panel)); text-align: center; }
+.mf-perf-speed span { display: block; margin-bottom: 3px; font-size: 10px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--red); }
+.mf-perf-speed b { display: block; font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: 30px; line-height: 1.05; color: var(--ink); }
+.mf-perf-speed small { display: block; margin-top: 4px; font-size: 9.5px; color: var(--muted); }
+.mf-perf-subtitle { margin: 13px 0 7px; font-size: 9.5px; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.mf-detail-grid.mf-detail-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mf-detail-grid.mf-detail-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mf-perf-subcard { padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel-2); margin-bottom: 10px; }
+.mf-perf-subcard h5 { margin: 0 0 8px; font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.mf-perf-subcard .mf-detail-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mf-perf-subcard .mf-detail-item { background: var(--panel); }
+.mf-perf-table-wrap { max-height: 420px; }
+.mf-perf-table tr.planned td { background: rgba(204, 0, 0, 0.06); }
+.mf-perf-table tr.selected td { background: rgba(44, 97, 135, 0.12); }
+.mf-perf-table tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
+.mf-perf-link { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--ink); cursor: pointer; font-size: 11px; }
+.mf-perf-link em { font-style: normal; padding: 1px 4px; border-radius: 999px; background: var(--red-soft); color: var(--red-dark); font-size: 8px; font-weight: 700; }
+.mf-perf-link:hover b { color: var(--blue); text-decoration: underline; }
+@media (max-width: 1100px) {
+  .mf-perf-speeds, .mf-perf-conditions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mf-detail-grid.mf-detail-grid-3, .mf-detail-grid.mf-detail-grid-4,
+  .mf-perf-subcard .mf-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

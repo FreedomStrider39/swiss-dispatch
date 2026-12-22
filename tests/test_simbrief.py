@@ -386,3 +386,73 @@ def test_extract_ofp_plan_carries_briefing_fuel_weights_and_general():
     assert b["weights"]["est_tow"] == 66200
     assert b["weights"]["max_ldw"] == 66000
     assert b["aircraft"]["reg"] == "HB-IJB"
+
+
+def test_extract_ofp_plan_carries_simbrief_tlr_performance():
+    payload = _sample_simbrief_payload(
+        navlog={"fix": [
+            {"ident": "LSZH", "pos_lat": "47.46", "pos_long": "8.55", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.41", "pos_long": "9.20", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.50", "stage": "DSC"},
+        ]},
+        tlr={
+            "takeoff": {
+                "conditions": {
+                    "airport_icao": "LSZH", "planned_runway": "28", "planned_weight": "66000",
+                    "wind_direction": "270", "wind_speed": "8", "temperature": "12",
+                    "altimeter": "29.92", "surface_condition": "dry",
+                },
+                "runway": [{
+                    "identifier": "28", "length": "8202", "length_tora": "8202",
+                    "length_toda": "8399", "length_asda": "8202", "length_lda": "8202",
+                    "elevation": "1417", "gradient": "-0.3", "magnetic_course": "273",
+                    "headwind_component": "8", "crosswind_component": "0",
+                    "ils_frequency": "109.75", "flap_setting": "1+F", "thrust_setting": "TO-1",
+                    "bleed_setting": "ON", "anti_ice_setting": "OFF", "flex_temperature": "48",
+                    "max_temperature": "55", "max_weight": "68000", "limit_code": "C",
+                    "speeds_v1": "145", "speeds_vr": "148", "speeds_v2": "152",
+                    "speeds_v2_id": "2", "speeds_other": "205", "speeds_other_id": "GREEN DOT",
+                    "distance_decide": "5200", "distance_reject": "7400",
+                    "distance_margin": "2800", "distance_continue": "6900",
+                }],
+            },
+            "landing": {
+                "conditions": {
+                    "airport_icao": "EDDB", "planned_runway": "25R", "planned_weight": "61000",
+                    "flap_setting": "FULL", "wind_direction": "250", "wind_speed": "6",
+                    "temperature": "14", "altimeter": "29.90", "surface_condition": "dry",
+                },
+                "distance_dry": {
+                    "weight": "61000", "flap_setting": "FULL", "brake_setting": "MAX MAN",
+                    "reverser_credit": "YES", "speeds_vref": "132",
+                    "actual_distance": "3200", "factored_distance": "4100",
+                },
+                "distance_wet": {
+                    "weight": "61000", "flap_setting": "FULL", "brake_setting": "MAX MAN",
+                    "reverser_credit": "NO", "speeds_vref": "132",
+                    "actual_distance": "3600", "factored_distance": "4700",
+                },
+                "runway": [{
+                    "identifier": "25R", "length": "11811", "length_tora": "11811",
+                    "length_toda": "12139", "length_asda": "11811", "length_lda": "11811",
+                    "elevation": "157", "gradient": "0", "magnetic_course": "248",
+                    "headwind_component": "6", "crosswind_component": "0",
+                    "ils_frequency": "110.30", "max_weight_dry": "65000", "max_weight_wet": "64000",
+                }],
+            },
+        },
+    )
+    plan = extract_ofp_plan(payload)
+    to = plan["perf"]["takeoff"]
+    assert to["conditions"]["runway"] == "28"
+    assert to["conditions"]["weight"] == 66000
+    rwy = to["runways"][0]
+    assert rwy["v1"] == 145 and rwy["vr"] == 148 and rwy["v2"] == 152
+    assert rwy["flap"] == "1+F" and rwy["flex_temp"] == 48
+    assert rwy["dist_decide"] == 5200 and rwy["dist_continue"] == 6900
+    ld = plan["perf"]["landing"]
+    assert ld["conditions"]["runway"] == "25R"
+    assert ld["dry"]["vref"] == 132 and ld["dry"]["factored_ft"] == 4100
+    assert ld["wet"]["actual_ft"] == 3600
+    assert ld["runways"][0]["ils"] == "110.30"
+    assert ld["runways"][0]["max_weight_wet"] == 64000

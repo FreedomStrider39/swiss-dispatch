@@ -60,11 +60,13 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 - **Deboarding on the timeline** — My flight Timeline shows a Deboarding step after On
   blocks (GSX actual completion time, or the planned pending step while GSX deboarding is
   still required). The flight completes only when GSX reports Deboarding complete.
-- **My flight Overview / Details / Briefing** - the My flight page now has three sections:
-  **Overview** (live progress, operations, timeline, weather, airports), **Details** (identity,
-  schedule/actual times, gates, release and turnaround data) and **Briefing** (SimBrief OFP
-  fuel, weights, passengers, cruise altitude, cost index, route, airports/navaids and the full
-  waypoint table with coordinates, altitude, winds and OAT).
+- **My flight Overview / Departure PERF / Arrival PERF** - the My flight page has three sections:
+  **Overview** (live progress, operations, timeline, weather, airports), **Departure PERF** and
+  **Arrival PERF**. Both PERF tabs use SimBrief's exact TLR performance data in a SimBrief-style
+  layout: takeoff V1/VR/V2, other speeds, flap/thrust/flex/bleed/anti-ice, TORA/TODA/ASDA/LDA,
+  accelerate-stop/reject/continue distances and runway selection for departure; VREF, landing
+  flap/brake/reverser, actual and factored dry/wet landing distances, runway maxima and LDA for
+  arrival. **Refresh from SimBrief** recalculates the OFP performance.
 - **Deboarding completion detection** - GSX completion is recognised both from its completed
   Deboarding service and from GSX's "Deboarding completed" status message, so the flight leaves
   LIVE and becomes COMPLETED as soon as deboarding finishes. Fleet status shows IN FLIGHT only
@@ -330,7 +332,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.22 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.23 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
