@@ -202,6 +202,38 @@
   function airportName(ap) { return (ap && (ap.name || ap.city || ap.icao)) || 'N/A'; }
   function statusLabel(s) { return ({ live: 'LIVE', upcoming: 'Upcoming', completed: 'Completed', cancelled: 'Cancelled' }[s] || String(s || '')); }
   function timingLabel(t) { return t && t.label ? t.label : ({ on_time: 'ON TIME', early: 'EARLY', delayed: 'DELAYED', late: 'LATE' }[String(t && t.code || 'on_time')] || ''); }
+  function statusTimingPill(f) {
+    const status = String((f && f.status) || 'upcoming');
+    const timing = (f && f.timing) || {};
+    const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+    const timingCls = code === 'on_time' ? 'on-time' : code;
+    const delay = Number(timing.delay_min || 0);
+    const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
+    const timingText = `${timingLabel(timing)}${suffix}`;
+    const statusText = statusLabel(status).toUpperCase();
+    if (status === 'cancelled') {
+      return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
+    }
+    return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}" title="Timing: ${esc(timingText)} · Status: ${esc(statusText)}" aria-label="Timing ${esc(timingText)}, status ${esc(statusText)}"><span class="st-face">${esc(timingText)}</span></span>`;
+  }
+  function cycleStatusPills() {
+    const pills = $$('.st-pill[data-st-cycle]');
+    if (!pills.length) return;
+    const target = !pills[0].classList.contains('show-status');
+    pills.forEach((el) => el.classList.add('is-swapping'));
+    setTimeout(() => {
+      pills.forEach((el) => {
+        if (!el.isConnected) return;
+        const face = el.querySelector('.st-face');
+        if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
+        el.classList.toggle('show-status', target);
+      });
+      requestAnimationFrame(() => {
+        pills.forEach((el) => { if (el.isConnected) el.classList.remove('is-swapping'); });
+      });
+    }, 230);
+  }
+  setInterval(cycleStatusPills, 4000);
 
   // ---------- Supabase auth + REST ----------
   async function authRequest(path, body, method = 'POST') {

@@ -292,8 +292,10 @@ and adds true native behaviour:
 - **Dedicated “TOD alarm” section** in the native settings screen and mobile Alerts tab:
   TOD wake-up alarm, 10 NM before TOD, TOD alarm ringtone, **snooze duration** (5/10/15/20 min),
   **maximum snoozes** (1/2/3/5), **puzzle to stop alarm** and **puzzle difficulty**
-  (easy / medium / hard). Snooze reschedules the full native alarm; puzzle mode requires
-  solving a maths puzzle (hard = two puzzles in a row) before the alarm can be switched off,
+  (easy / medium / hard). Snooze reschedules the full native alarm; puzzle mode shows the
+  challenge **immediately while the alarm is ringing** and hides the plain Stop button - type
+  the exact word shown on screen to switch it off (easy = short word, medium = longer word,
+  hard = two words in a row, a wrong word generates a new one and keeps the alarm ringing),
   while **Pause MSFS** sends the pause command without bypassing the alarm.
 - **SWISS cross notification icon** on every status-bar notification and the app icon as the
   large notification image.
@@ -328,7 +330,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.20 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.21 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

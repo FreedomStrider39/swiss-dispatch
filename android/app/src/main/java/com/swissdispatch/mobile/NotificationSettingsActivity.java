@@ -88,7 +88,7 @@ public class NotificationSettingsActivity extends Activity {
                 new int[]{5, 10, 15, 20}, " min", 5);
         addIntChoiceRow(root, "Maximum snoozes", "Maximum times you can snooze this alarm", "pref_snooze_max",
                 new int[]{1, 2, 3, 5}, "", 3);
-        addSwitchRow(root, "Puzzle to stop alarm", "Solve a maths puzzle to switch off the alarm (hard sleepers)", "pref_puzzle", false);
+        addSwitchRow(root, "Puzzle to stop alarm", "When the alarm rings, type the word shown on screen to switch it off", "pref_puzzle", false);
         addPuzzleLevelRow(root);
         addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
 
@@ -348,7 +348,7 @@ public class NotificationSettingsActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         texts.addView(title);
         TextView sub = new TextView(this);
-        sub.setText("Easy = one sum ? Medium = two-step sum ? Hard = two puzzles in a row");
+        sub.setText("Easy = short word - Medium = longer word - Hard = two words in a row");
         sub.setTextColor(0xFF9AA6B6);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         texts.addView(sub);

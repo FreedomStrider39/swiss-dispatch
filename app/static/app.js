@@ -178,6 +178,7 @@ const state = {
   gsxGateApplied: (() => {
     try { return JSON.parse(localStorage.getItem('lx_gsx_gate_applied') || '{}') || {}; } catch { return {}; }
   })(),
+  filingBusy: false,
   mfHoldUntil: 0,
   mfMapHover: false,
   mfView: 'overview',  // My flight section: overview | details | briefing
@@ -1849,9 +1850,13 @@ function sendFlightPlanToSimbrief(flight) {
 
 async function submitFlight(ev) {
   ev.preventDefault();
+  if (state.filingBusy) return;
   const editingId = state.editingId;
   const btn = $('#f-submit');
+  state.filingBusy = true;
   btn.disabled = true;
+  btn.textContent = editingId ? 'Saving amendment...' : 'Filing flight plan...';
+  toast(editingId ? 'Saving amendment...' : 'Filing flight plan...');
   try {
     const originIcao = await resolvePickedAirport('origin');
     if (!originIcao) {
@@ -1884,6 +1889,7 @@ async function submitFlight(ev) {
       });
     const flight = res.flight;
     const shifts = res.shifts || [];
+    if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
     // After a manual filing/amendment, send the prefill request to SimBrief automatically.
     sendFlightPlanToSimbrief(flight);
 
@@ -1924,9 +1930,11 @@ async function submitFlight(ev) {
     renderMySchedulePage();
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
-    toast(e.message);
+    toast(e.message, 'error');
   } finally {
+    state.filingBusy = false;
     btn.disabled = false;
+    updateFormMode();
   }
 }
 
