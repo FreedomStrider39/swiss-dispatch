@@ -209,6 +209,10 @@ public class MainActivity extends Activity {
                 for (String key : RelayService.PREF_KEYS) {
                     if (o.has(key)) ed.putBoolean("pref_" + key, o.optBoolean(key, true));
                 }
+                for (int i = 0; i < RelayService.INT_PREF_KEYS.length; i++) {
+                    String key = RelayService.INT_PREF_KEYS[i];
+                    if (o.has(key)) ed.putInt("pref_" + key, o.optInt(key, RelayService.INT_PREF_DEFAULTS[i]));
+                }
                 ed.apply();
             } catch (Exception ignored) {
             }
@@ -220,6 +224,10 @@ public class MainActivity extends Activity {
             try {
                 for (String key : RelayService.PREF_KEYS) {
                     o.put(key, RelayService.prefEnabled(MainActivity.this, key));
+                }
+                for (int i = 0; i < RelayService.INT_PREF_KEYS.length; i++) {
+                    String key = RelayService.INT_PREF_KEYS[i];
+                    o.put(key, RelayService.intPref(MainActivity.this, key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
                 o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
             } catch (Exception ignored) {

@@ -16,9 +16,12 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -77,7 +80,10 @@ public class NotificationSettingsActivity extends Activity {
         alarmSoundBtn = addSoundRow(root, "TOD alarm ringtone", "loops on the full-screen wake-up alarm", "alarm_sound_uri",
                 RingtoneManager.TYPE_ALARM, REQ_ALARM_SOUND);
         addSwitchRow(root, "TOD wake-up alarm", "Full-screen alarm and looping ringtone", "pref_tod", true);
-        addSwitchRow(root, "10 NM before TOD", "Heads-up before top of descent", "pref_tod10", true);
+        addSwitchRow(root, "TOD heads-up", "Heads-up before top of descent", "pref_tod10", true);
+        addSpinnerRow(root, "Heads-up distance", "How far before top of descent", "pref_tod10_nm",
+                new int[]{30, 20, 15, 10, 5},
+                new String[]{"30 NM before TOD", "20 NM before TOD", "15 NM before TOD", "10 NM before TOD", "5 NM before TOD"}, 10);
         addIntChoiceRow(root, "Snooze duration", "How long snooze delays the next alarm", "pref_snooze_min",
                 new int[]{5, 10, 15, 20}, " min", 5);
         addIntChoiceRow(root, "Maximum snoozes", "Maximum times you can snooze this alarm", "pref_snooze_max",
@@ -91,10 +97,10 @@ public class NotificationSettingsActivity extends Activity {
         alertsBox.setOrientation(LinearLayout.VERTICAL);
         alertsBox.setVisibility(View.GONE);
         int otherOn = 0;
-        for (String key : new String[]{"digest", "departure", "boarding", "takeoff", "approach", "landing", "gate", "delay"}) {
+        for (String key : new String[]{"digest", "departure", "boarding", "takeoff", "approach", "landing", "gate", "delay", "aircraft"}) {
             if (RelayService.prefEnabled(this, key)) otherOn++;
         }
-        final String collapsedLabel = "Show notification types  (" + otherOn + "/8 on)  ?";
+        final String collapsedLabel = "Show notification types  (" + otherOn + "/9 on)  ?";
         final String expandedLabel = "Hide notification types  ?";
         Button notifyToggle = makeButton(collapsedLabel, false);
         notifyToggle.setAllCaps(false);
@@ -107,14 +113,32 @@ public class NotificationSettingsActivity extends Activity {
         root.addView(alertsBox);
         alertSoundBtn = addSoundRow(alertsBox, "Flight alert sound", "departure, gate, takeoff, approach...", "alert_sound_uri",
                 RingtoneManager.TYPE_NOTIFICATION, REQ_ALERT_SOUND);
-        addSwitchRow(alertsBox, "Daily Ops digest", "Today's schedule around 08:00 local", "pref_digest", true);
-        addSwitchRow(alertsBox, "Departure reminders", "60 / 30 / 10 minutes before ETD", "pref_departure", true);
+        addSwitchRow(alertsBox, "Daily Ops digest", "Morning summary of today's flights", "pref_digest", true);
+        addSpinnerRow(alertsBox, "Daily Ops digest time", "When the morning summary arrives", "pref_digest_hour",
+                new int[]{11, 10, 9, 8, 7, 6, 5},
+                new String[]{"11:00 local", "10:00 local", "09:00 local", "08:00 local", "07:00 local", "06:00 local", "05:00 local"}, 8);
+        addSwitchRow(alertsBox, "Departure reminders", "How early to remind you before ETD", "pref_departure", true);
+        addSpinnerRow(alertsBox, "Departure reminder timing", "Lead time before scheduled ETD", "pref_departure_min",
+                new int[]{0, 60, 45, 30, 20, 15, 10, 5},
+                new String[]{"All (60 / 30 / 10)", "60 min before ETD", "45 min before ETD", "30 min before ETD",
+                        "20 min before ETD", "15 min before ETD", "10 min before ETD", "5 min before ETD"}, 0);
         addSwitchRow(alertsBox, "Boarding & pushback", "GSX boarding started / pushback", "pref_boarding", true);
         addSwitchRow(alertsBox, "Take-off / airborne", "Wheels up with ETA and TOD", "pref_takeoff", true);
-        addSwitchRow(alertsBox, "Approach soon", "About 20 minutes before landing", "pref_approach", true);
+        addSwitchRow(alertsBox, "Approach soon", "Reminder before estimated landing", "pref_approach", true);
+        addSpinnerRow(alertsBox, "Approach reminder timing", "How early before landing", "pref_approach_min",
+                new int[]{30, 25, 20, 15, 10, 5},
+                new String[]{"30 min before landing", "25 min before landing", "20 min before landing",
+                        "15 min before landing", "10 min before landing", "5 min before landing"}, 20);
         addSwitchRow(alertsBox, "Landing & on blocks", "Touchdown and arrival at the gate", "pref_landing", true);
         addSwitchRow(alertsBox, "Gate assigned / changed", "Departure or arrival gate updates", "pref_gate", true);
-        addSwitchRow(alertsBox, "Delays & schedule changes", "ETD slips by 15+ minutes", "pref_delay", true);
+        addSwitchRow(alertsBox, "Delays & schedule changes", "ETD slips by the chosen threshold", "pref_delay", true);
+        addSpinnerRow(alertsBox, "Delay threshold", "How much delay triggers an alert", "pref_delay_min",
+                new int[]{60, 45, 30, 20, 15},
+                new String[]{"+60 min or more", "+45 min or more", "+30 min or more", "+20 min or more", "+15 min or more"}, 15);
+        addSwitchRow(alertsBox, "Aircraft delayed for my flight", "Earlier flight on your aircraft is running late", "pref_aircraft", true);
+        addSpinnerRow(alertsBox, "Aircraft delay threshold", "How late before warning you", "pref_aircraft_min",
+                new int[]{60, 45, 30, 20, 15, 10},
+                new String[]{"+60 min delay", "+45 min delay", "+30 min delay", "+20 min delay", "+15 min delay", "+10 min delay"}, 15);
 
         addSection(root, "Test");
         Button testAlert = makeButton("Send test flight notification", false);
@@ -142,6 +166,9 @@ public class NotificationSettingsActivity extends Activity {
         reset.setOnClickListener(v -> {
             SharedPreferences.Editor ed = RelayApi.prefs(this).edit();
             for (String key : RelayService.PREF_KEYS) ed.putBoolean("pref_" + key, true);
+            for (int i = 0; i < RelayService.INT_PREF_KEYS.length; i++) {
+                ed.putInt("pref_" + RelayService.INT_PREF_KEYS[i], RelayService.INT_PREF_DEFAULTS[i]);
+            }
             ed.putBoolean("pref_vibrate", true);
             ed.putBoolean("pref_puzzle", false);
             ed.putString("pref_puzzle_level", "medium");
@@ -246,6 +273,65 @@ public class NotificationSettingsActivity extends Activity {
             btn.setText(next + suffix);
         });
         row.addView(btn);
+        root.addView(row);
+    }
+
+    private void addSpinnerRow(LinearLayout root, String label, String desc, String prefKey,
+                               int[] values, String[] labels, int def) {
+        LinearLayout row = rowContainer();
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText(desc);
+        sub.setTextColor(0xFF9AA6B6);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        texts.addView(sub);
+        row.addView(texts);
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(0xFFFFFFFF);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                tv.setPadding(dp(8), dp(6), dp(8), dp(6));
+                return tv;
+            }
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(0xFFFFFFFF);
+                tv.setBackgroundColor(0xFF111823);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return tv;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(adapter);
+        int current = RelayApi.prefs(this).getInt(prefKey, def);
+        int selected = 0;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == current) { selected = i; break; }
+        }
+        sp.setSelection(selected, false);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                RelayApi.prefs(NotificationSettingsActivity.this).edit().putInt(prefKey, values[position]).apply();
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        row.addView(sp);
         root.addView(row);
     }
 

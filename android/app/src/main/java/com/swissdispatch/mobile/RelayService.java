@@ -82,11 +82,57 @@ public class RelayService extends Service {
     }
 
     static final String[] PREF_KEYS = {
-            "departure", "boarding", "takeoff", "tod10", "tod", "approach", "landing", "gate", "delay", "digest"
+            "departure", "boarding", "takeoff", "tod10", "tod", "approach", "landing", "gate", "delay", "digest", "aircraft"
     };
+
+    static final String[] INT_PREF_KEYS = {
+            "departure_min", "tod10_nm", "approach_min", "delay_min", "digest_hour", "aircraft_min"
+    };
+
+    static final int[] INT_PREF_DEFAULTS = {0, 10, 20, 15, 8, 15};
 
     static boolean prefEnabled(Context ctx, String key) {
         return RelayApi.prefs(ctx).getBoolean("pref_" + key, true);
+    }
+
+    static int intPref(Context ctx, String key, int def) {
+        return RelayApi.prefs(ctx).getInt("pref_" + key, def);
+    }
+
+    static int departureMinute(Context ctx) {
+        int v = intPref(ctx, "departure_min", 0);
+        for (int allowed : new int[]{0, 60, 45, 30, 20, 15, 10, 5}) if (v == allowed) return v;
+        return 0;
+    }
+
+    static int tod10Nm(Context ctx) {
+        int v = intPref(ctx, "tod10_nm", 10);
+        for (int allowed : new int[]{30, 20, 15, 10, 5}) if (v == allowed) return v;
+        return 10;
+    }
+
+    static int approachMinute(Context ctx) {
+        int v = intPref(ctx, "approach_min", 20);
+        for (int allowed : new int[]{30, 25, 20, 15, 10, 5}) if (v == allowed) return v;
+        return 20;
+    }
+
+    static int delayMinute(Context ctx) {
+        int v = intPref(ctx, "delay_min", 15);
+        for (int allowed : new int[]{60, 45, 30, 20, 15}) if (v == allowed) return v;
+        return 15;
+    }
+
+    static int digestHour(Context ctx) {
+        int v = intPref(ctx, "digest_hour", 8);
+        for (int allowed : new int[]{11, 10, 9, 8, 7, 6, 5}) if (v == allowed) return v;
+        return 8;
+    }
+
+    static int aircraftMinute(Context ctx) {
+        int v = intPref(ctx, "aircraft_min", 15);
+        for (int allowed : new int[]{60, 45, 30, 20, 15, 10}) if (v == allowed) return v;
+        return 15;
     }
 
     static boolean vibrationEnabled(Context ctx) {
@@ -326,8 +372,9 @@ public class RelayService extends Service {
         try {
             java.util.Calendar cal = java.util.Calendar.getInstance();
             String today = localDay(now);
-            String digestKey = "digest:" + today;
-            if (prefEnabled(this, "digest") && cal.get(java.util.Calendar.HOUR_OF_DAY) >= 8 && !prefs.getBoolean("fired:" + digestKey, false)) {
+            int digestHour = digestHour(this);
+            String digestKey = "digest:" + today + ":" + digestHour;
+            if (prefEnabled(this, "digest") && cal.get(java.util.Calendar.HOUR_OF_DAY) >= digestHour && !prefs.getBoolean("fired:" + digestKey, false)) {
                 List<JSONObject> todays = new ArrayList<>();
                 for (JSONObject f : own) {
                     long etd = parseIso(f.optString("etd_utc", ""));
@@ -360,9 +407,14 @@ public class RelayService extends Service {
         } catch (Exception ignored) {
         }
 
+        List<JSONObject> allFlights = new ArrayList<>();
+        for (int i = 0; i < flights.length(); i++) {
+            JSONObject f = flights.optJSONObject(i);
+            if (f != null) allFlights.add(f);
+        }
         for (JSONObject f : own) {
             try {
-                processFlight(f, gsx, prefs, ed, first, now);
+                processFlight(f, gsx, prefs, ed, first, now, allFlights);
             } catch (Exception ignored) {
             }
         }
@@ -371,7 +423,8 @@ public class RelayService extends Service {
     }
 
     private void processFlight(JSONObject f, JSONObject gsx, SharedPreferences prefs,
-                               SharedPreferences.Editor ed, boolean first, long now) throws Exception {
+                               SharedPreferences.Editor ed, boolean first, long now,
+                               List<JSONObject> allFlights) throws Exception {
         String fid = String.valueOf(f.opt("id"));
         String status = f.optString("status", "");
         String flt = f.optString("flight_number", "Flight");
@@ -398,9 +451,10 @@ public class RelayService extends Service {
         String depGate = gates.optString("departure", "");
         String arrGate = gates.optString("arrival", "");
 
-        // 1) Future departure alarms (10/30/60 min before ETD) scheduled natively.
+        // 1) Future departure alarms (configurable lead time, or legacy 60/30/10).
         if (prefEnabled(this, "departure") && ("upcoming".equals(status) || "live".equals(status)) && offUtc.isEmpty() && etdMs > 0) {
-            int[] thresholds = {10, 30, 60};
+            int depOption = departureMinute(this);
+            int[] thresholds = depOption == 0 ? new int[]{10, 30, 60} : new int[]{depOption};
             for (int t : thresholds) {
                 long at = etdMs - t * 60000L;
                 String schedKey = "sched:dep:" + fid + ":" + t + ":" + etdStr;
@@ -423,9 +477,9 @@ public class RelayService extends Service {
             // Catch-up reminder when the service was offline at the threshold.
             double mins = (etdMs - now) / 60000.0;
             int chosen = 0;
-            if (mins >= 0 && mins <= 10) chosen = 10;
-            else if (mins > 10 && mins <= 30) chosen = 30;
-            else if (mins > 30 && mins <= 60) chosen = 60;
+            for (int t : thresholds) {
+                if (mins >= 0 && mins <= t) { chosen = t; break; }
+            }
             if (chosen > 0) {
                 String firedKey = "dep:" + fid + ":" + chosen + ":" + etdStr;
                 long alarmAt = etdMs - chosen * 60000L;
@@ -467,15 +521,16 @@ public class RelayService extends Service {
             }
         }
 
-        // 3) 10 NM before TOD.
+        // 3) Heads-up before TOD (configurable distance).
         double distTod = fc.optDouble("distToTodNm", Double.NaN);
+        int todNm = tod10Nm(this);
         if (prefEnabled(this, "tod10") && !first && "live".equals(status) && airborne && !todPassed
-                && !Double.isNaN(distTod) && distTod > 0.5 && distTod <= 10) {
-            String key = "tod10:" + fid + ":" + offUtc;
+                && !Double.isNaN(distTod) && distTod > 0.5 && distTod <= todNm) {
+            String key = "tod10:" + fid + ":" + offUtc + ":" + todNm;
             if (!prefs.getBoolean("fired:" + key, false)) {
                 String body = flt + " " + origin + " -> " + dest + " - top of descent at " + hhmmZ(todMs)
                         + ". Open LX Dispatch to pause MSFS.";
-                sendAlert(key, "10 NM from TOD", body);
+                sendAlert(key, todNm + " NM from TOD", body);
                 markFired(ed, key);
             }
         }
@@ -522,11 +577,12 @@ public class RelayService extends Service {
             }
         }
 
-        // 6) Approach soon (~20 min before landing).
+        // 6) Approach soon (configurable minutes before landing).
         if (prefEnabled(this, "approach") && !first && "live".equals(status) && airborne && !completed && etaMs > 0) {
             double minsToLand = (etaMs - now) / 60000.0;
-            if (minsToLand > 0 && minsToLand <= 22) {
-                String key = "approach:" + fid + ":" + (offUtc.isEmpty() ? etdStr : offUtc);
+            int appMin = approachMinute(this);
+            if (minsToLand > 0 && minsToLand <= appMin + 2) {
+                String key = "approach:" + fid + ":" + (offUtc.isEmpty() ? etdStr : offUtc) + ":" + appMin;
                 if (!prefs.getBoolean("fired:" + key, false)) {
                     String body = flt + " landing at " + dest + " in about " + Math.max(1, Math.round(minsToLand))
                             + " min - ETA " + hhmmZ(etaMs)
@@ -584,15 +640,55 @@ public class RelayService extends Service {
             }
         }
 
-        // 9) Delays 15+ minutes.
+        // 9) Delays above the chosen threshold.
         double delay = timing.optDouble("delay_min", Double.NaN);
-        if (prefEnabled(this, "delay") && !first && ("upcoming".equals(status) || "live".equals(status)) && !Double.isNaN(delay) && delay >= 15) {
+        int delayThreshold = delayMinute(this);
+        if (prefEnabled(this, "delay") && !first && ("upcoming".equals(status) || "live".equals(status)) && !Double.isNaN(delay) && delay >= delayThreshold) {
             int d = (int) Math.round(delay);
-            String key = "delay:" + fid + ":" + etdStr + ":" + d;
+            String key = "delay:" + fid + ":" + etdStr + ":" + d + ":" + delayThreshold;
             if (!prefs.getBoolean("fired:" + key, false)) {
                 sendAlert(key, "Flight delayed +" + d + " min", flt + " " + origin + " -> " + dest
                         + " - new ETD " + hhmmZ(etdMs) + " - Gate " + (depGate.isEmpty() ? "N/A" : depGate) + ".");
                 markFired(ed, key);
+            }
+        }
+
+        // 10) Aircraft rotation: earlier flight on the same registration is running late.
+        JSONObject acObj = f.optJSONObject("aircraft");
+        String reg = acObj == null ? "" : acObj.optString("reg", "");
+        if (prefEnabled(this, "aircraft") && !first && !reg.isEmpty() && etdMs > 0
+                && ("upcoming".equals(status) || "live".equals(status))) {
+            JSONObject prev = null;
+            long bestEtd = Long.MIN_VALUE;
+            for (JSONObject o : allFlights) {
+                if (o == null || o == f) continue;
+                if (String.valueOf(o.opt("id")).equals(fid)) continue;
+                if ("cancelled".equals(o.optString("status", ""))) continue;
+                JSONObject oac = o.optJSONObject("aircraft");
+                String oreg = oac == null ? "" : oac.optString("reg", "");
+                if (!reg.equalsIgnoreCase(oreg)) continue;
+                long oetd = parseIso(o.optString("etd_utc", ""));
+                if (oetd <= 0 || oetd >= etdMs) continue;
+                if (oetd > bestEtd) { bestEtd = oetd; prev = o; }
+            }
+            if (prev != null) {
+                JSONObject pt = prev.optJSONObject("timing");
+                double pd = pt == null ? Double.NaN : pt.optDouble("delay_min", Double.NaN);
+                int acMin = aircraftMinute(this);
+                if (!Double.isNaN(pd) && pd >= acMin) {
+                    int d = (int) Math.round(pd);
+                    String prevEtd = prev.optString("etd_utc", "");
+                    String key = "aircraft:" + fid + ":" + prev.opt("id") + ":" + prevEtd + ":" + (d / 5) + ":" + acMin;
+                    if (!prefs.getBoolean("fired:" + key, false)) {
+                        String prevNum = prev.optString("flight_number", "Previous flight");
+                        String prevOrig = airportCode(prev.optJSONObject("origin"));
+                        String prevDest = airportCode(prev.optJSONObject("dest"));
+                        sendAlert(key, reg + " running late +" + d + " min", flt + " " + origin + " -> " + dest
+                                + " may be affected - earlier flight " + prevNum + " (" + prevOrig + " -> " + prevDest
+                                + ", ETD " + hhmmZ(bestEtd) + ") is delayed +" + d + " min.");
+                        markFired(ed, key);
+                    }
+                }
             }
         }
     }

@@ -14,33 +14,69 @@
     device: 'lx_mobile_device_v1',
   };
   const DEFAULT_PREFS = {
-    departure: true, boarding: true, takeoff: true,
-    tod10: true, tod: true, approach: true, landing: true,
-    gate: true, delay: true, digest: true,
+    departure: true, departure_min: 0, boarding: true, takeoff: true,
+    tod10: true, tod10_nm: 10, tod: true, approach: true, approach_min: 20, landing: true,
+    gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
+    aircraft: true, aircraft_min: 15,
+  };
+  const PREF_OPTIONS = {
+    digest: {
+      key: 'digest_hour', values: [11, 10, 9, 8, 7, 6, 5], default: 8,
+      label: (v) => `${String(v).padStart(2, '0')}:00 local`,
+    },
+    departure: {
+      key: 'departure_min', values: [0, 60, 45, 30, 20, 15, 10, 5], default: 0,
+      label: (v) => (Number(v) === 0 ? 'All (60 / 30 / 10)' : `${v} min before ETD`),
+    },
+    tod10: {
+      key: 'tod10_nm', values: [30, 20, 15, 10, 5], default: 10,
+      label: (v) => `${v} NM before TOD`,
+    },
+    approach: {
+      key: 'approach_min', values: [30, 25, 20, 15, 10, 5], default: 20,
+      label: (v) => `${v} min before landing`,
+    },
+    delay: {
+      key: 'delay_min', values: [60, 45, 30, 20, 15], default: 15,
+      label: (v) => `+${v} min or more`,
+    },
+    aircraft: {
+      key: 'aircraft_min', values: [60, 45, 30, 20, 15, 10], default: 15,
+      label: (v) => `+${v} min aircraft delay`,
+    },
   };
   const PREF_GROUPS = [
     ['Daily briefing', [
-      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights around 08:00 local time'],
+      ['digest', 'Daily Ops digest', 'Morning summary of today?s flights'],
     ]],
     ['Departure & take-off', [
-      ['departure', 'Departure reminders', '60, 30 and 10 minutes before ETD'],
+      ['departure', 'Departure reminders', 'How early to remind you before scheduled ETD'],
       ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
       ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
     ]],
     ['TOD alarm', [
-      ['tod10', '10 NM before TOD', 'Heads-up 10 NM before top of descent'],
+      ['tod10', 'TOD heads-up', 'Heads-up before top of descent'],
       ['tod', 'TOD wake-up alarm', 'Full-screen alarm, looping ringtone, snooze & puzzle (Android)'],
     ]],
     ['Descent & landing', [
-      ['approach', 'Approach soon', 'About 20 minutes before landing'],
+      ['approach', 'Approach soon', 'Reminder before estimated landing'],
       ['landing', 'Landing & on blocks', 'Touchdown, then arrival at the gate'],
     ]],
     ['Operations', [
       ['gate', 'Gate assigned or changed', 'When GSX or Dispatch sets a new departure/arrival gate'],
-      ['delay', 'Delays & schedule changes', 'When your ETD slips by 15 minutes or more'],
+      ['delay', 'Delays & schedule changes', 'When your ETD slips by your chosen threshold'],
+      ['aircraft', 'Aircraft delayed for my flight', 'When the earlier flight on your aircraft is running late and may affect your flight'],
     ]],
   ];
-
+  function sanitizePrefs(raw) {
+    const out = { ...DEFAULT_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    for (const opt of Object.values(PREF_OPTIONS)) {
+      const allowed = opt.values.map(Number);
+      const n = Number(out[opt.key]);
+      if (!allowed.includes(n)) out[opt.key] = opt.default;
+    }
+    return out;
+  }
   const state = {
     session: null,
     pair: '',
@@ -51,6 +87,8 @@
     detailId: null,
     detailFrom: 'schedule',
     alertsDropOpen: false,
+    weatherIndex: 0,
+    weatherTimer: null,
     flightFilter: 'all',
     installPrompt: null,
     profileDetail: null,
@@ -110,8 +148,8 @@
   function loadPrefs() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS.prefs) || '{}');
-      return { ...DEFAULT_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
-    } catch { return { ...DEFAULT_PREFS }; }
+      return sanitizePrefs(raw);
+    } catch { return sanitizePrefs({}); }
   }
   function savePrefs() {
     try { localStorage.setItem(LS.prefs, JSON.stringify(state.prefs)); } catch { /* ignore */ }
@@ -295,7 +333,9 @@
   function startPolling() {
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
+    clearInterval(state.weatherTimer);
     state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
+    state.weatherTimer = setInterval(toggleWeatherPane, 8000);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;
       if (state.tab === 'home' || state.tab === 'detail') tickHomeCountdown();
@@ -305,6 +345,7 @@
   function stopPolling() {
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
+    clearInterval(state.weatherTimer);
   }
 
   // ---------- data selectors ----------
@@ -321,8 +362,15 @@
         if (np.initialized) {
           let changed = false;
           for (const k of Object.keys(DEFAULT_PREFS)) {
-            if (typeof np[k] === 'boolean' && state.prefs[k] !== np[k]) {
+            if (typeof np[k] === 'boolean' && typeof state.prefs[k] === 'boolean' && state.prefs[k] !== np[k]) {
               state.prefs[k] = np[k];
+              changed = true;
+            }
+          }
+          for (const opt of Object.values(PREF_OPTIONS)) {
+            const n = Number(np[opt.key]);
+            if (Number.isFinite(n) && opt.values.map(Number).includes(n) && state.prefs[opt.key] !== n) {
+              state.prefs[opt.key] = n;
               changed = true;
             }
           }
@@ -864,6 +912,93 @@
     }
     state.routePrev = target;
   }
+  // ---------- Welcome weather tab: Zurich <-> Geneva cross-fade from live METAR ----------
+  function weatherKind(w) {
+    const cond = String((w && w.condition) || '').toLowerCase();
+    const label = String((w && w.label) || '').toLowerCase();
+    const ph = ((w && w.phenomena) || []).join(' ').toLowerCase();
+    if (ph.includes('ts') || cond.includes('thunder') || ph.includes('lt')) return 'storm';
+    if (cond.includes('snow') || ph.includes('sn') || ph.includes('sg') || ph.includes('pl')) return 'snow';
+    if (cond.includes('rain') || cond.includes('drizzle') || ph.includes('ra') || ph.includes('dz') || ph.includes('sh')) return 'rain';
+    if (cond.includes('fog') || ph.includes('fg') || cond.includes('mist') || ph.includes('br') || ph.includes('hz')) return 'fog';
+    if (cond.includes('clear') || cond.includes('sun') || label.includes('clear') || label.includes('sunny')) return 'clear';
+    if (cond.includes('partly') || label.includes('partly')) return 'partly';
+    return 'cloud';
+  }
+  function weatherIconSvg(w) {
+    const kind = weatherKind(w);
+    const cloud = '<path d="M20 44h26a9 9 0 0 0 1-18 14 14 0 0 0-27-3A10 10 0 0 0 20 44z" fill="#d7e0ea"/>';
+    if (kind === 'clear') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="12" fill="#f5c542"/><g stroke="#f5c542" stroke-width="3" stroke-linecap="round"><path d="M32 8v6M32 50v6M8 32h6M50 32h6M15 15l4 4M45 45l4 4M49 15l-4 4M19 45l-4 4"/></g></svg>';
+    }
+    if (kind === 'partly') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="42" cy="20" r="9" fill="#f5c542"/><g stroke="#f5c542" stroke-width="2.4" stroke-linecap="round"><path d="M42 5v4M42 31v4M27 20h4M53 20h4M31 9l3 3M50 28l3 3M53 9l-3 3M34 28l-3 3"/></g>' + cloud + '</svg>';
+    }
+    if (kind === 'rain') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true">' + cloud + '<g stroke="#4fb0ff" stroke-width="3" stroke-linecap="round"><path d="M23 49l-2 7M33 49l-2 7M43 49l-2 7"/></g></svg>';
+    }
+    if (kind === 'snow') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true">' + cloud + '<g fill="#e8f4ff"><circle cx="23" cy="52" r="2.4"/><circle cx="33" cy="55" r="2.4"/><circle cx="43" cy="52" r="2.4"/></g></svg>';
+    }
+    if (kind === 'storm') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true">' + cloud + '<path d="M34 45l-6 10h6l-3 9 11-12h-6l4-7z" fill="#f5c542"/></svg>';
+    }
+    if (kind === 'fog') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 34h22a8 8 0 0 0 1-16 13 13 0 0 0-25-3A9 9 0 0 0 22 34z" fill="#d7e0ea"/><g stroke="#9aa6b6" stroke-width="3" stroke-linecap="round"><path d="M12 42h40M16 49h34M21 56h24"/></g></svg>';
+    }
+    return '<svg viewBox="0 0 64 64" aria-hidden="true">' + cloud + '</svg>';
+  }
+  function weatherPaneHtml(s, idx) {
+    const w = (s && s.weather) || {};
+    const station = (s && s.station) || 'N/A';
+    const name = (s && s.name) || station;
+    const cat = String((s && s.flight_category) || w.flight_category || 'N/A').toUpperCase();
+    const temp = Number(w.temperature_c);
+    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}?C` : 'N/A';
+    const windDir = w.wind_dir;
+    const windTxt = windDir != null
+      ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}?` : String(windDir)} ${w.wind_speed_kt != null ? Math.round(Number(w.wind_speed_kt)) : 'N/A'} kt${w.wind_gust_kt != null ? ` G${Math.round(Number(w.wind_gust_kt))}` : ''}`
+      : 'N/A';
+    const visNum = Number(w.visibility_km);
+    const visTxt = w.visibility_km != null && Number.isFinite(visNum) ? (visNum >= 10 ? '10+ km' : `${visNum} km`) : 'N/A';
+    const cloudTxt = (Array.isArray(w.clouds) ? w.clouds : []).slice(0, 3)
+      .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
+      .filter(Boolean).join(' ? ') || String(w.cloud_cover || 'N/A');
+    return `<div class="wx-mobile-pane${idx === state.weatherIndex ? ' active' : ''}" data-wx-index="${idx}">
+      <div class="wx-mobile-top">
+        <div><span class="wx-mobile-city">${esc(name)}</span><b class="mono">${esc(station)}</b></div>
+        <span class="wx-cat wx-cat-${esc(cat.toLowerCase())}">${esc(cat)}</span>
+      </div>
+      <div class="wx-mobile-main">
+        <div class="wx-mobile-icon">${s && s.raw ? weatherIconSvg(w) : '<span class="muted small">N/A</span>'}</div>
+        <div class="wx-mobile-temp"><b>${esc(tempTxt)}</b><span>${esc(w.label || (s && s.error) || 'Weather unavailable')}</span></div>
+      </div>
+      <div class="wx-mobile-grid">
+        <div><span>WIND</span><b>${esc(windTxt)}</b></div>
+        <div><span>VISIBILITY</span><b>${esc(visTxt)}</b></div>
+        <div><span>QNH</span><b>${esc(w.qnh_hpa != null ? `${w.qnh_hpa} hPa` : 'N/A')}</b></div>
+        <div><span>HUMIDITY</span><b>${esc(w.humidity_pct != null ? `${w.humidity_pct}%` : 'N/A')}</b></div>
+      </div>
+      <div class="wx-mobile-clouds">CLOUDS ? ${esc(cloudTxt)}</div>
+      <details class="wx-mobile-raw"><summary>Decoded METAR &amp; raw report${s && s.observed_at ? ` ? ${esc(fmtZ(s.observed_at))}` : ''}</summary><code>${esc((s && (s.raw || s.error)) || 'METAR unavailable')}</code></details>
+    </div>`;
+  }
+  function weatherWidgetHtml() {
+    const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
+    if (!list.length) return '';
+    if (state.weatherIndex >= list.length) state.weatherIndex = 0;
+    return `<div class="card wx-mobile-card" data-card="weather">
+      <div class="card-head"><h3>Weather ? Switzerland</h3><span class="wx-mobile-dots">${list.map((_, i) => `<i class="${i === state.weatherIndex ? 'active' : ''}" data-wx-dot="${i}"></i>`).join('')}</span></div>
+      <div class="wx-mobile-stage">${list.map((s, i) => weatherPaneHtml(s, i)).join('')}</div>
+    </div>`;
+  }
+  function toggleWeatherPane() {
+    const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
+    if (list.length < 2 || document.hidden) return;
+    state.weatherIndex = (state.weatherIndex + 1) % list.length;
+    $$('.wx-mobile-pane').forEach((p) => p.classList.toggle('active', Number(p.dataset.wxIndex) === state.weatherIndex));
+    $$('.wx-mobile-dots i').forEach((d) => d.classList.toggle('active', Number(d.dataset.wxDot) === state.weatherIndex));
+  }
   function nextUpCardHtml(current) {
     const next = sortByEtd(ownFlights().filter((f) => f.status === 'upcoming'));
     const n = next.find((x) => !current || String(x.id) !== String(current.id));
@@ -970,7 +1105,8 @@
     const welcome = welcomeHeroHtml();
     if (!f) {
       return `${welcome}${gsxNote}
-        <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>`;
+        <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>
+        ${weatherWidgetHtml()}`;
     }
     const t = f.track || {};
     const fc = f.forecast || {};
@@ -1000,7 +1136,8 @@
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
       ${todCard(f)}
-      ${nextUpCardHtml(f)}`;
+      ${nextUpCardHtml(f)}
+      ${weatherWidgetHtml()}`;
   }
   function renderMiniControls(f) {
     return `<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
@@ -1167,8 +1304,34 @@
     const live = mine.find((f) => f.status === 'live' && f.forecast && f.forecast.airborne && Number.isFinite(Number(f.forecast.todMs)) && !f.forecast.todPassed);
     if (live) return `TOD wake-up alarm armed for <b>${esc(live.flight_number)}</b> at <b class="mono">${esc(fmtMs(live.forecast.todMs))}</b> (${esc(fmtMsLocal(live.forecast.todMs, live.dest && live.dest.tz))}).`;
     const up = sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0];
-    if (up) return `Next departure reminder: <b>${esc(up.flight_number)}</b> at <b class="mono">${esc(fmtZ(up.etd_utc))}</b>. TOD alarm arms automatically once airborne.`;
+    if (up) return `Next departure reminder: <b>${esc(up.flight_number)}</b> at <b class="mono">${esc(fmtZ(up.etd_utc))}</b> (${esc(prefOptionText('departure'))}). TOD alarm arms automatically once airborne.`;
     return 'No upcoming flight yet. Alerts arm automatically when a flight goes live.';
+  }
+  function prefOptionValue(key) {
+    const opt = PREF_OPTIONS[key];
+    if (!opt) return null;
+    const n = Number(state.prefs[opt.key]);
+    return opt.values.map(Number).includes(n) ? n : opt.default;
+  }
+  function prefOptionText(key) {
+    const opt = PREF_OPTIONS[key];
+    if (!opt) return '';
+    return opt.label(prefOptionValue(key));
+  }
+  function prefOptionHtml(key) {
+    const opt = PREF_OPTIONS[key];
+    if (!opt) return '';
+    const cur = prefOptionValue(key);
+    return `<select class="pref-select" data-pref-opt="${esc(key)}" aria-label="Timing for this notification">${opt.values.map((v) => {
+      const n = Number(v);
+      return `<option value="${n}"${n === cur ? ' selected' : ''}>${esc(opt.label(n))}</option>`;
+    }).join('')}</select>`;
+  }
+  function toggleRowHtml(key, label, desc) {
+    return `<div class="toggle-row">
+      <div><b>${esc(label)}</b><small>${esc(desc)}</small>${prefOptionHtml(key)}</div>
+      <label class="switch"><input type="checkbox" data-pref="${esc(key)}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
+    </div>`;
   }
   function renderAlertsTab() {
     const nativeApp = isNativeApp();
@@ -1216,7 +1379,7 @@
           <label class="switch"><input type="checkbox" data-pref="tod" ${todEnabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
-          <div><b>10 NM before TOD</b><small>Heads-up before top of descent</small></div>
+          <div><b>${esc(prefOptionValue('tod10'))} NM before TOD</b><small>Heads-up before top of descent</small>${prefOptionHtml('tod10')}</div>
           <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
         </div>
         ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound and vibration. Snooze &amp; puzzle are available in the Android app.</div>'}
@@ -1231,11 +1394,7 @@
         <div class="alerts-drop-body">
           ${otherGroups.map(([group, items]) => `
             <div class="pref-group-title">${esc(group)}</div>
-            ${items.map(([key, label, desc]) => `
-              <div class="toggle-row">
-                <div><b>${esc(label)}</b><small>${esc(desc)}</small></div>
-                <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
-              </div>`).join('')}
+            ${items.map(([key, label, desc]) => toggleRowHtml(key, label, desc)).join('')}
           `).join('')}
         </div>
       </details>
@@ -1691,6 +1850,17 @@
     $$('[data-pref]', view).forEach((input) => {
       input.addEventListener('change', () => {
         state.prefs[input.dataset.pref] = input.checked;
+        savePrefs();
+        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        updatePrefsOnRelay().catch(() => {});
+        render();
+      });
+    });
+    $$('[data-pref-opt]', view).forEach((select) => {
+      select.addEventListener('change', () => {
+        const group = PREF_OPTIONS[select.dataset.prefOpt];
+        if (!group) return;
+        state.prefs[group.key] = Number(select.value);
         savePrefs();
         try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
         updatePrefsOnRelay().catch(() => {});

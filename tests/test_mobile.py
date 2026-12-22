@@ -316,7 +316,7 @@ def test_mobile_daily_ops_digest():
     ev = mobile._digest_event(flights, "u1", local.timestamp() * 1000.0, {})
     assert ev is not None
     key, payload = ev
-    assert key == f"digest:{local.date().isoformat()}"
+    assert key == f"digest:{local.date().isoformat()}:8"
     assert payload["kind"] == "digest"
     assert payload["title"] == "Today's flights - 1 scheduled"
     assert "LX777 at 09:00Z from ZRH to GVA" in payload["body"]
@@ -340,3 +340,115 @@ def test_mobile_pairing_qr_endpoint():
         assert "<svg" in body and "<path" in body
         # The token is refreshed together with /api/mobile/info (no stale QR cache).
         assert "no-store" in res.headers.get("cache-control", "")
+
+
+def test_mobile_configurable_notification_timings():
+    # Departure reminder can be a single chosen lead time (e.g. 45 min).
+    seen = {"7:gate_seen:departure": "A48"}
+    upcoming = _flight(
+        status="upcoming",
+        track={"status": "scheduled", "position": {}},
+        ofp_plan=None,
+    )
+    now = _ts("2026-12-21T10:00:00Z")
+    opts = {"departure": [45], "tod10": [20], "approach": [25], "delay": [30], "aircraft": [20], "digest": [9]}
+    snap = mobile.mobile_flight(upcoming, now - 40 * 60_000)
+    ev = mobile._event_for_flight(snap, now - 40 * 60_000, dict(seen), options=opts)
+    assert ev is not None
+    _, payload = ev
+    assert payload["kind"] == "departure" and payload["threshold"] == 45
+    assert payload["tag"].endswith(":dep45")
+    # 25 minutes before ETD is outside the 45-minute single reminder window? It is <=45 so
+    # it would still catch up, but the dedupe key is the 45-minute key.
+    snap2 = mobile.mobile_flight(upcoming, now - 25 * 60_000)
+    ev2 = mobile._event_for_flight(snap2, now - 25 * 60_000, dict(seen), options=opts)
+    assert ev2 is not None and ev2[1]["threshold"] == 45
+
+    # Subscription timing filters.
+    sub_45 = {"prefs": {"departure": True, "departure_min": 45}}
+    sub_30 = {"prefs": {"departure": True, "departure_min": 30}}
+    sub_all = {"prefs": {"departure": True, "departure_min": 0}}
+    assert mobile._sub_accepts(sub_45, "departure", {"threshold": 45}) is True
+    assert mobile._sub_accepts(sub_45, "departure", {"threshold": 30}) is False
+    assert mobile._sub_accepts(sub_30, "departure", {"threshold": 30}) is True
+    assert mobile._sub_accepts(sub_all, "departure", {"threshold": 60}) is True
+    # Delay threshold and digest hour filters.
+    sub_delay_30 = {"prefs": {"delay_min": 30, "digest_hour": 9}}
+    assert mobile._sub_accepts(sub_delay_30, "delay", {"threshold": 30}) is True
+    assert mobile._sub_accepts(sub_delay_30, "delay", {"threshold": 15}) is False
+    assert mobile._sub_accepts(sub_delay_30, "digest", {"hour": 9}) is True
+    assert mobile._sub_accepts(sub_delay_30, "digest", {"hour": 8}) is False
+
+
+def test_mobile_tod_and_approach_custom_thresholds():
+    now = _ts("2026-12-21T10:00:00Z")
+    f = _flight()
+    seen = {
+        "7:gate_seen:departure": "A48",
+        "7:takeoff:2026-12-21T10:00:00Z": "sent",
+    }
+    # ~94 nm along route, 6 nm to TOD: with a 5 NM setting it should not fire yet.
+    now_before_tod = now + 850_000.0
+    snap = mobile.mobile_flight(f, now_before_tod)
+    ev_none = mobile._event_for_flight(snap, now_before_tod, dict(seen), options={"tod10": [5]})
+    assert ev_none is None or ev_none[1]["kind"] != "tod10"
+    ev_20 = mobile._event_for_flight(snap, now_before_tod, dict(seen), options={"tod10": [20]})
+    assert ev_20 is not None and ev_20[1]["kind"] == "tod10" and ev_20[1]["threshold"] == 20
+    assert ev_20[1]["title"] == "20 NM from TOD"
+
+    # Approach with a 25-minute setting fires about 24 minutes before ETA.
+    snap_app = {**snap, "forecast": {**snap["forecast"], "todPassed": True}}
+    seen_app = {**seen, "7:tod:2026-12-21T10:00:00Z": "sent"}
+    now_app = now + 19 * 60_000
+    ev_app = mobile._event_for_flight(snap_app, now_app, seen_app, options={"approach": [25]})
+    assert ev_app is not None and ev_app[1]["kind"] == "approach" and ev_app[1]["threshold"] == 25
+
+
+def test_mobile_aircraft_rotation_delay_notifies_other_pilot():
+    now = _ts("2026-12-21T10:20:00Z")
+    # Pilot A's live flight is running 35 minutes late on HB-JLQ.
+    prev = _flight(
+        id=8,
+        flight_number="LX2819",
+        status="live",
+        etd_utc="2026-12-21T09:40:00Z",
+        eta_utc="2026-12-21T10:50:00Z",
+        timing={"code": "delayed", "label": "DELAYED", "delay_min": 35},
+        pilot={"id": "pilot-a", "name": "Alice"},
+    )
+    prev["aircraft"] = {"reg": "HB-JLQ", "type_icao": "A320"}
+    # Pilot B is scheduled next on the same registration and does not own the previous flight.
+    nxt = _flight(
+        id=9,
+        flight_number="LX2820",
+        status="upcoming",
+        etd_utc="2026-12-21T12:00:00Z",
+        eta_utc="2026-12-21T13:00:00Z",
+        timing={"code": "on_time", "label": "ON TIME", "delay_min": 0},
+        track={"status": "scheduled", "position": {}},
+        ofp_plan=None,
+        pilot={"id": "pilot-b", "name": "Bob"},
+    )
+    nxt["aircraft"] = {"reg": "HB-JLQ", "type_icao": "A320"}
+    snaps = [mobile.mobile_flight(prev, now), mobile.mobile_flight(nxt, now)]
+    opts = {"aircraft": [15], "departure": [], "delay": [999], "digest": []}
+    from app.db import session
+
+    with session() as conn:
+        mobile._save_json(conn, mobile.NOTIFIED_KEY, {"9:gate_seen:departure": "A48"})
+        conn.commit()
+        due, notified = mobile.due_notifications(conn, snaps, now, "pilot-b", options=opts)
+    aircraft_events = [p for _, p in due if p.get("kind") == "aircraft"]
+    assert aircraft_events, due
+    payload = aircraft_events[0]
+    assert "HB-JLQ" in payload["title"] and "35" in payload["title"]
+    assert "LX2820" in payload["body"] and "may be affected" in payload["body"]
+    assert payload["flight_id"] == 9
+    # Pilot A's own late flight is filtered out for pilot B; the rotation event is for B.
+    assert all(p.get("flight_id") != 8 for _, p in due)
+    # Below the configured threshold (60 min) -> no rotation alert.
+    with session() as conn:
+        due_high, _ = mobile.due_notifications(conn, snaps, now, "pilot-b", options={**opts, "aircraft": [60]})
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    assert not [p for _, p in due_high if p.get("kind") == "aircraft"]

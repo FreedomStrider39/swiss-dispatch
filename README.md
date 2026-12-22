@@ -162,9 +162,14 @@ Live features:
   line** with a white plane with red outline (the line changes colour; the plane stays white/red):
   it starts green/blue and fades into orange/red from the exact progress point where the delay
   or lateness began, with smooth width and plane animation.
-- **Daily Ops digest notification** — around 08:00 local time the phone gets one morning
-  summary of today's flights in the form **"LX777 at 09:00Z from ZRH to GVA"** (up to three
-  flights, extra-flight count and total block time). Toggle under *Alerts → Daily briefing*.
+- **Welcome weather tab** - under the flight cards: Zurich (LSZH) and Geneva (LSGG) decoded METAR
+  cross-fade every 8 seconds with weather icons (clear, partly cloudy, cloudy, rain, snow,
+  thunder, fog), flight category badge (VFR/MVFR/IFR/LIFR), temperature, condition, wind/gusts,
+  visibility, QNH, humidity, clouds, decoded/raw METAR details and observation time.
+- **Daily Ops digest notification** — at your chosen local hour (default 08:00) the phone gets
+  one morning summary of today's flights in the form **"LX777 at 09:00Z from ZRH to GVA"**
+  (up to three flights, extra-flight count and total block time). Toggle and time dropdown under
+  *Alerts → Daily briefing*.
 - **Individual flight page** — opening a flight from Schedule, Flights, Live map or a Home
   next-up card opens a dedicated flight page (back button returns to where you came from) with
   countdown, straight progress line, ETA/TOD, stats, gates, route and simulator controls — it
@@ -188,14 +193,21 @@ Live features:
   desktop app from its RSS feed: lead image, category, time, summary and article link.
 - **Install on your phone** — add-to-home-screen prompt on Android Chrome and clear Safari
   instructions for iPhone/iPad, plus installable full-screen PWA mode.
-- **Alerts & wake-up alarm** — grouped notification toggles:
-  - *Departure & take-off:* departure reminders (60/30/10 min before ETD), boarding started
-    & pushback, take-off/airborne.
-  - *Descent & landing:* 10 NM before TOD, TOD reached wake-up alarm, approach in ~20 min,
-    touchdown and on-blocks.
-  - *Operations:* gate assigned/changed, delays of 15+ minutes.
-  - Each alert has a readable message with flight, route, ETD/ETA, gate and next action;
-    per-type toggles sync to the phone's push subscription.
+- **Alerts & wake-up alarm** — grouped notification toggles with per-alert **timing dropdowns**
+  (each alert stays on/off with its toggle and syncs to the phone's push subscription):
+  - *Daily briefing:* Daily Ops digest with local-hour dropdown (05:00–11:00, default 08:00).
+  - *Departure & take-off:* departure reminders with lead-time dropdown (All 60/30/10, or
+    single reminder 60/45/30/20/15/10/5 min before ETD), boarding started & pushback,
+    take-off/airborne.
+  - *Descent & landing:* TOD heads-up with distance dropdown (30/20/15/10/5 NM before TOD),
+    TOD reached wake-up alarm, approach soon with dropdown (30/25/20/15/10/5 min before
+    landing), touchdown and on-blocks.
+  - *Operations:* gate assigned/changed, delays with threshold dropdown (60/45/30/20/15 min),
+    and **Aircraft delayed for my flight** with threshold dropdown (60/45/30/20/15/10 min):
+    if an earlier flight on the same registration is running late, the pilot of the next
+    scheduled flight on that aircraft is alerted even when the late flight belongs to another
+    pilot (e.g. "HB-JLQ running late +35 min — LX2820 may be affected").
+  - Each alert has a readable message with flight, route, ETD/ETA, gate and next action.
 - **MSFS remote control** — **Pause MSFS** / **Resume MSFS** from the phone, including a
   one-tap “Pause MSFS at TOD” action on the Live tab. Uses the bundled SimConnect helper;
   MSFS and Dispatch must be running on the PC.
@@ -209,17 +221,19 @@ For Android, an installable wrapper APK is built by GitHub Actions and attached 
 release as **`LX-Dispatch-android.apk`** (see the Releases page). It hosts the same mobile UI
 and adds true native behaviour:
 
-- **Exact AlarmManager TOD alarm** + departure reminders (10/30/60 min) scheduled natively.
+- **Exact AlarmManager TOD alarm** + departure reminders at the selected lead time (or the
+  legacy 10/30/60 min sequence) scheduled natively.
 - **Full-screen lock-screen alarm** with looping system alarm ringtone, vibration, STOP ALARM
   and PAUSE MSFS buttons.
 - **Background foreground service** polling the Supabase relay every 10 s (token refresh
-  included) for boarding, pushback, take-off, 10 NM/TOD, approach, landing, on-blocks, gate
-  changes, delays and the 08:00 Daily Ops digest.
+  included) for boarding, pushback, take-off, TOD heads-up, approach, landing, on-blocks, gate
+  changes, delays, aircraft-rotation delays and the Daily Ops digest at the chosen hour.
 - **Customizable notifications** inside the wrapper: **Customize notifications, sounds & alarm
-  ringtone** opens a native Android settings screen with per-alert toggles (digest, departure,
-  boarding/pushback, take-off, 10 NM/TOD, approach, landing, gate, delay), **flight alert
-  sound** picker, **TOD alarm ringtone** picker, vibration toggle, test notification, test TOD
-  alarm screen and reset to defaults. Toggles stay synced with the mobile Alerts tab.
+  ringtone** opens a native Android settings screen with per-alert toggles and dropdowns
+  (digest time, departure lead time, TOD heads-up distance, approach timing, delay threshold,
+  aircraft delay threshold, gate, boarding, take-off, landing), **flight alert sound** picker,
+  **TOD alarm ringtone** picker, vibration toggle, test notification, test TOD alarm screen and
+  reset to defaults. Settings stay synced with the mobile Alerts tab.
 - **Dedicated “TOD alarm” section** in the native settings screen and mobile Alerts tab:
   TOD wake-up alarm, 10 NM before TOD, TOD alarm ringtone, **snooze duration** (5/10/15/20 min),
   **maximum snoozes** (1/2/3/5), **puzzle to stop alarm** and **puzzle difficulty**
@@ -259,7 +273,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.6 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.7 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

@@ -36,6 +36,7 @@ from .. import config
 from ..db import row, rows, session, set_setting
 from . import cloud as cloud_service
 from . import flights as flights_service
+from . import metar as metar_service
 from .times import iso, now_utc, parse_iso
 from ..tracking import gsx as gsx_service
 from ..tracking.base import TrackerError
@@ -938,7 +939,7 @@ def _airframe_media(conn, reg: Any) -> dict:
     return {k: found.get(k) for k in keys if found.get(k)}
 
 
-def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> dict:
+def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, weather: list[dict] | None = None) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
     token = get_pair_token(conn)
@@ -974,6 +975,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> 
             "gate": gsx.get("gate") or "",
             "airport": (gsx.get("airport") or {}).get("icao") if isinstance(gsx.get("airport"), dict) else "",
         },
+        "weather": weather or [],
         "news": _news,
         "news_updated_at": _news_fetched or None,
         "news_source": {"name": "Simple Flying", "url": NEWS_SOURCE_URL},
@@ -1215,12 +1217,26 @@ async def _send_push(
     return False
 
 
-def _sub_accepts(sub: dict, kind: str) -> bool:
+def _sub_accepts(sub: dict, kind: str, payload: dict | None = None) -> bool:
     if kind == "test":
         return True
     prefs = sub.get("prefs") if isinstance(sub.get("prefs"), dict) else {}
     if kind in prefs and prefs.get(kind) is False:
         return False
+    payload = payload if isinstance(payload, dict) else {}
+    if kind in _PREF_OPTION_VALUES:
+        selected = _pref_option(prefs, kind)
+        if kind == "departure":
+            wanted = (60, 30, 10) if selected == 0 else (selected,)
+        else:
+            wanted = (selected,)
+        field = "hour" if kind == "digest" else "threshold"
+        if payload.get(field) is not None:
+            try:
+                if int(payload.get(field)) not in wanted:
+                    return False
+            except (TypeError, ValueError):
+                return False
     return True
 
 
@@ -1233,7 +1249,7 @@ async def _broadcast(
     kind = str(payload.get("kind") or "")
     sent = 0
     for sub in list(subs):
-        if not _sub_accepts(sub, kind):
+        if not _sub_accepts(sub, kind, payload):
             continue
         if await _send_push(client, sub, payload, private_pem):
             sent += 1
@@ -1241,8 +1257,52 @@ async def _broadcast(
 
 
 # ---------------------------------------------------------------------------
-# Notification rules (departure reminders + 10 NM before TOD + TOD reached)
+# Notification rules (departure reminders + TOD + approach + rotation delays)
 # ---------------------------------------------------------------------------
+
+_PREF_OPTION_VALUES = {
+    "departure": ("departure_min", (0, 60, 45, 30, 20, 15, 10, 5), 0),
+    "tod10": ("tod10_nm", (30, 20, 15, 10, 5), 10),
+    "approach": ("approach_min", (30, 25, 20, 15, 10, 5), 20),
+    "delay": ("delay_min", (60, 45, 30, 20, 15), 15),
+    "digest": ("digest_hour", (11, 10, 9, 8, 7, 6, 5), 8),
+    "aircraft": ("aircraft_min", (60, 45, 30, 20, 15, 10), 15),
+}
+
+
+def _pref_option(prefs: dict, kind: str) -> int:
+    key, allowed, default = _PREF_OPTION_VALUES[kind]
+    raw = prefs.get(key, default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = default
+    return value if value in allowed else default
+
+
+def _wanted_options() -> dict[str, list[int]]:
+    """Timing options wanted by any subscribed Web Push device (safe defaults otherwise)."""
+    subs = _subs if isinstance(_subs, list) else []
+    defaults = {"departure": (60, 30, 10), "tod10": (10,), "approach": (20,),
+                "delay": (15,), "digest": (8,), "aircraft": (15,)}
+    out: dict[str, list[int]] = {}
+    for kind, default_vals in defaults.items():
+        vals: set[int] = set()
+        for sub in subs:
+            if not isinstance(sub, dict):
+                continue
+            prefs = sub.get("prefs") if isinstance(sub.get("prefs"), dict) else {}
+            if prefs.get(kind) is False:
+                continue
+            value = _pref_option(prefs, kind)
+            if kind == "departure" and value == 0:
+                vals.update((60, 30, 10))
+            else:
+                vals.add(value)
+        if not vals:
+            vals.update(default_vals)
+        out[kind] = sorted(vals)
+    return out
 
 def _hhmm_z(value: Any) -> str:
     ms = _ms(value)
@@ -1251,8 +1311,21 @@ def _hhmm_z(value: Any) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%MZ")
 
 
-def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None = None) -> tuple[str, dict] | None:
+def _event_for_flight(
+    f: dict,
+    now_ms: float,
+    notified: dict,
+    gsx: dict | None = None,
+    rotation: dict | None = None,
+    options: dict | None = None,
+) -> tuple[str, dict] | None:
     """Return (dedupe-key, notification-payload) for the next alert due, if any."""
+    opts = options or {}
+    dep_thresholds = sorted({int(x) for x in (opts.get("departure") or (10, 30, 60))})
+    tod10_thresholds = sorted({int(x) for x in (opts.get("tod10") or (10,))})
+    approach_thresholds = sorted({int(x) for x in (opts.get("approach") or (20,))})
+    delay_thresholds = sorted({int(x) for x in (opts.get("delay") or (15,))})
+    aircraft_thresholds = sorted({int(x) for x in (opts.get("aircraft") or (15,))})
     fid = f.get("id")
     flt = f.get("flight_number") or "Flight"
     origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
@@ -1323,28 +1396,59 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None =
                     "_seen_val": gate,
                 }
 
-    # 2) Delay / schedule change (15 minutes or more).
+    # 2) Delay / schedule change (threshold configurable per device).
     timing = f.get("timing") or {}
     delay_min = _num(timing.get("delay_min"))
-    if status in ("upcoming", "live") and math.isfinite(delay_min) and delay_min >= 15:
-        delay = int(round(delay_min))
-        key = f"{fid}:delay:{f.get('etd_utc')}:{delay}"
-        if not notified.get(key):
-            return key, {
-                "kind": "delay",
-                "title": f"Flight delayed +{delay} min",
-                "body": f"{flt} {origin} -> {dest} - new ETD {eta_txt if eta_txt != 'N/A' else _hhmm_z(f.get('etd_utc'))} - Gate {dep_gate or 'N/A'}.",
-                "tag": f"{fid}:delay",
-                "url": f"./?flight={fid}",
-                "flight_id": fid,
-            }
+    if status in ("upcoming", "live") and math.isfinite(delay_min):
+        due_delay = [th for th in delay_thresholds if delay_min >= th]
+        if due_delay:
+            threshold = max(due_delay)
+            delay = int(round(delay_min))
+            key = f"{fid}:delay:{f.get('etd_utc')}:{delay}:{threshold}"
+            if not notified.get(key):
+                return key, {
+                    "kind": "delay",
+                    "title": f"Flight delayed +{delay} min",
+                    "body": f"{flt} {origin} -> {dest} - new ETD {eta_txt if eta_txt != 'N/A' else _hhmm_z(f.get('etd_utc'))} - Gate {dep_gate or 'N/A'}.",
+                    "tag": f"{fid}:delay",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                    "threshold": threshold,
+                }
 
-    # 3) Departure reminders: 60 / 30 / 10 minutes before ETD.
+    # 2b) Aircraft rotation: the earlier flight on the same registration is running late.
+    if rotation and status in ("upcoming", "live"):
+        prev = rotation
+        prev_timing = prev.get("timing") or {}
+        prev_delay = _num(prev_timing.get("delay_min"))
+        due_aircraft = [th for th in aircraft_thresholds if math.isfinite(prev_delay) and prev_delay >= th]
+        if due_aircraft:
+            threshold = max(due_aircraft)
+            delay = int(round(prev_delay))
+            prev_id = prev.get("id")
+            prev_etd = prev.get("etd_utc") or ""
+            key = f"{fid}:aircraft:{prev_id}:{prev_etd}:{delay}:{threshold}"
+            if not notified.get(key):
+                reg = str((f.get("aircraft") or {}).get("reg") or "Aircraft")
+                prev_num = prev.get("flight_number") or "Previous flight"
+                prev_orig = (prev.get("origin") or {}).get("iata") or (prev.get("origin") or {}).get("icao") or "N/A"
+                prev_dest = (prev.get("dest") or {}).get("iata") or (prev.get("dest") or {}).get("icao") or "N/A"
+                return key, {
+                    "kind": "aircraft",
+                    "title": f"{reg} running late +{delay} min",
+                    "body": f"{flt} {origin} -> {dest} may be affected - earlier flight {prev_num} ({prev_orig} -> {prev_dest}, ETD {_hhmm_z(prev_etd)}) is delayed +{delay} min.",
+                    "tag": f"{fid}:aircraft",
+                    "url": f"./?flight={fid}",
+                    "flight_id": fid,
+                    "threshold": threshold,
+                }
+
+    # 3) Departure reminders: configurable lead time before ETD (or legacy 60/30/10).
     if status in ("upcoming", "live") and not off_utc:
         etd_ms = _ms(f.get("etd_utc"))
         if math.isfinite(etd_ms):
             mins = (etd_ms - now_ms) / 60000.0
-            threshold = next((t for t in (10, 30, 60) if 0 <= mins <= t), None)
+            threshold = next((t for t in dep_thresholds if 0 <= mins <= t), None)
             if threshold is not None:
                 key = f"{fid}:dep{threshold}:{iso(parse_iso(f.get('etd_utc')))}"
                 if not notified.get(key):
@@ -1357,6 +1461,7 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None =
                         "tag": f"{fid}:dep{threshold}",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
+                        "threshold": threshold,
                     }
 
     # 4) GSX boarding / pushback (ground operations at the origin).
@@ -1422,24 +1527,28 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None =
                     "flight_id": fid,
                     "requireInteraction": True,
                 }
-        elif math.isfinite(dist) and dist <= 10 and math.isfinite(tod_ms):
-            key = f"{fid}:tod10:{anchor}"
-            if not notified.get(key):
-                when = _hhmm_z(tod_ms)
-                return key, {
-                    "kind": "tod10",
-                    "title": "10 NM from TOD",
-                    "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to open and pause MSFS.",
-                    "tag": f"{fid}:tod10",
-                    "url": f"./?flight={fid}",
-                    "flight_id": fid,
-                }
+        elif math.isfinite(dist) and math.isfinite(tod_ms):
+            tod_th = next((t for t in tod10_thresholds if 0.5 < dist <= t), None)
+            if tod_th is not None:
+                key = f"{fid}:tod10:{anchor}:{tod_th}"
+                if not notified.get(key):
+                    when = _hhmm_z(tod_ms)
+                    return key, {
+                        "kind": "tod10",
+                        "title": f"{tod_th} NM from TOD",
+                        "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to open and pause MSFS.",
+                        "tag": f"{fid}:tod10",
+                        "url": f"./?flight={fid}",
+                        "flight_id": fid,
+                        "threshold": tod_th,
+                    }
 
-    # 7) Approach soon (about 20 minutes before landing).
+    # 7) Approach soon (configurable minutes before landing).
     if status == "live" and fc.get("airborne") and not fc.get("completed") and math.isfinite(eta_ms):
         mins_to_land = (eta_ms - now_ms) / 60000.0
-        if 0 < mins_to_land <= 22:
-            key = f"{fid}:approach:{off_utc or f.get('etd_utc') or ''}"
+        approach_th = next((t for t in approach_thresholds if 0 < mins_to_land <= t + 2), None)
+        if approach_th is not None:
+            key = f"{fid}:approach:{off_utc or f.get('etd_utc') or ''}:{approach_th}"
             if not notified.get(key):
                 return key, {
                     "kind": "approach",
@@ -1448,6 +1557,7 @@ def _event_for_flight(f: dict, now_ms: float, notified: dict, gsx: dict | None =
                     "tag": f"{fid}:approach",
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
+                    "threshold": approach_th,
                 }
     return None
 
@@ -1457,14 +1567,23 @@ def _digest_event(
     desktop_user_id: str | None,
     now_ms: float,
     notified: dict,
+    hours: tuple[int, ...] | list[int] | None = None,
 ) -> tuple[str, dict] | None:
-    """Morning Daily Ops digest around 08:00 local time when today has flights."""
+    """Morning Daily Ops digest at the configured local hour when today has flights."""
     local_now = datetime.fromtimestamp(now_ms / 1000.0).astimezone()
-    if local_now.hour < 8:
+    wanted_hours = sorted({int(h) for h in (hours or (8,)) if 0 <= int(h) <= 23}) or [8]
+    due_hours = [h for h in wanted_hours if local_now.hour >= h]
+    if not due_hours:
         return None
     today = local_now.date()
-    day_key = f"digest:{today.isoformat()}"
-    if notified.get(day_key):
+    day_key = ""
+    chosen_hour = due_hours[0]
+    for hour in due_hours:
+        if not notified.get(f"digest:{today.isoformat()}:{hour}"):
+            chosen_hour = hour
+            day_key = f"digest:{today.isoformat()}:{hour}"
+            break
+    if not day_key:
         return None
     today_flights: list[dict] = []
     for f in flights:
@@ -1497,9 +1616,35 @@ def _digest_event(
         "kind": "digest",
         "title": f"Today's flights - {n} scheduled",
         "body": (f"{' · '.join(parts)}{more}{block_txt}")[:240],
-        "tag": "daily-digest",
+        "tag": f"daily-digest-{chosen_hour}",
         "url": "./",
+        "hour": chosen_hour,
     }
+
+
+def _rotation_previous(all_flights: list[dict], f: dict) -> dict | None:
+    """Immediate earlier non-cancelled flight on the same aircraft registration."""
+    reg = str((f.get("aircraft") or {}).get("reg") or "").upper()
+    etd_ms = _ms(f.get("etd_utc"))
+    if not reg or not math.isfinite(etd_ms):
+        return None
+    best: dict | None = None
+    best_ms = float("-inf")
+    for other in all_flights:
+        if other is f or other.get("id") == f.get("id"):
+            continue
+        if other.get("status") == "cancelled":
+            continue
+        oreg = str((other.get("aircraft") or {}).get("reg") or "").upper()
+        if oreg != reg:
+            continue
+        oetd = _ms(other.get("etd_utc"))
+        if not math.isfinite(oetd) or oetd >= etd_ms:
+            continue
+        if oetd > best_ms:
+            best = other
+            best_ms = oetd
+    return best
 
 
 def due_notifications(
@@ -1508,19 +1653,22 @@ def due_notifications(
     now_ms: float,
     desktop_user_id: str | None,
     gsx: dict | None = None,
+    options: dict | None = None,
 ) -> tuple[list[tuple[str, dict]], dict]:
     notified = _setting_json(conn, NOTIFIED_KEY, {})
     if not isinstance(notified, dict):
         notified = {}
+    opts = options or _wanted_options()
     due: list[tuple[str, dict]] = []
-    digest = _digest_event(snapshot_flights, desktop_user_id, now_ms, notified)
+    digest = _digest_event(snapshot_flights, desktop_user_id, now_ms, notified, hours=opts.get("digest"))
     if digest:
         due.append(digest)
     for f in snapshot_flights:
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
         if desktop_user_id and pilot and pilot != desktop_user_id:
             continue
-        event = _event_for_flight(f, now_ms, notified, gsx)
+        rotation = _rotation_previous(snapshot_flights, f)
+        event = _event_for_flight(f, now_ms, notified, gsx, rotation=rotation, options=opts)
         if event:
             due.append(event)
     # Keep the dedupe map bounded (recent events only).
@@ -1574,6 +1722,50 @@ async def _poll_live_trackers(conn, now: datetime) -> None:
             _track_at[str(ac["id"])] = mono
 
 
+_HOME_WEATHER_NAMES = {"LSZH": "Zurich", "LSGG": "Geneva"}
+
+
+def _compact_weather(station: str, data: dict | None) -> dict:
+    data = data or {}
+    w = data.get("weather") if isinstance(data.get("weather"), dict) else {}
+    return _clean({
+        "station": station,
+        "name": _HOME_WEATHER_NAMES.get(station, station),
+        "raw": data.get("raw"),
+        "observed_at": data.get("observed_at"),
+        "flight_category": data.get("flight_category") or w.get("flight_category"),
+        "stale": bool(data.get("stale")),
+        "error": data.get("error"),
+        "weather": {
+            "condition": w.get("condition"),
+            "label": w.get("label"),
+            "temperature_c": w.get("temperature_c"),
+            "dewpoint_c": w.get("dewpoint_c"),
+            "humidity_pct": w.get("humidity_pct"),
+            "wind_dir": w.get("wind_dir"),
+            "wind_speed_kt": w.get("wind_speed_kt"),
+            "wind_gust_kt": w.get("wind_gust_kt"),
+            "visibility_km": w.get("visibility_km"),
+            "qnh_hpa": w.get("qnh_hpa"),
+            "cloud_cover": w.get("cloud_cover"),
+            "clouds": w.get("clouds") if isinstance(w.get("clouds"), list) else [],
+            "phenomena": w.get("phenomena") if isinstance(w.get("phenomena"), list) else [],
+        },
+    })
+
+
+async def _home_weather() -> list[dict]:
+    stations = list(config.HOME_AIRPORTS) or ["LSZH", "LSGG"]
+    out = []
+    for station in stations[:2]:
+        try:
+            data = await metar_service.fetch_metar(station)
+        except Exception:  # noqa: BLE001
+            data = None
+        out.append(_compact_weather(station, data))
+    return out
+
+
 async def _cycle(client: httpx.AsyncClient) -> None:
     global _subs, _subs_at
     now = now_utc()
@@ -1602,7 +1794,8 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if not _news or time.monotonic() - _news_at > NEWS_REFRESH_SECONDS:
             await _refresh_news(client)
         items = flights_service.list_flights(conn, now)
-        snapshot = build_snapshot(conn, items, gsx_data, now)
+        weather_data = await _home_weather()
+        snapshot = build_snapshot(conn, items, gsx_data, now, weather_data)
         apply_timing_marks(conn, snapshot)
         profile_full = _profile_info(conn)
         profile_hash = snapshot.get("profile_hash") or ""

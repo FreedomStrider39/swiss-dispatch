@@ -126,6 +126,9 @@ input:focus { border-color: var(--red); }
 .toggle-row:last-child { border-bottom: 0; }
 .toggle-row b { display: block; font-size: 13px; }
 .toggle-row small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.toggle-row > div { min-width: 0; }
+.pref-select { margin-top: 7px; max-width: 100%; padding: 6px 26px 6px 9px; border-radius: 8px; border: 1px solid var(--red-line, rgba(230,0,5,.35)); background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239AA6B6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center; color: var(--ink); font-size: 11.5px; font-weight: 700; appearance: none; -webkit-appearance: none; }
+.pref-select:focus { outline: none; border-color: var(--red); }
 .switch { position: relative; width: 44px; height: 25px; flex: 0 0 auto; }
 .switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .switch i { position: absolute; inset: 0; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); transition: background 0.15s ease; pointer-events: none; }
@@ -270,6 +273,35 @@ input:focus { border-color: var(--red); }
 .detail-progress-card .countdown-label { margin-top: 2px; }
 .stat small { display: block; margin-top: 2px; font-size: 9.5px; color: var(--muted); font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sim-section-intro { margin: 0 0 9px; }
+
+/* Welcome weather tab: Zurich <-> Geneva cross-fade from decoded METAR */
+.wx-mobile-card { padding: 15px; }
+.wx-mobile-dots { display: flex; align-items: center; gap: 5px; }
+.wx-mobile-dots i { width: 6px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .22); transition: width .3s ease, background .3s ease; }
+.wx-mobile-dots i.active { width: 17px; background: var(--red); }
+.wx-mobile-stage { display: grid; }
+.wx-mobile-pane { grid-area: 1 / 1; opacity: 0; visibility: hidden; transition: opacity .85s ease, visibility .85s ease; pointer-events: none; }
+.wx-mobile-pane.active { opacity: 1; visibility: visible; pointer-events: auto; }
+.wx-mobile-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.wx-mobile-city { font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); margin-right: 6px; }
+.wx-mobile-top b { color: var(--muted); font-size: 11px; }
+.wx-cat { padding: 3px 8px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .05em; border: 1px solid var(--line); color: var(--muted); }
+.wx-cat-vfr { color: #bfe3a2; border-color: rgba(111, 180, 60, .4); background: rgba(111, 180, 60, .12); }
+.wx-cat-mvfr { color: #7cc4ff; border-color: rgba(79, 176, 255, .4); background: rgba(79, 176, 255, .12); }
+.wx-cat-ifr { color: #ff8b8f; border-color: rgba(229, 72, 77, .4); background: rgba(229, 72, 77, .12); }
+.wx-cat-lifr { color: #e8a7ff; border-color: rgba(194, 107, 255, .45); background: rgba(194, 107, 255, .12); }
+.wx-mobile-main { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.wx-mobile-icon { width: 64px; height: 64px; flex: 0 0 auto; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; }
+.wx-mobile-icon svg { width: 54px; height: 54px; display: block; }
+.wx-mobile-temp b { display: block; font-family: Consolas, monospace; font-size: 30px; line-height: 1; }
+.wx-mobile-temp span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.wx-mobile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.wx-mobile-grid > div { background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; min-width: 0; }
+.wx-mobile-grid span { display: block; font-size: 8.5px; letter-spacing: .08em; font-weight: 800; color: var(--muted); margin-bottom: 2px; }
+.wx-mobile-grid b { display: block; font-family: Consolas, monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wx-mobile-clouds { font-size: 10.5px; color: var(--muted); padding: 0 2px 4px; }
+.wx-mobile-raw summary { cursor: pointer; color: var(--muted); font-size: 10.5px; padding: 3px 2px; }
+.wx-mobile-raw code { display: block; margin-top: 4px; padding: 7px 8px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink); font-size: 10px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 
 /* ---------- v0.14.2: in-app TOD alarm overlay ---------- */
 .alarm-overlay {
