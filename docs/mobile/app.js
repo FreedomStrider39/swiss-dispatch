@@ -1796,9 +1796,14 @@
         L.circleMarker([lat, lon], { radius: 2, stroke: false, fill: true, fillColor: '#e60005', fillOpacity: 1, interactive: false }).addTo(state.mapRoutes);
       }
       const frac = Math.max(0, Math.min(1, Number(f.progress) || 0));
-      const pos = curvePointAt(curve, frac);
+      const trackPos = (f.track && f.track.position) || {};
+      const pLat = Number(trackPos.lat), pLon = Number(trackPos.lon);
+      const hasActual = Number.isFinite(pLat) && Number.isFinite(pLon);
+      // Track the aircraft's real in-game position (even on direct-to / route deviations);
+      // the route line above stays the filed SimBrief route.
+      const pos = hasActual ? [pLat, pLon] : curvePointAt(curve, frac);
       if (!pos) continue;
-      const heading = curveBearing(curve, frac);
+      const heading = Number.isFinite(Number(trackPos.hdg)) ? Number(trackPos.hdg) : curveBearing(curve, frac);
       const size = isSel ? 30 : 23;
       const icon = L.divIcon({
         className: 'lx-map-icon',

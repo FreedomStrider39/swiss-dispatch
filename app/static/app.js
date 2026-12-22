@@ -9623,6 +9623,20 @@ function liveMapNearestCurveFrac(points, lat, lon) {
   return bestFrac;
 }
 
+function liveMapDestination(lat, lon, bearingDeg, distNm) {
+  const radiusNm = 3440.065;
+  const toRad = Math.PI / 180;
+  const brg = (Number(bearingDeg) || 0) * toRad;
+  const d = Math.max(0, Number(distNm) || 0) / radiusNm;
+  const p1 = (Number(lat) || 0) * toRad, l1 = (Number(lon) || 0) * toRad;
+  const p2 = Math.asin(Math.min(1, Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(brg)));
+  const l2 = l1 + Math.atan2(Math.sin(brg) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  let lon2 = l2 / toRad;
+  if (lon2 > 180) lon2 -= 360;
+  if (lon2 < -180) lon2 += 360;
+  return [p2 / toRad, lon2];
+}
+
 function liveMapBearing(lat1, lon1, lat2, lon2) {
   const toRad = Math.PI / 180;
   const p1 = lat1 * toRad, p2 = lat2 * toRad;
@@ -9671,13 +9685,12 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     if (routeCurve.length) [lat, lon] = liveMapCurveAt(routeCurve, 0.99);
     else if (dLat != null && dLon != null) { lat = dLat; lon = dLon; }
   } else if (f.status === 'live' && hasPos) {
-    if (routeCurve.length) {
-      frac = liveMapNearestCurveFrac(routeCurve, pLat, pLon);
-      [lat, lon] = liveMapCurveAt(routeCurve, frac);
-    } else {
-      lat = pLat; lon = pLon;
-      frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
-    }
+    // The airplane icon follows the real in-game position (lat/lon), even when the
+    // pilot flies direct-to or deviates from the filed route. The route line itself
+    // stays exactly as filed.
+    lat = pLat; lon = pLon;
+    if (routeCurve.length) frac = liveMapNearestCurveFrac(routeCurve, pLat, pLon);
+    else frac = totalNm > 0 ? Math.max(0, Math.min(1, liveMapDistanceNm(oLat, oLon, pLat, pLon) / totalNm)) : 0;
     airborne = !(pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1');
   } else if (f.status === 'live') {
     const startMs = Date.parse(f.track?.off_utc || f.track?.out_utc || f.etd_utc) || now;
@@ -9698,7 +9711,8 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     }
   }
   const posHeading = Number(pos.hdg);
-  if (!routeCurve.length && Number.isFinite(posHeading)) heading = posHeading;
+  if (Number.isFinite(posHeading)) heading = posHeading;
+  else if (!routeCurve.length && Number.isFinite(posHeading)) heading = posHeading;
 
   const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
@@ -9719,6 +9733,7 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     totalNm,
     routeHasOfp,
     airborne,
+    actual: Boolean(f.status === 'live' && hasPos),
     curve: routeCurve,
     origin: { icao: o.icao || null, iata: o.iata || null, name: o.name || null, city: o.city || null, lat: oLat, lon: oLon },
     dest: dLat != null && dLon != null
@@ -9746,19 +9761,21 @@ function liveMapCurveHeading(points, frac) {
 }
 
 function liveMapPlaceAircraft(a) {
-  if (!a || !Array.isArray(a.curve) || a.curve.length < 2) return;
-  const f = Math.max(0, Math.min(1, Number(a.frac) || 0));
-  const [lat, lon] = liveMapCurveAt(a.curve, f);
-  a.lat = lat;
-  a.lon = lon;
-  a.heading = Math.round(liveMapCurveHeading(a.curve, f) * 10) / 10;
+  if (!a) return;
+  if (!a.actual) {
+    if (!Array.isArray(a.curve) || a.curve.length < 2) return;
+    const f = Math.max(0, Math.min(1, Number(a.frac) || 0));
+    const [lat, lon] = liveMapCurveAt(a.curve, f);
+    a.lat = lat;
+    a.lon = lon;
+    a.heading = Math.round(liveMapCurveHeading(a.curve, f) * 10) / 10;
+  }
   for (const marker of [a._marker, a._selectedMarker]) {
     if (!marker) continue;
-    marker.setLatLng([lat, lon]);
+    marker.setLatLng([a.lat, a.lon]);
     const svg = marker.getElement()?.querySelector('svg');
     if (svg) svg.style.transform = `rotate(${a.heading}deg)`;
   }
-  if (a._selectedHalo) a._selectedHalo.setLatLng([lat, lon]);
 }
 
 // Anchor each active plane to the live tracker position, then let it advance
@@ -9770,6 +9787,32 @@ function liveMapPrepareAnimation(records, now) {
   for (const a of records) {
     if (a.status !== 'live' || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
     const track = a.ref?.track || {};
+    if (a.actual) {
+      const pos = track.position || {};
+      const dataAt = Date.parse(track.updated_at || '');
+      const gs = Number(a.gs_kt);
+      const heading = Number.isFinite(Number(pos.hdg)) ? Number(pos.hdg) : Number(a.heading) || 0;
+      const at = Number.isFinite(dataAt) ? Math.min(now, dataAt) : now;
+      nextSync[a.flightId] = {
+        actual: true,
+        lat: a.lat,
+        lon: a.lon,
+        at,
+        heading,
+        gs: Number.isFinite(gs) ? gs : 0,
+      };
+      // Show exact tracker position at receipt, then dead-reckon along its real heading.
+      const dtSec = Math.max(0, Math.min(12, (now - at) / 1000));
+      let lat = a.lat, lon = a.lon;
+      if (Number.isFinite(gs) && gs > 1 && dtSec > 0) {
+        [lat, lon] = liveMapDestination(lat, lon, heading, gs * dtSec / 3600);
+      }
+      a.lat = lat;
+      a.lon = lon;
+      a.heading = Math.round(heading * 10) / 10;
+      liveMapPlaceAircraft(a);
+      continue;
+    }
     const target = Math.max(0, Math.min(1, Number(a.frac) || 0));
     const routeNm = Math.max(1, Number(a.totalNm) || 1);
     const dataAt = Date.parse(track.updated_at || '');
@@ -9853,6 +9896,18 @@ function liveMapAnimationTick(ts) {
     anyLive = true;
     const cache = LIVE_MAP.sync[a.flightId];
     if (!cache || !(Array.isArray(a.curve) && a.curve.length > 1)) continue;
+    if (cache.actual) {
+      const ageSec = Math.max(0, Math.min(20, (now - cache.at) / 1000));
+      let lat = cache.lat, lon = cache.lon;
+      if (Number.isFinite(cache.gs) && cache.gs > 1 && ageSec > 0) {
+        [lat, lon] = liveMapDestination(cache.lat, cache.lon, cache.heading, cache.gs * ageSec / 3600);
+      }
+      a.lat = lat;
+      a.lon = lon;
+      a.heading = Math.round((cache.heading || 0) * 10) / 10;
+      liveMapPlaceAircraft(a);
+      continue;
+    }
     const dt = Math.max(0, now - cache.at);
     if (dt <= 0) continue;
     const next = Math.min(

@@ -101,8 +101,10 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   On the desktop Home map a flight's route stays hidden until that plane is selected, then
   appears exactly as before; each route is drawn along its real **SimBrief OFP navlog
   route** in white (great-circle fallback only when a flight has no OFP route), with SWISS red
-  (`#E60005`) planes that glide forward continuously along that route, synced to the live
-  tracker position and ground speed and never stopping or moving backwards. Grey/red departure
+  (`#E60005`) planes that follow the aircraft's **real in-game tracker position and heading**
+  (even if you fly direct-to or deviate from the filed route; the white route line stays as
+  filed). Between tracker samples the plane is dead-reckoned along its actual heading and
+  ground speed, never forced back onto the route line. Grey/red departure
   & arrival dots, optional weather radar / satellite layers, plus a clean Today's-flights list.
 - **My flight** — only the active flight or next upcoming flight, with full route text,
   countdown, timeline, gates (editable gate fields that stay stable while GSX/polling refreshes
@@ -310,7 +312,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.16 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.17 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
