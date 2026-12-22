@@ -53,6 +53,7 @@ input:focus { border-color: var(--red); }
 /* App shell */
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: max(10px, env(safe-area-inset-top)) 14px 10px; background: rgba(8, 11, 16, 0.92); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
 .topbar strong { display: block; font-size: 13px; line-height: 1.1; }
+.topbar .brand-name { font-size: 14px; font-weight: 800; letter-spacing: 0.11em; color: var(--ink); white-space: nowrap; }
 .sync-pill { padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 10px; font-weight: 700; white-space: nowrap; }
 .sync-pill.live { color: var(--green); border-color: rgba(111, 180, 60, 0.35); }
 .sync-pill.error { color: #ff7b7f; border-color: rgba(229, 72, 77, 0.4); }
@@ -237,6 +238,19 @@ input:focus { border-color: var(--red); }
 
 .install-card { border-left: 3px solid var(--blue); }
 
+/* Collapsible notification types + clean TOD alarm card */
+.alerts-drop { padding: 0; overflow: hidden; }
+.alerts-drop-summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 15px; cursor: pointer; user-select: none; }
+.alerts-drop-summary::-webkit-details-marker { display: none; }
+.alerts-drop-summary > span { display: flex; flex-direction: column; gap: 2px; }
+.alerts-drop-summary b { font-size: 13px; letter-spacing: .05em; text-transform: uppercase; color: var(--ink); }
+.alerts-drop-summary small { color: var(--muted); font-size: 11px; }
+.alerts-drop-summary .drop-chev { font-style: normal; color: var(--muted); font-size: 16px; transition: transform .18s ease; }
+.alerts-drop[open] .alerts-drop-summary .drop-chev { transform: rotate(180deg); }
+.alerts-drop[open] .alerts-drop-summary { border-bottom: 1px solid var(--line); }
+.alerts-drop-body { padding: 4px 15px 12px; }
+.tod-section .toggle-row:last-of-type { border-bottom: 0; }
+
 /* ---------- v0.14.2: in-app TOD alarm overlay ---------- */
 .alarm-overlay {
   position: fixed; inset: 0; z-index: 900;
@@ -298,9 +312,11 @@ input:focus { border-color: var(--red); }
 .news-head h2 { font-size: 28px; }
 .news-head .news-sf { display: none; }
 
-.route-visual { position: relative; height: 62px; margin: 10px 0 2px; border-radius: 10px; background: rgba(255, 255, 255, .025); }
-.route-visual svg.rv-svg { display: block; width: 100%; height: 62px; overflow: visible; }
-.route-visual .rv-end { top: auto; bottom: 4px; font-size: 9.5px; letter-spacing: .04em; }
+.route-visual { position: relative; height: 48px; margin: 10px 0 2px; border-radius: 10px; background: rgba(255, 255, 255, .025); }
+.route-visual svg.rv-svg { display: block; width: 100%; height: 46px; overflow: visible; }
+.route-visual .rv-end { top: auto; bottom: 2px; font-size: 9.5px; letter-spacing: .04em; }
+.detail-back-btn { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 7px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 700; cursor: pointer; }
+.detail-back-btn:active { transform: scale(.98); }
 .route-visual .rv-end.start { left: 10px; }
 .route-visual .rv-end.end { right: 10px; }
 .rv-progress-meta { display: flex; justify-content: space-between; margin-top: 2px; font-size: 10.5px; color: var(--muted); }

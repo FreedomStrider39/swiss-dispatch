@@ -147,19 +147,24 @@ Live features:
   when the push arrives with the app open. (A true locked-phone native alarm with custom
   ringtone/DND bypass would need a native Android/iOS wrapper; a PWA cannot override the
   phone's silent mode.)
-- **Today's operations card** — on Home: today's flight count, live/done counts, total block
-  time and tappable rows for today's flights (or the next upcoming flight when today is empty).
+- **Welcome / Home page** — clean welcome hero with the desktop photo and only **"Welcome, Name"**;
+  then the current LIVE flight (or next upcoming) card and at most one upcoming flight card.
+  Top bar shows only **LX DISPATCH** + profile chip + bell. The old Today's-operations block is
+  removed. Live flights are labelled **LIVE**. Progress is a **straight horizontal timing-coloured
+  line** with a white plane with red outline (the line changes colour; the plane stays white/red):
+  it starts green/blue and fades into orange/red from the exact progress point where the delay
+  or lateness began, with smooth width and plane animation.
 - **Daily Ops digest notification** — around 08:00 local time the phone gets one morning
-  summary of today's flights in the form **“LX777 at 09:00Z from ZRH to GVA”** (up to three
+  summary of today's flights in the form **"LX777 at 09:00Z from ZRH to GVA"** (up to three
   flights, extra-flight count and total block time). Toggle under *Alerts → Daily briefing*.
-- **Home tab** — SWISS welcome hero with the desktop welcome photo, live flight card with
-  countdown, **route strip drawn from the real SimBrief OFP curve** (departure always left,
-  arrival right, coloured flown portion and smoothly animated plane on the line), ETA/TOD
-  forecast, altitude/ground speed/remaining distance, gates, GSX phase and gate, next-up card
-  and simulator controls. Duplicate ACTIVE/NOW chips removed; live flights are labelled
-  **LIVE**. The progress bar is timing-coloured: it starts green/blue and **fades into orange
-  (delayed) or red (late) from the exact point on the route where the timing changed**, even
-  if the flight took off early and slipped mid-air. Width and colour changes are animated.
+- **Individual flight page** — opening a flight from Schedule, Flights, Live map or a Home
+  next-up card opens a dedicated flight page (back button returns to where you came from) with
+  countdown, straight progress line, ETA/TOD, stats, gates, route and simulator controls — it
+  no longer jumps back to the welcome screen.
+- **Clean Alerts layout** — a dedicated **TOD alarm** card (TOD wake-up alarm, 10 NM before TOD,
+  snooze/puzzle customization on Android) plus a collapsible **Notification types** dropdown for
+  all other alert toggles. The native Android settings screen mirrors this: clean **TOD ALARM**
+  section on top, with the other notification toggles inside a show/hide dropdown.
 - **Schedule** — a clean **Scheduled** view (Active now + Upcoming grouped by day) and a
   separate **Completed flights** category (completed and cancelled flights). A flight that
   has been flown disappears from Scheduled and moves to Completed flights automatically.
@@ -246,7 +251,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.2 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.3 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

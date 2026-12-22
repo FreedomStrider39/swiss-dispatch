@@ -48,6 +48,9 @@
     tab: 'home',
     scheduleView: 'scheduled',
     selectedId: null,
+    detailId: null,
+    detailFrom: 'schedule',
+    alertsDropOpen: false,
     flightFilter: 'all',
     installPrompt: null,
     profileDetail: null,
@@ -295,7 +298,7 @@
     state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;
-      if (state.tab === 'home') tickHomeCountdown();
+      if (state.tab === 'home' || state.tab === 'detail') tickHomeCountdown();
       tickLocalAlarmCheck();
     }, 1000);
   }
@@ -466,13 +469,19 @@
     if (!state.session) { showScreen('auth'); return; }
     if (!state.pair) { showScreen('pair'); return; }
     showScreen('app');
-    $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === state.tab));
-    const brandSub = $('#top-pilot');
-    if (brandSub) brandSub.textContent = 'SWISS Dispatch';
     updateTopProfile();
     const view = $('#view');
     if (!state.snap && !state.firstStateLoaded) {
       view.innerHTML = `<div class="card empty-card">Loading live data from the desktop…</div>`;
+      updateChrome();
+      return;
+    }
+    if (state.tab === 'detail') {
+      destroyMobileMap();
+      view.innerHTML = renderFlightDetailPage();
+      bindViewEvents(view);
+      animateProgressBars();
+      animateRoutePlane();
       updateChrome();
       return;
     }
@@ -501,7 +510,8 @@
     updateChrome();
   }
   function updateChrome() {
-    $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === state.tab));
+    const navTab = state.tab === 'detail' ? state.detailFrom : state.tab;
+    $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.mtab === navTab));
     const bell = $('#alerts-btn');
     if (bell) {
       bell.classList.toggle('active', state.tab === 'alerts');
@@ -671,7 +681,7 @@
   function tickHomeCountdown() {
     if (state.tab !== 'home' || document.hidden) return;
     const box = document.querySelector('.countdown-box');
-    const f = pickLiveFlight();
+    const f = state.tab === 'detail' ? findFlightAny(state.detailId) : pickHomeFlight();
     if (!box || !f) return;
     box.innerHTML = countdownBlock(f);
   }
@@ -787,109 +797,37 @@
     const mine = ownFlights();
     return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
   }
-  function welcomeHeroHtml() {
+  function pickHomeFlight() {
     const mine = ownFlights();
-    const live = mine.find((f) => f.status === 'live');
-    const next = sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0];
-    const hero = live || next;
-    const dateTxt = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase();
-    let status = '<b>No live flight</b> · Standby';
-    if (live) {
-      const t = live.track || {};
-      const fc = live.forecast || {};
-      const eta = Number.isFinite(Number(fc.etaMs)) ? fmtMs(fc.etaMs) : fmtZ(live.eta_utc);
-      status = `<b>${t.off_utc ? 'In flight' : 'Boarding'}</b> · ${esc(iata(live.origin))} → ${esc(iata(live.dest))}${t.off_utc ? ` · ETA ${esc(eta)}` : ` · ETD ${esc(fmtZ(live.etd_utc))}`}`;
-    } else if (next) {
-      const mins = Math.max(0, Math.round((Date.parse(next.etd_utc || '') - Date.now()) / 60000));
-      status = `<b>Next flight</b> · ${esc(next.flight_number)} · ${esc(iata(next.origin))} → ${esc(iata(next.dest))} · departs in ${esc(fmtDuration(mins * 60000, { short: true }))}`;
-    }
-    let nextRow = '';
-    if (hero) {
-      const when = hero.status === 'live' ? `${esc(hero.flight_number)} · ${esc(iata(hero.origin))} → ${esc(iata(hero.dest))}` : `${esc(hero.flight_number)} · ${esc(fmtZ(hero.etd_utc))} · Gate ${esc((hero.gates || {}).departure || 'N/A')}`;
-      nextRow = `<div class="hero-next"><span>${hero.status === 'live' ? 'Tracking now' : 'Next up'} <b>${when}</b></span>${hero.status === 'live' ? '<button type="button" data-hero-schedule="1">Schedule</button>' : `<button type="button" data-pick-flight="${esc(hero.id)}">Open</button>`}</div>`;
-    }
+    return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
+  }
+  function welcomeHeroHtml() {
     return `
       <section class="welcome-hero" aria-label="Welcome">
         <div class="hero-photo" aria-hidden="true"></div>
         <div class="hero-shade" aria-hidden="true"></div>
         <div class="hero-content">
-          <span class="hero-date">${esc(dateTxt)}</span>
-          <span class="hero-eyebrow">SWISS Operations Control</span>
           <h1>Welcome,<br /><b>${esc(pilotName())}</b></h1>
-          <div class="hero-status">${status}</div>
-          ${nextRow}
         </div>
       </section>`;
   }
+
   function routeVisualHtml(f, progress) {
-    const pct = Math.max(0, Math.min(100, progress));
-    let curve = (Array.isArray(f.curve) && f.curve.length > 1)
-      ? f.curve.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])])
-      : [];
-    if (curve.length < 2) {
-      const o = f.origin || {}, d = f.dest || {};
-      if ([o.lat, o.lon, d.lat, d.lon].every((v) => Number.isFinite(Number(v)))) curve = [[Number(o.lat), Number(o.lon)], [Number(d.lat), Number(d.lon)]];
-    }
-    if (curve.length < 2) {
-      return `<div class="route-visual" aria-hidden="true">
-        <svg class="rv-svg" viewBox="0 0 350 62"><line x1="18" y1="28" x2="332" y2="28" stroke="rgba(255,255,255,0.22)" stroke-width="2" stroke-linecap="round" /></svg>
-        <span class="rv-end start">${esc(iata(f.origin))}</span><span class="rv-end end">${esc(iata(f.dest))}</span>
-      </div>`;
-    }
-    // Project the real SimBrief OFP route (lat/lon) into the mini route strip, keeping its shape.
-    const lats = curve.map((p) => p[0]), lons = curve.map((p) => p[1]);
-    const minLat = Math.min(...lats), maxLat = Math.max(...lats);
-    const minLon = Math.min(...lons), maxLon = Math.max(...lons);
-    const meanLat = (minLat + maxLat) / 2;
-    const cosLat = Math.max(0.2, Math.cos((meanLat * Math.PI) / 180));
-    const xSpan = Math.max(0.001, (maxLon - minLon) * cosLat);
-    const ySpan = Math.max(0.001, maxLat - minLat);
-    const boxW = 304, boxH = 30, cx = 175, cy = 29;
-    // Fill the strip left-to-right (origin near ZRH side, destination near GVA side) while
-    // keeping the real lateral bends of the SimBrief route visible.
-    const xScale = boxW / xSpan;
-    const yScale = boxH / ySpan;
-    const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2;
-    const projected = curve.map(([lat, lon]) => [
-      cx + (lon - midLon) * cosLat * xScale,
-      cy - (lat - midLat) * yScale,
-    ]);
-    // Always orient the strip departure (left) -> arrival (right), even for westbound flights.
-    if (projected.length > 1 && projected[0][0] > projected[projected.length - 1][0]) {
-      for (const p of projected) p[0] = 2 * cx - p[0];
-    }
-    const ptsStr = projected.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-    // Cumulative length along the projected polyline (for distance-based plane placement).
-    const lens = [0];
-    for (let i = 1; i < projected.length; i += 1) {
-      lens.push(lens[i - 1] + Math.hypot(projected[i][0] - projected[i - 1][0], projected[i][1] - projected[i - 1][1]));
-    }
-    const totalLen = lens[lens.length - 1] || 1;
-    const targetLen = (pct / 100) * totalLen;
-    let seg = 1;
-    while (seg < projected.length - 1 && lens[seg] < targetLen) seg += 1;
-    const segLen = Math.max(1e-6, lens[seg] - lens[seg - 1]);
-    const segT = Math.max(0, Math.min(1, (targetLen - lens[seg - 1]) / segLen));
-    const pa = projected[seg - 1], pb = projected[seg];
-    const planeX = pa[0] + (pb[0] - pa[0]) * segT;
-    const planeY = pa[1] + (pb[1] - pa[1]) * segT;
-    const angle = Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) * 180 / Math.PI + 90;
-    const flown = [];
-    for (let i = 0; i < seg; i += 1) flown.push(projected[i]);
-    flown.push([planeX, planeY]);
-    const flownStr = flown.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const pct = Math.max(0, Math.min(100, Number(progress) || 0));
+    const x1 = 14, x2 = 336, y = 18;
+    const planeX = x1 + (x2 - x1) * (pct / 100);
     const gradId = `rv-grad-${String(f.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const gradStops = timingColorStops(f, pct)
       .map((s) => `<stop offset="${(s.offset * 100).toFixed(1)}%" stop-color="${s.color}" />`).join('');
     return `<div class="route-visual" aria-hidden="true">
-      <svg class="rv-svg" viewBox="0 0 350 62" preserveAspectRatio="xMidYMid meet">
+      <svg class="rv-svg" viewBox="0 0 350 46" preserveAspectRatio="none">
         <defs>
-          <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${projected[0][0].toFixed(1)}" y1="${projected[0][1].toFixed(1)}" x2="${planeX.toFixed(1)}" y2="${planeY.toFixed(1)}">${gradStops}</linearGradient>
+          <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}">${gradStops}</linearGradient>
         </defs>
-        <polyline points="${ptsStr}" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-        ${flown.length > 1 && pct > 0.05 ? `<polyline points="${flownStr}" fill="none" stroke="url(#${gradId})" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />` : ''}
-        <g class="rv-plane-group" data-flight="${esc(f.id)}" data-tx="${planeX.toFixed(1)}" data-ty="${planeY.toFixed(1)}" data-ang="${angle.toFixed(1)}" data-pct="${pct.toFixed(2)}" transform="translate(${planeX.toFixed(1)} ${planeY.toFixed(1)}) rotate(${angle.toFixed(1)}) scale(0.78) translate(-12 -12)">
-          <path d="${PLANE_PATH}" fill="${timingColor((f.timing || {}).code)}" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round" />
+        <line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="rgba(255,255,255,0.25)" stroke-width="2.4" stroke-linecap="round" />
+        ${pct > 0.05 ? `<line x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}" stroke="url(#${gradId})" stroke-width="3.2" stroke-linecap="round" />` : ''}
+        <g class="rv-plane-group" data-flight="${esc(f.id)}" data-tx="${planeX.toFixed(1)}" data-ty="${y}" data-ang="90" data-pct="${pct.toFixed(2)}" transform="translate(${planeX.toFixed(1)} ${y}) rotate(90) scale(0.78) translate(-12 -12)">
+          <path d="${PLANE_PATH}" fill="#ffffff" stroke="#e60005" stroke-width="1.8" stroke-linejoin="round" />
         </g>
       </svg>
       <span class="rv-end start">${esc(iata(f.origin))}</span>
@@ -939,21 +877,78 @@
       <div class="actions-row"><button type="button" class="btn ghost small" data-pick-flight="${esc(n.id)}">Open flight</button></div>
     </div>`;
   }
+  function findFlightAny(id) {
+    if (id == null) return null;
+    return ownFlights().find((f) => String(f.id) === String(id))
+      || allFlights().find((f) => String(f.id) === String(id)) || null;
+  }
+  function openFlightDetail(id) {
+    state.detailId = id;
+    state.detailFrom = state.tab === 'detail' ? state.detailFrom : state.tab;
+    state.tab = 'detail';
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function renderFlightDetailPage() {
+    const backNames = { home: 'Home', schedule: 'Schedule', flights: 'Flights', map: 'Live map', news: 'News', alerts: 'Alerts' };
+    const backName = backNames[state.detailFrom] || 'Back';
+    const backBtn = `<button type="button" class="detail-back-btn" data-detail-back="1">? Back to ${esc(backName)}</button>`;
+    const f = findFlightAny(state.detailId);
+    if (!f) return `${backBtn}<div class="card empty-card"><b>Flight not found</b><br><span class="small">It may have been removed from Dispatch.</span></div>`;
+    const timing = f.timing || {};
+    const fc = f.forecast || {};
+    const t = f.track || {};
+    const totalNm = Number(fc.totalNm);
+    const flownNm = Number(fc.flownNm);
+    const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
+    const airborne = f.status === 'live' && Boolean(fc.airborne);
+    const gates = f.gates || {};
+    const progressMeta = `${esc(iata(f.origin))} ? ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` ? ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    return `${backBtn}
+      ${pageHead('INDIVIDUAL FLIGHT', `${esc(f.flight_number || 'Flight')} ? ${esc(iata(f.origin))} <span style="color:var(--red)">?</span> ${esc(iata(f.dest))}`, `${airportName(f.origin)} ? ${airportName(f.dest)}`)}
+      <article class="hero-flight">
+        <div class="hero-top">
+          <div class="chip-row">
+            <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
+            ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+          </div>
+          <span class="mono small muted">${esc((f.aircraft && f.aircraft.reg) || '')}</span>
+        </div>
+        <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
+        <div class="route-big">${esc(iata(f.origin))}<i>?</i>${esc(iata(f.dest))}</div>
+        <div class="route-names">${esc(airportName(f.origin))} ? ${esc(airportName(f.dest))}</div>
+        <div class="countdown-box">${countdownBlock(f)}</div>
+        ${routeVisualHtml(f, progress)}
+        <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
+        <div style="margin-top:12px">${flightStats(f)}</div>
+        ${airborne ? `<div class="actions-row">
+          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS now</button>
+          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
+        </div>` : ''}
+        <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
+      </article>
+      ${todCard(f)}
+      <div class="card">
+        <div class="card-head"><h3>Flight details</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
+        <div class="grid-2">
+          <div class="stat"><span>ETD</span><b>${esc(fmtZ(f.etd_utc))}</b></div>
+          <div class="stat"><span>ETA</span><b>${esc(fmtZ(f.eta_utc))}</b></div>
+          <div class="stat"><span>GATES</span><b class="txt">${esc(gates.departure || 'N/A')} ? ${esc(gates.arrival || 'N/A')}</b></div>
+          <div class="stat"><span>BLOCK TIME</span><b>${esc(f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A')}</b></div>
+        </div>
+        <div class="stat" style="margin-top:8px"><span>ROUTE</span><b class="txt mono" style="white-space:normal;overflow:visible">${esc(f.route || 'N/A')}</b></div>
+      </div>
+      ${renderMiniControls(f)}`;
+  }
+
   function renderHomeTab() {
-    const f = pickLiveFlight();
+    const f = pickHomeFlight();
     const gsx = (state.snap && state.snap.gsx) || {};
     const gsxNote = gsx.available && gsx.phase ? `<div class="notice" style="margin-bottom:11px">GSX · <b>${esc(gsx.phase)}</b>${gsx.detail ? ` · ${esc(gsx.detail)}` : ''}${gsx.gate ? ` · Gate ${esc(gsx.gate)}${gsx.airport ? ` (${esc(gsx.airport)})` : ''}` : ''}</div>` : '';
     const welcome = welcomeHeroHtml();
     if (!f) {
-      const counts = { live: ownFlights().filter((x) => x.status === 'live').length, upcoming: ownFlights().filter((x) => x.status === 'upcoming').length, completed: ownFlights().filter((x) => x.status === 'completed').length };
       return `${welcome}${gsxNote}
-        <div class="quick-row">
-          <button type="button" class="quick-card live" data-hero-schedule="1"><b>${counts.live}</b><span>Live now</span></button>
-          <button type="button" class="quick-card" data-hero-schedule="1"><b>${counts.upcoming}</b><span>Upcoming</span></button>
-          <button type="button" class="quick-card" data-hero-completed="1"><b>${counts.completed}</b><span>Completed</span></button>
-        </div>
-        <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>
-        ${renderMiniControls(null)}`;
+        <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>`;
     }
     const t = f.track || {};
     const fc = f.forecast || {};
@@ -965,7 +960,6 @@
     const progressMeta = `${esc(iata(f.origin))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `
       ${welcome}
-      ${todayOpsHtml()}
       ${gsxNote}
       <article class="hero-flight">
         <div class="hero-top">
@@ -989,9 +983,7 @@
         <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
       </article>
       ${todCard(f)}
-      ${nextUpCardHtml(f)}
-      ${renderMiniControls(f)}
-      <div class="muted small" style="padding:0 4px 6px">Route: <span class="mono">${esc(f.route || 'N/A')}</span></div>`;
+      ${nextUpCardHtml(f)}`;
   }
   function renderMiniControls(f) {
     return `<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
@@ -1172,6 +1164,11 @@
         ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share ? Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
     const enabledCount = Object.values(state.prefs).filter(Boolean).length;
+    const todEnabled = state.prefs.tod !== false;
+    const tod10Enabled = state.prefs.tod10 !== false;
+    const otherGroups = PREF_GROUPS.filter(([group]) => group !== 'TOD alarm');
+    const otherCount = otherGroups.reduce((n, [, items]) => n + items.length, 0);
+    const otherOn = otherGroups.reduce((n, [, items]) => n + items.filter(([k]) => state.prefs[k] !== false).length, 0);
     const standalone = nativeApp || window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
     const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
     const installCard = !standalone ? `<div class="card install-card">
@@ -1191,22 +1188,40 @@
         <p class="muted small" style="margin:8px 0 10px">${nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications plus exact TOD alarms even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.'}</p>
         <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
         <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
-        ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:8px">Customize notifications, sounds &amp; alarm ringtone</button>' : ''}
         <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
       </div>
 
-      <div class="card">
-        <div class="card-head"><h3>Flight alerts</h3><span class="chip upcoming">${enabledCount}/${Object.keys(DEFAULT_PREFS).length} on</span></div>
-        ${PREF_GROUPS.map(([group, items]) => `
-          <div class="pref-group-title">${esc(group)}</div>
-          ${items.map(([key, label, desc]) => `
-            <div class="toggle-row">
-              <div><b>${esc(label)}</b><small>${esc(desc)}</small></div>
-              <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
-            </div>`).join('')}
-        `).join('')}
+      <div class="card tod-section">
+        <div class="card-head"><h3>TOD alarm</h3><span class="chip ${todEnabled ? 'live' : 'completed'}">${todEnabled ? 'ON' : 'OFF'}</span></div>
+        <p class="muted small" style="margin:0 0 8px">Wake-up alarm when top of descent is reached.</p>
+        <div class="toggle-row">
+          <div><b>TOD wake-up alarm</b><small>Full-screen alarm, looping ringtone, snooze &amp; puzzle (Android)</small></div>
+          <label class="switch"><input type="checkbox" data-pref="tod" ${todEnabled ? 'checked' : ''} /><i></i></label>
+        </div>
+        <div class="toggle-row">
+          <div><b>10 NM before TOD</b><small>Heads-up before top of descent</small></div>
+          <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
+        </div>
+        ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound and vibration. Snooze &amp; puzzle are available in the Android app.</div>'}
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
       </div>
+
+      <details class="card alerts-drop" id="notify-types-drop"${state.alertsDropOpen ? ' open' : ''}>
+        <summary class="alerts-drop-summary">
+          <span><b>Notification types</b><small>${otherOn}/${otherCount} on</small></span>
+          <i class="drop-chev">?</i>
+        </summary>
+        <div class="alerts-drop-body">
+          ${otherGroups.map(([group, items]) => `
+            <div class="pref-group-title">${esc(group)}</div>
+            ${items.map(([key, label, desc]) => `
+              <div class="toggle-row">
+                <div><b>${esc(label)}</b><small>${esc(desc)}</small></div>
+                <label class="switch"><input type="checkbox" data-pref="${key}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
+              </div>`).join('')}
+          `).join('')}
+        </div>
+      </details>
 
       <div class="card">
         <div class="card-head"><h3>MSFS remote control</h3><span class="chip ${state.cmdBusy ? 'delayed' : 'completed'}">${state.cmdBusy ? 'Sending…' : 'Ready'}</span></div>
@@ -1432,10 +1447,7 @@
     $('#map-flight-card')?.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-pick-flight]');
       if (!btn) return;
-      state.selectedId = btn.dataset.pickFlight;
-      state.tab = 'home';
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      openFlightDetail(btn.dataset.pickFlight);
     });
     $$('[data-map-zoom]', el.closest('.map-shell') || document).forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1611,9 +1623,12 @@
   // ---------- Events ----------
   function bindViewEvents(view) {
     $$('[data-pick-flight]', view).forEach((btn) => {
+      btn.addEventListener('click', () => openFlightDetail(btn.dataset.pickFlight));
+    });
+    $$('[data-detail-back]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.selectedId = btn.dataset.pickFlight;
-        state.tab = 'home';
+        state.detailId = null;
+        state.tab = state.detailFrom || 'schedule';
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
@@ -1638,7 +1653,7 @@
     });
     $$('[data-cmd]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
-        const f = pickLiveFlight();
+        const f = state.tab === 'detail' ? findFlightAny(state.detailId) : pickLiveFlight();
         sendCommand(btn.dataset.cmd, f ? f.id : null);
       });
     });
@@ -1657,6 +1672,8 @@
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
     $('#native-notify-settings', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
+    const notifyDrop = $('#notify-types-drop', view);
+    notifyDrop?.addEventListener('toggle', () => { state.alertsDropOpen = notifyDrop.open; });
     $('#test-push', view)?.addEventListener('click', () => {
       if (isNativeApp()) {
         try { window.AndroidAlarm.testNotification?.(); state.cmdStatus = 'Android test notification sent'; }
@@ -1764,12 +1781,14 @@
     $$('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.tab = btn.dataset.mtab;
+        state.detailId = null;
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
     $('#alerts-btn')?.addEventListener('click', () => {
       state.tab = state.tab === 'alerts' ? 'home' : 'alerts';
+      state.detailId = null;
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });

@@ -73,11 +73,6 @@ public class NotificationSettingsActivity extends Activity {
         sub.setPadding(0, 0, 0, dp(16));
         root.addView(sub);
 
-        addSection(root, "Sounds & vibration");
-        alertSoundBtn = addSoundRow(root, "Flight alert sound", "departure, gate, takeoff, approach...", "alert_sound_uri",
-                RingtoneManager.TYPE_NOTIFICATION, REQ_ALERT_SOUND);
-        addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
-
         addSection(root, "TOD alarm");
         alarmSoundBtn = addSoundRow(root, "TOD alarm ringtone", "loops on the full-screen wake-up alarm", "alarm_sound_uri",
                 RingtoneManager.TYPE_ALARM, REQ_ALARM_SOUND);
@@ -89,16 +84,37 @@ public class NotificationSettingsActivity extends Activity {
                 new int[]{1, 2, 3, 5}, "", 3);
         addSwitchRow(root, "Puzzle to stop alarm", "Solve a maths puzzle to switch off the alarm (hard sleepers)", "pref_puzzle", false);
         addPuzzleLevelRow(root);
+        addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
 
-        addSection(root, "Alerts to receive");
-        addSwitchRow(root, "Daily Ops digest", "Today's schedule around 08:00 local", "pref_digest", true);
-        addSwitchRow(root, "Departure reminders", "60 / 30 / 10 minutes before ETD", "pref_departure", true);
-        addSwitchRow(root, "Boarding & pushback", "GSX boarding started / pushback", "pref_boarding", true);
-        addSwitchRow(root, "Take-off / airborne", "Wheels up with ETA and TOD", "pref_takeoff", true);
-        addSwitchRow(root, "Approach soon", "About 20 minutes before landing", "pref_approach", true);
-        addSwitchRow(root, "Landing & on blocks", "Touchdown and arrival at the gate", "pref_landing", true);
-        addSwitchRow(root, "Gate assigned / changed", "Departure or arrival gate updates", "pref_gate", true);
-        addSwitchRow(root, "Delays & schedule changes", "ETD slips by 15+ minutes", "pref_delay", true);
+        addSection(root, "Other notifications");
+        final LinearLayout alertsBox = new LinearLayout(this);
+        alertsBox.setOrientation(LinearLayout.VERTICAL);
+        alertsBox.setVisibility(View.GONE);
+        int otherOn = 0;
+        for (String key : new String[]{"digest", "departure", "boarding", "takeoff", "approach", "landing", "gate", "delay"}) {
+            if (RelayService.prefEnabled(this, key)) otherOn++;
+        }
+        final String collapsedLabel = "Show notification types  (" + otherOn + "/8 on)  ?";
+        final String expandedLabel = "Hide notification types  ?";
+        Button notifyToggle = makeButton(collapsedLabel, false);
+        notifyToggle.setAllCaps(false);
+        notifyToggle.setOnClickListener(v -> {
+            boolean show = alertsBox.getVisibility() != View.VISIBLE;
+            alertsBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            notifyToggle.setText(show ? expandedLabel : collapsedLabel);
+        });
+        root.addView(notifyToggle);
+        root.addView(alertsBox);
+        alertSoundBtn = addSoundRow(alertsBox, "Flight alert sound", "departure, gate, takeoff, approach...", "alert_sound_uri",
+                RingtoneManager.TYPE_NOTIFICATION, REQ_ALERT_SOUND);
+        addSwitchRow(alertsBox, "Daily Ops digest", "Today's schedule around 08:00 local", "pref_digest", true);
+        addSwitchRow(alertsBox, "Departure reminders", "60 / 30 / 10 minutes before ETD", "pref_departure", true);
+        addSwitchRow(alertsBox, "Boarding & pushback", "GSX boarding started / pushback", "pref_boarding", true);
+        addSwitchRow(alertsBox, "Take-off / airborne", "Wheels up with ETA and TOD", "pref_takeoff", true);
+        addSwitchRow(alertsBox, "Approach soon", "About 20 minutes before landing", "pref_approach", true);
+        addSwitchRow(alertsBox, "Landing & on blocks", "Touchdown and arrival at the gate", "pref_landing", true);
+        addSwitchRow(alertsBox, "Gate assigned / changed", "Departure or arrival gate updates", "pref_gate", true);
+        addSwitchRow(alertsBox, "Delays & schedule changes", "ETD slips by 15+ minutes", "pref_delay", true);
 
         addSection(root, "Test");
         Button testAlert = makeButton("Send test flight notification", false);
