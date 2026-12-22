@@ -343,3 +343,46 @@ def test_extract_ofp_plan_keeps_ils_frequencies():
     plan = extract_ofp_plan(payload)
     assert plan["freqs"]["orig"] == {"icao": "LSZH", "ils": [{"rwy": "28", "freq": "109.75"}]}
     assert plan["freqs"]["dest"] == {"icao": "LKPR", "ils": [{"rwy": "24", "freq": "109.10"}]}
+
+
+def test_extract_ofp_plan_carries_briefing_fuel_weights_and_general():
+    payload = _sample_simbrief_payload(
+        general={
+            "icao_airline": "SWR", "flight_number": "1022",
+            "route": "DEGES1S DEGES Z2 GVA", "initial_altitude": "35000",
+            "costindex": "25", "passengers": "148", "cruise_profile": "M78",
+            "climb_profile": "250/280/78", "descent_profile": "78/280/250",
+            "route_distance": "420", "air_distance": "410", "gc_distance": "390",
+            "cruise_tas": "450", "cruise_mach": ".78",
+        },
+        weights={
+            "pax_count": "148", "pax_count_actual": "146", "bag_count": "145",
+            "payload": "15200", "cargo": "3400", "oew": "42100",
+            "est_zfw": "57300", "max_zfw": "62500",
+            "est_tow": "66200", "max_tow": "77000",
+            "est_ldw": "62800", "max_ldw": "66000", "est_ramp": "66500",
+        },
+        fuel={
+            "taxi": "250", "enroute_burn": "7200", "contingency": "1080",
+            "alternate_burn": "1200", "reserve": "900", "extra": "0",
+            "plan_takeoff": "10630", "plan_ramp": "10880",
+            "plan_landing": "3430", "avg_fuel_flow": "2400",
+        },
+        navlog={"fix": [
+            {"ident": "LSZH", "pos_lat": "47.46", "pos_long": "8.55", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.41", "pos_long": "9.20", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.50", "stage": "DSC"},
+        ]},
+    )
+    plan = extract_ofp_plan(payload)
+    b = plan["briefing"]
+    assert b["units"] == "kg"
+    assert b["cruise_alt_ft"] == 35000
+    assert b["cost_index"] == "25"
+    assert b["passengers"] == 148
+    assert b["fuel"]["ramp"] == 10880
+    assert b["fuel"]["trip"] == 7200
+    assert b["fuel"]["landing"] == 3430
+    assert b["weights"]["est_tow"] == 66200
+    assert b["weights"]["max_ldw"] == 66000
+    assert b["aircraft"]["reg"] == "HB-IJB"

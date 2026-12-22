@@ -548,6 +548,132 @@ def extract_ofp_plan(payload: dict) -> dict | None:
             "ils": _ils_freqs("landing"),
         },
     }
+    # Compact operational briefing data for the My flight "Briefing" section:
+    # fuel, weights, pax, cruise level, cost index, runways and alternates.
+    def _num_or_none(value) -> int | float | None:
+        raw = _as_float(value)
+        if raw is None:
+            return None
+        return int(round(raw)) if abs(raw - round(raw)) < 0.05 else round(raw, 1)
+
+    general = _dict(payload.get("general"))
+    times = _dict(payload.get("times"))
+    weights = _dict(payload.get("weights"))
+    fuel = _dict(payload.get("fuel"))
+    ac = _dict(payload.get("aircraft"))
+    atc = _dict(payload.get("atc"))
+    params = _dict(payload.get("params"))
+    origin_raw = _dict(payload.get("origin"))
+    dest_raw = _dict(payload.get("destination"))
+    altn_raw = _dict(payload.get("alternate"))
+
+    def _airport_brief(raw: dict, include_altn: bool = False) -> dict:
+        out_ap = {
+            "icao": _text(raw.get("icao_code")).upper(),
+            "iata": _text(raw.get("iata_code")).upper(),
+            "name": _text(raw.get("name")),
+            "rwy": _text(raw.get("plan_rwy")),
+            "elev_ft": _num_or_none(raw.get("elevation")),
+            "trans_alt_ft": _num_or_none(raw.get("trans_alt")),
+            "trans_level_ft": _num_or_none(raw.get("trans_level")),
+        }
+        if include_altn:
+            out_ap.update({
+                "distance_nm": _num_or_none(raw.get("distance")),
+                "burn": _num_or_none(raw.get("burn")),
+                "route": _text(raw.get("route")),
+            })
+        return {k: v for k, v in out_ap.items() if v not in (None, "")}
+
+    units = _text(params.get("units")).lower()
+    weight_unit = "lbs" if units == "lbs" else "kg"
+    briefing = {
+        "airline": _text(general.get("icao_airline")).upper(),
+        "flight_number": _text(general.get("flight_number")),
+        "callsign": _text(atc.get("callsign")),
+        "route": _text(general.get("route")),
+        "route_ifps": _text(general.get("route_ifps")),
+        "sid": _text(general.get("sid_ident")),
+        "star": _text(general.get("star_ident")),
+        "cruise_alt_ft": _num_or_none(general.get("initial_altitude")),
+        "cruise_profile": _text(general.get("cruise_profile")),
+        "cost_index": _text(general.get("costindex")),
+        "flight_rules": _text(atc.get("flight_rules")).upper() or _text(general.get("flight_rules")).upper(),
+        "flight_type": _text(atc.get("flight_type")).upper(),
+        "passengers": _num_or_none(general.get("passengers")) if _num_or_none(general.get("passengers")) is not None
+        else _num_or_none(weights.get("pax_count")),
+        "pax_actual": _num_or_none(weights.get("pax_count_actual")),
+        "climb_profile": _text(general.get("climb_profile")),
+        "descent_profile": _text(general.get("descent_profile")),
+        "reserve_profile": _text(general.get("reserve_profile")),
+        "cont_rule": _text(general.get("cont_rule")),
+        "route_distance_nm": _num_or_none(general.get("route_distance")),
+        "air_distance_nm": _num_or_none(general.get("air_distance")),
+        "gc_distance_nm": _num_or_none(general.get("gc_distance")),
+        "cruise_tas_kt": _num_or_none(general.get("cruise_tas")),
+        "cruise_mach": _text(general.get("cruise_mach")),
+        "avg_wind_comp_kt": _num_or_none(general.get("avg_wind_comp")),
+        "avg_wind_dir": _text(general.get("avg_wind_dir")),
+        "avg_wind_kt": _num_or_none(general.get("avg_wind_spd")),
+        "total_burn": _num_or_none(general.get("total_burn")),
+        "stepclimb": _text(general.get("stepclimb_string")),
+        "fir_orig": _text(atc.get("fir_orig")),
+        "fir_dest": _text(atc.get("fir_dest")),
+        "fir_enroute": _text(atc.get("fir_enroute")),
+        "units": weight_unit,
+        "fuel": {
+            "taxi": _num_or_none(fuel.get("taxi")),
+            "trip": _num_or_none(fuel.get("enroute_burn") or fuel.get("trip")),
+            "contingency": _num_or_none(fuel.get("contingency")),
+            "alternate": _num_or_none(fuel.get("alternate_burn") or fuel.get("alternate")),
+            "reserve": _num_or_none(fuel.get("reserve")),
+            "extra": _num_or_none(fuel.get("extra")),
+            "min_takeoff": _num_or_none(fuel.get("min_takeoff")),
+            "takeoff": _num_or_none(fuel.get("plan_takeoff") or fuel.get("takeoff")),
+            "ramp": _num_or_none(fuel.get("plan_ramp") or fuel.get("ramp")),
+            "landing": _num_or_none(fuel.get("plan_landing") or fuel.get("landing")),
+            "avg_flow": _num_or_none(fuel.get("avg_fuel_flow")),
+            "max_tanks": _num_or_none(fuel.get("max_tanks")),
+        },
+        "weights": {
+            "oew": _num_or_none(weights.get("oew")),
+            "payload": _num_or_none(weights.get("payload")),
+            "cargo": _num_or_none(weights.get("cargo")),
+            "pax_count": _num_or_none(weights.get("pax_count")),
+            "bag_count": _num_or_none(weights.get("bag_count")),
+            "pax_weight": _num_or_none(weights.get("pax_weight")),
+            "bag_weight": _num_or_none(weights.get("bag_weight")),
+            "est_zfw": _num_or_none(weights.get("est_zfw")),
+            "max_zfw": _num_or_none(weights.get("max_zfw")),
+            "est_tow": _num_or_none(weights.get("est_tow")),
+            "max_tow": _num_or_none(weights.get("max_tow")),
+            "est_ldw": _num_or_none(weights.get("est_ldw")),
+            "max_ldw": _num_or_none(weights.get("max_ldw")),
+            "est_ramp": _num_or_none(weights.get("est_ramp")),
+        },
+        "times": {
+            "taxi_out_s": _num_or_none(times.get("taxi_out")),
+            "taxi_in_s": _num_or_none(times.get("taxi_in")),
+            "enroute_s": _num_or_none(times.get("est_time_enroute")),
+            "sched_enroute_s": _num_or_none(times.get("sched_time_enroute")),
+            "block_s": _num_or_none(times.get("est_block")),
+            "reserve_s": _num_or_none(times.get("reserve_time")),
+            "endurance_s": _num_or_none(times.get("endurance")),
+        },
+        "aircraft": {
+            "reg": _text(ac.get("reg")),
+            "fin": _text(ac.get("fin")),
+            "type_icao": _text(ac.get("icao_code") or ac.get("icaocode")),
+            "type_name": _text(ac.get("name")),
+            "engines": _text(ac.get("engines")),
+            "equip_navigation": _text(ac.get("equip_navigation")),
+            "transponder": _text(ac.get("equip_transponder")),
+            "max_passengers": _num_or_none(ac.get("max_passengers")),
+        },
+        "origin": _airport_brief(origin_raw),
+        "dest": _airport_brief(dest_raw),
+        "alternate": _airport_brief(altn_raw, include_altn=True),
+    }
     return {
         "src": "simbrief",
         "off_utc": iso(datetime.fromtimestamp(est_off, UTC)) if est_off else None,
@@ -560,6 +686,7 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "tod": tod_index,
         "fixes": fixes,
         "freqs": freqs,
+        "briefing": briefing,
     }
 
 

@@ -2142,15 +2142,25 @@ async function fileImportedPlan() {
 
 function locationSummary(flights) {
   const sorted = [...flights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
-  const live = sorted.find((f) => f.status === 'live');
+  const live = sorted.find((f) => flightIsAirborne(f));
   if (live) {
     const o = live.origin.iata || live.origin.icao;
     const d = live.dest.iata || live.dest.icao;
     return {
       kind: 'live',
-      title: `In flight · ${o} → ${d}`,
+      title: `In flight — ${o} → ${d}`,
       sub: `${live.flight_number} airborne · ETA ${live.eta_local} ${d} LT (${fmtZulu(live.eta_utc)})`,
       flight: live,
+    };
+  }
+  const liveGround = sorted.find((f) => f.status === 'live' && !flightIsAirborne(f));
+  if (liveGround) {
+    const arrived = liveGround.track?.in_utc || liveGround.track?.on_utc || liveGround.eta_utc;
+    return {
+      kind: 'ground',
+      title: locationLabel(liveGround.dest.icao, liveGround.dest),
+      sub: `After ${liveGround.flight_number} from ${liveGround.origin.iata || liveGround.origin.icao} · on stand ${liveGround.eta_local} LT (${fmtZulu(arrived)})`,
+      flight: liveGround,
     };
   }
   const completed = sorted
@@ -2183,7 +2193,6 @@ function locationSummary(flights) {
     flight: null,
   };
 }
-
 // Live/active status for the UI: a flight is ACTIVE once the tracker/GSX shows movement,
 // boarding or ground operations, even if the backend still says upcoming before its ETD.
 function effectiveFlightStatus(f) {
@@ -5619,7 +5628,8 @@ async function submitGroundTime(ev) {
 async function ensureOfpPlan(f) {
   const hasFixes = Boolean(f?.ofp_plan && Array.isArray(f.ofp_plan.fixes) && f.ofp_plan.fixes.length > 1);
   const hasFreqs = Boolean(f?.ofp_plan?.freqs);
-  if (!f || (hasFixes && hasFreqs)) return;
+  const hasBriefing = Boolean(f?.ofp_plan?.briefing && f.ofp_plan.briefing.fuel && f.ofp_plan.briefing.weights);
+  if (!f || (hasFixes && hasFreqs && hasBriefing)) return;
   if (state.planFetch[f.id]) return;
   const auth = state.meta?.auth || {};
   if (auth.configured && auth.authenticated && !isMyFlight(f)) return;
@@ -6337,7 +6347,7 @@ function myFlightFormBusy() {
     && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName));
   // Keep the page stable for a moment after any click/keypress inside My flight so a
   // background GSX/poll refresh can never swap the gate form out from under the pilot.
-  return typing || Date.now() < (state.mfHoldUntil || 0);
+  return typing || state.mfMapHover || Date.now() < (state.mfHoldUntil || 0);
 }
 
 function nextAircraftLeg(f) {
@@ -6400,6 +6410,299 @@ async function answerTurnChoice(choice) {
   }
 }
 
+function mfValueOr(value, fallback = 'N/A') {
+  return value === null || value === undefined || String(value).trim() === '' ? fallback : String(value);
+}
+
+function mfDetailItem(label, value, cls = '') {
+  return `<div class="mf-detail-item"><span>${esc(label)}</span><b class="${cls}">${esc(mfValueOr(value))}</b></div>`;
+}
+
+function mfBriefNum(value, unit = '') {
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return 'N/A';
+  const text = Math.abs(n) >= 100 ? Math.round(n).toLocaleString('en-US') : (Math.round(n * 10) / 10).toLocaleString('en-US');
+  return unit ? `${text} ${unit}` : text;
+}
+
+function mfHms(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(sec).padStart(2, '0')}s`;
+}
+
+function mfStat(label, value, sub = '') {
+  return `<div class="mf-detail-item mf-brief-stat"><span>${esc(label)}</span><b>${esc(mfValueOr(value))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+}
+
+function renderMyFlightDetailsView(f) {
+  const g = f.gates || {};
+  const t = f.track || {};
+  const b = f.ofp_plan?.briefing || {};
+  const sb = f.simbrief_params || {};
+  const turn = f.arrival_briefing?.turnaround || {};
+  const turnText = f.full_stop
+    ? 'FULL STOP - no turnaround planned'
+    : (f.turnaround_planned ? 'Turnaround / return flight planned'
+      : (turn.min_turn ? `${turn.min_turn} min minimum turnaround` : 'Not specified'));
+  const releaseText = f.released
+    ? `Signed by ${f.released_by || 'PIC'} at ${fmtZ(f.released_at_utc)}`
+    : 'Not signed yet';
+  const timingText = f.status === 'cancelled' ? 'CANCELLED'
+    : `${f.timing?.label || 'N/A'}${Number(f.timing?.delay_min) > 0 && f.timing?.code !== 'on_time' ? ` +${f.timing.delay_min} min` : ''}`;
+  const localTime = (iso) => iso ? `${fmtTime(iso, f.origin.tz || 'UTC')} ${f.origin.iata || f.origin.icao} LT` : 'N/A';
+  const destLocal = (iso) => iso ? `${fmtTime(iso, f.dest.tz || 'UTC')} ${f.dest.iata || f.dest.icao} LT` : 'N/A';
+  const actuals = [
+    ['AOBT off-blocks', t.out_utc ? fmtZ(t.out_utc) : 'N/A'],
+    ['ATOT take-off', t.off_utc ? fmtZ(t.off_utc) : 'N/A'],
+    ['ALDT landing', t.on_utc ? fmtZ(t.on_utc) : 'N/A'],
+    ['AIBT on-blocks', t.in_utc ? fmtZ(t.in_utc) : 'N/A'],
+  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
+  return `
+    <div class="mf-section-view">
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>Flight details</h4><span class="fcard-meta">Identity, route and schedule</span></header>
+        <div class="mf-detail-grid">
+          ${mfDetailItem('Flight number', f.flight_number, 'mono')}
+          ${mfDetailItem('Callsign', f.callsign, 'mono')}
+          ${mfDetailItem('Airline', f.airline?.name || f.airline?.icao || 'N/A')}
+          ${mfDetailItem('Pilot', flightPilotName(f))}
+          ${mfDetailItem('Aircraft', `${f.aircraft?.reg || 'N/A'} ${f.aircraft?.type_icao ? `(${f.aircraft.type_icao})` : ''}`)}
+          ${mfDetailItem('Type', [f.aircraft?.type_icao, f.aircraft?.type_name].filter(Boolean).join(' - ') || 'N/A')}
+          ${mfDetailItem('Origin', `${f.origin.iata || ''} ${f.origin.icao} - ${f.origin.name || ''}`)}
+          ${mfDetailItem('Destination', `${f.dest.iata || ''} ${f.dest.icao} - ${f.dest.name || ''}`)}
+          ${mfDetailItem('Alternate', f.alternate || b.alternate?.icao || 'N/A', 'mono')}
+          ${mfDetailItem('Status', STATUS_LABEL[f.status] || f.status)}
+          ${mfDetailItem('Timing', timingText)}
+          ${mfDetailItem('Deboarding', f.deboarding_done_utc ? `Completed ${fmtZ(f.deboarding_done_utc)}` : (f.deboarding_required ? 'Required - in progress' : 'N/A'))}
+        </div>
+      </section>
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>Times</h4><span class="fcard-meta">Filed plan and actuals</span></header>
+        <div class="mf-detail-grid">
+          ${mfDetailItem('Filed off-blocks', `${localTime(f.filed_etd_utc)} / ${fmtZ(f.filed_etd_utc)}`, 'mono')}
+          ${mfDetailItem('Scheduled off-blocks', `${localTime(f.etd_utc)} / ${fmtZ(f.etd_utc)}`, 'mono')}
+          ${mfDetailItem('On-blocks', `${destLocal(f.eta_utc)} / ${fmtZ(f.eta_utc)}`, 'mono')}
+          ${mfDetailItem('Block time', fmtFlightMinutes(f.block_min), 'mono')}
+          ${mfDetailItem('Air time', fmtFlightMinutes(f.air_time_min), 'mono')}
+          ${mfDetailItem('Distance', f.distance_nm != null ? fmtNm(f.distance_nm) : (b.route_distance_nm ? fmtNm(b.route_distance_nm) : 'N/A'), 'mono')}
+          ${mfDetailItem('Created', f.created_at ? fmtZ(f.created_at) : 'N/A', 'mono')}
+          ${mfDetailItem('Last updated', f.updated_at ? fmtZ(f.updated_at) : 'N/A', 'mono')}
+        </div>
+        <div class="mf-detail-grid mf-actuals">${actuals}</div>
+      </section>
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>Operations</h4><span class="fcard-meta">Gates, release and turnaround</span></header>
+        <div class="mf-detail-grid">
+          ${mfDetailItem('Departure gate', g.departure || 'N/A', 'mono')}
+          ${mfDetailItem('Arrival gate', g.arrival || 'N/A', 'mono')}
+          ${mfDetailItem('Cruise level', f.flight_level || (b.cruise_alt_ft ? `FL${String(Math.round(b.cruise_alt_ft / 100)).padStart(3, '0')}` : 'N/A'), 'mono')}
+          ${mfDetailItem('Cost index', f.cost_index || b.cost_index || 'N/A', 'mono')}
+          ${mfDetailItem('Passengers', f.pax != null ? String(f.pax) : (b.passengers != null ? String(b.passengers) : 'N/A'), 'mono')}
+          ${mfDetailItem('Turnaround plan', turnText)}
+          ${mfDetailItem('Min turnaround at destination', turn.min_turn ? `${turn.min_turn} min` : 'N/A', 'mono')}
+          ${mfDetailItem('Ground time override', f.turn_min ? `${f.turn_min} min` : 'Auto', 'mono')}
+          ${mfDetailItem('Release', releaseText)}
+          ${mfDetailItem('Recalc note', f.recalc_note || 'None')}
+        </div>
+        ${f.route ? `<div class="mf-detail-route"><span>Filed route</span><b class="mono">${esc(f.route)}</b></div>` : ''}
+        ${f.notes ? `<div class="mf-detail-note"><span>Remarks</span><div>${esc(f.notes)}</div></div>` : ''}
+      </section>
+    </div>`;
+}
+
+function renderMyFlightBriefingView(f) {
+  const plan = f.ofp_plan || {};
+  const b = plan.briefing || {};
+  const fixes = Array.isArray(plan.fixes) ? plan.fixes : [];
+  const fuel = b.fuel || {};
+  const wt = b.weights || {};
+  const times = b.times || {};
+  const ac = b.aircraft || {};
+  const sb = f.simbrief_params || {};
+  const unit = b.units || (String(sb.pounds || '0') === '1' ? 'lbs' : 'kg');
+  const fv = (v) => mfBriefNum(v, unit);
+  const pax = b.passengers != null ? b.passengers : (f.pax != null ? f.pax : wt.pax_count);
+  const cruise = f.flight_level || (b.cruise_alt_ft ? `FL${String(Math.round(Number(b.cruise_alt_ft) / 100)).padStart(3, '0')}` : 'N/A');
+  const cruiseSub = b.cruise_alt_ft ? `${Number(b.cruise_alt_ft).toLocaleString('en-US')} ft` : '';
+  const costIndex = f.cost_index || b.cost_index || 'N/A';
+  const rampFuel = fuel.ramp != null ? fuel.ramp : (fuel.takeoff != null ? fuel.takeoff : f.fuel_burn_kg);
+  const refreshBtn = `<button type="button" class="btn tiny ghost" data-ofp-refresh="${f.id}" title="Fetch the latest SimBrief OFP briefing data">Refresh OFP</button>`;
+  if (!fixes.length) {
+    return `<div class="mf-section-view"><section class="fcard mf-detail-card">
+      <header class="fcard-head"><h4>SimBrief briefing</h4><span class="fcard-meta">No OFP navlog on file</span>${refreshBtn}</header>
+      <div class="empty small">Generate the flight plan on SimBrief, then refresh to load fuel, weights, cruise data and the full waypoint list.</div>
+    </section></div>`;
+  }
+  const fuelRows = [
+    ['Fuel on board (ramp)', fv(rampFuel)],
+    ['Take-off fuel', fv(fuel.takeoff)],
+    ['Trip fuel', fv(fuel.trip != null ? fuel.trip : f.fuel_burn_kg)],
+    ['Taxi fuel', fv(fuel.taxi)],
+    ['Contingency fuel', fv(fuel.contingency)],
+    ['Alternate fuel', fv(fuel.alternate)],
+    ['Reserve fuel', fv(fuel.reserve)],
+    ['Extra fuel', fv(fuel.extra)],
+    ['Landing fuel', fv(fuel.landing)],
+    ['Avg fuel flow', fuel.avg_flow != null ? `${mfBriefNum(fuel.avg_flow, unit)}/h` : 'N/A'],
+    ['Max tanks', fv(fuel.max_tanks)],
+    ['Contingency rule', b.cont_rule || 'N/A'],
+  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
+  const weightRows = [
+    ['Operating empty weight', fv(wt.oew)],
+    ['Payload', fv(wt.payload)],
+    ['Cargo', fv(wt.cargo)],
+    ['Passengers', b.passengers != null ? String(b.passengers) : (wt.pax_count != null ? String(wt.pax_count) : 'N/A')],
+    ['Bags', wt.bag_count != null ? String(wt.bag_count) : 'N/A'],
+    ['Est. ZFW / max', `${fv(wt.est_zfw)} / ${fv(wt.max_zfw)}`],
+    ['Est. TOW / max', `${fv(wt.est_tow)} / ${fv(wt.max_tow)}`],
+    ['Est. LDW / max', `${fv(wt.est_ldw)} / ${fv(wt.max_ldw)}`],
+    ['Est. ramp weight', fv(wt.est_ramp)],
+    ['Pax weight / bag', `${fv(wt.pax_weight)} / ${fv(wt.bag_weight)}`],
+  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
+  const planRows = [
+    ['Route', b.route || f.route || 'N/A'],
+    ['SID / STAR', [b.sid, b.star].filter(Boolean).join(' / ') || 'N/A'],
+    ['Flight rules / type', [b.flight_rules, b.flight_type].filter(Boolean).join(' / ') || 'N/A'],
+    ['Cruise profile', b.cruise_profile || 'N/A'],
+    ['Climb profile', b.climb_profile || sb.climb || 'N/A'],
+    ['Descent profile', b.descent_profile || sb.descent || 'N/A'],
+    ['Step climb', b.stepclimb || 'N/A'],
+    ['Route / air distance', `${mfBriefNum(b.route_distance_nm, 'nm')} / ${mfBriefNum(b.air_distance_nm, 'nm')}`],
+    ['Cruise TAS / Mach', `${mfBriefNum(b.cruise_tas_kt, 'kt')} / ${b.cruise_mach || 'N/A'}`],
+    ['Average wind', b.avg_wind_dir ? `${b.avg_wind_dir} / ${mfBriefNum(b.avg_wind_kt, 'kt')} (${mfBriefNum(b.avg_wind_comp_kt, 'kt')} comp)` : 'N/A'],
+    ['FIR', [b.fir_orig, b.fir_enroute, b.fir_dest].filter(Boolean).join(' - ') || 'N/A'],
+    ['Planned taxi out / in', `${times.taxi_out_s != null ? mfHms(times.taxi_out_s) : 'N/A'} / ${times.taxi_in_s != null ? mfHms(times.taxi_in_s) : 'N/A'}`],
+    ['Planned enroute time', times.enroute_s != null ? mfHms(times.enroute_s) : (f.block_min ? fmtFlightMinutes(f.block_min) : 'N/A')],
+    ['Endurance / reserve', `${times.endurance_s != null ? mfHms(times.endurance_s) : 'N/A'} / ${times.reserve_s != null ? mfHms(times.reserve_s) : 'N/A'}`],
+  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
+  const equipmentRows = [
+    ['Registration', ac.reg || f.aircraft?.reg || 'N/A'],
+    ['FIN', ac.fin || sb.fin || 'N/A'],
+    ['Type / engines', [ac.type_icao || f.aircraft?.type_icao, ac.type_name || f.aircraft?.type_name, ac.engines].filter(Boolean).join(' - ') || 'N/A'],
+    ['Equip navigation', ac.equip_navigation || sb.equipment || 'N/A'],
+    ['Transponder', ac.transponder || sb.transponder || 'N/A'],
+    ['PBN', sb.pbn || 'N/A'],
+    ['Max passengers', ac.max_passengers != null ? String(ac.max_passengers) : 'N/A'],
+  ].map(([k, v]) => mfDetailItem(k, v, 'mono')).join('');
+  const airportCard = (label, ap, extra = []) => {
+    if (!ap || !ap.icao) return '';
+    const rows = [
+      ['Runway', ap.rwy || 'N/A'],
+      ['Elevation', ap.elev_ft != null ? `${Number(ap.elev_ft).toLocaleString('en-US')} ft` : 'N/A'],
+      ['Transition alt / level', `${ap.trans_alt_ft != null ? Number(ap.trans_alt_ft).toLocaleString('en-US') : 'N/A'} / ${ap.trans_level_ft != null ? Number(ap.trans_level_ft).toLocaleString('en-US') : 'N/A'} ft`],
+      ...extra,
+    ];
+    return `<div class="mf-brief-airport"><h5>${esc(label)} <b class="mono">${esc(ap.icao)}</b> <span class="muted small">${esc(ap.name || '')}</span></h5>
+      <div class="mf-detail-grid">${rows.map(([k, v]) => mfDetailItem(k, v, 'mono')).join('')}</div></div>`;
+  };
+  const ilsText = (list) => (Array.isArray(list) && list.length)
+    ? list.map((x) => `RWY ${x.rwy || '?'} ${x.freq || '?'}`).join(' ? ')
+    : 'N/A';
+  const airportsHtml = [
+    airportCard('Departure', b.origin || {}, [['ILS frequencies', ilsText(plan.freqs?.orig?.ils)]]),
+    airportCard('Destination', b.dest || {}, [['ILS frequencies', ilsText(plan.freqs?.dest?.ils)]]),
+    airportCard('Alternate', b.alternate || {}, [
+      ['Distance / burn', `${mfBriefNum(b.alternate?.distance_nm, 'nm')} / ${fv(b.alternate?.burn)}`],
+      ['Alternate route', b.alternate?.route || 'N/A'],
+    ]),
+  ].filter(Boolean).join('');
+  const wpRows = fixes.map((x, idx) => {
+    const lat = Number(x.lat), lon = Number(x.lon);
+    const coords = Number.isFinite(lat) && Number.isFinite(lon)
+      ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : 'N/A';
+    const alt = Number(x.alt);
+    const altTxt = Number.isFinite(alt)
+      ? (alt >= 10000 ? `FL${String(Math.round(alt / 100)).padStart(3, '0')} (${alt.toLocaleString('en-US')} ft)` : `${alt.toLocaleString('en-US')} ft`)
+      : 'N/A';
+    const wind = x.wd != null && x.ws != null
+      ? `${String(Math.round(Number(x.wd))).padStart(3, '0')}/${Math.round(Number(x.ws))}` : 'N/A';
+    const isTod = String(x.st || '').toUpperCase() === 'TOD' || String(x.id || '').toUpperCase() === 'TOD';
+    const rowCls = isTod ? 'mf-wp-tod' : ((idx === 0 || idx === fixes.length - 1) ? 'mf-wp-ap' : '');
+    return `<tr class="${rowCls}">
+      <td class="mono">${idx + 1}</td>
+      <td><b class="mono">${esc(x.id || 'N/A')}</b>${x.freq ? `<small class="mf-wp-freq">${esc(x.freq)}</small>` : ''}</td>
+      <td class="mono">${esc(x.via || '-')}</td>
+      <td class="mono">${esc(coords)}</td>
+      <td class="mono">${esc(altTxt)}</td>
+      <td class="mono">${x.gs != null ? esc(String(Math.round(Number(x.gs)))) : '-'}</td>
+      <td class="mono">${esc(wind)}</td>
+      <td class="mono">${x.oat != null ? `${esc(String(Math.round(Number(x.oat))))}&deg;C` : '-'}</td>
+      <td class="mono">${x.d != null ? `${Number(x.d).toFixed(1)}` : '-'}</td>
+      <td class="mono">${x.t != null ? esc(mfHms(x.t)) : '-'}</td>
+      <td><span class="mf-wp-stage">${esc(x.st || '-')}</span></td>
+    </tr>`;
+  }).join('');
+  return `
+    <div class="mf-section-view">
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>SimBrief briefing</h4><span class="fcard-meta">OFP overview - ${fixes.length} waypoints</span>${refreshBtn}</header>
+        <div class="mf-brief-hero">
+          ${mfStat('Fuel on board', fv(rampFuel), 'Ramp fuel')}
+          ${mfStat('Passengers', pax != null ? String(pax) : 'N/A', wt.pax_count_actual != null && String(wt.pax_count_actual) !== String(pax) ? `${wt.pax_count_actual} actual` : 'Planned load')}
+          ${mfStat('Cruise altitude', cruise, cruiseSub || b.cruise_profile || '')}
+          ${mfStat('Cost index', costIndex, b.cruise_profile ? `Profile ${b.cruise_profile}` : '')}
+          ${mfStat('Route distance', mfBriefNum(b.route_distance_nm, 'nm'), b.air_distance_nm ? `${mfBriefNum(b.air_distance_nm, 'nm')} air` : '')}
+          ${mfStat('Fuel burn', fv(fuel.trip != null ? fuel.trip : f.fuel_burn_kg), b.cont_rule || 'Trip fuel')}
+        </div>
+        ${b.route ? `<div class="mf-detail-route"><span>Route</span><b class="mono">${esc(b.route)}</b></div>` : ''}
+      </section>
+      <div class="mf-brief-two">
+        <section class="fcard mf-detail-card">
+          <header class="fcard-head"><h4>Fuel</h4><span class="fcard-meta">All figures in ${esc(unit)}</span></header>
+          <div class="mf-detail-grid mf-detail-grid-2">${fuelRows}</div>
+        </section>
+        <section class="fcard mf-detail-card">
+          <header class="fcard-head"><h4>Weights &amp; load</h4><span class="fcard-meta">SimBrief estimate</span></header>
+          <div class="mf-detail-grid mf-detail-grid-2">${weightRows}</div>
+        </section>
+      </div>
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>Flight plan &amp; aircraft</h4><span class="fcard-meta">SimBrief OFP data</span></header>
+        <div class="mf-brief-two-inner">
+          <div class="mf-detail-grid mf-detail-grid-2">${planRows}</div>
+          <div class="mf-detail-grid mf-detail-grid-2">${equipmentRows}</div>
+        </div>
+      </section>
+      ${airportsHtml ? `<section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>Airports &amp; navaids</h4><span class="fcard-meta">Runways, transition levels and ILS</span></header>
+        <div class="mf-brief-airports">${airportsHtml}</div>
+      </section>` : ''}
+      <section class="fcard mf-detail-card">
+        <header class="fcard-head"><h4>OFP waypoints</h4><span class="fcard-meta">${fixes.length} fixes - coordinates, altitude, winds</span></header>
+        <div class="mf-wp-table-wrap">
+          <table class="mf-wp-table">
+            <thead><tr>
+              <th>#</th><th>Waypoint</th><th>Via</th><th>Coordinates</th><th>Altitude</th>
+              <th>GS kt</th><th>Wind</th><th>OAT</th><th>Dist nm</th><th>Elapsed</th><th>Stage</th>
+            </tr></thead>
+            <tbody>${wpRows}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>`;
+}
+
+async function refreshOfpBriefing(fid) {
+  if (!fid || state.planFetch[fid]) return;
+  state.planFetch[fid] = true;
+  try {
+    const data = await api(`/api/flights/${fid}/ofp-plan`, { method: 'POST' });
+    if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
+    await loadFlights();
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    renderMyFlightPage();
+    toast('SimBrief briefing refreshed', 'ok');
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    delete state.planFetch[fid];
+  }
+}
+
 function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
@@ -6429,6 +6732,7 @@ function renderMyFlightPage() {
   const t = f.track || {};
   const isCancelled = f.status === 'cancelled';
   const liveStatus = liveFlightStatusLabel(f);
+  const mfView = ['overview', 'details', 'briefing'].includes(state.mfView) ? state.mfView : 'overview';
   const opsCol = `
       ${renderPreflightGuide(f)}
       ${renderTimelineCard(f, forecast)}
@@ -6443,6 +6747,23 @@ function renderMyFlightPage() {
       ${renderArrivalBriefing(f)}
       ${renderDepartureBriefing(f)}
       ${renderTurnaroundDropdown(f)}`;
+  const overviewView = `
+      ${renderCountdownCard(f, { wide: true })}
+      <div class="mf-grid">
+        <div class="mf-col mf-col-main">
+          <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, timeline</small></h2>
+          ${opsCol}
+        </div>
+        <aside class="mf-col mf-col-side">
+          <h2 class="mf-col-title"><span>Live &amp; weather</span><small>Forecast, weather, airports, turnaround</small></h2>
+          ${sideCol}
+        </aside>
+      </div>`;
+  const viewHtml = mfView === 'details'
+    ? renderMyFlightDetailsView(f)
+    : (mfView === 'briefing' ? renderMyFlightBriefingView(f) : overviewView);
+  const mfTab = (key, label, sub) => `<button type="button" class="mf-nav-btn${mfView === key ? ' active' : ''}" data-mf-view="${key}" aria-pressed="${mfView === key}">
+      <b>${label}</b><small>${sub}</small></button>`;
   host.innerHTML = `
     ${head}
     <article class="watch-card mf-card" data-flight-id="${f.id}" data-etd="${esc(f.etd_utc)}" data-eta="${esc(f.eta_utc)}"
@@ -6453,7 +6774,7 @@ function renderMyFlightPage() {
         <div class="watch-title">
           <div class="watch-ident">
             <span class="flt">${esc(f.flight_number)}</span>
-            <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
+            <span class="route">${esc(orig)} <i>&rarr;</i> ${esc(destIata)}</span>
             <span class="chip ${liveStatus ? 'live gsx-phase-chip' : esc(f.status)}">${liveStatus ? esc(liveStatus) : (STATUS_LABEL[f.status] || esc(f.status))}</span>
             ${!isCancelled ? timingChip(f) : ''}
             ${f.released ? '<span class="badge green">RELEASED</span>' : ''}
@@ -6462,7 +6783,7 @@ function renderMyFlightPage() {
           <div class="watch-sub">
             <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
             <span>${esc(f.aircraft.type_name || f.aircraft.type_icao || '')}</span>
-            <span>· ${esc(f.origin.icao)} ${esc(f.origin.name || '')} → ${esc(f.dest.icao)} ${esc(f.dest.name || '')}</span>
+            <span>&middot; ${esc(f.origin.icao)} ${esc(f.origin.name || '')} &rarr; ${esc(f.dest.icao)} ${esc(f.dest.name || '')}</span>
           </div>
         </div>
         <div class="watch-btns">
@@ -6473,17 +6794,12 @@ function renderMyFlightPage() {
         </div>
       </header>
       ${renderFullRouteStrip(f)}
-      ${renderCountdownCard(f, { wide: true })}
-      <div class="mf-grid">
-        <div class="mf-col mf-col-main">
-          <h2 class="mf-col-title"><span>Operations</span><small>Release, gates, timeline</small></h2>
-          ${opsCol}
-        </div>
-        <aside class="mf-col mf-col-side">
-          <h2 class="mf-col-title"><span>Briefing</span><small>Live, forecast, weather, airports, turnaround</small></h2>
-          ${sideCol}
-        </aside>
-      </div>
+      <nav class="mf-nav" role="tablist" aria-label="My flight sections">
+        ${mfTab('overview', 'Overview', 'Live, timeline &amp; operations')}
+        ${mfTab('details', 'Details', 'Flight &amp; schedule data')}
+        ${mfTab('briefing', 'Briefing', 'OFP fuel, pax, waypoints')}
+      </nav>
+      ${viewHtml}
     </article>`;
   host.dataset.rendered = '1';
   maybePromptTurnaround(f);
@@ -6535,17 +6851,27 @@ function ensureMyFlightRouteMap() {
   MF_ROUTE_MAP = map;
   // While the pilot is wheel-zooming / dragging the map, pause My flight background
   // re-renders so the page does not blink and the zoom stays smooth.
-  const hold = () => { state.mfHoldUntil = Math.max(state.mfHoldUntil || 0, Date.now() + 1600); };
+  const hold = (ms = 1600) => { state.mfHoldUntil = Math.max(state.mfHoldUntil || 0, Date.now() + ms); };
+  const enter = () => { state.mfMapHover = true; hold(3000); };
+  const leave = () => { state.mfMapHover = false; hold(1200); };
+  el.addEventListener('pointerenter', enter);
+  el.addEventListener('pointerleave', leave);
+  el.addEventListener('mouseenter', enter);
+  el.addEventListener('mouseleave', leave);
   ['mousedown', 'touchstart', 'pointerdown'].forEach((evt) => {
-    el.addEventListener(evt, hold, { passive: true });
+    el.addEventListener(evt, () => { state.mfMapHover = true; hold(3000); }, { passive: true });
   });
   el.addEventListener('wheel', (ev) => {
     // Keep the page still while the map zooms under the cursor.
     if (ev.cancelable) ev.preventDefault();
-    hold();
+    state.mfMapHover = true;
+    hold(3000);
   }, { passive: false });
   ['zoomstart', 'zoom', 'zoomend', 'movestart', 'move', 'moveend', 'dragstart', 'drag', 'dragend'].forEach((evt) => {
-    map.on(evt, hold);
+    map.on(evt, () => hold(3000));
+  });
+  ['pointerup', 'mouseup', 'touchend', 'touchcancel'].forEach((evt) => {
+    el.addEventListener(evt, () => hold(2000), { passive: true });
   });
   if ('ResizeObserver' in window) {
     const ro = new ResizeObserver(() => {
@@ -6586,11 +6912,13 @@ function addMyFlightRouteWaypoints(layer, pts, { labels = true } = {}) {
 function updateMyFlightRouteMap(f) {
   const wrap = $('#myflight-route-wrap');
   if (!wrap) return;
-  if (!f) {
+  if (!f || (state.mfView || 'overview') !== 'overview') {
     wrap.hidden = true;
-    MF_ROUTE_SIG = '';
-    MF_ROUTE_FITTED = false;
-    if (MF_ROUTE_LAYER) MF_ROUTE_LAYER.clearLayers();
+    if (!f) {
+      MF_ROUTE_SIG = '';
+      MF_ROUTE_FITTED = false;
+      if (MF_ROUTE_LAYER) MF_ROUTE_LAYER.clearLayers();
+    }
     return;
   }
   wrap.hidden = false;
@@ -6643,7 +6971,7 @@ function updateMyFlightRouteMap(f) {
   }
   if (changed || !MF_ROUTE_FITTED) {
     const latlngs = pts.map((p) => [p.lat, p.lon]);
-    map.fitBounds(L.latLngBounds(latlngs), { padding: [30, 30], maxZoom: 7, animate: false });
+    map.fitBounds(L.latLngBounds(latlngs), { padding: [8, 8], maxZoom: 8, animate: false });
     MF_ROUTE_FITTED = true;
   }
 }
@@ -7029,7 +7357,9 @@ function renderFleet() {
     const regFlights = flights.filter((f) => f.aircraft.reg === ac.reg);
     const loc = locationSummary(regFlights);
     const sorted = [...regFlights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
-    const live = sorted.find((f) => f.status === 'live') || null;
+    const liveAir = sorted.find((f) => flightIsAirborne(f)) || null;
+    const liveGround = sorted.find((f) => f.status === 'live' && !flightIsAirborne(f)) || null;
+    const live = liveAir || liveGround || null;
     const upcoming = sorted.find((f) => f.status === 'upcoming') || null;
     const completed = sorted
       .filter((f) => f.status === 'completed')
@@ -7047,9 +7377,12 @@ function renderFleet() {
 
     let chip;
     let stateKey;
-    if (live) {
+    if (liveAir) {
       chip = '<span class="chip live">IN FLIGHT</span>';
       stateKey = 'live';
+    } else if (liveGround) {
+      chip = '<span class="chip completed">ON STAND</span>';
+      stateKey = 'ground';
     } else if (upcoming) {
       chip = '<span class="chip upcoming">SCHEDULED</span>';
       stateKey = 'scheduled';
@@ -7068,11 +7401,13 @@ function renderFleet() {
       const dest = upcoming.dest.iata || upcoming.dest.icao;
       nextMain = `${esc(upcoming.flight_number)} · ${esc(upcoming.etd_local)} ${esc(orig)} → ${esc(dest)}`;
       nextSub = `${esc(upcoming.eta_local)} ${esc(dest)} LT · ${esc(dateInTz(upcoming.etd_utc, upcoming.origin.tz || 'UTC'))}`;
-    } else if (live) {
-      const orig = live.origin.iata || live.origin.icao;
-      const dest = live.dest.iata || live.dest.icao;
-      nextMain = `${esc(live.flight_number)} · ${esc(orig)} → ${esc(dest)}`;
-      nextSub = `ETA ${esc(live.eta_local)} ${esc(dest)} LT`;
+    } else if (liveAir) {
+      const orig = liveAir.origin.iata || liveAir.origin.icao;
+      const dest = liveAir.dest.iata || liveAir.dest.icao;
+      nextMain = `${esc(liveAir.flight_number)} · ${esc(orig)} → ${esc(dest)}`;
+      nextSub = `ETA ${esc(liveAir.eta_local)} ${esc(dest)} LT`;
+    } else if (liveGround) {
+      nextSub = `Last flight ${esc(liveGround.flight_number)} · on stand at ${esc(liveGround.dest.iata || liveGround.dest.icao)}`;
     } else if (last) {
       nextSub = `Last flight ${esc(last.flight_number)}`;
     }
@@ -7087,7 +7422,7 @@ function renderFleet() {
       baseReturn = `Back ${baseCode} ${baseReturnFlight.eta_local} LT${baseDate ? ` · ${baseDate}` : ''}`;
     }
     const locSub = loc.kind === 'home' ? 'Home base · ZRH / GVA' : loc.sub;
-    const timingFlight = live || upcoming;
+    const timingFlight = liveAir || liveGround || upcoming;
     const pilotName = timingFlight?.pilot?.name || last?.pilot?.name || '';
     const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${ac.photo_thumb_url ? `<img src="${esc(ac.photo_thumb_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}</span>`;
     return {
@@ -7272,8 +7607,8 @@ function airframeSpecTiles(ac) {
 
 function airframeFleetStatus(regFlights) {
   const sorted = [...regFlights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
-  const live = sorted.find((f) => f.status === 'live');
-  if (live) return { label: 'IN FLIGHT', cls: 'red' };
+  if (sorted.some((f) => flightIsAirborne(f))) return { label: 'IN FLIGHT', cls: 'red' };
+  if (sorted.some((f) => f.status === 'live' && !flightIsAirborne(f))) return { label: 'ON STAND', cls: 'green' };
   const upcoming = sorted.find((f) => f.status === 'upcoming');
   if (upcoming) return { label: 'SCHEDULED', cls: 'dim' };
   if (sorted.some((f) => f.status === 'completed')) return { label: 'ON STAND', cls: 'green' };
@@ -7437,8 +7772,9 @@ function renderAircraftSchedule(ac) {
       dayFlights.forEach((f) => {
         const orig = f.origin.iata || f.origin.icao;
         const dest = f.dest.iata || f.dest.icao;
-        const statusLabel = f.status === 'live' ? 'IN FLIGHT' : f.status === 'completed' ? 'COMPLETED' : f.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
-        const statusCls = f.status === 'live' ? 'red' : f.status === 'completed' ? 'green' : f.status === 'cancelled' ? 'red' : 'dim';
+        const liveAir = f.status === 'live' && flightIsAirborne(f);
+        const statusLabel = f.status === 'live' ? (liveAir ? 'IN FLIGHT' : 'ON STAND') : f.status === 'completed' ? 'COMPLETED' : f.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
+        const statusCls = f.status === 'live' ? (liveAir ? 'red' : 'green') : f.status === 'completed' ? 'green' : f.status === 'cancelled' ? 'red' : 'dim';
         const pilot = flightPilotName(f) ? ` · Pilot ${esc(flightPilotName(f))}` : '';
         const coord = f.coordinated ? ` · ETD coordinated from ${esc(f.filed_etd_local)} LT` : '';
         html += `
@@ -9200,6 +9536,22 @@ function bindEvents() {
       importSimbriefIntoFlight(Number(importBtn.dataset.importSimbrief));
       return;
     }
+    const mfViewBtn = ev.target.closest('[data-mf-view]');
+    if (mfViewBtn) {
+      const next = mfViewBtn.dataset.mfView;
+      if (['overview', 'details', 'briefing'].includes(next)) {
+        state.mfView = next;
+        const host = $('#myflight-page');
+        if (host) host.dataset.rendered = '0';
+        renderMyFlightPage();
+      }
+      return;
+    }
+    const ofpRefresh = ev.target.closest('[data-ofp-refresh]');
+    if (ofpRefresh) {
+      refreshOfpBriefing(Number(ofpRefresh.dataset.ofpRefresh));
+      return;
+    }
     if (ev.target.closest('[data-mf-route-labels]')) {
       MF_ROUTE_LABELS = !MF_ROUTE_LABELS;
       const lf = pickMyFlight();
@@ -10492,7 +10844,7 @@ function fitFlightMap({ animate = true } = {}) {
   if (bounds.getNorth() - bounds.getSouth() < 0.2 && bounds.getEast() - bounds.getWest() < 0.2) {
     map.setView(points[0], 5, { animate });
   } else {
-    map.fitBounds(bounds.pad(0.3), { maxZoom: 5, animate });
+    map.fitBounds(bounds.pad(0.12), { maxZoom: 6, animate });
   }
 }
 
@@ -10701,7 +11053,7 @@ function liveMapPick(id, { center = false } = {}) {
   if (center && LIVE_MAP.map) {
     if (a.dest) {
       const bounds = L.latLngBounds([[a.origin.lat, a.origin.lon], [a.dest.lat, a.dest.lon]]);
-      LIVE_MAP.map.fitBounds(bounds.pad(0.35), { maxZoom: 5, animate: true });
+      LIVE_MAP.map.fitBounds(bounds.pad(0.12), { maxZoom: 7, animate: true });
     } else {
       LIVE_MAP.map.setView([a.lat, a.lon], Math.max(LIVE_MAP.map.getZoom(), 4), { animate: true });
     }

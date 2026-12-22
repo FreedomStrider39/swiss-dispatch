@@ -452,3 +452,28 @@ def test_mobile_aircraft_rotation_delay_notifies_other_pilot():
         conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
         conn.commit()
     assert not [p for _, p in due_high if p.get("kind") == "aircraft"]
+
+
+def test_mobile_progress_is_full_when_landed_even_if_deboarding_keeps_flight_live():
+    from app.services.mobile import mobile_flight
+
+    f = {
+        "id": 99, "flight_number": "LX1165", "status": "live",
+        "etd_utc": "2026-12-22T10:58:07Z", "eta_utc": "2026-12-22T11:44:07Z",
+        "origin": {"icao": "EDDS", "iata": "STR", "tz": "Europe/Berlin"},
+        "dest": {"icao": "LSZH", "iata": "ZRH", "tz": "Europe/Zurich"},
+        "track": {
+            "status": "landed", "off_utc": "2026-12-22T11:06:46Z",
+            "on_utc": "2026-12-22T11:30:46Z", "in_utc": "2026-12-22T11:34:07Z",
+            "position": {"lat": 47.454, "lon": 8.559, "on_ground": 1, "alt_ft": 1408},
+        },
+        "ofp_plan": {"fixes": [
+            {"id": "EDDS", "lat": 48.69, "lon": 9.22, "d": 0, "t": 0},
+            {"id": "LSZH", "lat": 47.46, "lon": 8.55, "d": 133, "t": 1995},
+        ]},
+    }
+    mf = mobile_flight(f, 1797939000000.0)
+    assert mf["status"] == "live"
+    assert mf["progress"] == 1.0
+    assert mf["forecast"]["completed"] is True
+    assert mf["forecast"]["totalNm"] == 133

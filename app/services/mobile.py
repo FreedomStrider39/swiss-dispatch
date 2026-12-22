@@ -385,7 +385,7 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     gs_live = _num(pos.get("gs_kt"))
     alt_ft = _num(pos.get("alt_ft"))
     has_pos = math.isfinite(lat) and math.isfinite(lon)
-    airborne = (
+    airborne = (not completed) and (
         math.isfinite(off_ms)
         or track_status == "airborne"
         or (math.isfinite(alt_ft) and pos.get("on_ground") in (0, "0", False))
@@ -423,6 +423,13 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     if completed:
         actual = in_ms if math.isfinite(in_ms) else (on_ms if math.isfinite(on_ms) else eta_planned_ms)
         out.update({"etaMs": actual, "etaSource": "actual"})
+        if len(fixes) > 1:
+            done_nm = _num(fixes[-1].get("d"))
+            if math.isfinite(done_nm) and done_nm > 0:
+                out.update({
+                    "totalNm": done_nm, "alongNm": done_nm,
+                    "flownNm": done_nm, "remainingNm": 0.0,
+                })
         return out
 
     if len(fixes) < 2:
@@ -692,7 +699,14 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
     status = f.get("status")
     total_nm = _num(fc.get("totalNm"))
     along_nm = _num(fc.get("alongNm"))
-    if status == "completed":
+    track_status = str(t.get("status") or "").lower()
+    landed_or_done = bool(
+        status == "completed"
+        or fc.get("completed")
+        or t.get("on_utc") or t.get("in_utc")
+        or track_status in ("landed", "in_block")
+    )
+    if landed_or_done:
         progress = 1.0
     elif (
         status == "live"

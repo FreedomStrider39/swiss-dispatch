@@ -838,6 +838,13 @@
       <div class="today-list">${rows}${today.length > 5 ? `<div class="muted small" style="padding:4px 2px 0">+${today.length - 5} more today in Schedule</div>` : ''}</div>
     </div>`;
   }
+  function todNotificationsReady() {
+    if (isNativeApp()) {
+      const st = androidStatus() || {};
+      return st.notifications === true;
+    }
+    return ('Notification' in window) && Notification.permission === 'granted' && Boolean(state.pushSub);
+  }
   function todCard(f) {
     const fc = f.forecast || {};
     const t = f.track || {};
@@ -845,20 +852,25 @@
     if ((f.status !== 'live' && f.status !== 'upcoming') || !Number.isFinite(todMs)) return '';
     const reached = f.status === 'live' && Boolean(fc.todPassed);
     const airborne = f.status === 'live' && Boolean(fc.airborne);
+    const todEnabled = state.prefs.tod !== false && todNotificationsReady();
     const dist = Number(fc.distToTodNm);
     const mins = Number(fc.todInMin);
     let detail = '';
-    if (reached) detail = 'Start descent now. Tap “Pause MSFS now” below if you want to hold at TOD.';
+    if (reached) detail = 'Start descent now. Tap Pause MSFS now below if you want to hold at TOD.';
     else if (airborne) {
       const bits = [];
       if (Number.isFinite(dist)) bits.push(`${dist.toFixed(1)} NM to go`);
       if (Number.isFinite(mins)) bits.push(`in ${Math.max(0, Math.round(mins))} min`);
       detail = bits.join(' · ') || 'Top of descent estimate from SimBrief OFP';
     } else detail = 'Before take-off: planned TOD from SimBrief OFP.';
-    if (!t.off_utc) detail = 'TOD alert arms automatically once airborne.';
+    if (!todEnabled && !reached) detail = 'TOD alert is off. Enable the TOD alarm in Alerts to get the wake-up.';
+    else if (airborne && todEnabled) detail += ' · TOD alarm armed';
+    else if (!t.off_utc && todEnabled) detail = 'TOD alert arms automatically once airborne.';
+    const chip = reached ? 'TOD reached' : (airborne ? (todEnabled ? 'TOD alarm armed' : 'TOD alert off') : 'Planned TOD');
+    const chipCls = reached ? 'late' : (airborne && todEnabled ? 'delayed' : 'upcoming');
     return `
       <div class="card tod-card${reached ? ' reached' : ''}">
-        <div class="card-head"><h3>TOD · Top of descent</h3><span class="chip ${reached ? 'late' : 'delayed'}">${reached ? 'TOD reached' : (airborne ? 'TOD alarm armed' : 'Planned TOD')}</span></div>
+        <div class="card-head"><h3>TOD · Top of descent</h3><span class="chip ${chipCls}">${chip}</span></div>
         <div class="tod-big">${reached ? 'DESCEND NOW' : esc(fmtMs(todMs))} <span class="muted small mono">${reached ? '' : esc(fmtMsLocal(todMs, f.dest && f.dest.tz))}</span></div>
         <div class="muted small" style="margin-top:4px">${esc(detail)}</div>
       </div>`;
@@ -1110,8 +1122,7 @@
       <article class="hero-flight detail-progress-card">
         <div class="hero-top">
           <div class="chip-row">
-            <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
-            ${f.status !== 'cancelled' && timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+            ${statusTimingPill(f)}
           </div>
           <span class="mono small muted">${esc(ac.reg || '')}</span>
         </div>
@@ -1142,11 +1153,9 @@
 
   function renderHomeTab() {
     const f = pickHomeFlight();
-    const gsx = (state.snap && state.snap.gsx) || {};
-    const gsxNote = gsx.available && gsx.phase ? `<div class="notice" style="margin-bottom:11px">GSX · <b>${esc(gsx.phase)}</b>${gsx.detail ? ` · ${esc(gsx.detail)}` : ''}${gsx.gate ? ` · Gate ${esc(gsx.gate)}${gsx.airport ? ` (${esc(gsx.airport)})` : ''}` : ''}</div>` : '';
     const welcome = welcomeHeroHtml();
     if (!f) {
-      return `${welcome}${gsxNote}
+      return `${welcome}
         <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>
         ${weatherWidgetHtml()}`;
     }
@@ -1160,12 +1169,10 @@
     const progressMeta = `${esc(iata(f.origin))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `
       ${welcome}
-      ${gsxNote}
       <article class="hero-flight">
         <div class="hero-top">
           <div class="chip-row">
-            <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
-            ${f.status !== 'cancelled' && timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
+            ${statusTimingPill(f)}
           </div>
           <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
         </div>
@@ -1203,13 +1210,12 @@
     const arr = fmtZ(f.eta_utc);
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
-      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="chip ${esc(f.status)}">${isCancelled ? 'CANCELLED' : (activeNow ? 'LIVE' : esc(statusLabel(f.status)))}</span></div>
+      <div class="fr-top"><b>${esc(f.flight_number)}</b>${statusTimingPill(f)}</div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
       <div class="fr-meta"><span class="mono">${esc(dep)} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
-      <div class="fr-meta"><span class="chip ${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')}">${isCancelled ? 'CANCELLED' : esc(timingLabel(timing))}</span>${actual ? `<span class="mono">${esc(actual)}</span>` : ''}</div>
+      <div class="fr-meta">${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
     </button>`;
   }
-
   function dayHeading(iso) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return 'Upcoming';
@@ -1742,7 +1748,7 @@
     if (bounds.getNorth() - bounds.getSouth() < 0.25 && bounds.getEast() - bounds.getWest() < 0.25) {
       state.map.setView(pts[0], 6, { animate: false });
     } else {
-      state.map.fitBounds(bounds.pad(0.28), { maxZoom: 6, animate: false });
+      state.map.fitBounds(bounds.pad(0.12), { maxZoom: 7, animate: false });
     }
   }
   function mapCardHtml(f) {

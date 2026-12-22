@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -255,8 +256,18 @@ def gsx_at_stand(gsx: dict | None) -> bool:
     return str(gsx.get("phase") or "").strip().lower() in GSX_AT_STAND_PHASES
 
 
+_DEBOARDING_DONE_RE = re.compile(
+    r"deboarding(?:\s+service)?(?:\s+has\s+been)?\s+(?:completed|complete|finished)"
+)
+
+
 def _gsx_deboarding_done(gsx: dict | None) -> bool:
-    """True when GSX reports its Deboarding service completed for the parked aircraft."""
+    """True when GSX reports its Deboarding service completed for the parked aircraft.
+
+    GSX keeps the completed service in ``services`` only briefly; afterwards the
+    service list can drop Deboarding while the GSX log/message still reads
+    "Deboarding completed" and the phase stays at/after stand services. Accept both.
+    """
     if not gsx:
         return False
     for item in gsx.get("services") or []:
@@ -270,6 +281,14 @@ def _gsx_deboarding_done(gsx: dict | None) -> bool:
         except (TypeError, ValueError):
             raw = 0
         if state in ("completed", "complete") or raw == 6:
+            return True
+    texts = [gsx.get("message"), gsx.get("state_text"), gsx.get("detail")]
+    lines = gsx.get("lines")
+    if isinstance(lines, list):
+        texts.extend(lines[:6])
+    for text in texts:
+        clean = " ".join(str(text or "").lower().split())
+        if clean and _DEBOARDING_DONE_RE.search(clean):
             return True
     return False
 

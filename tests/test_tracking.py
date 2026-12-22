@@ -371,3 +371,43 @@ def test_gsx_at_stand_completes_a_landed_flight_without_tracker_aibt():
         assert f["timing"]["code"] == "early"
         assert f["timing"]["label"] == "EARLY"
         assert f["timing"]["early_min"] == 4
+
+
+def test_gsx_deboarding_completed_message_finishes_flight_even_when_service_dropped():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.db import row, session
+    from app.services.times import parse_iso
+    from app.tracking.service import apply_gsx_in_block
+
+    at = "2027-06-16T04:30:00Z"
+    with TestClient(app) as client:
+        r = client.post(f"/api/flights?at={at}", json={
+            "aircraft": "HB-IJL", "flight_number": "LX2821", "origin": "LSZH", "dest": "LSGG",
+            "date": "2027-06-16", "etd_local": "06:05", "block_min": 46,
+        })
+        assert r.status_code == 200, r.text
+        fid = r.json()["flight"]["id"]
+        with session() as conn:
+            aircraft = row(conn, "SELECT ac.* FROM aircraft ac JOIN flight f ON f.aircraft_id = ac.id WHERE f.id = ?", (fid,))
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?, "
+                "actual_in_utc = ?, track_status = 'landed', deboarding_required = 1 WHERE id = ?",
+                ("2027-06-16T04:02:00Z", "2027-06-16T04:08:00Z", "2027-06-16T04:40:00Z",
+                 "2027-06-16T04:46:00Z", fid),
+            )
+            conn.commit()
+            gsx = {
+                "available": True, "phase": "Services completed",
+                "detail": "Our airplane is Parked",
+                "message": "Deboarding completed",
+                "services": [{"id": "OperateJetways", "state": "Completed", "state_raw": 6}],
+            }
+            event = apply_gsx_in_block(conn, aircraft, gsx, parse_iso("2027-06-16T04:55:00Z"))
+            assert event is not None
+            assert event["changed"] == ["deboarding_done_utc"]
+            assert event["status"] == "completed"
+        done = client.get(f"/api/flights/{fid}?at=2027-06-16T05:00:00Z").json()
+        assert done["status"] == "completed"
+        assert done["deboarding_done_utc"] == "2027-06-16T04:55:00Z"

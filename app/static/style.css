@@ -6237,3 +6237,56 @@ details[open] > summary .drop-chev {
 .full-stop-card b { display: block; font-size: 13px; margin-bottom: 3px; }
 .full-stop-card small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
 .full-stop-card .btn { margin-top: 10px; }
+
+
+/* ================= v0.15.19: My flight Overview / Details / Briefing ================= */
+.mf-nav { display: flex; gap: 5px; padding: 4px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; flex-wrap: wrap; }
+.mf-nav-btn { flex: 1 1 150px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 11px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer; text-align: left; }
+.mf-nav-btn b { font-size: 12px; font-weight: 700; color: var(--ink); }
+.mf-nav-btn small { font-size: 10px; color: var(--muted); }
+.mf-nav-btn:hover { background: var(--panel); }
+.mf-nav-btn.active { background: var(--panel); border-color: var(--line-2); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
+.mf-nav-btn.active b { color: var(--red); }
+.mf-section-view { display: flex; flex-direction: column; gap: 12px; }
+.mf-detail-card { padding: 13px 14px; }
+.mf-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mf-detail-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mf-detail-item { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); }
+.mf-detail-item span { display: block; margin-bottom: 3px; font-size: 9px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.mf-detail-item b { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); line-height: 1.35; overflow-wrap: anywhere; }
+.mf-detail-item b.mono { font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-variant-numeric: tabular-nums; }
+.mf-detail-item small { display: block; margin-top: 2px; font-size: 10px; color: var(--muted); }
+.mf-detail-grid.mf-actuals { margin-top: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mf-detail-route, .mf-detail-note { margin-top: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); }
+.mf-detail-route span, .mf-detail-note span { display: block; margin-bottom: 3px; font-size: 9px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.mf-detail-route b { display: block; font-size: 12px; color: var(--ink); overflow-wrap: anywhere; }
+.mf-detail-note div { font-size: 12px; color: var(--ink); white-space: pre-wrap; }
+.mf-brief-hero { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.mf-brief-stat b { font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: 15px; font-weight: 700; }
+.mf-brief-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mf-brief-two-inner { display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; }
+.mf-brief-airports { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mf-brief-airport { padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.mf-brief-airport h5 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.mf-brief-airport h5 b { color: var(--ink); }
+.mf-brief-airport .mf-detail-grid { grid-template-columns: 1fr; }
+.mf-wp-table-wrap { max-height: 540px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.mf-wp-table { width: 100%; border-collapse: collapse; font-size: 11px; white-space: nowrap; }
+.mf-wp-table thead th { position: sticky; top: 0; z-index: 1; padding: 8px 9px; text-align: left; font-size: 9px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); background: var(--panel); border-bottom: 1px solid var(--line); }
+.mf-wp-table td { padding: 7px 9px; border-bottom: 1px solid var(--line); color: var(--ink); vertical-align: middle; }
+.mf-wp-table tbody tr:last-child td { border-bottom: 0; }
+.mf-wp-table tbody tr:hover td { background: rgba(44, 97, 135, 0.08); }
+.mf-wp-table tr.mf-wp-tod td { background: rgba(163, 92, 0, 0.12); }
+.mf-wp-table tr.mf-wp-tod td:nth-child(2) b { color: var(--amber); }
+.mf-wp-table tr.mf-wp-ap td:nth-child(2) b { color: var(--blue); }
+.mf-wp-freq { display: block; margin-top: 1px; font-size: 9px; color: var(--muted); }
+.mf-wp-stage { display: inline-flex; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 9px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); background: var(--panel); }
+@media (max-width: 1100px) {
+  .mf-brief-hero { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mf-brief-two-inner, .mf-brief-airports { grid-template-columns: 1fr; }
+  .mf-detail-grid, .mf-detail-grid.mf-actuals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .mf-brief-two { grid-template-columns: 1fr; }
+  .mf-brief-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

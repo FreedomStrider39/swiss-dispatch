@@ -60,6 +60,15 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
 - **Deboarding on the timeline** — My flight Timeline shows a Deboarding step after On
   blocks (GSX actual completion time, or the planned pending step while GSX deboarding is
   still required). The flight completes only when GSX reports Deboarding complete.
+- **My flight Overview / Details / Briefing** - the My flight page now has three sections:
+  **Overview** (live progress, operations, timeline, weather, airports), **Details** (identity,
+  schedule/actual times, gates, release and turnaround data) and **Briefing** (SimBrief OFP
+  fuel, weights, passengers, cruise altitude, cost index, route, airports/navaids and the full
+  waypoint table with coordinates, altitude, winds and OAT).
+- **Deboarding completion detection** - GSX completion is recognised both from its completed
+  Deboarding service and from GSX's "Deboarding completed" status message, so the flight leaves
+  LIVE and becomes COMPLETED as soon as deboarding finishes. Fleet status shows IN FLIGHT only
+  while airborne; a live aircraft parked at the stand is ON STAND.
 - **Turnaround or full stop prompt** — when a newly filed flight has no return/next flight
   on the same aircraft, opening My flight asks **Turnaround & return flight?**. Choosing
   **No - full stop** stores a full-stop plan and hides turnaround ground-time/services/next-leg
@@ -259,6 +268,10 @@ and adds true native behaviour:
   GitHub checks/downloads. The PWA UI itself still updates automatically from GitHub Pages,
   and the Windows exe checks/downloads updates automatically and offers **Restart to update**
   in the top bar.
+- **Mobile timing/status pill** - the phone app fades between the timing label (ON TIME / EARLY /
+  DELAYED / LATE) and the flight status (LIVE / UPCOMING / COMPLETED), and the TOD card only says
+  "TOD alarm armed" when the TOD alarm and notifications are actually enabled. The GSX banner was
+  removed from the mobile welcome page.
 - **Battery saver** — default ON: Android background monitoring polls every 10 s while a
   flight is live, every 60 s when only upcoming flights exist, and stops the foreground service
   automatically when there are no live/upcoming own flights. Toggle it in **Settings**. While
@@ -315,7 +328,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.18 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.19 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
