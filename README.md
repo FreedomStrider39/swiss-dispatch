@@ -140,6 +140,13 @@ Live features:
 - **Top bar pilot profile** — compact name (`Etienne V.`) + profile photo opens the pilot
   identity card (photo, name, email, SimBrief Pilot ID, date of birth), synced from the
   desktop profile. The old Live/now status pill is gone.
+- **TOD alarm mode** — when TOD is reached, the app can take over with a full-screen alarm:
+  looping alarm tones (Web Audio, no asset needed), vibration pattern, big **Stop alarm**
+  and **Pause MSFS** buttons, plus screen wake-lock while ringing. It starts automatically
+  when TOD arrives while the app is open, from the TOD push notification when tapped, or
+  when the push arrives with the app open. (A true locked-phone native alarm with custom
+  ringtone/DND bypass would need a native Android/iOS wrapper; a PWA cannot override the
+  phone's silent mode.)
 - **Today's operations card** — on Home: today's flight count, live/done counts, total block
   time and tappable rows for today's flights (or the next upcoming flight when today is empty).
 - **Daily Ops digest notification** — around 08:00 local time the phone gets one morning
@@ -205,7 +212,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.14.1 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.14.2 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

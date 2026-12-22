@@ -160,6 +160,18 @@
     </nav>
   </div>
 
+  <div id="alarm-overlay" class="alarm-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="alarm-title">
+    <div class="alarm-card">
+      <div class="alarm-badge"><span class="alarm-pulse"></span>LX DISPATCH ALARM</div>
+      <h2 id="alarm-title">TOD reached</h2>
+      <p id="alarm-body">Start descent now.</p>
+      <div class="alarm-time mono" id="alarm-time"></div>
+      <button type="button" id="alarm-dismiss" class="btn primary block">Stop alarm</button>
+      <button type="button" id="alarm-pause" class="btn ghost block">Pause MSFS</button>
+      <div class="alarm-hint">Sound and vibration loop until you stop the alarm. Keep LX Dispatch open in the foreground for the full alarm.</div>
+    </div>
+  </div>
+
   <div id="profile-modal" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="profile-card-name">
     <div class="sheet-card">
       <button type="button" id="profile-close" class="sheet-close" aria-label="Close profile">&times;</button>

@@ -52,6 +52,10 @@
     profileHash: '',
     progressPrev: {},
     routePrev: null,
+    alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null },
+    todAlarmFired: {},
+    pendingAlarm: false,
+    pendingAlarmFlight: null,
     map: null,
     mapRoutes: null,
     mapMarkers: null,
@@ -260,6 +264,18 @@
       const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
       if (!typingSearch) render();
       syncPushRegistration().catch(() => {});
+      if (state.pendingAlarm) {
+        state.pendingAlarm = false;
+        const fid = state.pendingAlarmFlight;
+        const af = allFlights().find((x) => String(x.id) === String(fid)) || pickLiveFlight();
+        if (af) {
+          startAlarm({
+            title: 'TOD reached - start descent',
+            body: `${af.flight_number} ${iata(af.origin)} → ${iata(af.dest)} — top of descent reached. Start descent now.`,
+            flight_id: af.id,
+          });
+        }
+      }
       return snap;
     } catch (e) {
       state.syncError = e.message || 'Sync error';
@@ -271,7 +287,11 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 4000);
-    state.tickTimer = setInterval(() => { if (state.tab === 'home' && !document.hidden) tickHomeCountdown(); }, 1000);
+    state.tickTimer = setInterval(() => {
+      if (document.hidden) return;
+      if (state.tab === 'home') tickHomeCountdown();
+      tickLocalAlarmCheck();
+    }, 1000);
   }
   function stopPolling() {
     clearInterval(state.pollTimer);
@@ -517,6 +537,97 @@
       });
       if (key) state.progressPrev[key] = target;
     });
+  }
+  // ---------- in-app alarm mode (looping sound + vibration + full-screen overlay) ----------
+  function alarmBeep(ctx) {
+    const now = ctx.currentTime;
+    [0, 0.26, 0.52].forEach((off, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = i % 2 === 0 ? 880 : 1175;
+      gain.gain.setValueAtTime(0.0001, now + off);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + off + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + off);
+      osc.stop(now + off + 0.22);
+    });
+  }
+  function ensureAlarmAudio() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!state.alarm.ctx) state.alarm.ctx = new AC();
+      if (state.alarm.ctx.state === 'suspended') state.alarm.ctx.resume().catch(() => {});
+      return state.alarm.ctx;
+    } catch { return null; }
+  }
+  function startAlarm(payload = {}) {
+    if (state.alarm.active) return;
+    const title = payload.title || 'TOD reached - start descent';
+    const body = payload.body || 'Top of descent reached. Start your descent checks now.';
+    const flightId = payload.flight_id != null ? payload.flight_id : null;
+    state.alarm.active = true;
+    state.alarm.flightId = flightId;
+    const titleEl = $('#alarm-title'), bodyEl = $('#alarm-body'), timeEl = $('#alarm-time');
+    if (titleEl) titleEl.textContent = title.replace(/\s*-\s*start descent/i, '').trim() || 'TOD reached';
+    if (bodyEl) bodyEl.textContent = body;
+    if (timeEl) timeEl.textContent = fmtZ(new Date().toISOString());
+    $('#alarm-overlay')?.classList.remove('hidden');
+    try {
+      if (navigator.wakeLock && navigator.wakeLock.request) {
+        navigator.wakeLock.request('screen').then((lock) => { state.alarm.wakeLock = lock; }).catch(() => {});
+      }
+    } catch { /* ignore */ }
+    const ring = () => {
+      const ctx = ensureAlarmAudio();
+      if (ctx && ctx.state === 'running') {
+        try { alarmBeep(ctx); } catch { /* ignore */ }
+      }
+      try { navigator.vibrate?.([500, 180, 500, 180, 750]); } catch { /* ignore */ }
+    };
+    if (state.alarm.timer) clearInterval(state.alarm.timer);
+    ring();
+    state.alarm.timer = setInterval(ring, 1700);
+    if (state.alarm.ctx && state.alarm.ctx.state !== 'running') {
+      state.alarm.ctx.resume().then(() => { try { alarmBeep(state.alarm.ctx); } catch { /* ignore */ } }).catch(() => {});
+    }
+  }
+  function stopAlarm() {
+    if (state.alarm.timer) clearInterval(state.alarm.timer);
+    state.alarm.timer = null;
+    state.alarm.active = false;
+    state.alarm.flightId = null;
+    try { navigator.vibrate?.(0); } catch { /* ignore */ }
+    try { state.alarm.wakeLock?.release?.(); } catch { /* ignore */ }
+    state.alarm.wakeLock = null;
+    $('#alarm-overlay')?.classList.add('hidden');
+    try {
+      if (state.alarm.ctx) {
+        const old = state.alarm.ctx;
+        state.alarm.ctx = null;
+        old.close?.().catch?.(() => {});
+      }
+    } catch { /* ignore */ }
+  }
+  function tickLocalAlarmCheck() {
+    if (state.alarm.active || !state.snap) return;
+    const live = ownFlights().filter((f) => f.status === 'live');
+    for (const f of live) {
+      const fc = f.forecast || {};
+      if (!fc.airborne || !fc.todPassed || !Number.isFinite(Number(fc.todMs))) continue;
+      const key = `${f.id}:${(f.track || {}).off_utc || f.etd_utc || ''}`;
+      if (state.todAlarmFired[key]) continue;
+      state.todAlarmFired[key] = true;
+      startAlarm({
+        title: 'TOD reached - start descent',
+        body: `${f.flight_number} ${iata(f.origin)} → ${iata(f.dest)} — top of descent reached. Start descent now.`,
+        flight_id: f.id,
+      });
+      break;
+    }
   }
   function tickHomeCountdown() {
     if (state.tab !== 'home' || document.hidden) return;
@@ -1528,6 +1639,14 @@
       return;
     }
     loadSession();
+    try {
+      const qs = new URLSearchParams(location.search);
+      if (qs.get('alarm') === '1') {
+        state.pendingAlarm = true;
+        state.pendingAlarmFlight = qs.get('flight');
+        history.replaceState(null, '', location.pathname + location.hash);
+      }
+    } catch { /* ignore */ }
     const hashPair = pairHashFromUrl();
     if (hashPair) {
       state.pair = hashPair;
@@ -1603,13 +1722,32 @@
     });
 
     // Notification click from service worker
+    $('#alarm-dismiss')?.addEventListener('click', stopAlarm);
+    $('#alarm-pause')?.addEventListener('click', () => {
+      const fid = state.alarm.flightId != null ? state.alarm.flightId : (pickLiveFlight() ? pickLiveFlight().id : null);
+      stopAlarm();
+      sendCommand('pause', fid);
+    });
+    document.addEventListener('pointerdown', () => {
+      if (!state.alarm.active) return;
+      const ctx = ensureAlarmAudio();
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().then(() => { try { alarmBeep(ctx); } catch { /* ignore */ } }).catch(() => {});
+      }
+    }, true);
+
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', (ev) => {
         const msg = ev.data || {};
+        if (msg.type === 'alarm') {
+          startAlarm(msg.payload || { title: 'TOD reached - start descent', flight_id: msg.flightId });
+          return;
+        }
         if (msg.type === 'open-flight' && msg.flightId != null) {
           state.selectedId = msg.flightId;
           state.tab = 'home';
           render();
+          if (msg.alarm) startAlarm(msg.payload || { title: 'TOD reached - start descent', flight_id: msg.flightId });
         }
       });
     }

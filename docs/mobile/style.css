@@ -237,6 +237,35 @@ input:focus { border-color: var(--red); }
 
 .install-card { border-left: 3px solid var(--blue); }
 
+/* ---------- v0.14.2: in-app TOD alarm overlay ---------- */
+.alarm-overlay {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(18px + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom));
+  background:
+    radial-gradient(100% 70% at 50% 0%, rgba(230, 0, 5, .55), transparent 62%),
+    linear-gradient(160deg, #17070a 0%, #070a0f 58%, #0d121b 100%);
+  animation: alarm-bg 1.4s ease-in-out infinite alternate;
+}
+.alarm-card {
+  width: 100%; max-width: 400px; text-align: center; color: #fff;
+  background: rgba(12, 16, 23, .86); border: 1px solid rgba(230, 0, 5, .5);
+  border-radius: 24px; padding: 26px 20px 20px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .05), 0 30px 80px rgba(0, 0, 0, .7);
+  animation: alarm-pulse 1.05s ease-in-out infinite alternate;
+}
+.alarm-badge { display: inline-flex; align-items: center; gap: 7px; font-size: 10px; font-weight: 800; letter-spacing: .16em; color: #ff8f92; margin-bottom: 10px; }
+.alarm-pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 0 rgba(230, 0, 5, .7); animation: alarm-dot 1s ease-out infinite; }
+.alarm-card h2 { margin: 0 0 8px; font-size: 29px; font-weight: 800; line-height: 1.08; letter-spacing: -.02em; }
+.alarm-card p { margin: 0 0 12px; color: #d7dee8; font-size: 14px; line-height: 1.45; }
+.alarm-time { font-size: 32px; font-weight: 800; letter-spacing: .04em; color: #fff; margin-bottom: 18px; }
+.alarm-card .btn { margin-top: 9px; padding: 14px 16px; font-size: 15px; }
+.alarm-card #alarm-dismiss { background: var(--red); }
+.alarm-hint { margin-top: 14px; color: #8e99a8; font-size: 10.5px; line-height: 1.45; }
+@keyframes alarm-bg { from { filter: brightness(.9); } to { filter: brightness(1.12); } }
+@keyframes alarm-pulse { from { box-shadow: 0 0 0 1px rgba(255, 255, 255, .05), 0 0 0 0 rgba(230, 0, 5, .0), 0 30px 80px rgba(0, 0, 0, .7); } to { box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 0 0 10px rgba(230, 0, 5, .12), 0 30px 80px rgba(0, 0, 0, .7); } }
+@keyframes alarm-dot { 0% { box-shadow: 0 0 0 0 rgba(230, 0, 5, .75); } 100% { box-shadow: 0 0 0 10px rgba(230, 0, 5, 0); } }
+
 /* ---------- v0.12.4: profile chip + card, real route visual, notifications, news header ---------- */
 .profile-chip { display: inline-flex; align-items: center; gap: 7px; padding: 3px 4px 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; max-width: 168px; }
 .profile-chip:active { transform: scale(.98); }
