@@ -822,11 +822,13 @@ def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
     """Pull the shared fleet (and flights) from Supabase into local SQLite."""
     if not authenticated(conn):
         return {"skipped": True}
+    # Fetch everything first, then write: never hold a SQLite write transaction across
+    # network calls (a slow Supabase response must not block the app's other requests).
     remote_aircraft = _select_all(conn, "aircraft", "reg.asc")
+    remote_flights = _select_all(conn, "flights", "created_at.asc") if include_flights else None
     _apply_remote_aircraft(conn, remote_aircraft)
     counts: dict[str, Any] = {"aircraft": len(remote_aircraft)}
-    if include_flights:
-        remote_flights = _select_all(conn, "flights", "created_at.asc")
+    if remote_flights is not None:
         _apply_remote_flights(conn, remote_flights)
         counts["flights"] = len(remote_flights)
     return counts

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import mimetypes
 import re
@@ -38,6 +39,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 mimetypes.add_type("font/woff", ".woff")
 mimetypes.add_type("font/woff2", ".woff2")
 TRACKER_NAMES = ("elevatex", "volanta")
+_LAST_CLOUD_PULL = 0.0
 VOLANTA_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 MILESTONE_KEYS = (
     "ofp_offset_min",
@@ -752,14 +754,24 @@ async def get_flights(
     tracker_error: str | None = None
     cloud_error: str | None = None
     cloud_active = False
+    global _LAST_CLOUD_PULL
     with session() as conn:
         if cloud_service.configured() and cloud_service.authenticated(conn):
             cloud_active = True
-            try:
-                cloud_service.pull(conn, include_flights=True)
-            except cloud_service.CloudError as exc:
-                cloud_error = str(exc)
-                cloud_active = False
+            # Off the event loop + short TTL: polling /api/flights must never freeze the
+            # server on a slow Supabase request or rewrite the shared fleet on every poll.
+            now_mono = time.monotonic()
+            if at is not None or now_mono - _LAST_CLOUD_PULL >= 15.0:
+                try:
+                    def _pull_cloud() -> None:
+                        with session() as cloud_conn:
+                            cloud_service.pull(cloud_conn, include_flights=True)
+
+                    await asyncio.to_thread(_pull_cloud)
+                    _LAST_CLOUD_PULL = time.monotonic()
+                except cloud_service.CloudError as exc:
+                    cloud_error = str(exc)
+                    cloud_active = False
         if reg:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg,))
             if not aircraft:
@@ -814,9 +826,13 @@ async def get_flights(
                         if gsx_event:
                             tracker_events.append(gsx_event)
 
-        if cloud_active and not cloud_error:
+        if cloud_active and not cloud_error and tracker_events:
             try:
-                cloud_service.sync_after_mutation(conn)
+                def _push_cloud() -> None:
+                    with session() as cloud_conn:
+                        cloud_service.push_flights(cloud_conn)
+
+                await asyncio.to_thread(_push_cloud)
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
         items = flights_service.list_flights(conn, clock, reg)

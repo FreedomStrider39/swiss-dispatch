@@ -1777,6 +1777,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             await _poll_live_trackers(conn, now)
         except Exception:  # noqa: BLE001 - tracking is best effort
             pass
+        conn.commit()
         try:
             gsx_data = await gsx_service.get_gsx_status(now)
         except Exception:  # noqa: BLE001
@@ -1789,6 +1790,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                         apply_gsx_in_block(conn, ac, gsx_data, now)
                     except Exception:  # noqa: BLE001
                         pass
+                conn.commit()
             except Exception:  # noqa: BLE001
                 pass
         if not _news or time.monotonic() - _news_at > NEWS_REFRESH_SECONDS:
