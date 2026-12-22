@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/SWISS-Dispatch.exe"><img alt="Download SWISS Dispatch.exe" src="https://img.shields.io/badge/Download-SWISS--Dispatch.exe-cc0000?style=for-the-badge&logo=windows&logoColor=white" /></a>
+  <a href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/LX-Dispatch-android.apk"><img alt="LX Dispatch Mobile" src="https://img.shields.io/badge/LX%20Dispatch%20Mobile-Android%20APK-11151c?style=for-the-badge&logo=android&logoColor=white" /></a>
   <a href="https://freedomstrider39.github.io/swiss-dispatch/"><img alt="Website" src="https://img.shields.io/badge/Website-GitHub%20Pages-11151c?style=for-the-badge&logo=githubpages&logoColor=white" /></a>
   <a href="https://github.com/FreedomStrider39/swiss-dispatch/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/FreedomStrider39/swiss-dispatch?style=for-the-badge&label=Latest%20release" /></a>
 </p>
@@ -24,6 +25,8 @@
 ## Download
 
 ### [⬇ Download SWISS Dispatch.exe (latest version)](https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/SWISS-Dispatch.exe)
+
+### [📱 LX Dispatch Mobile (Android APK)](https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/LX-Dispatch-android.apk)
 
 - **Windows 10/11 (x64)** — standalone exe, **no Python or installer needed**.
 - Always downloads the newest published build; the app **auto-updates** itself from GitHub
@@ -122,13 +125,13 @@ The app runs as a separate window and does **not** hook MSFS or use SimConnect, 
 minimal impact on sim FPS. When minimized it pauses its timers/polling; live polling is every
 3 s while a flight is active, and GSX polling pauses entirely during cruise.
 
-## Mobile companion (PWA)
+## LX Dispatch Mobile (Android APK)
 
-**Open on your phone:** <https://freedomstrider39.github.io/swiss-dispatch/mobile/>
+**Download LX Dispatch Mobile:** [LX-Dispatch-android.apk](https://github.com/FreedomStrider39/swiss-dispatch/releases/latest/download/LX-Dispatch-android.apk)
 
-1. On the desktop open **Settings → Mobile companion**, copy the pairing link/code.
-2. On your phone open the link (or the URL above), sign in with the **same Supabase pilot
-   account** used on the desktop, and enter the pairing code if it was not in the link.
+1. On the desktop open **Settings → Mobile companion**, copy the pairing code.
+2. Install the Android APK, sign in with the **same Supabase pilot account** used on the
+   desktop, and enter the pairing code.
 3. Install it: Android Chrome **⋮ → Install app / Add to Home screen**; iPhone Safari
    **Share → Add to Home Screen** (iOS 16.4+ is required for Web Push).
 4. In the mobile app open **Alerts** and tap **Enable phone notifications**. Use **Send test
@@ -251,7 +254,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.3 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.4 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

@@ -892,49 +892,71 @@
   function renderFlightDetailPage() {
     const backNames = { home: 'Home', schedule: 'Schedule', flights: 'Flights', map: 'Live map', news: 'News', alerts: 'Alerts' };
     const backName = backNames[state.detailFrom] || 'Back';
-    const backBtn = `<button type="button" class="detail-back-btn" data-detail-back="1">? Back to ${esc(backName)}</button>`;
+    const backBtn = `<button type="button" class="detail-back-btn" data-detail-back="1">← Back to ${esc(backName)}</button>`;
     const f = findFlightAny(state.detailId);
     if (!f) return `${backBtn}<div class="card empty-card"><b>Flight not found</b><br><span class="small">It may have been removed from Dispatch.</span></div>`;
     const timing = f.timing || {};
     const fc = f.forecast || {};
-    const t = f.track || {};
+    const orig = f.origin || {};
+    const dest = f.dest || {};
+    const ac = f.aircraft || {};
     const totalNm = Number(fc.totalNm);
     const flownNm = Number(fc.flownNm);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
-    const airborne = f.status === 'live' && Boolean(fc.airborne);
     const gates = f.gates || {};
-    const progressMeta = `${esc(iata(f.origin))} ? ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` ? ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    const depGate = gates.departure || 'N/A';
+    const arrGate = gates.arrival || 'N/A';
+    const depLocal = fmtLocal(f.etd_utc, orig.tz);
+    const arrLocal = fmtLocal(f.eta_utc, dest.tz);
+    const blockTxt = f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A';
+    const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' ? ') || 'N/A';
+    const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
+    const photoCredit = ac.photo_credit || '';
+    const progressMeta = `${esc(iata(orig))} ? ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` ? ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
     return `${backBtn}
-      ${pageHead('INDIVIDUAL FLIGHT', `${esc(f.flight_number || 'Flight')} ? ${esc(iata(f.origin))} <span style="color:var(--red)">?</span> ${esc(iata(f.dest))}`, `${airportName(f.origin)} ? ${airportName(f.dest)}`)}
-      <article class="hero-flight">
+      <section class="detail-top-card">
+        <div class="detail-top-grid">
+          <div class="detail-route-block">
+            <div class="detail-codes">
+              <div class="detail-code"><b>${esc(iata(orig))}</b><span>${esc(airportName(orig))}</span><em>Gate ${esc(depGate)}</em></div>
+              <i class="detail-route-arrow">→</i>
+              <div class="detail-code right"><b>${esc(iata(dest))}</b><span>${esc(airportName(dest))}</span><em>Gate ${esc(arrGate)}</em></div>
+            </div>
+            <div class="detail-flight-line"><b class="mono">${esc(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` ? ${esc(ac.type_icao)}` : ''}</span></div>
+          </div>
+          <div class="detail-photo-box">
+            ${photo ? `<img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="detail-photo-ph">No aircraft photo</span>'}
+            ${photoCredit ? `<small>${esc(photoCredit)}</small>` : ''}
+          </div>
+        </div>
+      </section>
+      <article class="hero-flight detail-progress-card">
         <div class="hero-top">
           <div class="chip-row">
             <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
             ${timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}${Number(timing.delay_min) > 0 ? ` +${Math.round(timing.delay_min)}'` : ''}</span>` : ''}
           </div>
-          <span class="mono small muted">${esc((f.aircraft && f.aircraft.reg) || '')}</span>
+          <span class="mono small muted">${esc(ac.reg || '')}</span>
         </div>
-        <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
-        <div class="route-big">${esc(iata(f.origin))}<i>?</i>${esc(iata(f.dest))}</div>
-        <div class="route-names">${esc(airportName(f.origin))} ? ${esc(airportName(f.dest))}</div>
         <div class="countdown-box">${countdownBlock(f)}</div>
         ${routeVisualHtml(f, progress)}
         <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
-        ${airborne ? `<div class="actions-row">
-          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS now</button>
-          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
-        </div>` : ''}
-        <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
       </article>
       ${todCard(f)}
       <div class="card">
-        <div class="card-head"><h3>Flight details</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
+        <div class="card-head"><h3>Flight information</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
         <div class="grid-2">
-          <div class="stat"><span>ETD</span><b>${esc(fmtZ(f.etd_utc))}</b></div>
-          <div class="stat"><span>ETA</span><b>${esc(fmtZ(f.eta_utc))}</b></div>
-          <div class="stat"><span>GATES</span><b class="txt">${esc(gates.departure || 'N/A')} ? ${esc(gates.arrival || 'N/A')}</b></div>
-          <div class="stat"><span>BLOCK TIME</span><b>${esc(f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A')}</b></div>
+          <div class="stat"><span>DEPARTURE</span><b>${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} ? ${esc(iata(orig))}</small></div>
+          <div class="stat"><span>ARRIVAL</span><b>${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} ? ${esc(iata(dest))}</small></div>
+          <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc(ac.operator || ac.manufacturer || 'SWISS fleet')}</small></div>
+          <div class="stat"><span>TYPE</span><b class="txt">${esc(typeTxt)}</b></div>
+          <div class="stat"><span>CALLSIGN</span><b>${esc(f.callsign || 'N/A')}</b></div>
+          <div class="stat"><span>BLOCK TIME</span><b>${esc(blockTxt)}</b></div>
+          <div class="stat"><span>DEPARTURE GATE</span><b class="txt">${esc(depGate)} ? ${esc(iata(orig))}</b></div>
+          <div class="stat"><span>ARRIVAL GATE</span><b class="txt">${esc(arrGate)} ? ${esc(iata(dest))}</b></div>
+          <div class="stat"><span>FLIGHT LEVEL</span><b>${esc(f.flight_level || 'N/A')}</b></div>
+          <div class="stat"><span>ALTERNATE</span><b>${esc(f.alternate || 'N/A')}</b></div>
         </div>
         <div class="stat" style="margin-top:8px"><span>ROUTE</span><b class="txt mono" style="white-space:normal;overflow:visible">${esc(f.route || 'N/A')}</b></div>
       </div>
@@ -976,11 +998,6 @@
         ${routeVisualHtml(f, progress)}
         <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
-        ${airborne ? `<div class="actions-row">
-          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS now</button>
-          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
-        </div>` : ''}
-        <div class="cmd-status" id="live-cmd-status">${esc(state.cmdStatus || '')}</div>
       </article>
       ${todCard(f)}
       ${nextUpCardHtml(f)}`;
@@ -1222,16 +1239,6 @@
           `).join('')}
         </div>
       </details>
-
-      <div class="card">
-        <div class="card-head"><h3>MSFS remote control</h3><span class="chip ${state.cmdBusy ? 'delayed' : 'completed'}">${state.cmdBusy ? 'Sending…' : 'Ready'}</span></div>
-        <p class="muted small" style="margin:0 0 10px">Pause at top of descent without leaving the phone. Uses SimConnect on your PC; MSFS and Dispatch must be running.</p>
-        <div class="actions-row" style="margin-top:0">
-          <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS</button>
-          <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
-        </div>
-        <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
-      </div>
 
       <div class="card">
         <div class="card-head"><h3>Companion</h3><span class="chip completed">Paired</span></div>

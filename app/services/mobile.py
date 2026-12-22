@@ -918,11 +918,39 @@ def apply_timing_marks(conn, snapshot: dict) -> None:
         _save_json(conn, TIMING_MARKS_KEY, next_map)
 
 
+def _airframe_media(conn, reg: Any) -> dict:
+    """Aircraft photo/spec details for the mobile FR24-style flight page."""
+    code = str(reg or "").strip().upper()
+    if not code:
+        return {}
+    try:
+        found = row(
+            conn,
+            "SELECT photo_url, photo_thumb_url, photo_credit, photo_page_url, manufacturer, model, operator "
+            "FROM airframe_db WHERE UPPER(reg) = ?",
+            (code,),
+        )
+    except Exception:  # noqa: BLE001 - airframe_db may not exist in a minimal DB
+        return {}
+    if not found:
+        return {}
+    keys = ("photo_url", "photo_thumb_url", "photo_credit", "photo_page_url", "manufacturer", "model", "operator")
+    return {k: found.get(k) for k in keys if found.get(k)}
+
+
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
     token = get_pair_token(conn)
     gsx = gsx or {}
+    flight_snaps = []
+    for f in items:
+        sf = mobile_flight(f, now_ms)
+        ac = sf.get("aircraft") if isinstance(sf.get("aircraft"), dict) else {}
+        media = _airframe_media(conn, ac.get("reg"))
+        if media:
+            sf["aircraft"] = {**ac, **media}
+        flight_snaps.append(sf)
     profile = _profile_info(conn)
     profile_public = {k: v for k, v in profile.items() if k != "photo"}
     profile_hash = hashlib.sha1(
@@ -938,7 +966,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime) -> 
         "profile": profile_public,
         "profile_hash": profile_hash,
         "vapid_public_key": public_b64,
-        "flights": [mobile_flight(f, now_ms) for f in items],
+        "flights": flight_snaps,
         "gsx": {
             "available": bool(gsx.get("available")),
             "phase": gsx.get("phase") or "",
