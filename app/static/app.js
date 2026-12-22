@@ -6619,9 +6619,10 @@ function renderMyFlightPerfView(f, side) {
   const ap = isDep ? f.origin : f.dest;
   const apName = isDep ? (f.ofp_plan?.briefing?.origin?.name || ap?.name || '') : (f.ofp_plan?.briefing?.dest?.name || ap?.name || '');
   const refreshBtn = `<button type="button" class="btn tiny ghost" data-ofp-refresh="${f.id}" title="Recalculate the SimBrief OFP performance for this flight">Refresh from SimBrief</button>`;
+  const toolsBtn = `<button type="button" class="btn tiny ghost" data-open-simbrief-tools title="Open SimBrief Performance &amp; Tools inside Dispatch for custom takeoff/landing calculations">SimBrief Performance &amp; Tools</button>`;
   if (!data || (!cond.airport && !runways.length) || (!isDep && !data.dry && !data.wet && !runways.length)) {
     return `<div class="mf-section-view"><section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>${isDep ? 'Departure PERF' : 'Arrival PERF'}</h4><span class="fcard-meta">No SimBrief performance data on file</span>${refreshBtn}</header>
+      <header class="fcard-head"><h4>${isDep ? 'Departure PERF' : 'Arrival PERF'}</h4><span class="fcard-meta">No SimBrief performance data on file</span>${toolsBtn}${refreshBtn}</header>
       <div class="empty small">Generate the OFP on SimBrief for this flight, then press <b>Refresh from SimBrief</b>. Dispatch reads SimBrief's exact takeoff and landing performance (V-speeds, flex/thrust, runway lengths and landing distances).</div>
     </section></div>`;
   }
@@ -6768,7 +6769,7 @@ function renderMyFlightPerfView(f, side) {
     <section class="fcard mf-detail-card mf-perf-head-card">
       <header class="fcard-head">
         <div><span class="mf-perf-eyebrow">${isDep ? 'DEPARTURE PERF' : 'ARRIVAL PERF'} \u00b7 ${esc(ap?.icao || cond.airport || '')}</span><h4>${esc(apName || (isDep ? 'Takeoff performance' : 'Landing performance'))}</h4></div>
-        <span class="fcard-meta">SimBrief TLR \u00b7 exact OFP performance</span>${refreshBtn}
+        <span class="fcard-meta">SimBrief TLR \u00b7 exact OFP performance</span>${toolsBtn}${refreshBtn}
       </header>
       <div class="mf-perf-rwy-picker"><span>Runway selection</span><div class="mf-perf-rwy-btns">${rwyButtons}</div></div>
       <div class="mf-detail-grid mf-perf-conditions">${conditionItems}</div>
@@ -6798,6 +6799,29 @@ function renderMyFlightPerfView(f, side) {
       </div>
     </section>
   </div>`;
+}
+
+function openSimbriefTools() {
+  const modal = $('#simbrief-tools-modal');
+  const frame = $('#simbrief-tools-frame');
+  const loading = $('#simbrief-tools-loading');
+  if (!modal || !frame) return;
+  if (!frame.dataset.loaded) {
+    frame.dataset.loaded = '1';
+    if (loading) loading.hidden = false;
+    frame.src = 'https://dispatch.simbrief.com/tools';
+  }
+  modal.classList.remove('hidden');
+}
+
+function closeSimbriefTools() {
+  const modal = $('#simbrief-tools-modal');
+  const frame = $('#simbrief-tools-frame');
+  modal?.classList.add('hidden');
+  if (frame) {
+    frame.dataset.loaded = '0';
+    frame.src = 'about:blank';
+  }
 }
 
 async function refreshOfpPerf(fid) {
@@ -9664,6 +9688,16 @@ function bindEvents() {
       importSimbriefIntoFlight(Number(importBtn.dataset.importSimbrief));
       return;
     }
+    const toolsOpen = ev.target.closest('[data-open-simbrief-tools]');
+    if (toolsOpen) {
+      openSimbriefTools();
+      return;
+    }
+    const toolsClose = ev.target.closest('[data-close-simbrief-tools]');
+    if (toolsClose) {
+      closeSimbriefTools();
+      return;
+    }
     const mfViewBtn = ev.target.closest('[data-mf-view]');
     if (mfViewBtn) {
       const next = mfViewBtn.dataset.mfView;
@@ -9749,6 +9783,17 @@ function bindEvents() {
     if (!ev.target?.closest?.('#myflight-page')) return;
     const wait = Math.max(60, (state.mfHoldUntil || 0) - Date.now() + 50);
     setTimeout(() => { if (!myFlightFormBusy()) renderMyFlightPage(); }, wait);
+  });
+  const toolsFrame = $('#simbrief-tools-frame');
+  toolsFrame?.addEventListener('load', () => {
+    const loading = $('#simbrief-tools-loading');
+    if (loading) loading.hidden = true;
+  });
+  $('#simbrief-tools-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeSimbriefTools();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#simbrief-tools-modal')?.classList.contains('hidden')) closeSimbriefTools();
   });
   const minBtn = $('#minimize-btn');
   const showMinBtn = () => {

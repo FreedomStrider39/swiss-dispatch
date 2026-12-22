@@ -593,6 +593,26 @@
     </div>
   </div>
 
+  <div id="simbrief-tools-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="simbrief-tools-title">
+    <div class="modal-card simbrief-tools-card">
+      <header class="simbrief-tools-head">
+        <div>
+          <span class="page-eyebrow">SimBrief &middot; Performance &amp; Tools</span>
+          <h2 id="simbrief-tools-title">Takeoff &amp; Landing Performance</h2>
+        </div>
+        <div class="simbrief-tools-actions">
+          <a class="btn small ghost" href="https://dispatch.simbrief.com/tools" target="_blank" rel="noopener">Open in browser &#8599;</a>
+          <button type="button" class="btn small ghost" data-close-simbrief-tools aria-label="Close SimBrief Performance &amp; Tools">Close</button>
+        </div>
+      </header>
+      <div class="simbrief-tools-frame-wrap">
+        <div class="simbrief-tools-loading" id="simbrief-tools-loading">Loading SimBrief Performance &amp; Tools...</div>
+        <iframe id="simbrief-tools-frame" class="simbrief-tools-frame" title="SimBrief Performance and Tools" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+      </div>
+      <footer class="simbrief-tools-foot muted small">Loaded on demand from SimBrief. Sign in with your own SimBrief/Navigraph account if prompted. Use &ldquo;Populate from Last Flight&rdquo; inside Performance &amp; Tools to load your latest OFP data.</footer>
+    </div>
+  </div>
+
   <div id="auth-screen" class="auth-screen hidden">
     <div class="auth-card">
       <div class="auth-brand">

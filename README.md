@@ -66,7 +66,10 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   layout: takeoff V1/VR/V2, other speeds, flap/thrust/flex/bleed/anti-ice, TORA/TODA/ASDA/LDA,
   accelerate-stop/reject/continue distances and runway selection for departure; VREF, landing
   flap/brake/reverser, actual and factored dry/wet landing distances, runway maxima and LDA for
-  arrival. **Refresh from SimBrief** recalculates the OFP performance. SimBrief prefill links now always request `navlog=1` and `tlr=1` (Runway Analysis) so every newly generated OFP carries waypoints and exact takeoff/landing PERF data.
+  arrival. **Refresh from SimBrief** recalculates the OFP performance.
+  **SimBrief Performance & Tools** opens the full SimBrief calculator inside an
+  on-demand in-app modal (lazy-loaded iframe, unloaded on close) for ad-hoc runway/flap/flex/
+  bleed/brake calculations, with an Open in browser fallback. SimBrief prefill links now always request `navlog=1` and `tlr=1` (Runway Analysis) so every newly generated OFP carries waypoints and exact takeoff/landing PERF data.
 - **Deboarding completion detection** - GSX completion is recognised both from its completed
   Deboarding service and from GSX's "Deboarding completed" status message, so the flight leaves
   LIVE and becomes COMPLETED as soon as deboarding finishes. Fleet status shows IN FLIGHT only
@@ -337,7 +340,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.25 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.26 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
