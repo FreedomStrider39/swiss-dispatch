@@ -11,3 +11,5 @@ dist/
 assets/dispatch.ico
 # release identity (version + update repo) written by scripts/build_exe.py / CI
 app/_build_info.py
+
+dispatch.log
