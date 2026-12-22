@@ -87,6 +87,8 @@
     detailId: null,
     detailFrom: 'schedule',
     alertsDropOpen: false,
+    nativePrefsSig: '',
+    nativeSessionSig: '',
     weatherIndex: 0,
     weatherTimer: null,
     flightFilter: 'all',
@@ -351,6 +353,13 @@
   // ---------- data selectors ----------
   function ownUid() { return state.session && state.session.user ? state.session.user.id : null; }
 
+  function androidStatus() {
+    try {
+      const raw = window.AndroidAlarm && window.AndroidAlarm.getStatus ? window.AndroidAlarm.getStatus() : '';
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch { return {}; }
+  }
   function androidUpdateStatus() {
     try {
       const raw = window.AndroidAlarm && window.AndroidAlarm.getUpdateStatus ? window.AndroidAlarm.getUpdateStatus() : '';
@@ -385,17 +394,28 @@
           if (changed) savePrefs();
         }
       }
-      if (window.AndroidAlarm.setPrefs) window.AndroidAlarm.setPrefs(JSON.stringify(state.prefs));
-      window.AndroidAlarm.syncSession(JSON.stringify({
+      const prefsSig = JSON.stringify(state.prefs);
+      if (window.AndroidAlarm.setPrefs && state.nativePrefsSig !== prefsSig) {
+        state.nativePrefsSig = prefsSig;
+        window.AndroidAlarm.setPrefs(prefsSig);
+      }
+      const uid = ownUid() || '';
+      const email = (state.session.user && state.session.user.email) || '';
+      const sessionPayload = {
         supabaseUrl: SB_URL,
         anonKey: SB_ANON,
         accessToken: state.session.access_token || '',
         refreshToken: state.session.refresh_token || '',
         expiresAt: state.session.expires_at || 0,
-        userId: ownUid() || '',
+        userId: uid,
         pair: state.pair,
-        email: (state.session.user && state.session.user.email) || '',
-      }));
+        email,
+      };
+      const sessSig = JSON.stringify(sessionPayload);
+      if (state.nativeSessionSig !== sessSig) {
+        state.nativeSessionSig = sessSig;
+        window.AndroidAlarm.syncSession(sessSig);
+      }
     } catch { /* bridge unavailable */ }
   }
 
@@ -1346,11 +1366,23 @@
   }
   function renderAlertsTab() {
     const nativeApp = isNativeApp();
+    const nativeSt = nativeApp ? androidStatus() : {};
     const supported = nativeApp || ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
-    const perm = nativeApp ? 'granted' : (supported ? Notification.permission : 'unsupported');
-    const pushOk = nativeApp || (perm === 'granted' && Boolean(state.pushSub));
+    const perm = nativeApp
+      ? (nativeSt.notificationPermission === false ? 'denied' : (nativeSt.notifications ? 'granted' : 'default'))
+      : (supported ? Notification.permission : 'unsupported');
+    const pushOk = nativeApp ? Boolean(nativeSt.notifications) : (perm === 'granted' && Boolean(state.pushSub));
+    const pollAge = Number(nativeSt.lastPollAt) > 0 ? `${Math.max(0, Math.round((Date.now() - Number(nativeSt.lastPollAt)) / 1000))}s ago` : 'never';
+    const nativeDetails = nativeApp ? [
+      `Service: ${nativeSt.serviceRunning ? 'running' : 'NOT running'}`,
+      `Paired: ${nativeSt.paired ? 'yes' : 'no'}`,
+      `Last relay poll: ${esc(pollAge)}${nativeSt.lastStateFlights ? ` (${esc(String(nativeSt.lastStateFlights))} flights)` : ''}`,
+      nativeSt.lastPollError ? `Poll error: ${esc(nativeSt.lastPollError)}` : '',
+      nativeSt.lastAlertError ? `Alert error: ${esc(nativeSt.lastAlertError)}` : '',
+    ].filter(Boolean).join(' ? ') : '';
     const pushNotice = nativeApp
-      ? `<div class="notice ok">Android native wrapper active: exact TOD alarms, full-screen lock-screen alarm, looping alarm sound, vibration and background relay polling are handled by the Android service. Tap below to grant Notification, Alarms &amp; reminders, Full-screen alarm and battery-permission prompts.</div>`
+      ? `<div class="notice ${pushOk && nativeSt.serviceRunning !== false ? 'ok' : 'warn'}">${pushOk ? 'Android native notifications are allowed.' : 'Android notifications are NOT allowed yet ? tap the button below and allow notifications.'} ${nativeSt.serviceRunning === false ? 'The background service is not running; reopen the app or tap below.' : 'Exact TOD alarms, full-screen alarm, looping sound, vibration and background relay polling are handled by the Android service.'}</div>
+         <div class="muted small" style="margin:6px 0 0">${nativeDetails}</div>`
       : (!supported
         ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
@@ -1485,8 +1517,9 @@
     if (isNativeApp()) {
       try { window.AndroidAlarm.requestPermissions?.(); } catch { /* ignore */ }
       syncNativeBridge();
-      state.pushMessage = 'Android native notifications and exact TOD alarms are enabled. Allow the requested permissions so alarms work with the screen locked.';
+      state.pushMessage = 'Android notification / alarm permissions requested. Allow them so alerts and TOD alarms work with the screen locked.';
       if (!silent) toast('Android alarm permissions requested', 'ok');
+      setTimeout(() => { if (state.tab === 'alerts') render(); }, 1500);
       render();
       return;
     }
@@ -1894,8 +1927,11 @@
     notifyDrop?.addEventListener('toggle', () => { state.alertsDropOpen = notifyDrop.open; });
     $('#test-push', view)?.addEventListener('click', () => {
       if (isNativeApp()) {
-        try { window.AndroidAlarm.testNotification?.(); state.cmdStatus = 'Android test notification sent'; }
-        catch { state.cmdStatus = 'Could not send test notification'; }
+        try {
+          const ok = window.AndroidAlarm.testNotification?.();
+          state.cmdStatus = ok ? 'Android test notification sent' : 'Android did not post the notification ? allow notifications for LX Dispatch in Android settings';
+          toast(state.cmdStatus, ok ? 'ok' : 'error');
+        } catch { state.cmdStatus = 'Could not send test notification'; }
         render();
       } else sendCommand('test_push');
     });

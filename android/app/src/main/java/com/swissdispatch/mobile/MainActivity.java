@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private String lastUpdatePrompted = "";
     private boolean autoInstallPending = false;
+    private boolean pendingOtherPermissions = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -75,6 +76,10 @@ public class MainActivity extends Activity {
         }
         handleUpdateIntent(getIntent());
         webView.loadUrl(mobileUrlFromIntent(getIntent()));
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101);
+        }
         if (AppUpdater.autoUpdateEnabled(this)) {
             AppUpdater.checkAsync(this, false, this::maybePromptUpdate);
         }
@@ -90,6 +95,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (RelayApi.hasSession(this) && !RelayService.isRunning()) RelayService.start(this);
         if (AppUpdater.consumePendingInstall(this)) {
             AppUpdater.installDownloaded(this);
             return;
@@ -151,11 +157,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4101 && pendingOtherPermissions) {
+            pendingOtherPermissions = false;
+            requestOtherDispatchPermissions();
+        }
+    }
+
     private void requestDispatchPermissions() {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            pendingOtherPermissions = true;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101);
+            return;
         }
+        requestOtherDispatchPermissions();
+    }
+
+    private void requestOtherDispatchPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
             if (am != null && !am.canScheduleExactAlarms()) {
@@ -218,11 +239,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void testNotification() {
+        public boolean testNotification() {
             try {
                 RelayService.createChannels(MainActivity.this);
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm == null) return;
+                if (nm == null) return false;
+                if (!nm.areNotificationsEnabled()) return false;
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101));
+                    return false;
+                }
                 Intent open = new Intent(MainActivity.this, MainActivity.class);
                 PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 4, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -237,7 +264,9 @@ public class MainActivity extends Activity {
                         .setContentIntent(pi)
                         .build();
                 nm.notify(7777, n);
+                return true;
             } catch (Exception ignored) {
+                return false;
             }
         }
 
@@ -309,9 +338,20 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject();
             try {
                 o.put("native", true);
-                o.put("notifications", notif);
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                boolean enabled = nm == null || nm.areNotificationsEnabled();
+                o.put("notifications", notif && enabled);
+                o.put("notificationPermission", notif);
+                o.put("notificationsEnabled", enabled);
                 o.put("exactAlarms", exact);
                 o.put("serviceRunning", RelayService.isRunning());
+                o.put("paired", RelayApi.hasSession(MainActivity.this));
+                o.put("lastPollAt", RelayService.lastPollAt());
+                o.put("lastPollError", RelayService.lastPollError());
+                o.put("lastStateFlights", RelayService.lastStateFlights());
+                o.put("lastAlertAt", RelayService.lastAlertAt());
+                o.put("lastAlertTitle", RelayService.lastAlertTitle());
+                o.put("lastAlertError", RelayService.lastAlertError());
                 o.put("version", "1.0.0");
             } catch (Exception ignored) {
             }

@@ -36,14 +36,21 @@ public class RelayService extends Service {
     static final String CH_ALARM = "lx_alarm";
     private static final int SERVICE_NOTIF_ID = 1001;
     private static volatile boolean running = false;
+    private static volatile long lastPollAt = 0L;
+    private static volatile long lastAlertAt = 0L;
+    private static volatile int lastStateFlights = 0;
+    private static volatile String lastPollError = "";
+    private static volatile String lastAlertTitle = "";
+    private static volatile String lastAlertError = "";
     private ScheduledExecutorService executor;
+    private boolean scheduled = false;
 
     static boolean isRunning() {
         return running;
     }
 
     static void start(Context ctx) {
-        if (!RelayApi.hasSession(ctx)) return;
+        if (!RelayApi.hasSession(ctx) || running) return;
         Intent i = new Intent(ctx, RelayService.class);
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
         else ctx.startService(i);
@@ -59,8 +66,14 @@ public class RelayService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(SERVICE_NOTIF_ID, buildServiceNotification());
-        if (executor != null && !executor.isShutdown()) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(SERVICE_NOTIF_ID, buildServiceNotification(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(SERVICE_NOTIF_ID, buildServiceNotification());
+        }
+        if (!scheduled && executor != null && !executor.isShutdown()) {
+            scheduled = true;
             executor.scheduleWithFixedDelay(this::pollOnce, 0, 10, TimeUnit.SECONDS);
         }
         return START_STICKY;
@@ -69,6 +82,7 @@ public class RelayService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        scheduled = false;
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -235,12 +249,31 @@ public class RelayService extends Service {
         } catch (Exception ignored) {
         }
         try {
-            if (!RelayApi.hasSession(this)) return;
+            if (!RelayApi.hasSession(this)) {
+                lastPollError = "Not paired / signed in";
+                return;
+            }
             JSONObject state = RelayApi.fetchState(this);
-            if (state != null) handleState(state);
-        } catch (Exception ignored) {
+            if (state != null) {
+                handleState(state);
+                lastStateFlights = state.optJSONArray("flights") == null ? 0 : state.optJSONArray("flights").length();
+                lastPollError = "";
+            } else {
+                lastPollError = "No live state row for this pairing code yet";
+            }
+            lastPollAt = System.currentTimeMillis();
+        } catch (Exception exc) {
+            lastPollError = exc.getClass().getSimpleName() + ": " + String.valueOf(exc.getMessage());
+            lastPollAt = System.currentTimeMillis();
         }
     }
+
+    static long lastPollAt() { return lastPollAt; }
+    static long lastAlertAt() { return lastAlertAt; }
+    static int lastStateFlights() { return lastStateFlights; }
+    static String lastPollError() { return lastPollError; }
+    static String lastAlertTitle() { return lastAlertTitle; }
+    static String lastAlertError() { return lastAlertError; }
 
     // ---------- helpers ----------
     static long parseIso(String iso) {
@@ -291,6 +324,12 @@ public class RelayService extends Service {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
+            lastAlertAt = System.currentTimeMillis();
+            lastAlertTitle = title;
+            if (!nm.areNotificationsEnabled()) {
+                lastAlertError = "Notifications are disabled for LX Dispatch in Android settings";
+                return;
+            }
             Intent open = new Intent(this, MainActivity.class);
             open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent pi = PendingIntent.getActivity(this, 2, open,
@@ -305,8 +344,16 @@ public class RelayService extends Service {
                     .setContentIntent(pi)
                     .setCategory(Notification.CATEGORY_STATUS)
                     .build();
+            String channelId = channelFor(this, false);
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(channelId) != null
+                    && nm.getNotificationChannel(channelId).getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                lastAlertError = "The Flight alerts notification channel is blocked in Android settings";
+                return;
+            }
             nm.notify(notifId(key), n);
-        } catch (Exception ignored) {
+            lastAlertError = "";
+        } catch (Exception exc) {
+            lastAlertError = exc.getClass().getSimpleName() + ": " + String.valueOf(exc.getMessage());
         }
     }
 
