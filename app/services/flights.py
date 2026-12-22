@@ -2060,6 +2060,8 @@ def flight_payload(
         "released": bool(pf.get("released_at_utc") and pf.get("released_by")),
         "full_stop": opsmeta.is_full_stop(simbrief_params),
         "turnaround_planned": opsmeta.is_turnaround_planned(simbrief_params),
+        "deboarding_required": bool(pf.get("deboarding_required")),
+        "deboarding_done_utc": pf.get("deboarding_done_utc"),
         "release_signature": (
             pf.get("release_signature")
             if (pf.get("released_at_utc") and pf.get("released_by"))
@@ -2122,6 +2124,8 @@ def flight_payload(
             "off_utc": pf["actual_off_utc"],
             "on_utc": pf["actual_on_utc"],
             "in_utc": pf["actual_in_utc"],
+            "deboarding_required": bool(pf.get("deboarding_required")),
+            "deboarding_done_utc": pf.get("deboarding_done_utc"),
             "position": position,
         },
         "cloud_id": pf.get("cloud_id"),

@@ -360,6 +360,10 @@ def test_gsx_at_stand_completes_a_landed_flight_without_tracker_aibt():
             assert apply_gsx_in_block(conn, aircraft, done, parse_iso("2027-06-15T04:55:00Z")) is None
 
         later = "2027-06-15T05:00:00Z"
+        payload = client.get(f"/api/flights/{fid}?at={later}").json()
+        assert payload["deboarding_done_utc"] == "2027-06-15T04:52:00Z"
+        assert payload["deboarding_required"] is True
+        assert payload["track"]["deboarding_done_utc"] == "2027-06-15T04:52:00Z"
         f = client.get(f"/api/flights?at={later}&track=false").json()["flights"][0]
         assert f["status"] == "completed"
         assert f["track"]["in_utc"] == "2027-06-15T04:47:00Z"

@@ -57,6 +57,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   Dispatcher `SWISS Intl.`, Pilot ID from your ID card, Captain = your profile name.
 - **Import SimBrief OFP into scheduled flights** — pulls the newest matching OFP for the flight,
   updates only the route + navlog, and shows a clear inline confirmation or error.
+- **Deboarding on the timeline** — My flight Timeline shows a Deboarding step after On
+  blocks (GSX actual completion time, or the planned pending step while GSX deboarding is
+  still required). The flight completes only when GSX reports Deboarding complete.
 - **Turnaround or full stop prompt** — when a newly filed flight has no return/next flight
   on the same aircraft, opening My flight asks **Turnaround & return flight?**. Choosing
   **No - full stop** stores a full-stop plan and hides turnaround ground-time/services/next-leg
@@ -312,7 +315,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.17 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.18 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

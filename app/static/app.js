@@ -5964,6 +5964,21 @@ function timelineItems(f, forecast, nowMs = Date.now()) {
   else if (Number.isFinite(fc.etaMs) && fc.airborne) onAt = fc.etaMs;
   else onAt = (Number.isFinite(outMs) ? outMs : etdMs) + blockMs;
   add('ONBLOCK', 'On blocks', onAt, onCode, Math.max(0, Math.round((onAt - plannedOn) / 60000)), blockMin);
+  // Deboarding: GSX reports the actual completion time; while GSX deboarding is still
+  // required and pending, show the planned/estimated step after on-blocks.
+  const deboardDoneMs = f.deboarding_done_utc
+    ? Date.parse(f.deboarding_done_utc)
+    : (t.deboarding_done_utc ? Date.parse(t.deboarding_done_utc) : NaN);
+  const deboardRequired = Boolean(f.deboarding_required || t.deboarding_required);
+  const plannedDeboard = filedMs + (blockMin + 15) * 60000;
+  if (Number.isFinite(deboardDoneMs)) {
+    add('DEBOARDING', 'Deboarding', deboardDoneMs, 'GSX',
+      Math.max(0, Math.round((deboardDoneMs - plannedDeboard) / 60000)), blockMin + 15);
+  } else if (deboardRequired) {
+    const pendingAt = onAt + 15 * 60000;
+    add('DEBOARDING', 'Deboarding', pendingAt, '',
+      Math.max(0, Math.round((pendingAt - plannedDeboard) / 60000)), blockMin + 15);
+  }
   items.sort((a, b) => a.atMs - b.atMs);
   return items;
 }
@@ -6906,6 +6921,7 @@ function tickCountdowns() {
       else if (code === 'TOD') done = completed || landed || (airborne && now >= Number(li.dataset.at));
       else if (code === 'LANDING') done = landed;
       else if (code === 'ONBLOCK') done = completed;
+      else if (code === 'DEBOARDING') done = completed;
       else done = completed || leftBlocks;   // Boarding, Doors closed, Pushback
       li.classList.toggle('done', done);
       const isNext = !done && !nextFound;
