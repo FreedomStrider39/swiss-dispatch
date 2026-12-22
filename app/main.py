@@ -173,6 +173,10 @@ class AuthCredentials(BaseModel):
     simbrief_user: str | None = None
 
 
+class AuthEmailIn(BaseModel):
+    email: str
+
+
 class AuthProfilePatch(BaseModel):
     display_name: str | None = None
     full_name: str | None = None
@@ -348,6 +352,14 @@ def auth_login(payload: AuthCredentials) -> dict:
             return cloud_service.sign_in(conn, payload.email, payload.password)
         except cloud_service.CloudError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/resend")
+def auth_resend(payload: AuthEmailIn) -> dict:
+    try:
+        return cloud_service.resend_confirmation(payload.email)
+    except cloud_service.CloudError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.post("/api/auth/logout")

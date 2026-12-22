@@ -465,16 +465,40 @@ def sign_in(conn: sqlite3.Connection, email: str, password: str) -> dict:
     )
     if response.status_code >= 400:
         detail = _error_detail(response)
+        low = detail.lower()
+        if "confirm" in low or "verif" in low:
+            raise CloudError("Email not confirmed yet. Check your inbox for the LX Dispatch verification email, then sign in.", 400)
         if response.status_code in (400, 401):
             raise CloudError("Incorrect email or password.", 401)
-        if "confirm" in detail.lower():
-            raise CloudError("Email not confirmed yet. Check your inbox.", 400)
         raise CloudError(detail, 400)
     try:
         data = response.json()
     except ValueError as exc:
         raise CloudError("Supabase returned an invalid login response.", 502) from exc
     return {"user": _finish_login(conn, data), "needs_confirmation": False}
+
+
+def resend_confirmation(email: str) -> dict:
+    """Resend the Supabase sign-up verification email for an unconfirmed account."""
+    if not configured():
+        raise CloudError("Supabase is not configured.", 503)
+    email = _clean(email).lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise CloudError("Enter a valid email address.", 400)
+    response = _request(
+        "POST", _auth_url("resend"),
+        headers=_anon_headers(),
+        json={"type": "signup", "email": email},
+    )
+    if response.status_code >= 400:
+        detail = _error_detail(response)
+        low = detail.lower()
+        if "already" in low and "confirm" in low:
+            raise CloudError("This email is already confirmed - try signing in.", 400)
+        if "rate" in low or response.status_code == 429:
+            raise CloudError("Please wait a minute before requesting another verification email.", 429)
+        raise CloudError(detail, 400)
+    return {"ok": True, "message": "LX Dispatch verification email sent. Check your inbox and spam folder."}
 
 
 def update_profile(

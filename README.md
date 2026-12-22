@@ -254,7 +254,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.4 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.5 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
@@ -286,6 +286,27 @@ Running copies check that release feed and update themselves on the next launch.
 GitHub Pages hosts only the static download/landing page; the dispatcher itself is the
 Windows desktop app distributed through GitHub Releases. Each pilot uses their own SimBrief
 ID and tracker (and optionally signs in for Supabase profile/fleet sync).
+
+## Verification & password-reset emails
+
+Branded SWISS-style email templates live in `supabase/email-templates/`:
+- `confirm-signup.html` — confirmation email with SWISS logo/header and a clear **Confirm email address** button.
+- `reset-password.html` — matching password-reset email.
+
+Apply them to the Supabase project with a Supabase personal access token
+(`https://supabase.com/dashboard/account/tokens`, added as `SUPABASE_ACCESS_TOKEN` in `.env`):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\configure_supabase_email.py --dry-run
+.\.venv\Scripts\python.exe scripts\configure_supabase_email.py
+# Optional: also let new pilots sign in immediately without email verification
+.\.venv\Scripts\python.exe scripts\configure_supabase_email.py --auto-confirm
+```
+
+You can also paste the two HTML files manually in **Supabase Dashboard → Authentication → Email Templates**
+(Confirm signup / Reset password) with the subjects `Confirm your LX Dispatch pilot account` and
+`Reset your LX Dispatch password`. The desktop sign-in form now recognises unconfirmed accounts and
+shows a **Resend verification email** button.
 
 ## Credits & disclaimer
 

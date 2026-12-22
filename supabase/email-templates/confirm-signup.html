@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Confirm your LX Dispatch account</title>
+</head>
+<body style="margin:0;padding:0;background:#f2f3f5;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#16191f;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;">Confirm your email to activate your LX Dispatch pilot account.</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f2f3f5;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(16,25,40,0.12);">
+          <tr>
+            <td style="background:#0d1118;padding:26px 30px 22px;border-bottom:4px solid #e60005;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td width="54" valign="middle" style="padding-right:12px;">
+                    <img src="https://freedomstrider39.github.io/swiss-dispatch/assets/logo.png" width="48" height="48" alt="SWISS" style="display:block;border:0;border-radius:10px;background:#cc0000;" />
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size:11px;letter-spacing:2.4px;font-weight:800;color:#ff5a5f;text-transform:uppercase;">LX Dispatch</div>
+                    <div style="font-size:20px;font-weight:700;color:#ffffff;letter-spacing:0.3px;margin-top:2px;">SWISS Virtual Operations</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:34px 32px 10px;">
+              <div style="font-size:11px;letter-spacing:2px;font-weight:800;color:#cc0000;text-transform:uppercase;">Email verification</div>
+              <h1 style="margin:10px 0 14px;font-size:28px;line-height:1.18;font-weight:300;color:#101319;letter-spacing:-0.3px;">Confirm your email to<br /><b style="font-weight:800;">activate LX Dispatch</b></h1>
+              <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#414957;">
+                Welcome to SWISS Dispatch. You created a pilot account for <b style="color:#16191f;">{{ .Email }}</b>.
+                Confirm this email address to finish setting up your account and sign in on the desktop app and LX Dispatch Mobile.
+              </p>
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 22px;">
+                <tr>
+                  <td align="center" bgcolor="#cc0000" style="border-radius:10px;">
+                    <a href="{{ .ConfirmationURL }}" target="_blank" rel="noopener" style="display:inline-block;padding:15px 30px;font-size:15px;font-weight:800;color:#ffffff;text-decoration:none;border-radius:10px;letter-spacing:0.2px;">Confirm email address &rarr;</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#68707c;">
+                Button not working? Copy and paste this link into your browser:<br />
+                <a href="{{ .ConfirmationURL }}" target="_blank" rel="noopener" style="color:#0968f6;word-break:break-all;">{{ .ConfirmationURL }}</a>
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#fff5f5;border:1px solid #ffd2d3;border-radius:10px;margin-bottom:22px;">
+                <tr>
+                  <td style="padding:12px 14px;font-size:12.5px;line-height:1.55;color:#7a2426;">
+                    This link confirms your email and signs you in. If you did not create an LX Dispatch account, you can safely ignore this email.
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 6px;font-size:13px;line-height:1.6;color:#414957;">
+                After confirming, open <b>LX Dispatch</b> and sign in with your email and password. Then pair LX Dispatch Mobile using the pairing code in <b>Settings &rarr; Mobile companion</b>.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:18px 32px 26px;">
+              <div style="height:1px;background:#e7eaef;margin-bottom:16px;"></div>
+              <p style="margin:0 0 5px;font-size:12px;font-weight:800;letter-spacing:0.5px;color:#cc0000;">FOR SWISS VIRTUAL PILOTS ONLY</p>
+              <p style="margin:0;font-size:11px;line-height:1.55;color:#8a929e;">LX Dispatch is a personal OCC-style dispatcher for sim flying. Not affiliated with or endorsed by SWISS International Air Lines.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

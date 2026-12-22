@@ -8051,6 +8051,8 @@ function setAuthStatus(text, isError = false, isOk = false) {
   el.textContent = text || '';
   el.classList.toggle('error', !!isError);
   el.classList.toggle('ok', !!isOk);
+  const resend = $('#auth-resend');
+  if (resend) resend.classList.toggle('hidden', !/confirm|verif/i.test(String(text || '')));
 }
 
 /* ---------- pilot profile modal: SWISS identity card (photo, full name, age, SimBrief ID) ---------- */
@@ -8401,6 +8403,7 @@ function setAuthMode(mode) {
     ? 'Register with your full name, date of birth, email and password to join the shared SWISS / Edelweiss / Helvetic fleet.'
     : 'Sign in with your pilot email and password to fly on the shared SWISS / Edelweiss / Helvetic fleet.';
   $('#auth-submit').textContent = signup ? 'Create profile' : 'Sign in';
+  $('#auth-resend')?.classList.add('hidden');
   // Registration asks for full name + date of birth so the identity card is accurate.
   $('#auth-identity-fields')?.classList.toggle('hidden', !signup);
   const full = $('#auth-form [name="full_name"]');
@@ -9039,6 +9042,22 @@ function bindEvents() {
     btn.addEventListener('click', () => setAuthMode(btn.dataset.authMode));
   });
   $('#auth-form')?.addEventListener('submit', submitAuthForm);
+  $('#auth-resend')?.addEventListener('click', async () => {
+    const email = String($('#auth-form')?.elements?.email?.value || '').trim().toLowerCase();
+    if (!email) {
+      setAuthStatus('Enter your email address first, then tap Resend verification email.', true);
+      $('#auth-form')?.elements?.email?.focus();
+      return;
+    }
+    try {
+      setAuthStatus('Sending verification email...');
+      const res = await api('/api/auth/resend', { method: 'POST', body: JSON.stringify({ email }) });
+      setAuthStatus(res.message || 'Verification email sent. Check your inbox and spam folder.', false, true);
+      toast('Verification email sent', 'ok');
+    } catch (e) {
+      setAuthStatus(e.message, true);
+    }
+  });
   $('#pilot-chip')?.addEventListener('click', openProfile);
   $('#signout-btn')?.addEventListener('click', signOutPilot);
 
