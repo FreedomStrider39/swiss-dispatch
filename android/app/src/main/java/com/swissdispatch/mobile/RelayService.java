@@ -181,6 +181,12 @@ public class RelayService extends Service {
         return "medium";
     }
 
+    static String puzzleKind(Context ctx) {
+        String v = RelayApi.prefs(ctx).getString("pref_puzzle_kind", "word");
+        if ("math".equals(v) || "word".equals(v)) return v;
+        return "word";
+    }
+
     static Uri soundUriForKey(Context ctx, String prefKey, int defaultType) {
         String v = RelayApi.prefs(ctx).getString(prefKey, "");
         if (v == null || v.isEmpty()) return RingtoneManager.getDefaultUri(defaultType);

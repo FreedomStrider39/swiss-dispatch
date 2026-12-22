@@ -110,7 +110,7 @@ function timingChip(f) {
 // (SCHEDULED / ACTIVE / COMPLETED) and back again, used on Home, Flights slips and My schedule.
 function statusTimingPill(f) {
   const status = f?.status || 'upcoming';
-  const statusLabel = STATUS_LABEL[status] || String(status).toUpperCase();
+  const statusLabel = liveFlightStatusLabel(f) || STATUS_LABEL[status] || String(status).toUpperCase();
   const timing = f?.timing || {};
   const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const timingCls = code === 'on_time' ? 'on-time' : code;
@@ -122,7 +122,9 @@ function statusTimingPill(f) {
   }
   // One face only: the label is swapped while the pill is fully faded out, so timing and status
   // can never overlap mid-transition.
-  return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" data-timing="${esc(timingLabel)}" data-status="${esc(statusLabel)}" title="Timing: ${esc(timingLabel)} · Status: ${esc(statusLabel)}" aria-label="Timing ${esc(timingLabel)}, status ${esc(statusLabel)}"><span class="st-face">${esc(timingLabel)}</span></span>`;
+  const showStatus = Boolean(state.pillShowStatus);
+  const face = showStatus ? statusLabel : timingLabel;
+  return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}${showStatus ? ' show-status' : ''}" data-st-cycle="1" data-timing="${esc(timingLabel)}" data-status="${esc(statusLabel)}" title="Timing: ${esc(timingLabel)} · Status: ${esc(statusLabel)}" aria-label="Timing ${esc(timingLabel)}, status ${esc(statusLabel)}"><span class="st-face">${esc(face)}</span></span>`;
 }
 
 // Every few seconds every cycling pill fades the current label out, swaps it (timing <-> status)
@@ -131,21 +133,24 @@ function cycleStatusPills() {
   if (uiSuspended()) return;
   const pills = $$('.st-pill[data-st-cycle]');
   if (!pills.length) return;
-  const target = !pills[0].classList.contains('show-status');
+  const target = !Boolean(state.pillShowStatus);
   pills.forEach((el) => el.classList.add('is-swapping'));
   setTimeout(() => {
-    pills.forEach((el) => {
-      if (!el.isConnected) return;
+    state.pillShowStatus = target;
+    const current = $$('.st-pill[data-st-cycle]');
+    current.forEach((el) => {
       const face = el.querySelector('.st-face');
       if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
       el.classList.toggle('show-status', target);
     });
     requestAnimationFrame(() => {
-      pills.forEach((el) => { if (el.isConnected) el.classList.remove('is-swapping'); });
+      $$('.st-pill[data-st-cycle]').forEach((el) => {
+        if (el.isConnected) el.classList.remove('is-swapping');
+      });
     });
   }, 230);
 }
-setInterval(cycleStatusPills, 4000);
+setInterval(cycleStatusPills, 3600);
 
 const DEFAULT_FORM_HINT = 'Enter the origin-local departure time on the 24-hour clock. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
 
@@ -182,6 +187,7 @@ const state = {
   mfHoldUntil: 0,
   mfMapHover: false,
   mfView: 'overview',  // My flight section: overview | departure | arrival
+  pillShowStatus: false, // shared face state for fading timing/status pills
   mfPerfPick: {},      // My flight PERF selected runway per flight/side
   selectedId: null,
   chainFilter: '',
@@ -210,6 +216,7 @@ const state = {
   polling: false,
   update: null,
   lastTrackerError: null,
+  trackerAlertDismissedKey: null,
   metar: null,
   simbriefPreview: null,
   airports: {},
@@ -2514,6 +2521,46 @@ function pickDefaultFlight(flights) {
   return null;
 }
 
+function trackerDisplayName() {
+  const name = String((state.tracker && state.tracker.name) || '').toLowerCase();
+  return name === 'volanta' ? 'Volanta' : 'ElevateX';
+}
+
+// ElevateX / Volanta must be running for the flight to be tracked. When a live flight exists
+// but the tracker is not returning any live states, show a clear pop-up asking to start it.
+function liveTrackerMissing() {
+  const tr = state.tracker || {};
+  if (tr.detected !== false) return null;
+  const live = (state.flights || []).filter((f) => f.status === 'live');
+  if (!live.length) return null;
+  const name = trackerDisplayName();
+  return { name, error: tr.error || '', live };
+}
+
+function syncTrackerAlert() {
+  const modal = $('#tracker-alert-modal');
+  if (!modal) return;
+  const info = liveTrackerMissing();
+  if (!info) {
+    modal.classList.add('hidden');
+    state.trackerAlertDismissedKey = null;
+    return;
+  }
+  const key = `${info.name}|${info.error}`;
+  if (state.trackerAlertDismissedKey === key) return;
+  const title = $('#tracker-alert-title');
+  const sub = $('#tracker-alert-sub');
+  const body = $('#tracker-alert-body');
+  if (title) title.textContent = 'Make sure the flight is active in ElevateX / Volanta!';
+  if (sub) sub.textContent = `${info.live[0].flight_number || 'Your flight'} cannot go until live tracking is detected.`;
+  if (body) {
+    body.innerHTML = `<p class="tracker-alert-main">Please start <b>ElevateX / Volanta</b> and make sure <b>this flight is active</b> in your tracker, connected to your simulator.</p>`
+      + `<p class="muted small">Dispatch needs ElevateX / Volanta live tracking to move the flight, follow your position and update progress. The flight stays on the ground until it is active and tracking is detected.</p>`
+      + (info.error ? `<p class="tracker-alert-error">${esc(info.error)}</p>` : '');
+  }
+  modal.classList.remove('hidden');
+}
+
 async function loadFlights({ force = false } = {}) {
   const qs = new URLSearchParams();
   if (force) qs.set('force_track', 'true');
@@ -2529,6 +2576,7 @@ async function loadFlights({ force = false } = {}) {
     const err = state.tracker.error || null;
     if (err && err !== state.lastTrackerError) toast(`Tracker: ${err}`);
     state.lastTrackerError = err;
+    syncTrackerAlert();
 
     if (!state.flights.some((f) => f.id === state.selectedId)) {
       state.selectedId = pickDefaultFlight(state.flights);
@@ -2745,12 +2793,14 @@ function legProgress(f) {
 
   // Not landed yet: parked at the start until the aircraft is actually airborne.
   // A planned ETD passing on the clock (or a gate/taxi state) must never move the plane.
-  const grounded = ['scheduled', 'boarding', 'taxi', 'on_stand', 'delayed', 'cancelled'].includes(status);
   const posGround = t && t.position && typeof t.position === 'object'
     ? t.position.on_ground
     : undefined;
+  const posGrounded = posGround === true || posGround === 1 || posGround === '1' || posGround === 'true';
+  const grounded = ['scheduled', 'boarding', 'taxi', 'on_stand', 'delayed', 'cancelled'].includes(status)
+    || posGrounded;
   const posAirborne = posGround === false || posGround === 0 || posGround === '0' || posGround === 'false';
-  const airborne = Number.isFinite(offMs) || status === 'airborne' || (posAirborne && !grounded);
+  const airborne = !grounded && (Number.isFinite(offMs) || status === 'airborne' || posAirborne);
   let startMs = NaN;
   if (Number.isFinite(offMs)) startMs = offMs;                  // actual take-off time
   else if (airborne && Number.isFinite(etdMs)) startMs = etdMs;  // airborne without an off time yet
@@ -3675,8 +3725,10 @@ function flightForecast(f, nowMs = Date.now()) {
   const oatC = Number(pos.oat_c);
   const vsFpm = Number(pos.vs_fpm);
   const hasPos = Number.isFinite(lat) && Number.isFinite(lon);
-  const airborne = !completed && (Number.isFinite(offMs) || trackStatus === 'airborne'
-    || (Number.isFinite(altFt) && pos.on_ground === 0));
+  const ogRawNow = pos.on_ground;
+  const onGroundNow = ogRawNow === true || ogRawNow === 1 || ogRawNow === '1' || ogRawNow === 'true';
+  const airborne = !completed && !onGroundNow && (Number.isFinite(offMs) || trackStatus === 'airborne'
+    || (Number.isFinite(altFt) && ogRawNow === 0));
   const out = {
     completed, airborne, hasPlan: fixes.length > 1,
     plannedEtaMs: Number.isFinite(etaPlannedMs) ? etaPlannedMs : NaN,
@@ -3839,6 +3891,13 @@ function flightForecast(f, nowMs = Date.now()) {
     taxiInS = Number.isFinite(pIn) && Number.isFinite(pOn) ? Math.max(0, (pIn - pOn) / 1000) : 0;
   }
   taxiInS = Math.max(0, taxiInS);
+  let taxiOutS = Number(plan.taxi_out_s);
+  if (!Number.isFinite(taxiOutS)) {
+    const pOut = plan.out_utc ? Date.parse(plan.out_utc) : NaN;
+    const pOff = plan.off_utc ? Date.parse(plan.off_utc) : NaN;
+    taxiOutS = Number.isFinite(pOut) && Number.isFinite(pOff) ? Math.max(0, (pOff - pOut) / 1000) : 0;
+  }
+  taxiOutS = Math.max(0, taxiOutS);
   let etaMs, todMs, todSource = '', todPassed = false, todInMin = NaN, todDistNm = NaN;
   let effectiveRatio = 1;
   if (usingLive) {
@@ -3868,11 +3927,21 @@ function flightForecast(f, nowMs = Date.now()) {
       }
     }
   } else {
-    etaMs = Number.isFinite(refOffMs) ? refOffMs + totalS * 1000 + taxiInS * 1000 : etaPlannedMs;
+    // Not airborne yet: shift the planned take-off for a delayed schedule or an actual
+    // pushback, so the forecast on-blocks time already reflects the departure delay.
+    let baseOffMs = refOffMs;
+    const outMs = t.out_utc ? Date.parse(t.out_utc) : NaN;
+    const etdMsNow = Date.parse(f?.etd_utc || '');
+    const takeoffCandidates = [];
+    if (Number.isFinite(refOffMs)) takeoffCandidates.push(refOffMs);
+    if (Number.isFinite(etdMsNow)) takeoffCandidates.push(etdMsNow + taxiOutS * 1000);
+    if (Number.isFinite(outMs)) takeoffCandidates.push(outMs + taxiOutS * 1000);
+    if (takeoffCandidates.length) baseOffMs = Math.max(...takeoffCandidates);
+    etaMs = Number.isFinite(baseOffMs) ? baseOffMs + totalS * 1000 + taxiInS * 1000 : etaPlannedMs;
     out.etaSource = 'plan';
     if (todIdx > 0) {
       todDistNm = todDNm;
-      todMs = Number.isFinite(refOffMs) ? refOffMs + Number(fixes[todIdx].t) * 1000 : NaN;
+      todMs = Number.isFinite(baseOffMs) ? baseOffMs + Number(fixes[todIdx].t) * 1000 : NaN;
       todSource = 'plan';
       todInMin = Number.isFinite(todMs) ? Math.max(0, (todMs - nowMs) / 60000) : NaN;
     }
@@ -5547,6 +5616,16 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
     }
     if (lowNear && Number.isFinite(agl) && agl <= 3000
       && (!Number.isFinite(gs) || gs < 300)) return 'approach';
+    // Still well below the planned cruise level: remain CLIMBING even during a brief
+    // level-off / shallow climb, until the aircraft actually reaches cruise altitude.
+    let cruiseAltFt = Number(flight?.ofp_plan?.briefing?.cruise_alt_ft);
+    const flMatch = /^FL\s*(\d{1,3})$/i.exec(String(flight?.flight_level || '').trim());
+    if (Number.isFinite(Number(flMatch && flMatch[1]))) cruiseAltFt = Number(flMatch[1]) * 100;
+    if (Number.isFinite(cruiseAltFt) && cruiseAltFt > 0
+      && ((Number.isFinite(alt) && alt < cruiseAltFt - 400)
+        || String(flight?.forecast?.stage || '').toUpperCase().startsWith('CLB'))) {
+      return 'climbing';
+    }
     return 'cruise';
   }
   // Outbound: PUSHBACK only from GSX's active pushback service. TAXI needs tracker evidence
@@ -5969,6 +6048,10 @@ function renderCountdownCard(f, { wide = false } = {}) {
         <div class="cd-main">
           <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'OFF-BLOCKS IN'}</span>
           <strong class="cd mono${isDone || isCancelled ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : isCancelled ? 'CANCELLED' : '--:--:--'}</strong>
+          <div class="cd-remaining" data-cd-remaining-wrap${isDone || isCancelled ? ' hidden' : ''}>
+            <span class="cd-label" data-cd-rem-label>FLIGHT TIME REMAINING</span>
+            <strong class="cd mono cd-rem" data-cd-remaining>--:--:--</strong>
+          </div>
         </div>
         <div class="cd-next">
           <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : 'STATUS'}</span>
@@ -7223,8 +7306,10 @@ function renderWatch() {
   if (!body || !banner || !badge) return;
 
   // The banner only carries tracker problems; the tracker name/time live in Live tracking.
-  banner.innerHTML = tracker.error
-    ? `<span class="badge red">tracker · ${esc(trackerName)}</span><span class="tracker-error">${esc(tracker.error)}</span>`
+  const missingName = tracker.detected === false ? (String(trackerName).toLowerCase() === 'volanta' ? 'Volanta' : 'ElevateX') : '';
+  const trName = tracker.error ? trackerName : (missingName || trackerName);
+  banner.innerHTML = (tracker.error || missingName)
+    ? `<span class="badge red">tracker ? ${esc(trName)}</span><span class="tracker-error">${esc(tracker.error || 'Please start ElevateX / Volanta and make sure the flight is active in your tracker!')}</span>`
     : '';
 
   if (!f) {
@@ -7370,8 +7455,8 @@ function tickCountdowns() {
       if (completed) labelEl.textContent = 'STATUS';
       else if (cancelled) labelEl.textContent = 'FLIGHT';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
-      else if (now < eta) labelEl.textContent = 'ON-BLOCKS IN';
-      else labelEl.textContent = 'ON-BLOCKS OVERDUE';
+      else if (now < eta) labelEl.textContent = 'SCHEDULED ON-BLOCKS IN';
+      else labelEl.textContent = 'SCHEDULED ON-BLOCKS OVERDUE';
     }
 
     // Milestones are never struck out just because the clock passed them: the OFP one is
@@ -7419,6 +7504,28 @@ function tickCountdowns() {
     const fid = Number(card.dataset.flightId);
     const flight = (state.flights || []).find((x) => x.id === fid);
     if (flight) {
+      // Wind / delay adjusted flight time remaining (live forecast on-blocks), shown below
+      // the scheduled on-blocks countdown once the flight is live or has left the gate.
+      const remWrap = card.querySelector('[data-cd-remaining-wrap]');
+      const remEl = card.querySelector('[data-cd-remaining]');
+      const remLabel = card.querySelector('[data-cd-rem-label]');
+      if (remWrap && remEl) {
+        const showRem = !completed && !cancelled && (leftBlocks || flight.status === 'live');
+        remWrap.hidden = !showRem;
+        if (showRem) {
+          const fcNow = flightForecast(flight, now);
+          let remMs = Number.isFinite(fcNow.etaMs) ? fcNow.etaMs - now : NaN;
+          if (!Number.isFinite(remMs)) remMs = Date.parse(flight.eta_utc || '') - now;
+          if (Number.isFinite(remMs)) {
+            const overdue = remMs < 0;
+            if (remLabel) remLabel.textContent = overdue ? 'FLIGHT TIME OVERDUE' : 'FLIGHT TIME REMAINING';
+            remEl.textContent = overdue ? `+${fmtDur(-remMs)}` : fmtDur(remMs);
+          } else {
+            if (remLabel) remLabel.textContent = 'FLIGHT TIME REMAINING';
+            remEl.textContent = '--:--:--';
+          }
+        }
+      }
       const changes = countdownTimeChanges(flight, now);
       const oTzF = flight.origin.tz || 'UTC';
       const dTzF = flight.dest.tz || 'UTC';
@@ -9945,6 +10052,17 @@ function bindEvents() {
   });
   $('#settings-modal').addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) closeSettings();
+  });
+  $('#tracker-alert-close')?.addEventListener('click', () => {
+    const info = liveTrackerMissing();
+    if (info) state.trackerAlertDismissedKey = `${info.name}|${info.error}`;
+    $('#tracker-alert-modal')?.classList.add('hidden');
+  });
+  $('#tracker-alert-settings')?.addEventListener('click', () => {
+    const info = liveTrackerMissing();
+    if (info) state.trackerAlertDismissedKey = `${info.name}|${info.error}`;
+    $('#tracker-alert-modal')?.classList.add('hidden');
+    openSettings();
   });
   $('#release-modal').addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) {

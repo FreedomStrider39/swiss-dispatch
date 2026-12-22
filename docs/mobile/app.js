@@ -18,6 +18,7 @@
     tod10: true, tod10_nm: 10, tod: true, approach: true, approach_min: 20, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
     aircraft: true, aircraft_min: 15, auto_update: false, battery_saver: true,
+    puzzle: false, puzzle_kind: 'word',
   };
   const PREF_OPTIONS = {
     digest: {
@@ -75,6 +76,8 @@
       const n = Number(out[opt.key]);
       if (!allowed.includes(n)) out[opt.key] = opt.default;
     }
+    if (out.puzzle_kind !== 'word' && out.puzzle_kind !== 'math') out.puzzle_kind = 'word';
+    out.puzzle = out.puzzle === true;
     return out;
   }
   const state = {
@@ -100,7 +103,8 @@
     profileHash: '',
     progressPrev: {},
     routePrev: null,
-    alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null },
+    pillShowStatus: false,
+    alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null, answer: '', kind: 'word' },
     todAlarmFired: {},
     pendingAlarm: false,
     pendingAlarmFlight: null,
@@ -205,6 +209,115 @@
   function airportName(ap) { return (ap && (ap.name || ap.city || ap.icao)) || 'N/A'; }
   function statusLabel(s) { return ({ live: 'LIVE', upcoming: 'Upcoming', completed: 'Completed', cancelled: 'Cancelled' }[s] || String(s || '')); }
   function timingLabel(t) { return t && t.label ? t.label : ({ on_time: 'ON TIME', early: 'EARLY', delayed: 'DELAYED', late: 'LATE' }[String(t && t.code || 'on_time')] || ''); }
+  function mobileGsxPhaseKind() {
+    const g = state.snap && state.snap.gsx;
+    if (!g || g.available === false) return '';
+    const p = String(g.phase || '').trim().toLowerCase();
+    if (!p) return '';
+    if (p === 'pushback' || p === 'push-back') return 'pushback';
+    if (p === 'taxiing' || p === 'taxi') return 'taxi';
+    if (p === 'airborne' || p === 'departing' || p === 'cruising') return 'air';
+    if (p === 'landing') return 'landing';
+    if (p === 'on blocks') return 'blocks';
+    if (['on stand', 'boarding', 'deboarding', 'refueling', 'catering', 'cleaning', 'lavatory',
+         'water', 'de-icing', 'services completed', 'gsx ready', 'gpu', 'jetway', 'stairs'].includes(p)) return 'stand';
+    return '';
+  }
+
+  function mobileNmBetween(lat1, lon1, lat2, lon2) {
+    const toRad = Math.PI / 180;
+    const p1 = lat1 * toRad, p2 = lat2 * toRad;
+    const dp = (lat2 - lat1) * toRad, dl = (lon2 - lon1) * toRad;
+    const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+    return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  function mobileFlightPhaseLabel(f, nowMs = Date.now()) {
+    const status = String((f && f.status) || 'upcoming');
+    if (status === 'completed') return 'COMPLETED';
+    if (status === 'cancelled') return 'CANCELLED';
+    const t = (f && f.track) || {};
+    const p = t.position || {};
+    const fc = (f && f.forecast) || {};
+    const g = mobileGsxPhaseKind();
+    const gsxRaw = String((state.snap && state.snap.gsx && state.snap.gsx.phase) || '').trim();
+    const track = String(t.status || '').toLowerCase();
+    const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+    const gs = num(p.gs_kt != null ? p.gs_kt : p.ground_speed_kt);
+    const vs = num(p.vs_fpm != null ? p.vs_fpm : p.vertical_speed_fpm);
+    const alt = num(p.alt_ft != null ? p.alt_ft : p.altitude_ft);
+    const lat = num(p.lat), lon = num(p.lon);
+    const ogRaw = p.on_ground;
+    const onGroundKnown = ogRaw === true || ogRaw === false || ogRaw === 0 || ogRaw === 1 || ogRaw === '0' || ogRaw === '1';
+    const onGround = ogRaw === true || ogRaw === 1 || ogRaw === '1' || ogRaw === 'true';
+    const outMs = t.out_utc ? Date.parse(t.out_utc) : NaN;
+    const offMs = t.off_utc ? Date.parse(t.off_utc) : NaN;
+    const onMs = t.on_utc ? Date.parse(t.on_utc) : NaN;
+    const inMs = t.in_utc ? Date.parse(t.in_utc) : NaN;
+    const TAKEOFF_MS = 45000;
+    const ROLLOUT_MS = 120000;
+    const landedCue = Number.isFinite(onMs) || track === 'landed' || g === 'landing' || g === 'blocks';
+    const airCue = Number.isFinite(offMs) || track === 'airborne' || landedCue || g === 'air'
+      || (onGroundKnown && !onGround);
+    const labels = {
+      on_stand: 'ON STAND', pushback: 'PUSHBACK', taxi_out: 'TAXI', takeoff: 'TAKEOFF',
+      climbing: 'CLIMBING', cruise: 'CRUISE', descent: 'DESCENT', approach: 'APPROACH',
+      landing: 'LANDING', taxi_in: 'TAXI', at_stand: 'AT STAND',
+    };
+    let phase = 'on_stand';
+    if (Number.isFinite(inMs) || track === 'in_block') phase = 'at_stand';
+    else if (onGround && !landedCue && Number.isFinite(gs) && gs > 50) phase = 'takeoff';
+    else if (landedCue || (onGround && airCue)) {
+      if (g === 'taxi') phase = 'taxi_in';
+      else if (g === 'stand' || g === 'blocks') phase = 'at_stand';
+      else if (Number.isFinite(onMs) && nowMs - onMs < ROLLOUT_MS) phase = (Number.isFinite(gs) && gs <= 30) ? 'taxi_in' : 'landing';
+      else if (track === 'landed' && !(Number.isFinite(gs) && gs <= 30)) phase = 'landing';
+      else if (onGround && Number.isFinite(gs) && gs > 50 && !Number.isFinite(onMs)) phase = 'landing';
+      else phase = 'taxi_in';
+    } else if (airCue) {
+      if (Number.isFinite(offMs) && nowMs - offMs < TAKEOFF_MS) {
+        phase = (Number.isFinite(vs) && vs <= 0) ? 'cruise' : 'takeoff';
+      } else {
+        let agl = Number.isFinite(alt) ? alt : NaN;
+        let distNm = NaN;
+        const dLat = Number(f && f.dest && f.dest.lat), dLon = Number(f && f.dest && f.dest.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(dLat) && Number.isFinite(dLon)) {
+          distNm = mobileNmBetween(lat, lon, dLat, dLon);
+        }
+        const lowNear = (Number.isFinite(agl) && agl <= 6000 && (!Number.isFinite(distNm) || distNm <= 35))
+          || (Number.isFinite(distNm) && distNm <= 15 && (!Number.isFinite(agl) || agl <= 12000));
+        if (Number.isFinite(vs) && vs <= -300) phase = lowNear ? 'approach' : 'descent';
+        else if (Number.isFinite(vs) && vs >= 300) phase = 'climbing';
+        else if (lowNear && Number.isFinite(agl) && agl <= 3000 && (!Number.isFinite(gs) || gs < 300)) phase = 'approach';
+        else {
+          let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
+          const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
+          if (Number.isFinite(Number(fl && fl[1]))) cruiseAlt = Number(fl[1]) * 100;
+          if (String(fc.stage || '').toUpperCase().startsWith('CLB')
+            || (Number.isFinite(cruiseAlt) && cruiseAlt > 0 && Number.isFinite(alt) && alt < cruiseAlt - 400)) phase = 'climbing';
+          else phase = 'cruise';
+        }
+      }
+    } else {
+      if (g === 'pushback') phase = 'pushback';
+      else if (Number.isFinite(outMs) || track === 'taxi') {
+        if (g !== 'stand') phase = (onGround && Number.isFinite(gs) && gs > 50) ? 'takeoff' : 'taxi_out';
+      } else if (onGround && Number.isFinite(gs) && gs > 50) phase = 'takeoff';
+    }
+    if (phase === 'on_stand') {
+      if (g === 'stand' && gsxRaw) return gsxRaw.toUpperCase();
+      if (status === 'live') return 'ON STAND';
+      return 'SCHEDULED';
+    }
+    return labels[phase] || phase.toUpperCase();
+  }
+
+  function flightStatusChip(f) {
+    const status = String((f && f.status) || 'upcoming');
+    if (status === 'cancelled') return '';
+    return `<span class="chip ${esc(status)}">${esc(statusLabel(status))}</span>`;
+  }
+
   function statusTimingPill(f) {
     const status = String((f && f.status) || 'upcoming');
     const timing = (f && f.timing) || {};
@@ -213,30 +326,35 @@
     const delay = Number(timing.delay_min || 0);
     const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
     const timingText = `${timingLabel(timing)}${suffix}`;
-    const statusText = statusLabel(status).toUpperCase();
+    const statusText = mobileFlightPhaseLabel(f);
     if (status === 'cancelled') {
       return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
     }
-    return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}" title="Timing: ${esc(timingText)} · Status: ${esc(statusText)}" aria-label="Timing ${esc(timingText)}, status ${esc(statusText)}"><span class="st-face">${esc(timingText)}</span></span>`;
+    const showStatus = Boolean(state.pillShowStatus);
+    const face = showStatus ? statusText : timingText;
+    return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}${showStatus ? ' show-status' : ''}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}" title="Timing: ${esc(timingText)} · Status: ${esc(statusText)}" aria-label="Timing ${esc(timingText)}, status ${esc(statusText)}"><span class="st-face">${esc(face)}</span></span>`;
   }
   function cycleStatusPills() {
     const pills = $$('.st-pill[data-st-cycle]');
     if (!pills.length) return;
-    const target = !pills[0].classList.contains('show-status');
+    const target = !Boolean(state.pillShowStatus);
     pills.forEach((el) => el.classList.add('is-swapping'));
     setTimeout(() => {
-      pills.forEach((el) => {
-        if (!el.isConnected) return;
+      state.pillShowStatus = target;
+      const current = $$('.st-pill[data-st-cycle]');
+      current.forEach((el) => {
         const face = el.querySelector('.st-face');
         if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
         el.classList.toggle('show-status', target);
       });
       requestAnimationFrame(() => {
-        pills.forEach((el) => { if (el.isConnected) el.classList.remove('is-swapping'); });
+        $$('.st-pill[data-st-cycle]').forEach((el) => {
+          if (el.isConnected) el.classList.remove('is-swapping');
+        });
       });
     }, 230);
   }
-  setInterval(cycleStatusPills, 4000);
+  setInterval(cycleStatusPills, 3600);
 
   // ---------- Supabase auth + REST ----------
   async function authRequest(path, body, method = 'POST') {
@@ -342,6 +460,7 @@
       state.syncAt = Date.now();
       state.syncError = '';
       syncNativeBridge();
+      syncTrackerAlertOverlay();
       if (isNativeApp() && snapshotHasOwnActive(snap)) {
         try { window.AndroidAlarm.ensureMonitoring?.(); } catch { /* ignore */ }
       }
@@ -428,6 +547,10 @@
               state.prefs[opt.key] = n;
               changed = true;
             }
+          }
+          if ((np.puzzle_kind === 'word' || np.puzzle_kind === 'math') && state.prefs.puzzle_kind !== np.puzzle_kind) {
+            state.prefs.puzzle_kind = np.puzzle_kind;
+            changed = true;
           }
           if (changed) savePrefs();
         }
@@ -590,10 +713,44 @@
     $('#pair-screen').classList.toggle('hidden', which !== 'pair');
     $('#app-shell').classList.toggle('hidden', which !== 'app');
   }
+  function liveTrackerMissing() {
+    const tr = (state.snap && state.snap.tracker) || null;
+    if (!tr || tr.detected !== false) return null;
+    const live = ownFlights().filter((f) => f.status === 'live');
+    if (!live.length) return null;
+    const name = String(tr.name || '').toLowerCase() === 'volanta' ? 'Volanta' : 'ElevateX';
+    return { name, error: tr.error || '', flights: live };
+  }
+  function syncTrackerAlertOverlay() {
+    const overlay = document.getElementById('tracker-alert-overlay');
+    if (!overlay) return;
+    if (!state.session || !state.pair) { overlay.classList.add('hidden'); return; }
+    const info = liveTrackerMissing();
+    if (!info) {
+      overlay.classList.add('hidden');
+      state.trackerAlertDismissedKey = null;
+      return;
+    }
+    const key = `${info.name}|${info.error}`;
+    if (state.trackerAlertDismissedKey === key) return;
+    const title = document.getElementById('mobile-tracker-alert-title');
+    const body = document.getElementById('mobile-tracker-alert-body');
+    const err = document.getElementById('mobile-tracker-alert-error');
+    const flt = info.flights[0] || {};
+    if (title) title.textContent = 'Make sure the flight is active in ElevateX / Volanta!';
+    if (body) body.textContent = `${flt.flight_number || 'Your flight'} cannot go until live tracking is detected. Please start ElevateX / Volanta and make sure this flight is active in your tracker, connected to your simulator.`;
+    if (err) {
+      if (info.error) { err.textContent = info.error; err.classList.remove('hidden'); }
+      else { err.textContent = ''; err.classList.add('hidden'); }
+    }
+    overlay.classList.remove('hidden');
+  }
+
   function render() {
     if (!state.session) { showScreen('auth'); return; }
     if (!state.pair) { showScreen('pair'); return; }
     showScreen('app');
+    syncTrackerAlertOverlay();
     updateTopProfile();
     const view = $('#view');
     if (!state.snap && !state.firstStateLoaded) {
@@ -739,6 +896,76 @@
       return state.alarm.ctx;
     } catch { return null; }
   }
+  function newPwaPuzzle() {
+    const kind = state.prefs.puzzle_kind === 'math' ? 'math' : 'word';
+    state.alarm.kind = kind;
+    const title = document.querySelector('#alarm-puzzle-title');
+    const q = document.querySelector('#alarm-puzzle-question');
+    const input = document.querySelector('#alarm-puzzle-input');
+    const err = document.querySelector('#alarm-puzzle-error');
+    if (err) err.textContent = '';
+    if (input) {
+      input.value = '';
+      input.setAttribute('inputmode', kind === 'math' ? 'numeric' : 'text');
+      input.setAttribute('placeholder', kind === 'math' ? 'Answer' : 'Type the word shown');
+      input.setAttribute('autocapitalize', kind === 'math' ? 'off' : 'characters');
+      try { input.focus(); } catch { /* ignore */ }
+    }
+    if (kind === 'math') {
+      const a = 11 + Math.floor(Math.random() * 19);
+      const b = 3 + Math.floor(Math.random() * 7);
+      const c = 2 + Math.floor(Math.random() * 5);
+      const d = 5 + Math.floor(Math.random() * 21);
+      state.alarm.answer = String((a + b) * c - d);
+      if (title) title.textContent = 'SOLVE THE MATHS PUZZLE TO STOP THE ALARM';
+      if (q) q.textContent = `(${a} + ${b}) x ${c} - ${d} = ?`;
+    } else {
+      const words = ['SWISS', 'CABIN', 'CLIMB', 'ZURICH', 'ALPINE', 'CLEARED', 'RUNWAY', 'DESCENT', 'ALTITUDE', 'APPROACH', 'CHECKLIST', 'DISPATCH', 'TAKEOFF', 'CROSSWIND'];
+      const word = words[Math.floor(Math.random() * words.length)];
+      state.alarm.answer = word;
+      if (title) title.textContent = 'TYPE THIS WORD TO STOP THE ALARM';
+      if (q) q.textContent = word;
+    }
+  }
+
+  function checkPwaPuzzle() {
+    const input = document.querySelector('#alarm-puzzle-input');
+    const err = document.querySelector('#alarm-puzzle-error');
+    const raw = String((input && input.value) || '').trim();
+    if (!raw) {
+      if (err) err.textContent = state.alarm.kind === 'math' ? 'Enter the answer to stop the alarm.' : 'Type the word shown to stop the alarm.';
+      return;
+    }
+    const ok = state.alarm.kind === 'math'
+      ? raw.replace(/\s+/g, '') === state.alarm.answer
+      : raw.toUpperCase() === state.alarm.answer;
+    if (!ok) {
+      newPwaPuzzle();
+      const errNow = document.querySelector('#alarm-puzzle-error');
+      if (errNow) errNow.textContent = 'Wrong answer - the alarm keeps ringing. A new challenge was generated.';
+      return;
+    }
+    stopAlarm();
+  }
+
+  function setupPwaAlarmChallenge() {
+    const puzzleOn = state.prefs.puzzle === true;
+    const puzzle = document.querySelector('#alarm-puzzle');
+    const slideWrap = document.querySelector('#alarm-slide-wrap');
+    const slide = document.querySelector('#alarm-slide');
+    const dismiss = document.querySelector('#alarm-dismiss');
+    if (dismiss) dismiss.classList.add('hidden');
+    if (puzzleOn) {
+      slideWrap?.classList.add('hidden');
+      puzzle?.classList.remove('hidden');
+      newPwaPuzzle();
+    } else {
+      puzzle?.classList.add('hidden');
+      slideWrap?.classList.remove('hidden');
+      if (slide) slide.value = '0';
+    }
+  }
+
   function startAlarm(payload = {}) {
     if (state.alarm.active) return;
     const title = payload.title || 'TOD reached - start descent';
@@ -750,6 +977,7 @@
     if (titleEl) titleEl.textContent = title.replace(/\s*-\s*start descent/i, '').trim() || 'TOD reached';
     if (bodyEl) bodyEl.textContent = body;
     if (timeEl) timeEl.textContent = fmtZ(new Date().toISOString());
+    setupPwaAlarmChallenge();
     $('#alarm-overlay')?.classList.remove('hidden');
     try {
       if (navigator.wakeLock && navigator.wakeLock.request) {
@@ -775,10 +1003,17 @@
     state.alarm.timer = null;
     state.alarm.active = false;
     state.alarm.flightId = null;
+    state.alarm.answer = '';
     try { navigator.vibrate?.(0); } catch { /* ignore */ }
     try { state.alarm.wakeLock?.release?.(); } catch { /* ignore */ }
     state.alarm.wakeLock = null;
     $('#alarm-overlay')?.classList.add('hidden');
+    try {
+      const slide = document.querySelector('#alarm-slide');
+      if (slide) slide.value = '0';
+      const input = document.querySelector('#alarm-puzzle-input');
+      if (input) input.value = '';
+    } catch { /* ignore */ }
     try {
       if (state.alarm.ctx) {
         const old = state.alarm.ctx;
@@ -805,7 +1040,7 @@
     }
   }
   function tickHomeCountdown() {
-    if (state.tab !== 'home' || document.hidden) return;
+    if (!['home', 'detail'].includes(state.tab) || document.hidden) return;
     const box = document.querySelector('.countdown-box');
     const f = state.tab === 'detail' ? findFlightAny(state.detailId) : pickHomeFlight();
     if (!box || !f) return;
@@ -819,6 +1054,25 @@
   }
 
   // ---------- Live tab ----------
+  function countdownForecastText(f, etaMs) {
+    const fc = f.forecast || {};
+    const src = fc.etaSource === 'live'
+      ? (fc.windAdjusted ? 'wind-adjusted live forecast' : 'live forecast')
+      : (fc.etaSource === 'actual' ? 'actual' : (fc.etaSource === 'tracker' ? 'tracker forecast' : 'SimBrief plan'));
+    const parts = [`Estimated on-blocks ${fmtMs(etaMs)}`, fmtMsLocal(etaMs, f.dest && f.dest.tz), src];
+    if (fc.todPassed) parts.push('TOD passed');
+    const wd = Number(fc.windDeltaKt);
+    if (Number.isFinite(wd) && Math.abs(wd) >= 3) parts.push(`${wd > 0 ? 'tailwind' : 'headwind'} ${Math.abs(Math.round(wd))} kt vs plan`);
+    return parts.join(' · ');
+  }
+  function countdownRemainingHtml(f, now, schedMs, extraClass = '') {
+    const fc = f.forecast || {};
+    let etaMs = Number(fc.etaMs);
+    if (!Number.isFinite(etaMs)) etaMs = schedMs;
+    const remMs = etaMs - now;
+    const overdue = remMs < 0;
+    return `<div class="countdown-secondary${extraClass ? ' ' + extraClass : ''}"><div class="countdown-label">${overdue ? 'Flight time overdue' : 'Flight time remaining'}</div><div class="countdown">${esc(fmtDuration(Math.abs(remMs)))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
+  }
   function countdownBlock(f) {
     const now = Date.now();
     const t = f.track || {};
@@ -829,19 +1083,30 @@
       const block = Number.isFinite(inMs) && Number.isFinite(offMs) ? `<div class="countdown-sub">Block time ${esc(fmtDuration(inMs - offMs, { short: true }))}</div>` : '';
       return `<div class="countdown-label">Flight complete</div><div class="countdown">${esc(t.in_utc ? fmtZ(t.in_utc) : 'Done')}</div>${block}`;
     }
-    if (f.status === 'cancelled') return `<div class="countdown-label">Flight cancelled</div><div class="countdown">—</div>`;
+    if (f.status === 'cancelled') return `<div class="countdown-label">Flight cancelled</div><div class="countdown">-</div>`;
     if (!t.off_utc) {
       const etd = Date.parse(f.etd_utc || '');
       const diff = etd - now;
       const late = diff < 0;
       const sub = f.status === 'live' ? 'Boarding / ground operations' : 'Scheduled departure';
-      return `<div class="countdown-label">${late ? 'ETD passed by' : (f.status === 'live' ? 'Off-blocks in' : 'Departure in')}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
+      const main = `<div class="countdown-label">${late ? 'ETD passed by' : (f.status === 'live' ? 'Off-blocks in' : 'Departure in')}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
+      if (f.status !== 'live') return main;
+      const schedMs = Date.parse(f.eta_utc || '');
+      const schedText = Number.isFinite(schedMs)
+        ? `<div class="countdown-secondary"><div class="countdown-label">${schedMs >= now ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue'}</div><div class="countdown">${esc(fmtDuration(Math.abs(schedMs - now)))}</div><div class="countdown-sub">Scheduled ETA ${esc(fmtMs(schedMs))} · ${esc(fmtMsLocal(schedMs, f.dest && f.dest.tz))}</div></div>`
+        : '';
+      return main + schedText + countdownRemainingHtml(f, now, schedMs, 'countdown-secondary-tight');
     }
-    const etaMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : Date.parse(f.eta_utc || '');
-    if (fc.todPassed && fc.todMs) {
-      return `<div class="countdown-label">Descent in progress</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · TOD passed</div>`;
-    }
-    return `<div class="countdown-label">Landing in</div><div class="countdown">${esc(fmtDuration(Math.max(0, etaMs - now)))}</div><div class="countdown-sub">ETA ${esc(fmtMs(etaMs))} · ${esc(fmtMsLocal(etaMs, f.dest && f.dest.tz))} · ${esc(fc.etaSource === 'live' ? 'live forecast' : (fc.etaSource === 'actual' ? 'actual' : 'SimBrief plan'))}</div>`;
+    const schedMs = Date.parse(f.eta_utc || '');
+    const fallbackMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : schedMs;
+    const schedDelta = Number.isFinite(schedMs) ? schedMs - now : NaN;
+    const schedLabel = !Number.isFinite(schedDelta) ? 'Scheduled on-blocks in'
+      : (schedDelta >= 0 ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue');
+    const schedVal = Number.isFinite(schedDelta) ? fmtDuration(Math.abs(schedDelta)) : '--';
+    const schedSub = Number.isFinite(schedMs)
+      ? `Scheduled ETA ${fmtMs(schedMs)} · ${fmtMsLocal(schedMs, f.dest && f.dest.tz)}${fc.todPassed ? ' · TOD passed' : ''}`
+      : 'On-blocks schedule unavailable';
+    return `<div class="countdown-label">${schedLabel}</div><div class="countdown">${esc(schedVal)}</div><div class="countdown-sub">${esc(schedSub)}</div>` + countdownRemainingHtml(f, now, fallbackMs);
   }
   function todayOpsHtml() {
     const mine = ownFlights().filter((f) => f.status !== 'cancelled');
@@ -965,7 +1230,7 @@
         <line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="rgba(255,255,255,0.25)" stroke-width="2.4" stroke-linecap="round" />
         ${pct > 0.05 ? `<line x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}" stroke="url(#${gradId})" stroke-width="3.2" stroke-linecap="round" />` : ''}
         <g class="rv-plane-group" data-flight="${esc(f.id)}" data-tx="${planeX.toFixed(1)}" data-ty="${y}" data-ang="90" data-pct="${pct.toFixed(2)}" transform="translate(${planeX.toFixed(1)} ${y}) rotate(90) scale(0.78) translate(-12 -12)">
-          <path d="${PLANE_PATH}" fill="#ffffff" stroke="#e60005" stroke-width="1.8" stroke-linejoin="round" />
+          <path d="${PLANE_PATH}" fill="#ffffff" stroke="none" />
         </g>
       </svg>
       <span class="rv-end start">${esc(iata(f.origin))}</span>
@@ -1158,7 +1423,7 @@
       <article class="hero-flight detail-progress-card">
         <div class="hero-top">
           <div class="chip-row">
-            ${statusTimingPill(f)}
+            ${flightStatusChip(f)}${statusTimingPill(f)}
           </div>
           <span class="mono small muted">${esc(ac.reg || '')}</span>
         </div>
@@ -1208,7 +1473,7 @@
       <article class="hero-flight">
         <div class="hero-top">
           <div class="chip-row">
-            ${statusTimingPill(f)}
+            ${flightStatusChip(f)}${statusTimingPill(f)}
           </div>
           <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
         </div>
@@ -1246,7 +1511,7 @@
     const arr = fmtZ(f.eta_utc);
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
-      <div class="fr-top"><b>${esc(f.flight_number)}</b>${statusTimingPill(f)}</div>
+      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
       <div class="fr-meta"><span class="mono">${esc(dep)} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
       <div class="fr-meta">${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
@@ -1469,7 +1734,18 @@
           <div><b>${esc(prefOptionValue('tod10'))} NM before TOD</b><small>Heads-up before top of descent</small>${prefOptionHtml('tod10')}</div>
           <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
         </div>
-        ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound and vibration. Snooze &amp; puzzle are available in the Android app.</div>'}
+        <div class="toggle-row">
+          <div><b>Puzzle to stop alarm</b><small>ON = solve a wake-up challenge while the alarm rings. OFF = normal slide-to-stop switch.</small></div>
+          <label class="switch"><input type="checkbox" data-pref="puzzle" ${state.prefs.puzzle === true ? 'checked' : ''} /><i></i></label>
+        </div>
+        ${state.prefs.puzzle === true ? `<div class="toggle-row">
+          <div><b>Puzzle type</b><small>Choose what you have to solve to silence the alarm</small></div>
+          <div class="pref-choice-row">
+            <button type="button" class="pref-choice${state.prefs.puzzle_kind !== 'math' ? ' active' : ''}" data-puzzle-kind="word">Type the word</button>
+            <button type="button" class="pref-choice${state.prefs.puzzle_kind === 'math' ? ' active' : ''}" data-puzzle-kind="math">Maths puzzle</button>
+          </div>
+        </div>` : '<div class="notice" style="margin-top:8px">Puzzle is OFF - the alarm rings with a normal <b>slide-to-stop</b> switch.</div>'}
+        ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound, vibration, slide-to-stop and word/maths puzzles.</div>'}
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
       </div>
 
@@ -2004,6 +2280,16 @@
         render();
       } else sendCommand('test_push');
     });
+    $$('[data-puzzle-kind]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.puzzleKind === 'math' ? 'math' : 'word';
+        state.prefs.puzzle_kind = kind;
+        savePrefs();
+        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        updatePrefsOnRelay().catch(() => {});
+        render();
+      });
+    });
     $$('[data-pref]', view).forEach((input) => {
       input.addEventListener('change', () => {
         state.prefs[input.dataset.pref] = input.checked;
@@ -2249,6 +2535,11 @@
     });
     $('#profile-btn')?.addEventListener('click', openProfileModal);
     $('#profile-close')?.addEventListener('click', closeProfileModal);
+    $('#tracker-alert-dismiss')?.addEventListener('click', () => {
+      const info = liveTrackerMissing();
+      if (info) state.trackerAlertDismissedKey = `${info.name}|${info.error}`;
+      $('#tracker-alert-overlay')?.classList.add('hidden');
+    });
     $('#profile-modal')?.addEventListener('click', (ev) => {
       if (ev.target === ev.currentTarget) closeProfileModal();
     });
@@ -2258,6 +2549,16 @@
 
     // Notification click from service worker
     $('#alarm-dismiss')?.addEventListener('click', stopAlarm);
+    $('#alarm-puzzle-submit')?.addEventListener('click', checkPwaPuzzle);
+    $('#alarm-puzzle-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); checkPwaPuzzle(); }
+    });
+    $('#alarm-slide')?.addEventListener('input', (ev) => {
+      if (Number(ev.target.value) >= 95) stopAlarm();
+    });
+    $('#alarm-slide')?.addEventListener('change', (ev) => {
+      if (state.alarm.active && Number(ev.target.value) < 95) ev.target.value = '0';
+    });
     $('#alarm-pause')?.addEventListener('click', () => {
       const fid = state.alarm.flightId != null ? state.alarm.flightId : (pickLiveFlight() ? pickLiveFlight().id : null);
       stopAlarm();

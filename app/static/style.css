@@ -1422,6 +1422,18 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   letter-spacing: 0.02em;
   line-height: 1.25;
 }
+.cd-remaining {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.22);
+}
+.cd-remaining[hidden] { display: none; }
+.cd-remaining .cd-rem {
+  margin-top: 2px;
+  font-size: 21px;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+}
 .cd-next {
   display: flex;
   flex-direction: column;
@@ -5760,9 +5772,10 @@ body { padding-bottom: 50px; }
 .st-pill.st-timing-on-time { --st-bg: var(--green-soft); --st-border: var(--green-line); --st-color: var(--green-ink); }
 .st-pill.st-timing-delayed { --st-bg: var(--amber-soft); --st-border: var(--amber-line); --st-color: var(--amber-ink); }
 .st-pill.st-timing-late { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
-.st-pill.show-status.st-status-live { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
-.st-pill.show-status.st-status-upcoming { --st-bg: var(--panel-2); --st-border: var(--line); --st-color: var(--ink-2); }
-.st-pill.show-status.st-status-completed { --st-bg: var(--bg); --st-border: var(--line); --st-color: var(--muted); }
+.st-pill.show-status { --st-bg: var(--panel-2); --st-border: var(--line-2); --st-color: var(--ink); }
+.st-pill.show-status.st-status-live { --st-bg: var(--panel-2); --st-border: var(--line-2); --st-color: var(--ink); }
+.st-pill.show-status.st-status-upcoming { --st-bg: var(--panel-2); --st-border: var(--line-2); --st-color: var(--ink); }
+.st-pill.show-status.st-status-completed { --st-bg: var(--panel-2); --st-border: var(--line-2); --st-color: var(--ink); }
 .st-pill.st-status-cancelled { --st-bg: var(--red-soft); --st-border: var(--red-line); --st-color: var(--red-dark); }
 
 /* ================= v0.4.6: thin vertical divider between flight number and route ================= */
@@ -6361,3 +6374,11 @@ body { padding-bottom: 50px; }
 .simbrief-tools-loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--panel); color: var(--muted); font-size: 12px; z-index: 2; }
 .simbrief-tools-loading[hidden] { display: none; }
 .simbrief-tools-foot { padding: 8px 14px; border-top: 1px solid var(--line); background: var(--panel); }
+
+.tracker-alert-card { max-width: 460px; }
+.tracker-alert-card .modal-head { display: block; }
+.tracker-alert-card .modal-head h2 { margin: 0 0 4px; line-height: 1.15; }
+.tracker-alert-card .modal-head p { margin: 0; }
+.tracker-alert-body { padding: 4px 0 2px; }
+.tracker-alert-main { margin: 0 0 8px; font-size: 15px; line-height: 1.45; color: var(--ink); }
+.tracker-alert-error { margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--red-soft); border: 1px solid var(--red-line); color: var(--red-dark); font-size: 12px; }

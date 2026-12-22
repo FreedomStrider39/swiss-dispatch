@@ -40,7 +40,7 @@ from . import metar as metar_service
 from .times import iso, now_utc, parse_iso
 from ..tracking import gsx as gsx_service
 from ..tracking.base import TrackerError
-from ..tracking.service import apply_gsx_in_block, poll_tracker
+from ..tracking.service import apply_gsx_in_block, poll_tracker, tracker_health
 
 PWA_URL = "https://freedomstrider39.github.io/swiss-dispatch/mobile/"
 TOKEN_KEY = "mobile_pair_token"
@@ -385,10 +385,12 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     gs_live = _num(pos.get("gs_kt"))
     alt_ft = _num(pos.get("alt_ft"))
     has_pos = math.isfinite(lat) and math.isfinite(lon)
-    airborne = (not completed) and (
+    og_raw = pos.get("on_ground")
+    on_ground_now = og_raw in (True, 1, "1", "true", "True")
+    airborne = (not completed) and (not on_ground_now) and (
         math.isfinite(off_ms)
         or track_status == "airborne"
-        or (math.isfinite(alt_ft) and pos.get("on_ground") in (0, "0", False))
+        or (math.isfinite(alt_ft) and og_raw in (0, "0", False))
     )
 
     out = {
@@ -570,6 +572,11 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         p_in, p_on = _ms(plan.get("in_utc")), _ms(plan.get("on_utc"))
         taxi_in_s = max(0.0, (p_in - p_on) / 1000.0) if math.isfinite(p_in) and math.isfinite(p_on) else 0.0
     taxi_in_s = max(0.0, taxi_in_s)
+    taxi_out_s = _num(plan.get("taxi_out_s"))
+    if not math.isfinite(taxi_out_s):
+        p_out, p_off = _ms(plan.get("out_utc")), _ms(plan.get("off_utc"))
+        taxi_out_s = max(0.0, (p_off - p_out) / 1000.0) if math.isfinite(p_out) and math.isfinite(p_off) else 0.0
+    taxi_out_s = max(0.0, taxi_out_s)
 
     eta_ms = tod_ms = float("nan")
     effective_ratio = 1.0
@@ -607,11 +614,23 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                 tod_source = "live"
                 tod_in_min = to_tod_s / 60.0
     else:
-        eta_ms = ref_off_ms + total_s * 1000.0 + taxi_in_s * 1000.0 if math.isfinite(ref_off_ms) else eta_planned_ms
+        # Not airborne yet: shift the planned take-off for a delayed schedule or an actual
+        # pushback, so the forecast on-blocks time already reflects the departure delay.
+        out_ms = _ms(t.get("out_utc"))
+        etd_now_ms = _ms(f.get("etd_utc"))
+        candidates = []
+        if math.isfinite(ref_off_ms):
+            candidates.append(ref_off_ms)
+        if math.isfinite(etd_now_ms):
+            candidates.append(etd_now_ms + taxi_out_s * 1000.0)
+        if math.isfinite(out_ms):
+            candidates.append(out_ms + taxi_out_s * 1000.0)
+        base_off_ms = max(candidates) if candidates else float("nan")
+        eta_ms = base_off_ms + total_s * 1000.0 + taxi_in_s * 1000.0 if math.isfinite(base_off_ms) else eta_planned_ms
         out["etaSource"] = "plan"
         if tod_idx > 0:
             tod_dist_nm = tod_d_nm
-            tod_ms = ref_off_ms + _num(fixes[tod_idx].get("t")) * 1000.0 if math.isfinite(ref_off_ms) else float("nan")
+            tod_ms = base_off_ms + _num(fixes[tod_idx].get("t")) * 1000.0 if math.isfinite(base_off_ms) else float("nan")
             tod_source = "plan"
             tod_in_min = max(0.0, (tod_ms - now_ms) / 60000.0) if math.isfinite(tod_ms) else float("nan")
     out["gsRatio"] = effective_ratio if math.isfinite(effective_ratio) else 1.0
@@ -716,10 +735,15 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         and math.isfinite(along_nm)
     ):
         progress = max(0.0, min(1.0, along_nm / total_nm))
-    elif status == "upcoming":
-        progress = 0.0
     else:
         progress = 0.0
+    # On the ground the route progress has not started: never report flown distance/nm
+    # to the phone until the aircraft is actually airborne.
+    if not landed_or_done and not fc.get("airborne"):
+        fc["alongNm"] = 0.0
+        fc["flownNm"] = 0.0
+        if math.isfinite(total_nm) and total_nm > 0:
+            fc["remainingNm"] = total_nm
     return _clean({
         "id": f.get("id"),
         "flight_number": f.get("flight_number"),
@@ -982,6 +1006,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "profile_hash": profile_hash,
         "vapid_public_key": public_b64,
         "flights": flight_snaps,
+        "tracker": tracker_health(),
         "gsx": {
             "available": bool(gsx.get("available")),
             "phase": gsx.get("phase") or "",

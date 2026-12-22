@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 from ..db import rows
@@ -384,12 +385,70 @@ def apply_gsx_in_block(
     return event
 
 
+# Last tracker observation, shared by the desktop UI and the mobile snapshot so both can
+# tell the pilot when ElevateX / Volanta is not running (no live states in the feed).
+TRACKER_SIGNAL_WINDOW_SEC = 90.0
+_TRACKER_HEALTH: dict = {
+    "name": "",
+    "last_poll_utc": None,
+    "last_poll_mono": 0.0,
+    "last_state_utc": None,
+    "last_state_mono": 0.0,
+    "last_states": 0,
+    "error": None,
+}
+
+
+def reset_tracker_health() -> None:
+    _TRACKER_HEALTH.update({
+        "name": "", "last_poll_utc": None, "last_poll_mono": 0.0,
+        "last_state_utc": None, "last_state_mono": 0.0, "last_states": 0, "error": None,
+    })
+
+
+def _record_tracker(name: str, states: int, error: str | None, now: datetime) -> None:
+    if _TRACKER_HEALTH.get("name") != name:
+        reset_tracker_health()
+        _TRACKER_HEALTH["name"] = name
+    mono = time.monotonic()
+    _TRACKER_HEALTH["last_poll_utc"] = iso(now)
+    _TRACKER_HEALTH["last_poll_mono"] = mono
+    _TRACKER_HEALTH["last_states"] = int(states or 0)
+    _TRACKER_HEALTH["error"] = error
+    if error is None and states:
+        _TRACKER_HEALTH["last_state_utc"] = iso(now)
+        _TRACKER_HEALTH["last_state_mono"] = mono
+
+
+def tracker_health() -> dict:
+    """Whether the selected tracker recently returned live states (i.e. is running)."""
+    rec = dict(_TRACKER_HEALTH)
+    fresh = bool(
+        rec.get("last_state_mono")
+        and (time.monotonic() - float(rec["last_state_mono"])) <= TRACKER_SIGNAL_WINDOW_SEC
+    )
+    detected = bool(rec.get("name") and not rec.get("error") and fresh)
+    return {
+        "name": rec.get("name") or "",
+        "detected": detected,
+        "last_poll_utc": rec.get("last_poll_utc"),
+        "last_state_utc": rec.get("last_state_utc"),
+        "last_states": int(rec.get("last_states") or 0),
+        "error": rec.get("error"),
+    }
+
+
 async def poll_tracker(
     conn: sqlite3.Connection, aircraft: dict, now: datetime | None = None
 ) -> dict:
     now = now or now_utc()
     tracker = get_tracker(runtime_settings.tracker_name(conn))
-    states = await tracker.get_states(conn, aircraft, now)
+    try:
+        states = await tracker.get_states(conn, aircraft, now)
+    except TrackerError as exc:
+        _record_tracker(tracker.name, 0, str(exc), now)
+        raise
+    _record_tracker(tracker.name, len(states), None, now)
     events = []
     for state in states:
         event = apply_state(conn, aircraft, state, now)

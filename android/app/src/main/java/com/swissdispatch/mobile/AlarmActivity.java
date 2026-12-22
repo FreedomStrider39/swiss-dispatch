@@ -25,6 +25,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -45,11 +46,15 @@ public class AlarmActivity extends Activity {
     private Object flightId;
     private JSONObject alarmInfo = new JSONObject();
     private LinearLayout puzzleBox;
+    private LinearLayout slideBox;
+    private TextView puzzleTitle;
     private TextView puzzleQuestion;
     private TextView puzzleError;
     private EditText puzzleInput;
+    private SeekBar slideToStop;
     private Button stopButton;
     private String puzzleWord = "";
+    private int puzzleAnswer = 0;
     private int puzzlesRemaining = 1;
     private final Random random = new Random();
 
@@ -80,8 +85,6 @@ public class AlarmActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                 | WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
         String flt = "Flight";
         String origin = "N/A";
@@ -177,8 +180,44 @@ public class AlarmActivity extends Activity {
             }
         });
         root.addView(stopButton);
+        stopButton.setVisibility(View.GONE);
 
-        // Puzzle challenge (hidden until STOP is pressed when puzzle mode is enabled).
+        // Normal slide-to-stop control (shown when puzzle mode is OFF).
+        slideBox = new LinearLayout(this);
+        slideBox.setOrientation(LinearLayout.VERTICAL);
+        slideBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        slideBox.setPadding(dp(4), dp(4), dp(4), dp(10));
+        TextView slideLabel = new TextView(this);
+        slideLabel.setText("SLIDE TO STOP ALARM");
+        slideLabel.setTextColor(0xFFFF8F92);
+        slideLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        slideLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        slideLabel.setLetterSpacing(0.1f);
+        slideLabel.setGravity(Gravity.CENTER);
+        slideLabel.setPadding(0, 0, 0, dp(10));
+        slideBox.addView(slideLabel);
+        slideToStop = new SeekBar(this);
+        slideToStop.setMax(100);
+        slideToStop.setProgress(0);
+        slideToStop.setPadding(dp(8), dp(8), dp(8), dp(8));
+        slideToStop.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && progress >= 95) {
+                    stopAlarm();
+                    finish();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                if (seekBar.getProgress() < 95 && !stopped) seekBar.setProgress(0);
+            }
+        });
+        slideBox.addView(slideToStop);
+        if (!puzzleOn) slideBox.setVisibility(View.VISIBLE); else slideBox.setVisibility(View.GONE);
+        root.addView(slideBox);
+
+        // Puzzle challenge (shown immediately while ringing when puzzle mode is enabled).
         puzzleBox = new LinearLayout(this);
         puzzleBox.setOrientation(LinearLayout.VERTICAL);
         puzzleBox.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -194,7 +233,7 @@ public class AlarmActivity extends Activity {
         puzzleBox.setLayoutParams(boxLp);
         puzzleBox.setVisibility(View.GONE);
 
-        TextView puzzleTitle = new TextView(this);
+        puzzleTitle = new TextView(this);
         puzzleTitle.setText("TYPE THE WORD BELOW TO SWITCH OFF THE ALARM");
         puzzleTitle.setTextColor(0xFFFF8F92);
         puzzleTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
@@ -294,8 +333,8 @@ public class AlarmActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(puzzleOn
-                ? "Type the exact word shown above to switch off the alarm. A wrong word changes the word and keeps the alarm ringing."
-                : "Sound and vibration loop until you stop or snooze the alarm.");
+                ? "Solve the challenge shown above to switch off the alarm. A wrong answer keeps the alarm ringing."
+                : "Slide the red control all the way to the right to switch off the alarm, or use Snooze.");
         hint.setTextColor(0xFF8E99A8);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         hint.setGravity(Gravity.CENTER);
@@ -321,14 +360,21 @@ public class AlarmActivity extends Activity {
     }
 
     private void showPuzzle() {
-        stopButton.setVisibility(View.GONE);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (slideBox != null) slideBox.setVisibility(View.GONE);
+        if (stopButton != null) stopButton.setVisibility(View.GONE);
         puzzleBox.setVisibility(View.VISIBLE);
         String level = RelayService.puzzleLevel(this);
         puzzlesRemaining = "hard".equals(level) ? 2 : 1;
-        newWord();
+        newPuzzle();
     }
 
-    private void newWord() {
+    private void newPuzzle() {
+        if ("math".equals(RelayService.puzzleKind(this))) newMathPuzzle(); else newWordPuzzle();
+    }
+
+    private void newWordPuzzle() {
         String level = RelayService.puzzleLevel(this);
         String[] easy = {"SWISS", "CABIN", "CLIMB", "ZURICH", "ALPINE", "CLEARED", "RUNWAY"};
         String[] medium = {"DESCENT", "ALTITUDE", "BOARDING", "APPROACH", "CHECKLIST", "DISPATCH", "TAXIWAY", "HEADING"};
@@ -337,28 +383,77 @@ public class AlarmActivity extends Activity {
         if ("hard".equals(level)) pool = hard;
         else if (!"easy".equals(level)) pool = medium;
         puzzleWord = pool[random.nextInt(pool.length)];
-        String prefix = puzzlesRemaining > 1 ? "(" + puzzlesRemaining + " words to type) " : "";
-        puzzleQuestion.setText(prefix + puzzleWord);
+        puzzleQuestion.setText(puzzlesRemaining > 1 ? "(" + puzzlesRemaining + " words to type) " + puzzleWord : puzzleWord);
+        puzzleTitle.setText("TYPE THE WORD BELOW TO SWITCH OFF THE ALARM");
+        puzzleInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        puzzleInput.setHint("Type the word");
+        puzzleError.setText("");
+        puzzleInput.setText("");
+        puzzleInput.requestFocus();
+    }
+
+    private void newMathPuzzle() {
+        String level = RelayService.puzzleLevel(this);
+        String question;
+        if ("easy".equals(level)) {
+            int a = 10 + random.nextInt(40);
+            int b = 10 + random.nextInt(40);
+            puzzleAnswer = a + b;
+            question = a + " + " + b;
+        } else if ("hard".equals(level)) {
+            int a = 11 + random.nextInt(19);
+            int b = 3 + random.nextInt(7);
+            int c = 2 + random.nextInt(5);
+            int d = 5 + random.nextInt(21);
+            puzzleAnswer = (a + b) * c - d;
+            question = "(" + a + " + " + b + ") x " + c + " - " + d;
+        } else {
+            int a = 3 + random.nextInt(10);
+            int b = 3 + random.nextInt(10);
+            int c = 5 + random.nextInt(26);
+            puzzleAnswer = a * b + c;
+            question = a + " x " + b + " + " + c;
+        }
+        puzzleQuestion.setText((puzzlesRemaining > 1 ? "(" + puzzlesRemaining + " to solve) " : "") + question + " = ?");
+        puzzleTitle.setText("SOLVE THE MATHS PUZZLE TO SWITCH OFF THE ALARM");
+        puzzleInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        puzzleInput.setHint("Answer");
         puzzleError.setText("");
         puzzleInput.setText("");
         puzzleInput.requestFocus();
     }
 
     private void checkPuzzle() {
-        String raw = puzzleInput.getText() == null ? "" : puzzleInput.getText().toString().trim().toUpperCase();
+        String raw = puzzleInput.getText() == null ? "" : puzzleInput.getText().toString().trim();
         if (raw.isEmpty()) {
-            puzzleError.setText("Type the word shown to stop the alarm.");
+            puzzleError.setText("math".equals(RelayService.puzzleKind(this))
+                    ? "Enter the answer to stop the alarm." : "Type the word shown to stop the alarm.");
             return;
         }
-        if (!raw.equals(puzzleWord)) {
-            puzzleError.setText("Wrong word - the alarm keeps ringing. A new word was generated.");
-            newWord();
+        boolean correct;
+        if ("math".equals(RelayService.puzzleKind(this))) {
+            int value;
+            try {
+                value = Integer.parseInt(raw);
+            } catch (Exception e) {
+                puzzleError.setText("Enter a number to stop the alarm.");
+                return;
+            }
+            correct = value == puzzleAnswer;
+        } else {
+            correct = raw.toUpperCase().equals(puzzleWord);
+        }
+        if (!correct) {
+            newPuzzle();
+            puzzleError.setText("Wrong answer - the alarm keeps ringing. A new challenge was generated.");
             return;
         }
         puzzlesRemaining -= 1;
         if (puzzlesRemaining > 0) {
-            puzzleError.setText("Correct! Type one more word to switch off the alarm.");
-            newWord();
+            newPuzzle();
+            puzzleError.setText("Correct! Solve one more to switch off the alarm.");
             return;
         }
         stopAlarm();

@@ -336,6 +336,11 @@ public class MainActivity extends Activity {
                 }
                 if (o.has("auto_update")) ed.putBoolean("pref_auto_update", o.optBoolean("auto_update", false));
                 if (o.has("battery_saver")) ed.putBoolean("pref_battery_saver", o.optBoolean("battery_saver", true));
+                if (o.has("puzzle")) ed.putBoolean("pref_puzzle", o.optBoolean("puzzle", false));
+                if (o.has("puzzle_kind")) {
+                    String pk = o.optString("puzzle_kind", "word");
+                    if ("math".equals(pk) || "word".equals(pk)) ed.putString("pref_puzzle_kind", pk);
+                }
                 ed.apply();
             } catch (Exception ignored) {
             }
@@ -354,6 +359,8 @@ public class MainActivity extends Activity {
                 }
                 o.put("auto_update", RelayApi.prefs(MainActivity.this).getBoolean("pref_auto_update", false));
                 o.put("battery_saver", RelayApi.prefs(MainActivity.this).getBoolean("pref_battery_saver", true));
+                o.put("puzzle", RelayService.puzzleEnabled(MainActivity.this));
+                o.put("puzzle_kind", RelayService.puzzleKind(MainActivity.this));
                 o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
             } catch (Exception ignored) {
             }

@@ -31,7 +31,7 @@ from .services import simbrief as simbrief_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
 from .tracking import gsx as gsx_service
 from .tracking.base import TrackerError, reset_trackers
-from .tracking.service import apply_gsx_in_block, poll_tracker
+from .tracking.service import apply_gsx_in_block, poll_tracker, reset_tracker_health, tracker_health
 from .version import app_version
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -851,12 +851,21 @@ async def get_flights(
             floor = floors[-1] if floors else None
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
+    health = tracker_health()
+    health["name"] = tracker_name
+    if tracker_error:
+        health["error"] = tracker_error
+        health["detected"] = False
     return {
         "now_utc": iso(clock),
         "flights": items,
         "filing_floor": floor,
         "filing_floors": floors,
-        "tracker": {"name": tracker_name, "events": tracker_events, "error": tracker_error},
+        "tracker": {
+            **health,
+            "events": tracker_events,
+            "error": health.get("error") or tracker_error,
+        },
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
     }
 
@@ -1196,6 +1205,7 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 set_setting(conn, key, text)
         _last_track.clear()  # a new tracker selection should apply immediately
         reset_trackers()
+        reset_tracker_health()
         if (
             updates.get("pilot_name")
             and cloud_service.configured()

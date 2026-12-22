@@ -172,9 +172,30 @@
       <h2 id="alarm-title">TOD reached</h2>
       <p id="alarm-body">Start descent now.</p>
       <div class="alarm-time mono" id="alarm-time"></div>
-      <button type="button" id="alarm-dismiss" class="btn primary block">Stop alarm</button>
+      <div id="alarm-puzzle" class="alarm-puzzle hidden">
+        <div id="alarm-puzzle-title" class="alarm-puzzle-label">TYPE THIS WORD TO STOP THE ALARM</div>
+        <div id="alarm-puzzle-question" class="alarm-puzzle-question mono"></div>
+        <input id="alarm-puzzle-input" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" class="alarm-puzzle-input" placeholder="Type the word shown" />
+        <div id="alarm-puzzle-error" class="alarm-puzzle-error"></div>
+        <button type="button" id="alarm-puzzle-submit" class="btn primary block">Unlock alarm</button>
+      </div>
+      <div id="alarm-slide-wrap" class="alarm-slide-wrap">
+        <div class="alarm-slide-label">SLIDE TO STOP ALARM</div>
+        <input id="alarm-slide" type="range" min="0" max="100" value="0" step="1" aria-label="Slide to stop alarm" />
+      </div>
+      <button type="button" id="alarm-dismiss" class="btn primary block hidden">Stop alarm</button>
       <button type="button" id="alarm-pause" class="btn ghost block">Pause MSFS</button>
       <div class="alarm-hint">Sound and vibration loop until you stop the alarm. Keep LX Dispatch open in the foreground for the full alarm.</div>
+    </div>
+  </div>
+
+  <div id="tracker-alert-overlay" class="tracker-alert-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="mobile-tracker-alert-title">
+    <div class="tracker-alert-card">
+      <div class="alarm-badge"><span class="alarm-pulse"></span>LX DISPATCH &middot; LIVE TRACKING</div>
+      <h2 id="mobile-tracker-alert-title">Please start ElevateX!</h2>
+      <p id="mobile-tracker-alert-body"></p>
+      <p id="mobile-tracker-alert-error" class="tracker-alert-error hidden"></p>
+      <button type="button" id="tracker-alert-dismiss" class="btn primary block">OK</button>
     </div>
   </div>
 

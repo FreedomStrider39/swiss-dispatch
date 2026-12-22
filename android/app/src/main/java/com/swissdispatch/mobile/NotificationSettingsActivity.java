@@ -88,7 +88,8 @@ public class NotificationSettingsActivity extends Activity {
                 new int[]{5, 10, 15, 20}, " min", 5);
         addIntChoiceRow(root, "Maximum snoozes", "Maximum times you can snooze this alarm", "pref_snooze_max",
                 new int[]{1, 2, 3, 5}, "", 3);
-        addSwitchRow(root, "Puzzle to stop alarm", "When the alarm rings, type the word shown on screen to switch it off", "pref_puzzle", false);
+        addSwitchRow(root, "Puzzle to stop alarm", "OFF = normal slide-to-stop switch. ON = solve the selected challenge while the alarm rings", "pref_puzzle", false);
+        addPuzzleKindRow(root);
         addPuzzleLevelRow(root);
         addSwitchRow(root, "Vibration", "Vibrate for notifications and the TOD alarm", "pref_vibrate", true);
 
@@ -171,6 +172,7 @@ public class NotificationSettingsActivity extends Activity {
             }
             ed.putBoolean("pref_vibrate", true);
             ed.putBoolean("pref_puzzle", false);
+            ed.putString("pref_puzzle_kind", "word");
             ed.putString("pref_puzzle_level", "medium");
             ed.putInt("pref_snooze_min", 5);
             ed.putInt("pref_snooze_max", 3);
@@ -335,6 +337,38 @@ public class NotificationSettingsActivity extends Activity {
         root.addView(row);
     }
 
+    private void addPuzzleKindRow(LinearLayout root) {
+        final String[] kinds = {"word", "math"};
+        LinearLayout row = rowContainer();
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText("Puzzle type");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        texts.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("Type the displayed word, or solve a maths puzzle");
+        sub.setTextColor(0xFF9AA6B6);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        texts.addView(sub);
+        row.addView(texts);
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setText("word".equals(RelayService.puzzleKind(this)) ? "Type the word" : "Maths puzzle");
+        btn.setOnClickListener(v -> {
+            String cur = RelayService.puzzleKind(this);
+            String next = "word".equals(cur) ? "math" : "word";
+            RelayApi.prefs(this).edit().putString("pref_puzzle_kind", next).apply();
+            btn.setText("word".equals(next) ? "Type the word" : "Maths puzzle");
+        });
+        row.addView(btn);
+        root.addView(row);
+    }
+
     private void addPuzzleLevelRow(LinearLayout root) {
         final String[] levels = {"easy", "medium", "hard"};
         LinearLayout row = rowContainer();
@@ -348,7 +382,7 @@ public class NotificationSettingsActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         texts.addView(title);
         TextView sub = new TextView(this);
-        sub.setText("Easy = short word - Medium = longer word - Hard = two words in a row");
+        sub.setText("Word: easy = short, medium = longer, hard = two words. Maths: hard = two puzzles");
         sub.setTextColor(0xFF9AA6B6);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         texts.addView(sub);

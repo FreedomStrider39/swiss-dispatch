@@ -681,6 +681,20 @@
     </div>
   </div>
 
+  <div id="tracker-alert-modal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="tracker-alert-title">
+    <div class="modal-card tracker-alert-card">
+      <header class="modal-head">
+        <h2 id="tracker-alert-title">Start your flight tracker</h2>
+        <p id="tracker-alert-sub" class="muted small"></p>
+      </header>
+      <div id="tracker-alert-body" class="tracker-alert-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost small" id="tracker-alert-settings">Open settings</button>
+        <button type="button" class="btn primary small" id="tracker-alert-close">OK</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
