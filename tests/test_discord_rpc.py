@@ -1,0 +1,127 @@
+import json
+import struct
+import time
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services.discord_rpc import DiscordIPC, IDLE_LINES, build_activity, idle_activity
+
+
+def _frame(opcode: int, payload: dict) -> bytes:
+    body = json.dumps(payload).encode("utf-8")
+    return struct.pack("<II", opcode, len(body)) + body
+
+
+class FakePipe:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.pending = bytearray()
+        self.writes = bytearray()
+
+    def write(self, data):
+        self.writes.extend(data)
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def read(self, size):
+        while len(self.pending) < size and self.chunks:
+            self.pending.extend(self.chunks.pop(0))
+        out = bytes(self.pending[:size])
+        del self.pending[:size]
+        return out
+
+
+def _live_flight():
+    return {
+        "id": 7,
+        "flight_number": "LX1165",
+        "status": "live",
+        "etd_utc": "2026-12-22T11:30:00Z",
+        "eta_utc": "2026-12-22T16:00:00Z",
+        "origin": {"icao": "EDDS", "iata": "STR"},
+        "dest": {"icao": "LSZH", "iata": "ZRH"},
+        "aircraft": {"reg": "HB-JCG"},
+        "gates": {"departure": "14", "arrival": "A9"},
+        "timing": {"code": "on_time", "label": "ON TIME"},
+        "track": {
+            "status": "airborne",
+            "off_utc": "2026-12-22T11:34:00Z",
+            "position": {"on_ground": 0},
+        },
+        "ofp_plan": {
+            "taxi_in_s": 600,
+            "fixes": [
+                {"id": "STR", "d": 0, "t": 0, "lat": 48.69, "lon": 9.22, "st": "CLB"},
+                {"id": "MID", "d": 75, "t": 900, "lat": 49.5, "lon": 6.0, "st": "CRZ"},
+                {"id": "ZRH", "d": 150, "t": 1800, "lat": 47.46, "lon": 8.55, "st": "DSC"},
+            ],
+        },
+    }
+
+
+def test_discord_live_activity_has_operating_status_and_gate():
+    now = time.time() * 1000
+    act = build_activity([_live_flight()], now)
+    assert act["details"].startswith("Operating LX1165")
+    assert "STR → ZRH" in act["details"]
+    assert "Gate 14 → A9" in act["state"]
+    assert "ON TIME" in act["state"]
+    assert "ETA " in act["state"]
+    assert act["assets"]["large_image"] == "swiss_dispatch"
+    assert act["timestamps"]["end"] > now / 1000
+
+
+def test_discord_idle_lines_rotate_when_no_live_flight():
+    a = idle_activity(0)
+    b = idle_activity(45000)
+    assert a["details"] == "SWISS Dispatch"
+    assert a["state"] == IDLE_LINES[0]
+    assert b["state"] == IDLE_LINES[1]
+    upcoming = {**_live_flight(), "status": "upcoming"}
+    no_live = build_activity([upcoming], 0)
+    assert no_live["details"] == "SWISS Dispatch"
+    assert no_live["state"] == IDLE_LINES[0]
+
+
+def test_discord_ipc_handshake_and_set_activity_framing():
+    ready = _frame(1, {"cmd": "DISPATCH", "evt": "READY", "data": {}})
+    reply = _frame(1, {"cmd": "SET_ACTIVITY", "evt": None, "data": {}})
+    fake = FakePipe([ready, reply, reply])
+    client = DiscordIPC("1584984932093006016")
+    client._open_pipe = lambda: (setattr(client, "_fh", fake) or True)
+    client.connect()
+    activity = {"details": "Operating LX1165", "state": "CRUISE · GATE 14"}
+    client.set_activity(activity)
+    client.set_activity(None)
+
+    frames = []
+    data = bytes(fake.writes)
+    offset = 0
+    while offset < len(data):
+        opcode, length = struct.unpack_from("<II", data, offset)
+        offset += 8
+        payload = json.loads(data[offset:offset + length].decode("utf-8"))
+        offset += length
+        frames.append((opcode, payload))
+    assert frames[0][0] == 0
+    assert frames[0][1] == {"v": 1, "client_id": "1584984932093006016"}
+    assert frames[1][0] == 1 and frames[1][1]["cmd"] == "SET_ACTIVITY"
+    assert frames[1][1]["args"]["activity"] == activity
+    assert frames[2][1]["cmd"] == "SET_ACTIVITY"
+    assert "activity" not in frames[2][1]["args"]
+
+
+def test_discord_rpc_settings_toggle():
+    with TestClient(app) as client:
+        data = client.get("/api/settings").json()
+        assert data["discord_rpc"] is True
+        assert data["discord_rpc_status"]["client_id"] == "1584984932093006016"
+        off = client.patch("/api/settings", json={"discord_rpc": False})
+        assert off.status_code == 200
+        assert off.json()["discord_rpc"] is False
+        on = client.patch("/api/settings", json={"discord_rpc": True})
+        assert on.status_code == 200
+        assert on.json()["discord_rpc"] is True

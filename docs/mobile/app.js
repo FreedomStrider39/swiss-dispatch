@@ -1189,7 +1189,7 @@
     stats.push(['DIST TO TOD', Number.isFinite(Number(fc.distToTodNm)) ? (fc.todPassed ? 'Passed' : `${Number(fc.distToTodNm).toFixed(1)} nm`) : 'N/A']);
     stats.push(['GATE', `${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`]);
     stats.push(['AIRCRAFT', `${(f.aircraft && f.aircraft.reg) || 'N/A'}${f.aircraft && f.aircraft.type_icao ? ` · ${f.aircraft.type_icao}` : ''}`]);
-    return `<div class="grid-3">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'AIRCRAFT' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
+    return `<div class="stat-strip">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'AIRCRAFT' || k === 'ALT' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
   }
   function pilotName() {
     return (state.snap && state.snap.pilot_name)
@@ -1215,6 +1215,25 @@
       </section>`;
   }
 
+  function distanceRemainingHtml(f) {
+    const fc = f.forecast || {};
+    let rem = Number(fc.remainingNm);
+    if (!Number.isFinite(rem)) {
+      const total = Number(fc.totalNm), flown = Number(fc.flownNm);
+      rem = Number.isFinite(total) && Number.isFinite(flown) ? Math.max(0, total - flown) : NaN;
+    }
+    if (!Number.isFinite(rem) || rem < 0) {
+      return '<span class="dist-cycle"><span class="dist-face dist-nm">-- NM remaining</span></span>';
+    }
+    const nm = Math.round(rem);
+    const km = Math.round(rem * 1.852);
+    const mi = Math.round(rem * 1.150779);
+    return `<span class="dist-cycle" aria-label="${esc(nm.toLocaleString('en-US'))} NM remaining">
+      <span class="dist-face dist-nm">${esc(nm.toLocaleString('en-US'))} NM remaining</span>
+      <span class="dist-face dist-km">${esc(km.toLocaleString('en-US'))} km remaining</span>
+      <span class="dist-face dist-mi">${esc(mi.toLocaleString('en-US'))} mi remaining</span>
+    </span>`;
+  }
   function routeVisualHtml(f, progress) {
     const pct = Math.max(0, Math.min(100, Number(progress) || 0));
     const x1 = 14, x2 = 336, y = 18;
@@ -1402,7 +1421,7 @@
     const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' · ') || 'N/A';
     const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
     const photoCredit = ac.photo_credit || '';
-    const progressMeta = `${esc(iata(orig))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    const progressMeta = distanceRemainingHtml(f);
     return `${backBtn}
       <section class="detail-top-card">
         <div class="detail-top-grid">
@@ -1427,9 +1446,9 @@
           </div>
           <span class="mono small muted">${esc(ac.reg || '')}</span>
         </div>
-        <div class="countdown-box">${countdownBlock(f)}</div>
+        <div class="countdown-box timing-${esc(timing.code || 'on_time')}">${countdownBlock(f)}</div>
         ${routeVisualHtml(f, progress)}
-        <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
+        <div class="progress-meta"><span>${progressMeta}</span><span>${progress.toFixed(0)}% &middot; ${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
       ${todCard(f)}
@@ -1467,7 +1486,7 @@
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
     const timing = f.timing || {};
     const airborne = f.status === 'live' && Boolean(fc.airborne);
-    const progressMeta = `${esc(iata(f.origin))} · ${progress.toFixed(0)}% flown${Number.isFinite(totalNm) && totalNm > 0 ? ` · ${Math.round(Number.isFinite(flownNm) ? flownNm : 0)} / ${Math.round(totalNm)} nm` : ''}`;
+    const progressMeta = distanceRemainingHtml(f);
     return `
       ${welcome}
       <article class="hero-flight">
@@ -1480,9 +1499,9 @@
         <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
         <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
         <div class="route-names">${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
-        <div class="countdown-box">${countdownBlock(f)}</div>
+        <div class="countdown-box timing-${esc(timing.code || 'on_time')}">${countdownBlock(f)}</div>
         ${routeVisualHtml(f, progress)}
-        <div class="progress-meta"><span>${progressMeta}</span><span>${esc(fmtZ(f.eta_utc))} ETA</span></div>
+        <div class="progress-meta"><span>${progressMeta}</span><span>${progress.toFixed(0)}% &middot; ${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
       ${todCard(f)}

@@ -4,6 +4,7 @@ import asyncio
 import io
 import mimetypes
 import re
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -21,8 +22,10 @@ from . import config
 from . import updater as updater_service
 from .db import init_db, row, rows, session, set_setting
 from .services import airframes as airframes_service
+from .services import applog
 from .services import assistant as assistant_service
 from .services import cloud as cloud_service
+from .services import discord_rpc as discord_rpc_service
 from .services import flights as flights_service
 from .services import metar as metar_service
 from .services import mobile as mobile_service
@@ -64,18 +67,39 @@ TEXT_SETTING_KEYS = (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    applog.setup_logging()
     init_db()
+    applog.log(f"=== SWISS Dispatch {app_version()} starting | db={config.DB_PATH} | frozen={bool(getattr(sys, 'frozen', False))} ===")
     # Auto-update: only runs when the build knows its release feed (no-op in dev/tests).
     updater_service.start_background_checks()
     # Mobile companion: publishes live state to Supabase, reads phone commands and
     # sends Web Push alerts while Supabase service_role is configured.
     mobile_service.start_background()
+    discord_rpc_service.start_background()
     yield
+    applog.log("SWISS Dispatch stopping")
+    discord_rpc_service.stop_background()
     mobile_service.stop_background()
 
 
 app = FastAPI(title="Dispatch", version=app_version(), lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.middleware("http")
+async def _request_logger(request, call_next):
+    start = time.perf_counter()
+    path = request.url.path
+    try:
+        response = await call_next(request)
+    except Exception as exc:  # noqa: BLE001
+        ms = (time.perf_counter() - start) * 1000.0
+        applog.log(f"API {request.method} {path} FAILED in {ms:.0f} ms: {exc!r}", "ERROR")
+        raise
+    ms = (time.perf_counter() - start) * 1000.0
+    if response.status_code >= 400 or ms >= 1000 or path in ("/api/meta", "/api/settings"):
+        applog.log(f"API {request.method} {path} -> {response.status_code} in {ms:.0f} ms")
+    return response
 
 
 class FlightIn(BaseModel):
@@ -140,6 +164,7 @@ class SettingsPatch(BaseModel):
     volanta_api_token: str | None = None
     nvidia_api_key: str | None = None
     nvidia_model: str | None = None
+    discord_rpc: bool | None = None
 
 
 class AircraftCreate(BaseModel):
@@ -208,6 +233,13 @@ class AssistantChatIn(BaseModel):
     messages: list[AssistantMessage]
 
 
+class ClientLogIn(BaseModel):
+    level: str | None = None
+    message: str | None = None
+    detail: str | None = None
+    url: str | None = None
+
+
 def _settings_payload(conn) -> dict:
     """Settings safe to hand to the UI: no secret values, only flags for keys."""
     raw = {r["key"]: r["value"] for r in rows(conn, "SELECT * FROM settings")}
@@ -218,6 +250,8 @@ def _settings_payload(conn) -> dict:
     return {
         "values": values,
         "tracker": runtime_settings.tracker_name(conn),
+        "discord_rpc": runtime_settings.discord_rpc_enabled(conn),
+        "discord_rpc_status": discord_rpc_service.status(),
         "effective": runtime_settings.effective(conn),
         "configured": {
             "simbrief_user": bool(runtime_settings.simbrief_user(conn)),
@@ -408,6 +442,23 @@ def health() -> dict:
     return {"ok": True, "tracker": tracker, "now_utc": iso(now_utc()), "version": app_version()}
 
 
+@app.post("/api/client-log")
+def client_log(payload: ClientLogIn) -> dict:
+    level = (payload.level or "INFO").upper()
+    if level not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+        level = "INFO"
+    msg = (payload.message or "")[:500]
+    detail = (payload.detail or "")[:3000]
+    url = (payload.url or "")[:300]
+    applog.log(f"UI {level} {msg}{(' | ' + detail) if detail else ''}{(' | at ' + url) if url else ''}", level)
+    return {"ok": True}
+
+
+@app.get("/api/diagnostics/log")
+def diagnostics_log(lines: int = 250) -> dict:
+    return {"path": str(applog.log_path()), "lines": applog.tail(lines)}
+
+
 @app.get("/api/update")
 def update_status(refresh: bool = False) -> dict:
     """Auto-update state for the UI (does not hit the network unless ?refresh=true)."""
@@ -432,12 +483,9 @@ def update_apply() -> dict:
 @app.get("/api/meta")
 def meta() -> dict:
     with session() as conn:
+        # /api/meta is the UI bootstrap call: keep it local and instant. Cloud sync runs in
+        # /api/flights (with its own throttle) so a slow network can never freeze startup.
         cloud_error = None
-        if cloud_service.configured() and cloud_service.authenticated(conn):
-            try:
-                cloud_service.pull(conn, include_flights=False)
-            except cloud_service.CloudError as exc:
-                cloud_error = str(exc)
         home = row(conn, "SELECT * FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
         tz = home.get("tz") or "UTC"
         airlines = []
@@ -774,6 +822,7 @@ async def get_flights(
                 except cloud_service.CloudError as exc:
                     cloud_error = str(exc)
                     cloud_active = False
+                    applog.log(f"Cloud pull failed: {exc}", "WARNING")
         if reg:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg,))
             if not aircraft:
@@ -797,11 +846,17 @@ async def get_flights(
                 if throttled:
                     continue
                 try:
-                    outcome = await poll_tracker(conn, aircraft, clock)
+                    outcome = await asyncio.wait_for(poll_tracker(conn, aircraft, clock), timeout=8.0)
                     tracker_events.extend(outcome["events"])
                     _last_track[aircraft["id"]] = now_mono
+                except asyncio.TimeoutError:
+                    tracker_error = "Tracker request timed out"
+                    applog.log(f"Tracker timeout polling {aircraft.get('reg')}", "WARNING")
+                    break
                 except TrackerError as exc:
                     tracker_error = str(exc)
+                    applog.log(f"Tracker error polling {aircraft.get('reg')}: {exc}", "WARNING")
+                    break
 
             # GSX: once the aircraft is parked at the stand after landing, complete the
             # flight even when the tracker has not reported its in-block (AIBT) yet.
@@ -1163,6 +1218,9 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 if value not in TRACKER_NAMES:
                     raise HTTPException(status_code=400, detail=f"Unknown tracker: {value}")
                 set_setting(conn, key, str(value))
+                continue
+            if key == "discord_rpc":
+                set_setting(conn, key, "1" if value else "0")
                 continue
             if key in MILESTONE_KEYS:
                 number = int(value)

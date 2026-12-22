@@ -45,6 +45,34 @@ def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _log(message: str) -> None:
+    """Append a small startup/runtime line to dispatch.log for remote troubleshooting."""
+    try:
+        from app.services import applog
+
+        applog.log(message)
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        base = os.getenv("LOCALAPPDATA") or os.path.expanduser("~")
+        folder = os.path.join(base, "SWISSDispatch") if _is_frozen() else os.path.dirname(os.path.abspath(__file__))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "dispatch.log")
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 2 * 1024 * 1024:
+                with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                    tail = fh.read()[-512 * 1024:]
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(tail)
+        except Exception:  # noqa: BLE001
+            pass
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ensure_standard_streams() -> None:
     """Windowed (no-console) builds have sys.stdout/stderr = None; give them a sink."""
     for name in ("stdout", "stderr"):
@@ -571,6 +599,7 @@ def _start_server(app, host: str, port: int, state: dict):
         except BaseException as exc:  # noqa: BLE001
             if not isinstance(exc, SystemExit):
                 state["error"] = f"{exc.__class__.__name__}: {exc}"
+                _log(f"Server error: {state['error']}")
 
     thread = threading.Thread(target=run, name="dispatch-server", daemon=True)
     thread.start()
@@ -696,6 +725,7 @@ def main(argv: list[str] | None = None) -> int:
     if console_hwnd:
         _set_window(console_hwnd, SW_MINIMIZE)
 
+    _log(f"Server ready on {url} (pid {os.getpid()})")
     mode = "none"
     if args.no_browser:
         print("  Ready. Headless mode — press Ctrl+C to stop.", flush=True)
@@ -707,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_browser:
             # Native desktop window (WebView2) — blocks until the window is closed.
             mode = _open_ui(url)
+            _log(f"UI opened: {mode}")
         if args.no_browser or mode in ("browser", "none"):
             # Headless serving, or browser fallback where we cannot detect the tab closing:
             # keep the server up until Ctrl+C / the console is closed.

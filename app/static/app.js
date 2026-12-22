@@ -259,10 +259,22 @@ const esc = (value) =>
   }[c]));
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
+  const { timeout = 30000, ...fetchOptions } = options || {};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...fetchOptions,
+      signal: fetchOptions.signal || controller.signal,
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error(`Request timed out: ${path}`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) {
@@ -271,6 +283,30 @@ async function api(path, options = {}) {
   }
   return data;
 }
+
+function clientLog(level, message, detail = '') {
+  try {
+    const body = JSON.stringify({
+      level: String(level || 'INFO'),
+      message: String(message || '').slice(0, 500),
+      detail: String(detail || '').slice(0, 3000),
+      url: `${location.pathname}${location.hash}`,
+    });
+    fetch('/api/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: true,
+    }).catch(() => {});
+  } catch { /* logging must never break the UI */ }
+}
+window.addEventListener('error', (ev) => {
+  clientLog('ERROR', 'JS error', `${ev.message || 'error'} @ ${ev.filename || ''}:${ev.lineno || 0}:${ev.colno || 0}`);
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  const r = ev.reason;
+  clientLog('ERROR', 'Unhandled promise rejection', String((r && (r.stack || r.message)) || r));
+});
 
 function toast(message, kind = 'error') {
   const host = $('#toasts');
@@ -2599,7 +2635,20 @@ async function loadFlights({ force = false } = {}) {
     }
     if (state.appStarted) schedulePoll();
   } catch (e) {
+    clientLog('ERROR', 'loadFlights failed', e && (e.stack || e.message || String(e)));
     toast(e.message);
+    // Never leave the home / chain / schedule placeholders stuck on "Loading." when the
+    // first fetch fails or times out (slow network, tracker/cloud outage).
+    try {
+      renderChain();
+      renderWatch();
+      renderHome();
+      renderMyFlightPage();
+      renderMySchedulePage();
+      renderFleet();
+      refreshLiveMapAfterFlights();
+    } catch { /* keep the shell usable */ }
+    if (state.appStarted) schedulePoll();
   }
 }
 
@@ -8738,6 +8787,14 @@ async function openSettings() {
   f.volanta_api_token.value = '';
   f.nvidia_model.value = values.nvidia_model || '';
   f.nvidia_api_key.value = '';
+  if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
+  const drs = $('#discord-rpc-status');
+  if (drs) {
+    const st = data.discord_rpc_status || {};
+    if (data.discord_rpc === false) drs.textContent = 'Discord Rich Presence is off.';
+    else if (st.connected) drs.textContent = `Connected to Discord${st.details ? ` ? ${st.details}${st.state ? ` ? ${st.state}` : ''}` : ''}`;
+    else drs.textContent = `Waiting for the Discord desktop app${st.last_error ? ` (${st.last_error})` : ''}.`;
+  }
 
   f.simbrief_user.placeholder = env.simbrief_user ? `env: ${env.simbrief_user}` : 'e.g. 123456';
   f.elevatex_user_id.placeholder = env.elevatex_user_id
@@ -8813,6 +8870,7 @@ async function saveSettings(ev) {
     elevatex_url: f.elevatex_url.value.trim(),
     volanta_username: volantaUsername,
     nvidia_model: f.nvidia_model.value.trim(),
+    discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
   };
   const key = f.elevatex_api_key.value.trim();
   if (key) payload.elevatex_api_key = key;
@@ -11438,9 +11496,11 @@ function initLiveMap() {
 }
 
 async function init() {
+  clientLog('INFO', 'UI boot start', `href=${location.href}`);
   try {
-    state.meta = await api('/api/meta');
+    state.meta = await api('/api/meta', { timeout: 15000 });
   } catch (e) {
+    clientLog('ERROR', 'UI meta failed', e && (e.stack || e.message || String(e)));
     document.body.insertAdjacentHTML(
       'afterbegin',
       `<div class="fatal">Cannot reach the API: ${esc(e.message)}</div>`,
@@ -11453,8 +11513,8 @@ async function init() {
   populateStatic();
   updateFormMode();
   bindEvents();
-  initLiveMap();
-  loadAssistant();
+  try { initLiveMap(); } catch (e) { console.error('Map init failed', e); }
+  try { loadAssistant(); } catch (e) { console.error('Assistant init failed', e); }
   syncSuspendedUi();
   updateClocks();
   setInterval(updateClocks, 1000);
@@ -11472,8 +11532,21 @@ async function init() {
     showAuthScreen();
     return;
   }
-  await startAppData();
+  try {
+    await startAppData();
+    clientLog('INFO', 'UI startup data loaded', `flights=${(state.flights || []).length}`);
+  } catch (e) {
+    clientLog('ERROR', 'UI startup data failed', e && (e.stack || e.message || String(e)));
+    toast(e.message || String(e));
+    try { renderHome(); renderChain(); renderWatch(); } catch { /* ignore */ }
+  }
   loadGsxStatus().catch(() => {});
 }
 
-init();
+init().catch((e) => {
+  clientLog('ERROR', 'UI init failed', e && (e.stack || e.message || String(e)));
+  document.body.insertAdjacentHTML(
+    'afterbegin',
+    `<div class="fatal">SWISS Dispatch could not finish loading: ${esc((e && e.message) || e)}</div>`,
+  );
+});

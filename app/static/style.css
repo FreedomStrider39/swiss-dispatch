@@ -2562,6 +2562,8 @@ body { padding-bottom: 50px; }
 .settings-form small { font-size: 11px; line-height: 1.45; }
 .settings-form input, .settings-form select { width: 100%; min-width: 0; }
 .tracker-fields { display: flex; flex-direction: column; gap: 11px; }
+.settings-form .settings-check { flex-direction: row; align-items: center; gap: 9px; cursor: pointer; color: var(--ink); }
+.settings-form .settings-check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--red); }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .key-row { display: flex; gap: 8px; align-items: center; }
 .key-row input { flex: 1; min-width: 0; }

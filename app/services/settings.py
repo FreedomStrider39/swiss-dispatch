@@ -69,6 +69,13 @@ def nvidia_model(conn: sqlite3.Connection) -> str:
     return _db(conn, "nvidia_model") or config.NVIDIA_MODEL or DEFAULT_NVIDIA_MODEL
 
 
+def discord_rpc_enabled(conn: sqlite3.Connection) -> bool:
+    raw = _db(conn, "discord_rpc").lower()
+    if raw:
+        return raw not in ("0", "false", "no", "off", "disabled")
+    return bool(config.DISCORD_RPC_ENABLED)
+
+
 def effective(conn: sqlite3.Connection) -> dict:
     return {
         "pilot_name": pilot_name(conn),

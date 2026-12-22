@@ -86,5 +86,11 @@ def _default_pilot_name() -> str:
 
 PILOT_NAME = _default_pilot_name()
 
+# Discord Rich Presence (desktop). Uses the local Discord client IPC - no bot token.
+DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "1584984932093006016").strip()
+DISCORD_RPC_ENABLED = os.getenv("DISCORD_RPC", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+
 # Minimum seconds between tracker polls (unless an "at" sim clock is passed).
 TRACKER_TTL_SEC = int(os.getenv("DISPATCH_TRACKER_TTL", "3"))
