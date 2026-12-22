@@ -247,7 +247,7 @@ public class MainActivity extends Activity {
                 if (!nm.areNotificationsEnabled()) return false;
                 if (Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101));
+                    runOnUiThread(() -> MainActivity.this.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101));
                     return false;
                 }
                 Intent open = new Intent(MainActivity.this, MainActivity.class);
