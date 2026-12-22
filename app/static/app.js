@@ -5669,6 +5669,9 @@ async function ensureOfpPlan(f) {
   const hasFreqs = Boolean(f?.ofp_plan?.freqs);
   const hasBriefing = Boolean(f?.ofp_plan?.briefing && f.ofp_plan.briefing.fuel && f.ofp_plan.briefing.weights);
   if (!f || (hasFixes && hasFreqs && hasBriefing)) return;
+  // A manual filing has no filed route / SimBrief OFP yet; do not poll SimBrief until an
+  // OFP exists or the route is imported. Imported flights always carry a route.
+  if (!f.route && !hasFixes) return;
   if (state.planFetch[f.id]) return;
   const auth = state.meta?.auth || {};
   if (auth.configured && auth.authenticated && !isMyFlight(f)) return;
