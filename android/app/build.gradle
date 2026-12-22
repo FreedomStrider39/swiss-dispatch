@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.swissdispatch.mobile'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.swissdispatch.mobile"
+        minSdk 26
+        targetSdk 34
+        versionCode 1500
+        versionName "0.15.0"
+    }
+
+    signingConfigs {
+        release {
+            storeFile rootProject.file('app/lxdispatch.keystore')
+            storePassword 'lxdispatch2026'
+            keyAlias 'lxdispatch'
+            keyPassword 'lxdispatch2026'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.release
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+}

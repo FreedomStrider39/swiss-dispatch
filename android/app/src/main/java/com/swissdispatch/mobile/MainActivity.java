@@ -1,0 +1,194 @@
+package com.swissdispatch.mobile;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
+
+/** LX Dispatch Android wrapper: hosts the mobile PWA and bridges its session to native monitoring. */
+public class MainActivity extends Activity {
+    private static final String MOBILE_URL = "https://freedomstrider39.github.io/swiss-dispatch/mobile/";
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        webView = new WebView(this);
+        webView.setBackgroundColor(0xFF080B10);
+        webView.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(webView);
+
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        }
+        s.setUserAgentString(s.getUserAgentString() + " LXDispatchAndroid/1.0");
+
+        webView.addJavascriptInterface(new Bridge(), "AndroidAlarm");
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String url = uri.toString();
+                if (url.startsWith("https://freedomstrider39.github.io/swiss-dispatch/")) return false;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception ignored) {
+                }
+                return true;
+            }
+        });
+
+        if (RelayApi.hasSession(this)) {
+            RelayService.start(this);
+        }
+        webView.loadUrl(MOBILE_URL);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void requestDispatchPermissions() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null && !am.canScheduleExactAlarms()) {
+                try {
+                    Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && !nm.canUseFullScreenIntent()) {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public void syncSession(String json) {
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                SharedPreferences.Editor ed = RelayApi.prefs(MainActivity.this).edit();
+                ed.putString("supabaseUrl", o.optString("supabaseUrl", ""));
+                ed.putString("anonKey", o.optString("anonKey", ""));
+                ed.putString("accessToken", o.optString("accessToken", ""));
+                ed.putString("refreshToken", o.optString("refreshToken", ""));
+                ed.putLong("expiresAt", o.optLong("expiresAt", 0L));
+                ed.putString("userId", o.optString("userId", ""));
+                ed.putString("pair", o.optString("pair", ""));
+                ed.putString("email", o.optString("email", ""));
+                ed.apply();
+                if (RelayApi.hasSession(MainActivity.this)) RelayService.start(MainActivity.this);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void clearSession() {
+            RelayApi.prefs(MainActivity.this).edit().clear().apply();
+            stopService(new Intent(MainActivity.this, RelayService.class));
+        }
+
+        @JavascriptInterface
+        public void requestPermissions() {
+            runOnUiThread(() -> requestDispatchPermissions());
+        }
+
+        @JavascriptInterface
+        public void testNotification() {
+            try {
+                RelayService.createChannels(MainActivity.this);
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm == null) return;
+                Intent open = new Intent(MainActivity.this, MainActivity.class);
+                PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 4, open,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                Notification n = new Notification.Builder(MainActivity.this, RelayService.CH_ALERTS)
+                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setContentTitle("LX Dispatch Android test")
+                        .setContentText("Native notifications are working. TOD alarms will ring on this phone.")
+                        .setStyle(new Notification.BigTextStyle().bigText(
+                                "Native notifications are working. TOD alarms will ring on this phone even when the app is closed."))
+                        .setAutoCancel(true)
+                        .setContentIntent(pi)
+                        .build();
+                nm.notify(7777, n);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String getStatus() {
+            boolean notif = Build.VERSION.SDK_INT < 33
+                    || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+            boolean exact = true;
+            if (Build.VERSION.SDK_INT >= 31) {
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                exact = am != null && am.canScheduleExactAlarms();
+            }
+            JSONObject o = new JSONObject();
+            try {
+                o.put("native", true);
+                o.put("notifications", notif);
+                o.put("exactAlarms", exact);
+                o.put("serviceRunning", RelayService.isRunning());
+                o.put("version", "1.0.0");
+            } catch (Exception ignored) {
+            }
+            return o.toString();
+        }
+    }
+}

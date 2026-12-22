@@ -92,6 +92,7 @@
     }, wait);
   }
 
+  function isNativeApp() { return Boolean(window.AndroidAlarm); }
   function toast(text, type = '') {
     const el = $('#toast');
     if (!el) return;
@@ -177,6 +178,7 @@
     };
     state.session = session;
     try { localStorage.setItem(LS.session, JSON.stringify(session)); } catch { /* ignore */ }
+    syncNativeBridge();
   }
   function loadSession() {
     try {
@@ -188,6 +190,7 @@
     state.session = null;
     state.snap = null;
     try { localStorage.removeItem(LS.session); } catch { /* ignore */ }
+    try { window.AndroidAlarm?.clearSession?.(); } catch { /* ignore */ }
   }
   async function refreshSession() {
     if (!state.session || !state.session.refresh_token) throw new Error('Session expired - sign in again.');
@@ -258,6 +261,7 @@
       state.snap = snap;
       state.syncAt = Date.now();
       state.syncError = '';
+      syncNativeBridge();
       state.firstStateLoaded = true;
       await fetchProfileDetail().catch(() => {});
       updateChrome();
@@ -300,6 +304,24 @@
 
   // ---------- data selectors ----------
   function ownUid() { return state.session && state.session.user ? state.session.user.id : null; }
+
+  // Android wrapper bridge: hands the Supabase session/pairing to the native foreground
+  // service so exact AlarmManager TOD alarms and notifications keep working in background.
+  function syncNativeBridge() {
+    if (!window.AndroidAlarm || !state.session || !state.pair) return;
+    try {
+      window.AndroidAlarm.syncSession(JSON.stringify({
+        supabaseUrl: SB_URL,
+        anonKey: SB_ANON,
+        accessToken: state.session.access_token || '',
+        refreshToken: state.session.refresh_token || '',
+        expiresAt: state.session.expires_at || 0,
+        userId: ownUid() || '',
+        pair: state.pair,
+        email: (state.session.user && state.session.user.email) || '',
+      }));
+    } catch { /* bridge unavailable */ }
+  }
 
   // ---------- pilot profile (top-bar chip + identity card) ----------
   function profileInfo() {
@@ -466,7 +488,7 @@
     const bell = $('#alerts-btn');
     if (bell) {
       bell.classList.toggle('active', state.tab === 'alerts');
-      const pushReady = 'Notification' in window && Notification.permission === 'granted' && state.pushSub;
+      const pushReady = isNativeApp() || ('Notification' in window && Notification.permission === 'granted' && state.pushSub);
       $('#alerts-dot')?.classList.toggle('hidden', Boolean(pushReady));
     }
     const pill = $('#sync-pill');
@@ -1123,14 +1145,17 @@
     return 'No upcoming flight yet. Alerts arm automatically when a flight goes live.';
   }
   function renderAlertsTab() {
-    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-    const perm = supported ? Notification.permission : 'unsupported';
-    const pushOk = perm === 'granted' && Boolean(state.pushSub);
-    const pushNotice = !supported
-      ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
-      : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : '');
+    const nativeApp = isNativeApp();
+    const supported = nativeApp || ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+    const perm = nativeApp ? 'granted' : (supported ? Notification.permission : 'unsupported');
+    const pushOk = nativeApp || (perm === 'granted' && Boolean(state.pushSub));
+    const pushNotice = nativeApp
+      ? `<div class="notice ok">Android native wrapper active: exact TOD alarms, full-screen lock-screen alarm, looping alarm sound, vibration and background relay polling are handled by the Android service. Tap below to grant Notification, Alarms &amp; reminders, Full-screen alarm and battery-permission prompts.</div>`
+      : (!supported
+        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share ? Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
+        : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
     const enabledCount = Object.values(state.prefs).filter(Boolean).length;
-    const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const standalone = nativeApp || window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
     const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
     const installCard = !standalone ? `<div class="card install-card">
         <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
@@ -1146,8 +1171,8 @@
       <div class="card">
         <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
         ${pushNotice}
-        <p class="muted small" style="margin:8px 0 10px">Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.</p>
-        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications')}</button>
+        <p class="muted small" style="margin:8px 0 10px">${nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications plus exact TOD alarms even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.'}</p>
+        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
         <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
         <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
       </div>
@@ -1220,6 +1245,14 @@
     try { await savePushSubscription(state.pushSub); } catch { /* retry on next poll */ }
   }
   async function enablePush({ silent = false } = {}) {
+    if (isNativeApp()) {
+      try { window.AndroidAlarm.requestPermissions?.(); } catch { /* ignore */ }
+      syncNativeBridge();
+      state.pushMessage = 'Android native notifications and exact TOD alarms are enabled. Allow the requested permissions so alarms work with the screen locked.';
+      if (!silent) toast('Android alarm permissions requested', 'ok');
+      render();
+      return;
+    }
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
       state.pushMessage = 'Push notifications are not supported in this browser. On iPhone, install the app to your Home Screen first.';
       if (!silent) toast('Push not supported here', 'error');
@@ -1264,6 +1297,7 @@
     }
   }
   async function syncPushRegistration() {
+    if (isNativeApp()) return;
     if (!state.snap || !state.snap.vapid_public_key) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
@@ -1604,7 +1638,13 @@
       btn.addEventListener('click', () => { state.flightFilter = btn.dataset.ffilter; render(); });
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
-    $('#test-push', view)?.addEventListener('click', () => sendCommand('test_push'));
+    $('#test-push', view)?.addEventListener('click', () => {
+      if (isNativeApp()) {
+        try { window.AndroidAlarm.testNotification?.(); state.cmdStatus = 'Android test notification sent'; }
+        catch { state.cmdStatus = 'Could not send test notification'; }
+        render();
+      } else sendCommand('test_push');
+    });
     $$('[data-pref]', view).forEach((input) => {
       input.addEventListener('change', () => {
         state.prefs[input.dataset.pref] = input.checked;
@@ -1694,6 +1734,7 @@
         return;
       }
       try { localStorage.setItem(LS.pair, code); } catch { /* ignore */ }
+      syncNativeBridge();
       startPolling();
       render();
     });

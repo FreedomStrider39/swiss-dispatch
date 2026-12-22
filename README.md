@@ -190,6 +190,27 @@ Live features:
   so it works on cellular or any Wi-Fi. The desktop publishes live state every few seconds
   and sends Web Push notifications. No local network access to the PC is needed.
 
+### Android wrapper (native alarm + background monitoring)
+
+For Android, an installable wrapper APK is built by GitHub Actions and attached to each
+release as **`LX-Dispatch-android.apk`** (see the Releases page). It hosts the same mobile UI
+and adds true native behaviour:
+
+- **Exact AlarmManager TOD alarm** + departure reminders (10/30/60 min) scheduled natively.
+- **Full-screen lock-screen alarm** with looping system alarm ringtone, vibration, STOP ALARM
+  and PAUSE MSFS buttons.
+- **Background foreground service** polling the Supabase relay every 10 s (token refresh
+  included) for boarding, pushback, take-off, 10 NM/TOD, approach, landing, on-blocks, gate
+  changes, delays and the 08:00 Daily Ops digest.
+- Sign in / pair once in the wrapper; the PWA bridge hands the session to the native service.
+  Grant Notification, Alarms & reminders, Full-screen alarm and battery-optimisation
+  permissions from **Alerts → Allow Android notifications & alarms**.
+- The UI still loads from GitHub Pages, so interface updates arrive automatically; native
+  shell changes require installing the next APK. Sideload only (no Play Store).
+- The APK is signed with a self-signed sideload key committed in `android/app/lxdispatch.keystore`
+  so successive builds update over each other. Build source is in `android/`; workflow is
+  `.github/workflows/android.yml`.
+
 Requirements: `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in `.env`
 (already used by the desktop cloud sync) and the existing `supabase/schema.sql` — no schema
 change is needed; the companion reuses `flight_events` as its relay mailbox. Alerts only
@@ -212,7 +233,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.14.2 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.0 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).
