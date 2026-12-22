@@ -1573,15 +1573,18 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
 
 
 def _flight_status(now: datetime, record: dict) -> str:
-    """Upcoming / live / completed from coordinated times and your tracker actuals."""
+    """Upcoming / live / completed from coordinated times, tracker actuals and deboarding."""
     etd = parse_iso(record["etd_utc"])
     eta = parse_iso(record["eta_utc"])
+    awaiting_deboarding = bool(record.get("deboarding_required")) and not record.get("deboarding_done_utc")
     if record.get("actual_in_utc"):
+        if awaiting_deboarding:
+            return "live"
         return "completed" if now >= parse_iso(record["actual_in_utc"]) else "live"
     if record.get("actual_on_utc") and now >= parse_iso(record["actual_on_utc"]) + timedelta(
         minutes=30
     ):
-        return "completed"
+        return "live" if awaiting_deboarding else "completed"
     # Movement from the tracker (off-blocks / take-off / taxi / airborne) makes the flight
     # live immediately, even when it moves before its scheduled ETD.
     track_status = str(record.get("track_status") or "").strip().lower()
@@ -1608,6 +1611,8 @@ def _flight_status(now: datetime, record: dict) -> str:
     if now < etd:
         return "upcoming"
     if now <= eta + timedelta(minutes=90):
+        return "live"
+    if awaiting_deboarding:
         return "live"
     return "completed"
 
@@ -1675,7 +1680,9 @@ def _validate_aircraft_route(
 
 
 def _is_live_flight(record: dict, now: datetime) -> bool:
-    """True while the tracker says this own flight is still active."""
+    """True while the tracker/GSX says this own flight is still active."""
+    if record.get("deboarding_required") and not record.get("deboarding_done_utc"):
+        return True
     actual_in = record.get("actual_in_utc")
     if actual_in and now >= parse_iso(actual_in):
         return False
@@ -1701,7 +1708,8 @@ def live_floors(
     for record in rows(
         conn,
         "SELECT id, aircraft_id, flight_number, callsign, etd_utc, track_status, "
-        "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json "
+        "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json, "
+        "deboarding_required, deboarding_done_utc "
         "FROM flight ORDER BY etd_utc, id",
     ):
         if opsmeta.is_cancelled(record.get("simbrief_params_json")):
@@ -1991,6 +1999,7 @@ def flight_payload(
             dest=pf["dest_icao"] or "",
             etd_utc=pf.get("filed_etd_utc") or pf["etd_utc"],
             origin_tz=origin_tz,
+            block_min=int(pf.get("block_min") or 0),
             pax=prefill_pax,
             cost_index=prefill_cost_index,
             taxi_out=_param_int("taxiout", int(pf["origin_taxi_out"] or 20)),
@@ -2340,7 +2349,8 @@ def update_flight(
         conn.execute(
             "UPDATE flight SET actual_out_utc = NULL, actual_off_utc = NULL, "
             "actual_on_utc = NULL, actual_in_utc = NULL, track_status = NULL, "
-            "track_source = NULL, track_updated_at = NULL, position_json = NULL "
+            "track_source = NULL, track_updated_at = NULL, position_json = NULL, "
+            "deboarding_required = 0, deboarding_done_utc = NULL "
             "WHERE id = ?",
             (flight_id,),
         )

@@ -806,10 +806,15 @@ async def get_flights(
             pending_in_block = rows(
                 conn,
                 """SELECT 1 FROM flight
-                   WHERE actual_in_utc IS NULL
-                     AND LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
-                     AND (actual_on_utc IS NOT NULL
-                          OR LOWER(COALESCE(track_status, '')) = 'landed')
+                   WHERE LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
+                     AND (
+                       deboarding_required = 1 AND deboarding_done_utc IS NULL
+                       OR (
+                         actual_in_utc IS NULL
+                         AND (actual_on_utc IS NOT NULL
+                              OR LOWER(COALESCE(track_status, '')) = 'landed')
+                       )
+                     )
                    LIMIT 1""",
             )
             if targets and pending_in_block:

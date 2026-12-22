@@ -45,6 +45,8 @@ _FLIGHT_EXTRA_COLUMNS = (
     ("arr_gate", "TEXT"),
     ("gate_source", "TEXT"),
     ("gate_ref", "TEXT"),
+    ("deboarding_required", "INTEGER NOT NULL DEFAULT 0"),
+    ("deboarding_done_utc", "TEXT"),
 )
 
 _AIRPORT_EXTRA_COLUMNS = (

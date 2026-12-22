@@ -56,9 +56,11 @@ def test_prefill_url_contains_expected_params():
     assert query["reg"] == ["D-AIZZ"]
     assert query["orig"] == ["EDDF"]
     assert query["dest"] == ["EDDB"]
+    # SimBrief redirect API: deph/depm are departure UTC, date is UTC, steh/stem is enroute time.
     assert query["date"] == ["15JUL26"]
-    assert query["steh"] == ["6"]
-    assert query["stem"] == ["30"]
+    assert query["deph"] == ["4"]
+    assert query["depm"] == ["30"]
+    assert query["steh"] == ["0"] and query["stem"] == ["0"]
     assert query["pax"] == ["153"]
     assert query["civalue"] == ["25"]
     assert query["taxiout"] == ["25"]
@@ -278,7 +280,9 @@ def test_prefill_url_carries_simbrief_form_extras():
     assert query["callsign"] == ["SWR1022"]
     assert query["fin"] == ["205"]
     assert query["origrwy"] == ["28"]
-    assert query["stehour"] == ["1"] and query["stemin"] == ["10"]
+    # Enroute time comes from block_min/stehour+stemin and uses official steh/stem.
+    assert query["steh"] == ["1"] and query["stem"] == ["10"]
+    assert "stehour" not in query and "stemin" not in query
     assert query["navlog"] == ["1"] and query["pid"] == ["123456"]
     assert query["orig"] == ["LSZH"]
     assert query["fltnum"] == ["1022"]

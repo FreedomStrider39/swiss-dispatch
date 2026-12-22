@@ -51,8 +51,10 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   same values as filed (flight number, callsign, route airports, alternate, date/time,
   aircraft) and opens the flight on **My schedule**. Units default to **kg**, and aircraft
   equipment is auto-filled from the selected airframe: FIN, Mode-S hex, ICAO equipment
-  builder, transponder and PBN. Identity fields stay fixed by Dispatch: Dispatcher
-  `SWISS Intl.`, Pilot ID from your ID card, Captain = your profile name.
+  builder, transponder and PBN. SimBrief prefill uses the official redirect fields:
+  `deph`/`depm` departure time UTC, `date` UTC date and `steh`/`stem` scheduled enroute
+  time, so long-haul OFPs no longer arrive hours off. Identity fields stay fixed by Dispatch:
+  Dispatcher `SWISS Intl.`, Pilot ID from your ID card, Captain = your profile name.
 - **Import SimBrief OFP into scheduled flights** — pulls the newest matching OFP for the flight,
   updates only the route + navlog, and shows a clear inline confirmation or error.
 - **Turnaround coordination** — aircraft departure locations are enforced, rotations are
@@ -78,6 +80,9 @@ whole virtual fleet in one clean SWISS-styled desktop window — in light or dar
   TAS performance ratio and constant-Mach temperature correction, and rebuilds ETA and TOD
   leg-by-leg instead of scaling the whole cruise by one speed ratio. Faster/slower-than-plan
   is shown from the resulting remaining-time ratio.
+- **Deboarding gates completion** — a landed flight stays **LIVE** after in-block until
+  GSX reports its **Deboarding** service completed, then it becomes **COMPLETED**
+  immediately. Flights without GSX keep the tracker/time fallback.
 - **GSX Pro ground status** — reads the local GSX Remote API for live service states
   (boarding, catering, refueling, cleaning, pushback, etc.), shows the real GSX phase word
   (`BOARDING`, `CATERING`, …) and pauses GSX polling during climb/cruise/descent. The
@@ -296,7 +301,7 @@ Tests: `.\.venv\Scripts\python.exe -m pytest -q`
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.13 --repo FreedomStrider39/swiss-dispatch
+.\.venv\Scripts\python.exe scripts\build_exe.py --version 0.15.14 --repo FreedomStrider39/swiss-dispatch
 ```
 
 The script writes `dist\SWISS Dispatch.exe` (windowed PyInstaller build — no console window).

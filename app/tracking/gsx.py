@@ -127,6 +127,12 @@ _MSG_RE = re.compile(r"AssistanceServices\.showMessage\(\)\s+(.+?)\s+(?:WHITE|GR
 _TIME_RE = re.compile(r"^\[(\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)\]\s*(.*)$")
 
 
+def cached_status() -> dict | None:
+    """Last normalized GSX status (if the poller has fetched one)."""
+    data = _cache.get("data")
+    return data if isinstance(data, dict) else None
+
+
 def read_couatl_log(base: str | None = None, tail_bytes: int = 160_000) -> dict:
     """Latest GSX message and whether a GSX sim session is running, from ``Couatl.err``."""
     base = base or virtuali_dir()

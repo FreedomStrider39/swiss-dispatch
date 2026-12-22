@@ -1760,7 +1760,6 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             assert flight["simbrief_params"]["callsign"] == "SWR1022"
             assert flight["simbrief_params"]["fin"] == "205"
             assert flight["simbrief_params"]["destrwy"] == "25R"
-            assert flight["simbrief_params"]["stehour"] == "1"
             # Prefill to SimBrief now carries the plan + SimBrief form fields.
             sb_query = parse_qs(urlparse(flight["simbrief_url"]).query)
             assert sb_query["altn"] == ["LSGG"]
@@ -1772,7 +1771,10 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             assert sb_query["selcal"] == ["ABCD"]
             assert sb_query["origrwy"] == ["28"]
             assert sb_query["destrwy"] == ["25R"]
-            assert sb_query["stehour"] == ["1"] and sb_query["stemin"] == ["10"]
+            assert sb_query["deph"] == ["4"] and sb_query["depm"] == ["30"]
+            assert sb_query["date"] == ["15JUN27"]
+            assert sb_query["steh"] == ["1"] and sb_query["stem"] == ["10"]
+            assert "stehour" not in sb_query and "stemin" not in sb_query
             assert sb_query["pid"] == ["123456"]
 
             # Plan fields can be amended and validated.
@@ -2689,7 +2691,11 @@ def test_manual_filing_sends_filed_time_callsign_equipment_kg_to_simbrief():
         assert query["orig"] == ["LSZH"] and query["dest"] == ["LSGG"]
         assert query["altn"] == ["EDDB"]
         assert query["date"] == ["15JUN27"]
-        assert query["steh"] == ["14"] and query["stem"] == ["5"]
+        assert query["deph"] == ["12"] and query["depm"] == ["5"]
+        block_min = int(flight["block_min"])
+        assert query["steh"] == [str(block_min // 60)]
+        assert query["stem"] == [str(block_min % 60)]
+        assert query["units"] == ["KGS"]
         assert query["callsign"] == ["SWR9AB"]
         assert query["reg"] == ["HB-JBA"]
         assert query["fin"] == ["JBA"]

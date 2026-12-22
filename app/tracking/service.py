@@ -8,6 +8,7 @@ from ..db import rows
 from ..services import chain
 from ..services import settings as runtime_settings
 from ..services.times import iso, now_utc, parse_iso
+from . import gsx as gsx_service
 from .base import TrackState, TrackerError, get_tracker
 
 TIME_FIELDS = (
@@ -164,6 +165,20 @@ def apply_state(
     if state.status and flight.get("track_status") != state.status:
         updates["track_status"] = state.status
 
+    # Once the aircraft has landed / gone in-block and GSX is available, completion waits
+    # for GSX's Deboarding service to finish.
+    gsx_live = gsx_service.cached_status()
+    if (
+        gsx_live
+        and gsx_live.get("available")
+        and (state.in_utc or state.on_utc or state.status in ("landed", "in_block"))
+        and not flight.get("deboarding_required")
+    ):
+        updates["deboarding_required"] = 1
+    if predeparture and flight.get("deboarding_done_utc"):
+        updates["deboarding_done_utc"] = None
+        updates["deboarding_required"] = 0
+
     position = {}
     for attr, key in POSITION_FIELDS:
         value = getattr(state, attr)
@@ -240,48 +255,109 @@ def gsx_at_stand(gsx: dict | None) -> bool:
     return str(gsx.get("phase") or "").strip().lower() in GSX_AT_STAND_PHASES
 
 
+def _gsx_deboarding_done(gsx: dict | None) -> bool:
+    """True when GSX reports its Deboarding service completed for the parked aircraft."""
+    if not gsx:
+        return False
+    for item in gsx.get("services") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "").strip().lower() != "deboarding":
+            continue
+        state = str(item.get("state") or "").strip().lower()
+        try:
+            raw = int(item.get("state_raw") or 0)
+        except (TypeError, ValueError):
+            raw = 0
+        if state in ("completed", "complete") or raw == 6:
+            return True
+    return False
+
+
 def apply_gsx_in_block(
     conn: sqlite3.Connection,
     aircraft: dict,
     gsx: dict | None,
     now: datetime,
 ) -> dict | None:
-    """Complete a landed flight once GSX reports the aircraft parked at the stand.
+    """Track GSX stand/deboarding for a landed flight.
 
     GSX is "On stand" at the origin gate too, so only a flight that has already landed
-    (actual landing time recorded, or tracker status "landed") qualifies. The in-block time
-    becomes the first GSX observation at the stand; a later tracker AIBT overwrites it as
-    usual. Without this the flight would stay LIVE until ETA + 90 min even though the
-    aircraft is parked and being serviced.
+    (actual landing time recorded or tracker status "landed"/"in_block") qualifies. The
+    in-block time becomes the first GSX observation at the stand; a later tracker AIBT
+    overwrites it as usual. The flight stays LIVE until GSX reports the Deboarding service
+    completed, then it becomes COMPLETED immediately.
     """
-    if not gsx_at_stand(gsx):
+    if not gsx or not gsx.get("available"):
         return None
     landed = rows(
         conn,
         """SELECT * FROM flight
-           WHERE aircraft_id = ? AND actual_in_utc IS NULL
+           WHERE aircraft_id = ?
              AND LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
-             AND (actual_on_utc IS NOT NULL OR LOWER(COALESCE(track_status, '')) = 'landed')
+             AND (
+               actual_on_utc IS NOT NULL
+               OR LOWER(COALESCE(track_status, '')) IN ('landed', 'in_block')
+               OR actual_in_utc IS NOT NULL
+             )
            ORDER BY etd_utc DESC, id DESC""",
         (aircraft["id"],),
     )
     if not landed:
         return None
     flight = landed[0]
+    # Do not resurrect/ancient completed flights from before deboarding tracking existed.
+    if not flight.get("deboarding_required") and flight.get("actual_in_utc"):
+        try:
+            landed_ms = parse_iso(flight.get("actual_on_utc") or flight.get("actual_in_utc"))
+            if (now - landed_ms) > timedelta(hours=24):
+                return None
+        except (TypeError, ValueError):
+            pass
+    at_stand = gsx_at_stand(gsx)
+    deboarding_done = _gsx_deboarding_done(gsx) if at_stand else False
     at = iso(now)
-    conn.execute(
-        "UPDATE flight SET actual_in_utc = ?, track_updated_at = ? WHERE id = ?",
-        (at, at, flight["id"]),
-    )
-    # An in-block moves this aircraft's next turnaround, exactly like a tracker AIBT.
-    shifts = chain.coordinate_chain(conn, aircraft, now)
+    changed: list[str] = []
+    if at_stand and not flight.get("actual_in_utc"):
+        conn.execute(
+            "UPDATE flight SET actual_in_utc = ?, track_updated_at = ?, deboarding_required = 1 "
+            "WHERE id = ?",
+            (at, at, flight["id"]),
+        )
+        changed.append("actual_in_utc")
+        flight["actual_in_utc"] = at
+        flight["deboarding_required"] = 1
+    elif not flight.get("deboarding_required"):
+        conn.execute(
+            "UPDATE flight SET deboarding_required = 1 WHERE id = ?", (flight["id"],)
+        )
+        changed.append("deboarding_required")
+        flight["deboarding_required"] = 1
+    elif not at_stand:
+        # Still waiting for GSX to park / deboard: remember the requirement and stay live.
+        if changed:
+            conn.commit()
+        return None
+    if deboarding_done and not flight.get("deboarding_done_utc"):
+        conn.execute(
+            "UPDATE flight SET deboarding_done_utc = ?, deboarding_required = 1, track_updated_at = ? "
+            "WHERE id = ?",
+            (at, at, flight["id"]),
+        )
+        changed.append("deboarding_done_utc")
+    if not changed:
+        return None
+    if changed == ["deboarding_required"]:
+        conn.commit()
+        return None
+    shifts = chain.coordinate_chain(conn, aircraft, now) if "actual_in_utc" in changed else []
     conn.commit()
     event = {
         "flight_id": flight["id"],
         "flight_number": flight["flight_number"],
         "callsign": flight["callsign"],
-        "status": "in_block",
-        "changed": ["actual_in_utc"],
+        "status": "completed" if deboarding_done else "in_block",
+        "changed": changed,
         "source": "gsx",
     }
     if shifts:

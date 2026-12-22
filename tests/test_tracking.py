@@ -336,12 +336,28 @@ def test_gsx_at_stand_completes_a_landed_flight_without_tracker_aibt():
             conn.commit()
             assert apply_gsx_in_block(conn, aircraft, {"available": True, "phase": "Taxiing"},
                                       parse_iso("2027-06-15T04:42:00Z")) is None
-            # GSX reports the aircraft parked / being serviced: the flight completes now.
+            # GSX reports the aircraft parked / deboarding still in progress: in-block is
+            # recorded, but the flight stays LIVE until Deboarding is completed.
             event = apply_gsx_in_block(conn, aircraft, stand, parse_iso("2027-06-15T04:47:00Z"))
             assert event is not None and event["flight_id"] == fid
             assert event["changed"] == ["actual_in_utc"] and event["source"] == "gsx"
             # Idempotent: a second tick does not move the in-block time.
             assert apply_gsx_in_block(conn, aircraft, stand, parse_iso("2027-06-15T04:50:00Z")) is None
+
+            live = client.get("/api/flights?at=2027-06-15T04:51:00Z&track=false").json()["flights"][0]
+            assert live["status"] == "live"
+            assert live["track"]["in_utc"] == "2027-06-15T04:47:00Z"
+
+            # Deboarding completed -> the flight completes immediately.
+            done = {
+                "available": True, "phase": "Services completed",
+                "services": [{"id": "Deboarding", "state": "Completed", "state_raw": 6}],
+            }
+            done_event = apply_gsx_in_block(conn, aircraft, done, parse_iso("2027-06-15T04:52:00Z"))
+            assert done_event is not None
+            assert done_event["changed"] == ["deboarding_done_utc"]
+            assert done_event["status"] == "completed"
+            assert apply_gsx_in_block(conn, aircraft, done, parse_iso("2027-06-15T04:55:00Z")) is None
 
         later = "2027-06-15T05:00:00Z"
         f = client.get(f"/api/flights?at={later}&track=false").json()["flights"][0]

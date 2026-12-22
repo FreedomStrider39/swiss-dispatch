@@ -46,8 +46,6 @@ SIMBRIEF_EXTRA_KEYS = (
     "tlr",
     "notams",
     "firnot",
-    "stehour",
-    "stemin",
     "origrwy",
     "destrwy",
     "cargo",
@@ -88,8 +86,12 @@ _PREFILL_RESERVED = frozenset(
         "orig",
         "dest",
         "date",
+        "deph",
+        "depm",
         "steh",
         "stem",
+        "stehour",
+        "stemin",
         "pax",
         "civalue",
         "taxiout",
@@ -122,6 +124,7 @@ def build_prefill_url(
     dest: str,
     etd_utc,
     origin_tz: str,
+    block_min: int | None = None,
     pax: int | None = None,
     cost_index: str | int = 25,
     taxi_out: int = 20,
@@ -134,7 +137,19 @@ def build_prefill_url(
 ) -> str:
     """SimBrief prefill URL using the SimBrief dispatch-option input names."""
     etd = parse_iso(etd_utc).astimezone(ZoneInfo(origin_tz))
+    etd_z = parse_iso(etd_utc).astimezone(UTC)
     digits = "".join(ch for ch in flight_number if ch.isdigit()) or flight_number
+    block_total = int(block_min or 0)
+    if block_total <= 0 and extra_params:
+        try:
+            block_total = int(str(extra_params.get("stehour") or "0")) * 60 + int(
+                str(extra_params.get("stemin") or "0")
+            )
+        except (TypeError, ValueError):
+            block_total = 0
+    block_total = max(0, block_total)
+    # Official SimBrief redirect parameters: deph/depm = departure time UTC,
+    # steh/stem = scheduled time enroute (hours/minutes), date = UTC date.
     params = [
         ("airline", airline_icao),
         ("fltnum", digits),
@@ -142,9 +157,11 @@ def build_prefill_url(
         ("reg", reg),
         ("orig", orig),
         ("dest", dest),
-        ("date", etd.strftime("%d%b%y").upper()),
-        ("steh", str(etd.hour)),
-        ("stem", str(etd.minute)),
+        ("date", etd_z.strftime("%d%b%y").upper()),
+        ("deph", str(etd_z.hour)),
+        ("depm", str(etd_z.minute)),
+        ("steh", str(block_total // 60)),
+        ("stem", str(block_total % 60)),
         ("civalue", str(cost_index)),
         ("taxiout", str(int(taxi_out))),
         ("taxiin", str(int(taxi_in))),
@@ -168,8 +185,14 @@ def build_prefill_url(
                 continue
             params.append((key, str(value)))
     # Flight planner default: kilograms everywhere unless the flight explicitly says pounds.
-    if not any(key == "pounds" for key, _value in params):
+    pounds_value = ""
+    for key, value in params:
+        if key == "pounds":
+            pounds_value = str(value)
+    if not pounds_value:
         params.append(("pounds", "0"))
+        pounds_value = "0"
+    params.append(("units", "LBS" if pounds_value.strip() == "1" else "KGS"))
     return f"{PREFILL_BASE}?{urlencode(params)}"
 
 
