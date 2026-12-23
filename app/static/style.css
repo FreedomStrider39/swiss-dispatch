@@ -6923,11 +6923,16 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .hero-cycle-slide.leaving-up { opacity: 0; transform: translateY(-32px); }
 .hero-cycle .hero-welcome { margin: 0; }
 .hero-cycle-stat { display: flex; flex-direction: column; gap: 8px; }
-.hero-cycle-kicker { font-family: var(--sans); font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: #ff8f92; }
+.hero-cycle-kicker { font-family: var(--sans); font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: #e60005; }
 .hero-cycle-value { font-family: var(--head); font-size: clamp(44px, 5.6vw, 82px); font-weight: 800; line-height: .98; letter-spacing: -.02em; color: #fff; display: flex; align-items: baseline; gap: 10px; text-shadow: 0 2px 24px rgba(0,0,0,.35); }
 .hero-cycle-unit { font-family: var(--sans); font-size: clamp(15px, 1.5vw, 22px); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: rgba(255,255,255,.78); }
 .hero-cycle-label { font-family: var(--sans); font-size: clamp(14px, 1.4vw, 19px); font-weight: 600; color: rgba(255,255,255,.82); text-shadow: 0 1px 10px rgba(0,0,0,.35); }
 .hero-cycle-period { margin-top: 2px; }
+.hero-stats-period .hero-period-btn,
+.hero-stats-period .hero-period-btn:hover,
+.hero-stats-period .hero-period-btn:focus-visible,
+.hero-stats-period .hero-period-btn.active { color: #e60005; }
+.hero-stats-period .hero-period-btn.active { border-bottom-color: #e60005; }
 @media (max-width: 820px) { .hero-cycle { height: 190px; } }
 
 
