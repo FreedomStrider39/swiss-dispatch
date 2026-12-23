@@ -16,10 +16,15 @@
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
   <style>
+    @font-face{font-family:"SwissText";src:url("fonts/chsans-regular-webfont.woff") format("woff");font-weight:400;font-style:normal;font-display:swap}
+    @font-face{font-family:"SwissText";src:url("fonts/chsans-bold-webfont.woff") format("woff");font-weight:700 900;font-style:normal;font-display:swap}
+    @font-face{font-family:"SwissHead";src:url("fonts/chsans-light-webfont.woff") format("woff");font-weight:300;font-style:normal;font-display:swap}
+    @font-face{font-family:"SwissHead";src:url("fonts/chsans-regular-webfont.woff") format("woff");font-weight:400;font-style:normal;font-display:swap}
+    @font-face{font-family:"SwissHead";src:url("fonts/chsans-bold-webfont.woff") format("woff");font-weight:700 900;font-style:normal;font-display:swap}
     /* Critical inline splash so the red SWISS loading screen paints immediately. */
     #splash{position:fixed;inset:0;z-index:99999;overflow:hidden;color:#fff;background:linear-gradient(180deg,#e30613 0%,#93040d 100%);display:flex;justify-content:center;transition:opacity .38s ease,visibility .38s ease}
     #splash.hide{opacity:0;visibility:hidden;pointer-events:none}
-    .sp-inner{position:relative;width:100%;max-width:560px;height:100%;display:flex;flex-direction:column;align-items:center;padding-top:7vh;font-family:"Segoe UI",Arial,Helvetica,sans-serif}
+    .sp-inner{position:relative;width:100%;max-width:560px;height:100%;display:flex;flex-direction:column;align-items:center;padding-top:7vh;font-family:"SwissText","SwissHead",Arial,Helvetica,sans-serif}
     .sp-rings{position:absolute;left:50%;top:calc(7vh + 164px);width:0;height:0}
     .sp-rings i{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;border:1px solid rgba(255,255,255,.10)}
     .sp-rings i:nth-child(1){width:160px;height:160px}
@@ -49,7 +54,7 @@
   <div id="splash" role="status" aria-label="Loading SWISS Dispatch">
     <div class="sp-inner">
       <div class="sp-rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <div class="sp-logo">SWISS<span class="sp-cross" aria-hidden="true"></span></div>
+      <div class="sp-logo" style="font-family:'SwissHead','SwissText',Arial,sans-serif">SWISS<span class="sp-cross" aria-hidden="true"></span></div>
       <div class="sp-orbit" aria-hidden="true">
         <div class="sp-spin">
           <i class="sp-trail" style="--a:-18deg;--o:.75"></i>

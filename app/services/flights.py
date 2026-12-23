@@ -1597,6 +1597,55 @@ def _timing(
 DEBOARDING_GRACE_MIN = 30
 
 
+def _sustained_vertical_trend(conn: sqlite3.Connection, flight_id, now: datetime | None = None) -> str:
+    """Sustained altitude direction over the last ~45 s: climb / descent / level / ''.
+
+    Instantaneous V/S is noisy around level-off, so the phase label and follow
+    notification only switch to CLIMBING/DESCENDING after a sustained altitude
+    trend (>= about 250 fpm average over at least 20 seconds).
+    """
+    if not flight_id or conn is None:
+        return ""
+    now = now or now_utc()
+    try:
+        rows_raw = rows(
+            conn,
+            """SELECT observed_at, alt_ft FROM track_snapshot
+               WHERE flight_id = ? AND alt_ft IS NOT NULL
+               ORDER BY observed_at DESC, id DESC LIMIT 240""",
+            (flight_id,),
+        )
+    except Exception:  # noqa: BLE001
+        return ""
+    cutoff = now - timedelta(seconds=45)
+    samples: list[tuple[datetime, float]] = []
+    for item in rows_raw:
+        try:
+            dt = parse_iso(item.get("observed_at"))
+            alt = float(item.get("alt_ft"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(alt):
+            continue
+        if dt < cutoff or dt > now + timedelta(seconds=10):
+            continue
+        samples.append((dt, alt))
+    if len(samples) < 2:
+        return ""
+    samples.sort(key=lambda x: x[0])
+    t0, a0 = samples[0]
+    t1, a1 = samples[-1]
+    span_s = (t1 - t0).total_seconds()
+    if span_s < 20.0:
+        return ""
+    avg_fpm = (a1 - a0) / (span_s / 60.0)
+    if avg_fpm >= 250.0:
+        return "climb"
+    if avg_fpm <= -250.0:
+        return "descent"
+    return "level"
+
+
 def _flight_status(now: datetime, record: dict) -> str:
     """Upcoming / live / completed from coordinated times, tracker actuals and deboarding."""
     etd = parse_iso(record["etd_utc"])
@@ -2051,6 +2100,9 @@ def flight_payload(
         "ORDER BY id DESC LIMIT 5",
         (flight_id,),
     )
+    vertical_trend = ""
+    if pf.get("track_status") in ("airborne", "landed", "taxi") or pf.get("actual_off_utc"):
+        vertical_trend = _sustained_vertical_trend(conn, pf["id"], now)
 
     return {
         "id": pf["id"],
@@ -2150,6 +2202,7 @@ def flight_payload(
             "deboarding_required": bool(pf.get("deboarding_required")),
             "deboarding_done_utc": pf.get("deboarding_done_utc"),
             "position": position,
+            "trend": vertical_trend,
         },
         "cloud_id": pf.get("cloud_id"),
         "pilot": {

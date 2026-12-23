@@ -770,3 +770,127 @@ def test_mobile_forecast_uses_live_distance_speed_not_stale_eibt():
     # approach, this ETE automatically extends.
     assert 7.0 < minutes_to_landing < 8.5
     assert fc["etaMs"] > now
+
+
+def test_aircraft_rotation_requires_a_next_flight_on_same_aircraft():
+    now = _ts("2026-12-21T10:20:00Z")
+    prev = _flight(
+        id=18,
+        flight_number="LX2819",
+        status="live",
+        etd_utc="2026-12-21T09:40:00Z",
+        eta_utc="2026-12-21T10:50:00Z",
+        timing={"code": "delayed", "label": "DELAYED", "delay_min": 35},
+        pilot={"id": "pilot-a", "name": "Alice"},
+    )
+    snaps = [mobile.mobile_flight(prev, now)]
+    opts = {"aircraft": [15], "departure": [], "delay": [999], "digest": [], "tod10": []}
+    from app.db import session
+
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+        due, _ = mobile.due_notifications(conn, snaps, now, "pilot-a", options=opts)
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    assert not [p for _, p in due if p.get("kind") == "aircraft"]
+
+
+def test_sustained_vertical_trend_requires_history_window():
+    from app.db import session
+    from app.services import flights as flights_service
+    from app.services.times import iso, now_utc
+    from datetime import timedelta
+
+    now = now_utc()
+    fid = 987654
+    with session() as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("DELETE FROM track_snapshot WHERE flight_id = ?", (fid,))
+        rows = [
+            (now - timedelta(seconds=40), 30000.0),
+            (now - timedelta(seconds=20), 30200.0),
+            (now, 30400.0),
+        ]
+        for at, alt in rows:
+            conn.execute(
+                "INSERT INTO track_snapshot (flight_id, source, observed_at, alt_ft) VALUES (?, ?, ?, ?)",
+                (fid, "test", iso(at), alt),
+            )
+        conn.commit()
+        assert flights_service._sustained_vertical_trend(conn, fid, now) == "climb"
+        # A single spike / short window is not a sustained trend.
+        conn.execute("DELETE FROM track_snapshot WHERE flight_id = ?", (fid,))
+        conn.execute(
+            "INSERT INTO track_snapshot (flight_id, source, observed_at, alt_ft) VALUES (?, ?, ?, ?)",
+            (fid, "test", iso(now - timedelta(seconds=5)), 30400.0),
+        )
+        conn.execute(
+            "INSERT INTO track_snapshot (flight_id, source, observed_at, alt_ft) VALUES (?, ?, ?, ?)",
+            (fid, "test", iso(now), 30300.0),
+        )
+        conn.commit()
+        assert flights_service._sustained_vertical_trend(conn, fid, now) == ""
+        # Sustained descent over the ~45 s window.
+        conn.execute("DELETE FROM track_snapshot WHERE flight_id = ?", (fid,))
+        for at, alt in [
+            (now - timedelta(seconds=40), 30400.0),
+            (now - timedelta(seconds=20), 30200.0),
+            (now, 30000.0),
+        ]:
+            conn.execute(
+                "INSERT INTO track_snapshot (flight_id, source, observed_at, alt_ft) VALUES (?, ?, ?, ?)",
+                (fid, "test", iso(at), alt),
+            )
+        conn.commit()
+        assert flights_service._sustained_vertical_trend(conn, fid, now) == "descent"
+        conn.execute("DELETE FROM track_snapshot WHERE flight_id = ?", (fid,))
+        conn.commit()
+
+
+def test_mobile_pilot_week_stats_for_welcome_hero():
+    from app.db import session
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)  # Wednesday
+    items = [
+        {
+            "status": "completed",
+            "pilot": {"id": "pilot-a"},
+            "pax": 150,
+            "distance_nm": 500,
+            "fuel_burn_kg": 3000,
+            "block_min": 75,
+            "ofp_plan": {"briefing": {"weights": {"payload": 14000}}},
+            "track": {
+                "out_utc": "2026-12-22T10:00:00Z",
+                "in_utc": "2026-12-22T11:15:00Z",
+            },
+        },
+        {
+            "status": "completed",
+            "pilot": {"id": "pilot-a"},
+            "pax": 100,
+            "distance_nm": 300,
+            "fuel_burn_kg": 2000,
+            "block_min": 60,
+            "track": {"out_utc": "2026-12-14T10:00:00Z", "in_utc": "2026-12-14T11:00:00Z"},
+        },
+        {
+            "status": "completed",
+            "pilot": {"id": "pilot-b"},
+            "pax": 900,
+            "distance_nm": 900,
+            "fuel_burn_kg": 9000,
+            "block_min": 300,
+            "track": {"out_utc": "2026-12-22T10:00:00Z", "in_utc": "2026-12-22T15:00:00Z"},
+        },
+    ]
+    with session() as conn:
+        stats = mobile._pilot_stats(conn, items, "pilot-a", now)
+    assert stats["pax"] == 150
+    assert stats["dist"] == 500
+    assert stats["fuel"] == 3000
+    assert stats["cargo"] == 14000
+    assert stats["hours"] == 1.3
+    assert stats["flights"] == 1

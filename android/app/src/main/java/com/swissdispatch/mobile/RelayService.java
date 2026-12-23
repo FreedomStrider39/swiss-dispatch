@@ -586,9 +586,25 @@ public class RelayService extends Service {
         boolean airborne = fc.optBoolean("airborne", false) || ts.equals("airborne") || off;
         if (airborne) {
             if (onGround || ts.equals("taxi")) return "Taxiing";
-            if (!Double.isNaN(vs) && vs > 600) return "Climbing";
-            if (!Double.isNaN(vs) && vs < -400) return "Descending";
-            if (!Double.isNaN(alt) && alt < 8000 && !Double.isNaN(gs) && gs < 300) return "Climbing";
+            String trend = jstr(track, "trend").toLowerCase(Locale.US);
+            boolean sustainedClimb = trend.equals("climb")
+                    || (trend.isEmpty() && !Double.isNaN(vs) && vs > 500);
+            boolean sustainedDescent = trend.equals("descent")
+                    || (trend.isEmpty() && !Double.isNaN(vs) && vs < -400);
+            JSONObject plan = f.optJSONObject("ofp_plan");
+            JSONObject brief = plan == null ? null : plan.optJSONObject("briefing");
+            double cruiseAlt = brief == null ? Double.NaN : brief.optDouble("cruise_alt_ft", Double.NaN);
+            if (Double.isNaN(cruiseAlt)) {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("^FL\\s*(\\d{1,3})$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                        .matcher(jstr(f, "flight_level").trim());
+                if (m.find()) cruiseAlt = Double.parseDouble(m.group(1)) * 100.0;
+            }
+            boolean hasCruiseAlt = !Double.isNaN(cruiseAlt) && cruiseAlt > 0;
+            boolean atOrAboveCruise = !Double.isNaN(alt)
+                    && (hasCruiseAlt ? alt >= cruiseAlt - 400 : alt >= 11000);
+            if (sustainedDescent) return alt > 0 && alt < 10000 ? "Approaching" : "Descending";
+            if (sustainedClimb && !atOrAboveCruise) return "Climbing";
             if (!Double.isNaN(alt) && alt < 4000) return "Approaching";
             return "Cruise";
         }

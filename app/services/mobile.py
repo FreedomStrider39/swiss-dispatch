@@ -27,7 +27,7 @@ import re
 import secrets
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -840,6 +840,7 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
             "on_utc": t.get("on_utc"),
             "in_utc": t.get("in_utc"),
             "position": t.get("position") or {},
+            "trend": t.get("trend") or "",
         },
         "forecast": fc,
         "progress": progress,
@@ -1098,6 +1099,95 @@ def _promote_gsx_stand_flight(flight_snaps: list[dict], gsx: dict | None, deskto
     target["status"] = "live"
 
 
+def _pilot_stats(conn, items: list[dict], desktop_uid: str | None, now: datetime) -> dict:
+    """This-week totals for the mobile welcome hero (mirrors the desktop home stats)."""
+    def num(value) -> float:
+        if value in (None, ""):
+            return float("nan")
+        try:
+            n = float(value)
+        except (TypeError, ValueError):
+            return float("nan")
+        return n if math.isfinite(n) else float("nan")
+
+    home = row(conn, "SELECT tz FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
+    try:
+        tz = ZoneInfo(home.get("tz") or "UTC")
+    except Exception:  # noqa: BLE001
+        tz = timezone.utc
+    local_today = now.astimezone(tz).date()
+    week_start = local_today - timedelta(days=local_today.weekday())
+    totals = {"pax": 0.0, "dist": 0.0, "fuel": 0.0, "cargo": 0.0, "hours": 0.0}
+    flight_count = 0
+    for f in items or []:
+        if not isinstance(f, dict) or f.get("status") != "completed":
+            continue
+        pilot = f.get("pilot") if isinstance(f.get("pilot"), dict) else {}
+        if desktop_uid and pilot.get("id") and pilot.get("id") != desktop_uid:
+            continue
+        track = f.get("track") if isinstance(f.get("track"), dict) else {}
+        ref_iso = (
+            track.get("out_utc") or track.get("off_utc")
+            or f.get("filed_etd_utc") or f.get("etd_utc")
+        )
+        try:
+            ref_date = parse_iso(ref_iso).astimezone(tz).date()
+        except Exception:  # noqa: BLE001
+            continue
+        if ref_date < week_start or ref_date > local_today:
+            continue
+        plan = f.get("ofp_plan") if isinstance(f.get("ofp_plan"), dict) else {}
+        briefing = plan.get("briefing") if isinstance(plan.get("briefing"), dict) else {}
+        weights = briefing.get("weights") if isinstance(briefing.get("weights"), dict) else {}
+        pax = num(f.get("pax"))
+        if not math.isfinite(pax) or pax <= 0:
+            pax = next(
+                (v for v in (
+                    num(briefing.get("passengers")),
+                    num(briefing.get("pax_actual")),
+                    num(weights.get("pax_count")),
+                ) if math.isfinite(v) and v > 0),
+                float("nan"),
+            )
+        if math.isfinite(pax) and pax > 0:
+            totals["pax"] += pax
+        dist = num(briefing.get("route_distance_nm"))
+        if not math.isfinite(dist) or dist <= 0:
+            dist = num(f.get("distance_nm"))
+        if math.isfinite(dist) and dist > 0:
+            totals["dist"] += dist
+        fuel = num(briefing.get("total_burn"))
+        if not math.isfinite(fuel) or fuel <= 0:
+            fuel = num(f.get("fuel_burn_kg"))
+        if math.isfinite(fuel) and fuel > 0:
+            totals["fuel"] += fuel
+        cargo = num(weights.get("payload"))
+        if not math.isfinite(cargo):
+            cargo = num(weights.get("cargo"))
+        if math.isfinite(cargo) and cargo > 0:
+            totals["cargo"] += cargo
+        try:
+            out_dt = parse_iso(track.get("out_utc"))
+            in_dt = parse_iso(track.get("in_utc"))
+            minutes = (in_dt - out_dt).total_seconds() / 60.0 if in_dt > out_dt else float("nan")
+        except Exception:  # noqa: BLE001
+            minutes = float("nan")
+        if not math.isfinite(minutes) or minutes <= 0:
+            minutes = num(f.get("block_min"))
+        if math.isfinite(minutes) and minutes > 0:
+            totals["hours"] += minutes / 60.0
+        flight_count += 1
+    return {
+        "period": "this week",
+        "flights": flight_count,
+        "pax": int(round(totals["pax"])),
+        "dist": int(round(totals["dist"])),
+        "fuel": int(round(totals["fuel"])),
+        "cargo": int(round(totals["cargo"])),
+        "hours": math.floor(totals["hours"] * 10.0 + 0.5) / 10.0,
+    }
+
+
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, weather: list[dict] | None = None) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
@@ -1191,6 +1281,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "pilot_name": _pilot_name(conn),
         "profile": profile_public,
         "profile_hash": profile_hash,
+        "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
         "flights": flight_snaps,
         "tracker": (

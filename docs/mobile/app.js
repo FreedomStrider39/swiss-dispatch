@@ -13,6 +13,7 @@
     prefs: 'lx_mobile_prefs_v1',
     device: 'lx_mobile_device_v1',
     follow: 'lx_mobile_follow_v1',
+    theme: 'lx_mobile_theme_v1',
   };
   const DEFAULT_PREFS = {
     departure: true, departure_min: 0, boarding: true, takeoff: true,
@@ -45,31 +46,31 @@
     },
   };
   const PREF_GROUPS = [
-    ['Daily briefing', [
-      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights'],
+    ['Daily briefing', 'Quiet daily summaries and friendly reminders.', [
+      ['digest', 'Daily Ops digest', 'Morning summary of today’s flights at your chosen time'],
       ['idle', 'Idle reminder', 'A friendly nudge when you have no live or upcoming flights'],
     ]],
-    ['Departure & take-off', [
-      ['departure', 'Departure reminders', 'How early to remind you before scheduled ETD'],
-      ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
+    ['Departure & take-off', 'Everything around leaving the gate and getting airborne.', [
+      ['departure', 'Departure reminders', 'Remind you before scheduled ETD — choose how early below'],
+      ['boarding', 'Boarding & pushback', 'Boarding started, then pushback / taxi'],
       ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
     ]],
-    ['Departure statuses', [
+    ['Departure statuses', 'Gate and boarding milestones from GSX or the schedule.', [
       ['ops_gate', 'Go to gate', 'Heads-up when it is time to head to the gate'],
       ['ops_lastcall', 'Last call', 'Final boarding call before the gate closes'],
-      ['ops_gateclosed', 'Gate closed', 'Doors/gate closed, waiting for pushback'],
+      ['ops_gateclosed', 'Gate closed', 'Doors / gate closed, waiting for pushback'],
     ]],
-    ['TOD alarm', [
-      ['tod10', 'TOD heads-up', 'Heads-up before top of descent'],
+    ['TOD alarm', 'Top-of-descent heads-up and wake-up alarm.', [
+      ['tod10', 'TOD heads-up', 'Heads-up before top of descent — choose how many NM before'],
       ['tod', 'TOD wake-up alarm', 'Full-screen alarm, looping ringtone, snooze & puzzle (Android)'],
     ]],
-    ['Landing', [
-      ['landing', 'Landing', 'When the aircraft has landed and will park at its gate'],
+    ['Landing', 'Arrival confirmation once the flight is down.', [
+      ['landing', 'Landing', 'When the aircraft has landed and will park at its arrival gate'],
     ]],
-    ['Operations', [
-      ['gate', 'Gate assigned or changed', 'When GSX or Dispatch sets a new departure/arrival gate'],
+    ['Operations', 'Schedule and aircraft changes that affect your flight.', [
+      ['gate', 'Gate assigned or changed', 'When GSX or Dispatch sets a new departure / arrival gate'],
       ['delay', 'Delays & schedule changes', 'When your ETD slips by your chosen threshold'],
-      ['aircraft', 'Aircraft delayed for my flight', 'When the earlier flight on your aircraft is running late and may affect your flight'],
+      ['aircraft', 'Aircraft delayed for my flight', 'When the earlier flight on your aircraft is running late and may affect yours'],
     ]],
   ];
   function sanitizePrefs(raw) {
@@ -97,6 +98,9 @@
     detailId: null,
     detailFrom: 'schedule',
     alertsDropOpen: false,
+    alertsPage: 'notifications',
+    heroSlide: 0,
+    theme: (() => { try { return localStorage.getItem('lx_mobile_theme_v1') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; } })(),
     nativePrefsSig: '',
     nativeSessionSig: '',
     weatherIndex: 0,
@@ -162,6 +166,18 @@
     toast._timer = setTimeout(() => { el.className = 'toast'; }, 3200);
   }
 
+  function applyTheme() {
+    const light = state.theme === 'light';
+    document.documentElement.dataset.theme = light ? 'light' : 'dark';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', light ? '#f2f4f7' : '#0b0e14');
+  }
+  function setTheme(light) {
+    state.theme = light ? 'light' : 'dark';
+    try { localStorage.setItem(LS.theme, state.theme); } catch { /* ignore */ }
+    applyTheme();
+    render();
+  }
   function loadPrefs() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS.prefs) || '{}');
@@ -297,24 +313,23 @@
         const stageNow = String(fc.stage || '').toUpperCase();
         const todPassedNow = Boolean(fc.todPassed);
         const under10k = Number.isFinite(alt) ? alt < 10000 : (Number.isFinite(agl) && agl < 10000);
+        // Sustained trend only (backend ~45 s altitude window), not one V/S sample.
+        const trend = String(t.trend || '').toLowerCase();
+        const sustainedClimb = trend === 'climb' || (!trend && Number.isFinite(vs) && vs > 500);
+        const sustainedDescent = trend === 'descent' || (!trend && Number.isFinite(vs) && vs < -400);
+        let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
+        const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
+        if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
+        const hasCruiseAlt = Number.isFinite(cruiseAlt) && cruiseAlt > 0;
+        const atOrAboveCruise = Number.isFinite(alt)
+          && (hasCruiseAlt ? alt >= cruiseAlt - 400 : alt >= 11000);
         if (Number.isFinite(gs) && gs <= 100 && (onGround || lowNear
           || (Number.isFinite(agl) && agl <= 1500)
           || (Number.isFinite(distNm) && distNm <= 10))) phase = 'landing';
-        else if (Number.isFinite(vs) && vs < -200) phase = under10k ? 'approach' : 'descent';
-        else if (Number.isFinite(vs) && vs < 0 && under10k) phase = 'approach';
-        else if (Number.isFinite(vs) && vs > 1000) phase = 'climbing';
+        else if (sustainedDescent) phase = under10k ? 'approach' : 'descent';
+        else if (sustainedClimb && !atOrAboveCruise) phase = 'climbing';
         else if (lowNear && under10k) phase = 'approach';
-        else if (todPassedNow || stageNow.startsWith('DSC') || stageNow.startsWith('APP')) phase = under10k ? 'approach' : 'descent';
-        else {
-          let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
-          const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
-          if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
-          const climbingNow = Number.isFinite(vs) && vs > 200;
-          if ((stageNow.startsWith('CLB') && (climbingNow || !Number.isFinite(vs) || (Number.isFinite(alt) && alt < 15000)))
-            || (Number.isFinite(cruiseAlt) && cruiseAlt > 0 && Number.isFinite(alt)
-              && alt < cruiseAlt - 400 && climbingNow)) phase = 'climbing';
-          else phase = 'cruise';
-        }
+        else phase = 'cruise';
       }
     } else {
       if (g === 'pushback') phase = 'pushback';
@@ -1411,15 +1426,75 @@
     const mine = ownFlights();
     return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
   }
+  function heroWeekStats() {
+    const s = (state.snap && state.snap.pilot_stats) || {};
+    const period = s.period || 'this week';
+    const n = (v, dec = 0) => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    return [
+      { value: n(s.pax), unit: '', label: `passengers carried ${period}` },
+      { value: n(s.dist), unit: 'nm', label: `travelled ${period}` },
+      { value: n(s.fuel), unit: 'kg', label: `burnt ${period}` },
+      { value: n(s.cargo), unit: 'kg', label: `payload carried ${period}` },
+      { value: n(s.hours, 1), unit: 'h', label: `flown ${period}` },
+    ];
+  }
   function welcomeHeroHtml() {
+    const stats = heroWeekStats();
+    const welcomeHtml = `<h1><span class="hero-welcome-red">Welcome,</span><br /><b>${esc(pilotName())}</b></h1>`;
+    const slides = [{ kind: 'welcome', html: welcomeHtml }];
+    stats.forEach((st, idx) => {
+      slides.push({
+        kind: 'stat',
+        html: `<span class="hero-slide-kicker">${esc((state.snap && state.snap.pilot_stats && state.snap.pilot_stats.period) || 'this week')}</span>
+          <div class="hero-stat-value">${esc(st.value)}${st.unit ? `<span class="unit">${esc(st.unit)}</span>` : ''}</div>
+          <div class="hero-stat-label">${esc(st.label)}</div>`,
+      });
+      if (idx < stats.length - 1) slides.push({ kind: 'welcome', html: welcomeHtml });
+    });
+    const active = ((state.heroSlide % slides.length) + slides.length) % slides.length;
     return `
       <section class="welcome-hero" aria-label="Welcome">
         <div class="hero-photo" aria-hidden="true"></div>
         <div class="hero-shade" aria-hidden="true"></div>
         <div class="hero-content">
-          <h1>Welcome,<br /><b>${esc(pilotName())}</b></h1>
+          <div class="hero-slides" id="hero-slides">
+            ${slides.map((s, i) => `<div class="hero-slide${s.kind === 'stat' ? ' hero-slide-stat' : ' hero-slide-welcome'}${i === active ? ' active' : ''}" data-hero-slide="${i}">${s.html}</div>`).join('')}
+          </div>
         </div>
       </section>`;
+  }
+  function cycleWelcomeHero() {
+    if (document.hidden || state.tab !== 'home') return;
+    const slides = $$('#hero-slides .hero-slide');
+    if (slides.length < 2) return;
+    const cur = Math.max(0, slides.findIndex((s) => s.classList.contains('active')));
+    const nextIdx = (cur + 1) % slides.length;
+    state.heroSlide = nextIdx;
+    const old = slides[cur];
+    const next = slides[nextIdx];
+    if (old && old !== next) {
+      old.classList.remove('active');
+      old.classList.add('leaving-up');
+      setTimeout(() => { try { old.classList.remove('leaving-up'); } catch { /* ignore */ } }, 700);
+    }
+    if (next) {
+      next.classList.remove('leaving-up');
+      void next.offsetWidth;
+      next.classList.add('active');
+    }
+  }
+  function heroGatesHtml(f) {
+    const g = (f && f.gates) || {};
+    return `<div class="hero-gates">
+      <span>Departure gate <b>${esc(g.departure || 'N/A')}</b></span>
+      <span>Arrival gate <b>${esc(g.arrival || 'N/A')}</b></span>
+    </div>`;
+  }
+  function heroRegHtml(f) {
+    const ac = (f && f.aircraft) || {};
+    const reg = ac.reg || 'N/A';
+    const type = [ac.type_icao, ac.type_name].filter(Boolean).join(' · ');
+    return `<div class="hero-reg"><b>${esc(reg)}</b><span class="hero-reg-type">${esc(type)}</span></div>`;
   }
 
   function distanceRemainingHtml(f) {
@@ -1453,7 +1528,7 @@
         <defs>
           <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}">${gradStops}</linearGradient>
         </defs>
-        <line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="rgba(255,255,255,0.25)" stroke-width="2.4" stroke-linecap="round" />
+        <line class="rv-track" x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke-width="2.4" stroke-linecap="round" />
         ${pct > 0.05 ? `<line x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}" stroke="url(#${gradId})" stroke-width="3.2" stroke-linecap="round" />` : ''}
         <g class="rv-plane-group" data-flight="${esc(f.id)}" data-tx="${planeX.toFixed(1)}" data-ty="${y}" data-ang="90" data-pct="${pct.toFixed(2)}" transform="translate(${planeX.toFixed(1)} ${y}) rotate(90) scale(0.78) translate(-12 -12)">
           <path d="${PLANE_PATH}" fill="#ffffff" stroke="none" />
@@ -1654,7 +1729,7 @@
           </div>
           <div class="hero-top-right">
             <div data-hero-ops-slot>${mobileHeroOpsHtml(f)}</div>
-            <span class="mono small muted">${esc(ac.reg || '')}</span>
+            ${heroRegHtml(f)}
           </div>
         </div>
         <div class="countdown-box timing-${esc(timing.code || 'on_time')}">${countdownBlock(f)}</div>
@@ -1662,7 +1737,6 @@
         <div class="progress-meta"><span>${progressMeta}</span><span>${progress.toFixed(0)}% &middot; ${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
-      ${todCard(f)}
       <div class="card">
         <div class="card-head"><h3>Flight information</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
         <div class="grid-2">
@@ -1707,18 +1781,18 @@
           </div>
           <div class="hero-top-right">
             <div data-hero-ops-slot>${mobileHeroOpsHtml(f)}</div>
-            <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
+            ${heroRegHtml(f)}
           </div>
         </div>
         <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
         <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
         <div class="route-names">${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
+        ${heroGatesHtml(f)}
         <div class="countdown-box timing-${esc(timing.code || 'on_time')}">${countdownBlock(f)}</div>
         ${routeVisualHtml(f, progress)}
         <div class="progress-meta"><span>${progressMeta}</span><span>${progress.toFixed(0)}% &middot; ${esc(fmtZ(f.eta_utc))} ETA</span></div>
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
-      ${todCard(f)}
       ${nextUpCardHtml(f)}
       ${weatherWidgetHtml()}`;
   }
@@ -1945,41 +2019,44 @@
       nativeSt.lastAlertError ? `Alert error: ${esc(nativeSt.lastAlertError)}` : '',
     ].filter(Boolean).join(' ? ') : '';
     const pushNotice = nativeApp
-      ? `<div class="notice ${pushOk && nativeSt.serviceRunning !== false ? 'ok' : 'warn'}">${pushOk ? 'Android native notifications are allowed.' : 'Android notifications are NOT allowed yet ? tap the button below and allow notifications.'} ${nativeSt.serviceRunning === false ? 'The background service is not running; reopen the app or tap below.' : 'Exact TOD alarms, full-screen alarm, looping sound, vibration and background relay polling are handled by the Android service.'}</div>
+      ? `<div class="notice ${pushOk && nativeSt.serviceRunning !== false ? 'ok' : 'warn'}">${pushOk ? 'Android native notifications and alarms are allowed.' : 'Android notifications are NOT allowed yet ? tap the button below and allow notifications.'} ${nativeSt.serviceRunning === false ? 'The background service is not running; reopen the app or tap below.' : 'Exact TOD alarms, full-screen alarm, looping sound, vibration and background relay polling are handled by the Android service.'}</div>
          <div class="muted small" style="margin:6px 0 0">${nativeDetails}</div>`
       : (!supported
-        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
+        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share ? Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
-    const enabledCount = Object.values(state.prefs).filter(Boolean).length;
+    const pushCard = (alarm) => `<div class="card">
+        <div class="card-head"><h3>${alarm ? 'Alarm permissions' : 'Push notifications'}</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
+        <p class="muted small pref-card-desc">${alarm
+          ? 'Allow notifications and alarms so the TOD wake-up can ring even with the screen locked. The phone also needs the background service running.'
+          : (nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.')}</p>
+        ${pushNotice}
+        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" style="margin-top:9px" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
+        <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
+        <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
+      </div>`;
+
     const todEnabled = state.prefs.tod !== false;
     const tod10Enabled = state.prefs.tod10 !== false;
     const otherGroups = PREF_GROUPS.filter(([group]) => group !== 'TOD alarm');
-    const otherCount = otherGroups.reduce((n, [, items]) => n + items.length, 0);
-    const otherOn = otherGroups.reduce((n, [, items]) => n + items.filter(([k]) => state.prefs[k] !== false).length, 0);
-    return `
-      ${pageHead('ALERTS', 'Alerts', 'Notifications, TOD wake-up alarm and simulator control')}
-      <div class="card">
-        <div class="card-head"><h3>Push notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
-        ${pushNotice}
-        <p class="muted small" style="margin:8px 0 10px">${nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications plus exact TOD alarms even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.'}</p>
-        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
-        <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
-        <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
-      </div>
+    const otherCount = otherGroups.reduce((n, [, , items]) => n + items.length, 0);
+    const otherOn = otherGroups.reduce((n, [, , items]) => n + items.filter(([k]) => state.prefs[k] !== false).length, 0);
+    const page = state.alertsPage === 'alarm' ? 'alarm' : 'notifications';
 
+    const alarmPage = `
+      ${pushCard(true)}
       <div class="card tod-section">
-        <div class="card-head"><h3>TOD alarm</h3><span class="chip ${todEnabled ? 'live' : 'completed'}">${todEnabled ? 'ON' : 'OFF'}</span></div>
-        <p class="muted small" style="margin:0 0 8px">Wake-up alarm when top of descent is reached.</p>
+        <div class="card-head"><h3>TOD wake-up alarm</h3><span class="chip ${todEnabled ? 'live' : 'completed'}">${todEnabled ? 'ON' : 'OFF'}</span></div>
+        <p class="muted small pref-card-desc">Wake-up call when top of descent is reached ? full-screen alert, looping sound and vibration.</p>
         <div class="toggle-row">
-          <div><b>TOD wake-up alarm</b><small>Full-screen alarm, looping ringtone, snooze &amp; puzzle (Android)</small></div>
+          <div><b>TOD wake-up alarm</b><small>Ring and show the full-screen alarm at top of descent</small></div>
           <label class="switch"><input type="checkbox" data-pref="tod" ${todEnabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
-          <div><b>${esc(prefOptionValue('tod10'))} NM before TOD</b><small>Heads-up before top of descent</small>${prefOptionHtml('tod10')}</div>
+          <div><b>TOD heads-up</b><small>Send a heads-up before top of descent ? choose how far before</small>${prefOptionHtml('tod10')}</div>
           <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
-          <div><b>Puzzle to stop alarm</b><small>ON = solve a wake-up challenge while the alarm rings. OFF = normal slide-to-stop switch.</small></div>
+          <div><b>Puzzle to stop alarm</b><small>ON = solve a quick wake-up challenge; OFF = slide to stop</small></div>
           <label class="switch"><input type="checkbox" data-pref="puzzle" ${state.prefs.puzzle === true ? 'checked' : ''} /><i></i></label>
         </div>
         ${state.prefs.puzzle === true ? `<div class="toggle-row">
@@ -1988,25 +2065,30 @@
             <button type="button" class="pref-choice${state.prefs.puzzle_kind !== 'math' ? ' active' : ''}" data-puzzle-kind="word">Type the word</button>
             <button type="button" class="pref-choice${state.prefs.puzzle_kind === 'math' ? ' active' : ''}" data-puzzle-kind="math">Maths puzzle</button>
           </div>
-        </div>` : '<div class="notice" style="margin-top:8px">Puzzle is OFF - the alarm rings with a normal <b>slide-to-stop</b> switch.</div>'}
+        </div>` : '<div class="notice" style="margin-top:8px">Puzzle is OFF ? the alarm rings with a normal <b>slide-to-stop</b> switch.</div>'}
         ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound, vibration, slide-to-stop and word/maths puzzles.</div>'}
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
+      </div>`;
+
+    const notificationsPage = `
+      ${pushCard(false)}
+      <div class="notice alerts-overview"><b>${otherOn}/${otherCount}</b> notification types enabled. Turn each one on or off and tune its timing below ? changes save instantly.</div>
+      ${otherGroups.map(([group, gdesc, items]) => {
+        const onCount = items.filter(([k]) => state.prefs[k] !== false).length;
+        return `<section class="card pref-card">
+          <div class="card-head"><h3>${esc(group)}</h3><span class="chip ${onCount ? 'live' : 'completed'}">${onCount}/${items.length} on</span></div>
+          <p class="muted small pref-card-desc">${esc(gdesc)}</p>
+          ${items.map(([key, label, desc]) => toggleRowHtml(key, label, desc)).join('')}
+        </section>`;
+      }).join('')}`;
+
+    return `
+      ${pageHead('ALERTS', 'Alerts', 'Customize your TOD alarm and every flight notification')}
+      <div class="alerts-pager" role="tablist" aria-label="Alerts settings pages">
+        <button type="button" role="tab" aria-selected="${page === 'alarm' ? 'true' : 'false'}" class="${page === 'alarm' ? 'active' : ''}" data-alerts-page="alarm">Alarm</button>
+        <button type="button" role="tab" aria-selected="${page === 'notifications' ? 'true' : 'false'}" class="${page === 'notifications' ? 'active' : ''}" data-alerts-page="notifications">Notifications</button>
       </div>
-
-      <details class="card alerts-drop" id="notify-types-drop"${state.alertsDropOpen ? ' open' : ''}>
-        <summary class="alerts-drop-summary">
-          <span><b>Notification types</b><small>${otherOn}/${otherCount} on</small></span>
-          <i class="drop-chev">▾</i>
-        </summary>
-        <div class="alerts-drop-body">
-          ${otherGroups.map(([group, items]) => `
-            <div class="pref-group-title">${esc(group)}</div>
-            ${items.map(([key, label, desc]) => toggleRowHtml(key, label, desc)).join('')}
-          `).join('')}
-        </div>
-      </details>
-
-    `;
+      ${page === 'alarm' ? alarmPage : notificationsPage}`;
   }
 
   function renderSettingsTab() {
@@ -2047,8 +2129,18 @@
           <label class="switch"><input type="checkbox" data-pref="battery_saver" ${state.prefs.battery_saver !== false ? 'checked' : ''} /><i></i></label>
         </div>
       </div>`;
+    const lightOn = state.theme === 'light';
+    const themeCard = `<div class="card theme-card">
+        <div class="card-head"><h3>Appearance</h3><span class="chip ${lightOn ? 'upcoming' : 'completed'}">${lightOn ? 'Light' : 'Dark'}</span></div>
+        <p class="muted small pref-card-desc">Choose the app theme. Light mode uses a bright background with dark text for daylight flying.</p>
+        <div class="toggle-row">
+          <div><b>Light mode</b><small>Switch between the dark cockpit theme and the light theme</small></div>
+          <label class="switch"><input type="checkbox" id="theme-light-toggle" ${lightOn ? 'checked' : ''} /><i></i></label>
+        </div>
+      </div>`;
     return `
-      ${pageHead('SETTINGS', 'Settings', 'App updates, battery, phone install, pairing and account')}
+      ${pageHead('SETTINGS', 'Settings', 'Appearance, app updates, battery, phone install, pairing and account')}
+      ${themeCard}
       ${updateCard}
       ${batteryCard}
       ${installCard}
@@ -2864,6 +2956,16 @@ function mapCardHtml(f) {
       btn.addEventListener('click', () => { state.flightFilter = btn.dataset.ffilter; render(); });
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
+    $('#theme-light-toggle', view)?.addEventListener('change', (ev) => setTheme(Boolean(ev.target.checked)));
+    $$('[data-alerts-page]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.alertsPage === 'alarm' ? 'alarm' : 'notifications';
+        if (state.alertsPage === target) return;
+        state.alertsPage = target;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
     $('#native-notify-settings', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
     $('#android-update-action', view)?.addEventListener('click', () => {
       try {
@@ -2879,8 +2981,6 @@ function mapCardHtml(f) {
         setTimeout(() => { if (state.tab === 'settings' || state.tab === 'alerts') render(); }, 9000);
       } catch { /* ignore */ }
     });
-    const notifyDrop = $('#notify-types-drop', view);
-    notifyDrop?.addEventListener('toggle', () => { state.alertsDropOpen = notifyDrop.open; });
     $('#test-push', view)?.addEventListener('click', () => {
       if (isNativeApp()) {
         try {
@@ -3071,6 +3171,8 @@ function mapCardHtml(f) {
   }
 
   async function boot() {
+    applyTheme();
+    setInterval(cycleWelcomeHero, 4200);
     if (!SB_URL || !SB_ANON) {
       document.body.innerHTML = '<div class="screen"><div class="screen-inner"><div class="panel"><b>Mobile configuration missing.</b><p class="muted small">config.js has no Supabase URL/key.</p></div></div></div>';
       hideSplash(300);

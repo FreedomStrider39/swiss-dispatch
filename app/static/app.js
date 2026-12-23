@@ -6254,29 +6254,29 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
       || (Number.isFinite(distNm) && distNm <= 10))) {
       return 'landing';
     }
-    if (Number.isFinite(vs)) {
-      // Descent: more than -200 fpm. Under 10,000 ft that is an approach.
-      if (vs < -200) return under10k ? 'approach' : 'descent';
-      if (vs < 0 && under10k) return 'approach';
-      // Climbing: passing +1000 fpm going up.
-      if (vs > 1000) return 'climbing';
-    }
-    if (lowNear && under10k) return 'approach';
-    // Past TOD or on a descent/approach leg: never report CLIMBING just because the
-    // aircraft is still below the planned cruise altitude.
-    if (todPassedNow || stageNow.startsWith('DSC') || stageNow.startsWith('APP')) {
-      return under10k ? 'approach' : 'descent';
-    }
-    // Still below cruise before TOD (e.g. shallow climb / brief level-off): CLIMBING.
+    // Phase changes only follow a sustained altitude trend (backend track_snapshot
+    // window over ~45 s), never a single instantaneous V/S sample. When no trend is
+    // available yet, require a clear instantaneous rate instead.
+    const trend = String(flight?.track?.trend || '').toLowerCase();
+    const sustainedClimb = trend === 'climb'
+      || (!trend && Number.isFinite(vs) && vs > 500);
+    const sustainedDescent = trend === 'descent'
+      || (!trend && Number.isFinite(vs) && vs < -400);
+    if (sustainedDescent) return under10k ? 'approach' : 'descent';
+    // Published cruise altitude (OFP, else flight level). Above ~11,000 ft with no
+    // published level counts as cruise terrain; reaching the level captures CRUISE
+    // even while the V/S settles from the final climb.
     let cruiseAltFt = Number(flight?.ofp_plan?.briefing?.cruise_alt_ft);
     const flMatch = /^FL\s*(\d{1,3})$/i.exec(String(flight?.flight_level || '').trim());
     if (flMatch && Number.isFinite(Number(flMatch[1]))) cruiseAltFt = Number(flMatch[1]) * 100;
-    const climbingNow = Number.isFinite(vs) && vs > 200;
-    if ((stageNow.startsWith('CLB') && (climbingNow || !Number.isFinite(vs) || (Number.isFinite(alt) && alt < 15000)))
-      || (Number.isFinite(cruiseAltFt) && cruiseAltFt > 0 && Number.isFinite(alt)
-        && alt < cruiseAltFt - 400 && climbingNow)) {
-      return 'climbing';
-    }
+    const hasCruiseAlt = Number.isFinite(cruiseAltFt) && cruiseAltFt > 0;
+    const atOrAboveCruise = Number.isFinite(alt)
+      && (hasCruiseAlt ? alt >= cruiseAltFt - 400 : alt >= 11000);
+    if (sustainedClimb && !atOrAboveCruise) return 'climbing';
+    if (lowNear && under10k) return 'approach';
+    if (atOrAboveCruise) return 'cruise';
+    // Below the published cruise level without a sustained climb or descent: show
+    // cruise rather than a false CLIMBING (level step-climb / brief level-off).
     return 'cruise';
   }
   // Outbound: PUSHBACK only from GSX's active pushback service. TAXI needs tracker evidence
