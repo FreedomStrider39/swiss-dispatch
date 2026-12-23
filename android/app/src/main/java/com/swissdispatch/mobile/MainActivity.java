@@ -309,6 +309,35 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean followFlight(String json) {
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                String id = o.optString("id", "");
+                if (id.isEmpty()) return false;
+                RelayApi.prefs(MainActivity.this).edit().putString("follow_flight_id", id).apply();
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread(() -> MainActivity.this.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101));
+                }
+                RelayService.createChannels(MainActivity.this);
+                RelayService.refreshFollowNow(MainActivity.this);
+                if (RelayApi.hasSession(MainActivity.this)) RelayService.start(MainActivity.this);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void unfollowFlight() {
+            try {
+                RelayApi.prefs(MainActivity.this).edit().remove("follow_flight_id").apply();
+                RelayService.cancelFollow(MainActivity.this);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
         public void clearSession() {
             RelayApi.prefs(MainActivity.this).edit().clear().apply();
             stopService(new Intent(MainActivity.this, RelayService.class));

@@ -15,6 +15,8 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
+import android.view.View;
+import android.widget.RemoteViews;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,7 +36,10 @@ public class RelayService extends Service {
     static final String CH_SERVICE = "lx_service";
     static final String CH_ALERTS = "lx_alerts";
     static final String CH_ALARM = "lx_alarm";
+    static final String CH_FOLLOW = "lx_follow";
     private static final int SERVICE_NOTIF_ID = 1001;
+    private static final int FOLLOW_NOTIF_ID = 1002;
+    private static volatile JSONObject lastState = null;
     private static volatile boolean running = false;
     private static volatile long lastPollAt = 0L;
     private static volatile long lastAlertAt = 0L;
@@ -93,6 +98,7 @@ public class RelayService extends Service {
     public void onDestroy() {
         running = false;
         scheduled = false;
+        cancelFollow(this);
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -106,7 +112,7 @@ public class RelayService extends Service {
     }
 
     static final String[] PREF_KEYS = {
-            "departure", "boarding", "takeoff", "tod10", "tod", "approach", "landing", "gate", "delay", "digest", "aircraft"
+            "departure", "boarding", "takeoff", "tod10", "tod", "approach", "landing", "gate", "delay", "digest", "aircraft", "idle"
     };
 
     static final String[] INT_PREF_KEYS = {
@@ -238,6 +244,11 @@ public class RelayService extends Service {
         service.setDescription("Keeps the LX Dispatch relay connected for live flights and alarms.");
         service.setShowBadge(false);
         nm.createNotificationChannel(service);
+        NotificationChannel follow = new NotificationChannel(
+                CH_FOLLOW, "Followed flight", NotificationManager.IMPORTANCE_LOW);
+        follow.setDescription("Live progress notification for a flight you follow on the map.");
+        follow.setShowBadge(false);
+        nm.createNotificationChannel(follow);
         // Create the currently selected customizable alert/alarm channels.
         channelFor(ctx, false);
         channelFor(ctx, true);
@@ -430,10 +441,204 @@ public class RelayService extends Service {
         }
     }
 
+    // ---------- followed-flight progress notification ----------
+    static void cancelFollow(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(FOLLOW_NOTIF_ID);
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void refreshFollowNow(Context ctx) {
+        JSONObject state = lastState;
+        if (state != null) {
+            try {
+                updateFollowNotification(ctx, state);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String followMinutes(double mins) {
+        if (Double.isNaN(mins) || Double.isInfinite(mins)) return "N/A";
+        long total = Math.max(0L, Math.round(mins));
+        long h = total / 60;
+        long m = total % 60;
+        if (h > 0) return String.format(Locale.US, "%dh %02dm", h, m);
+        return m + "m";
+    }
+
+    static String hhmmLocal(long ms, String tz) {
+        if (ms <= 0) return "N/A";
+        try {
+            SimpleDateFormat f = new SimpleDateFormat("HH:mm", Locale.US);
+            f.setTimeZone(TimeZone.getTimeZone(tz == null || tz.isEmpty() ? "UTC" : tz));
+            return f.format(new Date(ms));
+        } catch (Exception e) {
+            return hhmmZ(ms);
+        }
+    }
+
+    static String airportCity(JSONObject ap) {
+        if (ap == null) return "";
+        String city = ap.optString("city", "");
+        if (city.isEmpty()) city = ap.optString("name", "");
+        if (city.isEmpty()) city = ap.optString("iata", ap.optString("icao", ""));
+        return city.toUpperCase(Locale.US);
+    }
+
+    static String agoText(long ms, long now) {
+        if (ms <= 0) return "N/A";
+        long mins = Math.max(0L, (now - ms) / 60000L);
+        if (mins < 1) return "just now";
+        if (mins < 60) return mins + "m ago";
+        long h = mins / 60;
+        long m = mins % 60;
+        return m > 0 ? h + "h " + m + "m ago" : h + "h ago";
+    }
+
+    static void updateFollowNotification(Context ctx, JSONObject state) {
+        try {
+            SharedPreferences prefs = RelayApi.prefs(ctx);
+            String followId = prefs.getString("follow_flight_id", "");
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (followId.isEmpty()) {
+                nm.cancel(FOLLOW_NOTIF_ID);
+                return;
+            }
+            if (state == null) return;
+            JSONArray flights = state.optJSONArray("flights");
+            JSONObject flight = null;
+            if (flights != null) {
+                for (int i = 0; i < flights.length(); i++) {
+                    JSONObject f = flights.optJSONObject(i);
+                    if (f != null && followId.equals(String.valueOf(f.opt("id")))) {
+                        flight = f;
+                        break;
+                    }
+                }
+            }
+            if (flight == null) {
+                nm.cancel(FOLLOW_NOTIF_ID);
+                return;
+            }
+            String status = flight.optString("status", "");
+            JSONObject orig = flight.optJSONObject("origin");
+            JSONObject dest = flight.optJSONObject("dest");
+            String dep = airportCode(orig);
+            String arr = airportCode(dest);
+            String flt = flight.optString("flight_number", "Flight");
+            String callsign = flight.optString("callsign", "");
+            if (callsign.isEmpty()) callsign = flt;
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(ctx, 3, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            if (!"live".equals(status)) {
+                String title = callsign + " · " + dep + " → " + arr;
+                String body = "completed".equals(status)
+                        ? "Landed at " + arr + " · flight completed"
+                        : "Flight " + status;
+                Notification n = new Notification.Builder(ctx, CH_FOLLOW)
+                        .setSmallIcon(R.drawable.ic_stat_swiss)
+                        .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
+                        .setContentTitle(title)
+                        .setContentText(body)
+                        .setStyle(new Notification.BigTextStyle().bigText(title + "\n" + body))
+                        .setContentIntent(pi)
+                        .setCategory(Notification.CATEGORY_STATUS)
+                        .setAutoCancel(true)
+                        .setOngoing(false)
+                        .build();
+                nm.notify(FOLLOW_NOTIF_ID, n);
+                prefs.edit().remove("follow_flight_id").apply();
+                return;
+            }
+            JSONObject fc = flight.optJSONObject("forecast");
+            if (fc == null) fc = new JSONObject();
+            double progress = flight.optDouble("progress", 0.0);
+            if (Double.isNaN(progress) || Double.isInfinite(progress)) progress = 0.0;
+            progress = Math.max(0.0, Math.min(1.0, progress));
+            int pct = (int) Math.round(progress * 100.0);
+            double remNmVal = fc.optDouble("remainingNm", Double.NaN);
+            String remNm = (!Double.isNaN(remNmVal) && !Double.isInfinite(remNmVal))
+                    ? Math.max(0, Math.round(remNmVal)) + " NM" : "N/A";
+            double eteMin = fc.optDouble("eteMin", Double.NaN);
+            if (Double.isNaN(eteMin) || Double.isInfinite(eteMin)) {
+                long etaMs = parseIso(flight.optString("eta_utc", ""));
+                if (etaMs > 0) eteMin = Math.max(0.0, (etaMs - System.currentTimeMillis()) / 60000.0);
+            }
+            String remTime = followMinutes(eteMin);
+            JSONObject track = flight.optJSONObject("track");
+            if (track == null) track = new JSONObject();
+            JSONObject aircraft = flight.optJSONObject("aircraft");
+            String reg = aircraft == null ? "" : aircraft.optString("reg", "");
+            String origTz = orig == null ? "UTC" : orig.optString("tz", "UTC");
+            String destTz = dest == null ? "UTC" : dest.optString("tz", "UTC");
+            String depCity = airportCity(orig);
+            String arrCity = airportCity(dest);
+            long nowMs = System.currentTimeMillis();
+            long offMs = parseIso(track.optString("off_utc", ""));
+            boolean actualDep = offMs > 0;
+            if (offMs <= 0) offMs = parseIso(track.optString("out_utc", ""));
+            if (offMs <= 0) offMs = parseIso(flight.optString("etd_utc", ""));
+            double etaNum = fc.optDouble("etaMs", Double.NaN);
+            long etaMs = (!Double.isNaN(etaNum) && !Double.isInfinite(etaNum))
+                    ? Math.round(etaNum) : parseIso(flight.optString("eta_utc", ""));
+            String title = callsign + " · " + dep + " → " + arr;
+            String content = pct + "% · " + remTime + " remaining · " + remNm + " remaining";
+            String actualLine = (actualDep ? "Actual " : "ETD ") + hhmmLocal(offMs, origTz);
+            String etaLine = "Estimated " + hhmmLocal(etaMs, destTz);
+            String departedLine = actualDep
+                    ? "Departed " + agoText(offMs, nowMs)
+                    : "Scheduled " + hhmmLocal(offMs, origTz);
+            double arriveMin = etaMs > 0 ? Math.max(0.0, (etaMs - nowMs) / 60000.0) : eteMin;
+            String arrivingLine = "Arriving in " + followMinutes(arriveMin);
+            String extraLine = pct + "% flown · " + remNm + " remaining · "
+                    + remTime + " remaining";
+            RemoteViews views = new RemoteViews(ctx.getPackageName(), R.layout.notification_follow);
+            views.setTextViewText(R.id.follow_callsign, callsign);
+            views.setTextViewText(R.id.follow_flight, flt);
+            views.setTextViewText(R.id.follow_reg, reg);
+            views.setViewVisibility(R.id.follow_reg, reg.isEmpty() ? View.GONE : View.VISIBLE);
+            views.setTextViewText(R.id.follow_origin_code, dep);
+            views.setTextViewText(R.id.follow_origin_city, depCity);
+            views.setTextViewText(R.id.follow_dest_code, arr);
+            views.setTextViewText(R.id.follow_dest_city, arrCity);
+            views.setProgressBar(R.id.follow_progress, 100, pct, false);
+            views.setTextViewText(R.id.follow_actual, actualLine);
+            views.setTextViewText(R.id.follow_eta, etaLine);
+            views.setTextViewText(R.id.follow_departed, departedLine);
+            views.setTextViewText(R.id.follow_arriving, arrivingLine);
+            views.setTextViewText(R.id.follow_extra, extraLine);
+            Notification n = new Notification.Builder(ctx, CH_FOLLOW)
+                    .setSmallIcon(R.drawable.ic_stat_swiss)
+                    .setColor(0xFFE60005)
+                    .setContentTitle(title)
+                    .setContentText(content)
+                    .setStyle(new Notification.DecoratedCustomViewStyle())
+                    .setCustomContentView(views)
+                    .setCustomBigContentView(views)
+                    .setContentIntent(pi)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(false)
+                    .setOngoing(true)
+                    .setProgress(100, pct, false)
+                    .build();
+            nm.notify(FOLLOW_NOTIF_ID, n);
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---------- state processing ----------
     private void handleState(JSONObject state) {
+        lastState = state;
         JSONArray flights = state.optJSONArray("flights");
         if (flights == null) return;
+        updateFollowNotification(this, state);
         SharedPreferences prefs = RelayApi.prefs(this);
         SharedPreferences.Editor ed = prefs.edit();
         String pair = prefs.getString("pair", "");
@@ -464,6 +669,29 @@ public class RelayService extends Service {
         lastOwnActiveCount = liveOwn + upcomingOwn;
         lastOwnHasLive = liveOwn > 0;
         lastOwnOnlyUpcoming = liveOwn == 0 && upcomingOwn > 0;
+
+        // Idle reminder: once a day (daytime) when there are no live/upcoming own flights.
+        try {
+            java.util.Calendar calIdle = java.util.Calendar.getInstance();
+            int hourIdle = calIdle.get(java.util.Calendar.HOUR_OF_DAY);
+            String todayIdle = localDay(now);
+            String idleKey = "idle:" + todayIdle;
+            if (prefEnabled(this, "idle") && liveOwn == 0 && upcomingOwn == 0
+                    && hourIdle >= 8 && hourIdle < 22
+                    && !prefs.getBoolean("fired:" + idleKey, false)) {
+                String[] msgs = {
+                        "Where are we going, captain?",
+                        "Time to fly!",
+                        "No flights on the board - where to next, captain?",
+                        "The cockpit is ready - time to fly!"
+                };
+                String msg = msgs[Math.abs(calIdle.get(java.util.Calendar.DAY_OF_YEAR)) % msgs.length];
+                sendAlert(idleKey, msg,
+                        "No live or upcoming flights in your schedule - file a flight when you're ready.");
+                markFired(ed, idleKey);
+            }
+        } catch (Exception ignored) {
+        }
 
         // Daily digest around 08:00 local time.
         try {

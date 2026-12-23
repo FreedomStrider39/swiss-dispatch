@@ -66,7 +66,7 @@
           <svg class="theme-ico theme-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
           <svg class="theme-ico theme-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
         </button>
-        <button type="button" id="minimize-btn" class="btn ghost icon-btn hidden" title="Minimize to taskbar" aria-label="Minimize to taskbar">
+        <button type="button" id="minimize-btn" class="btn ghost icon-btn hidden" title="Minimize to system tray" aria-label="Minimize to system tray">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
         </button>
         <button type="button" id="settings-open" class="btn ghost icon-btn" title="Settings" aria-label="Settings">
@@ -150,7 +150,7 @@
             <div>
               <span class="today-eyebrow">SWISS Dispatch &middot; Flight map</span>
               <h2 id="live-map-title">Our flights map</h2>
-              <p class="map-sub" id="map-sub">Only your filed SWISS flights - each with its route and live position. Not real-world traffic. Click a flight (or pick one from the list) to see its route, times and progress.</p>
+              <p class="map-sub" id="map-sub">Only your filed SWISS flights - each with its route and live position. Not real-world traffic. Click a flight on the map to see its route, times and progress.</p>
             </div>
           </div>
           <div class="map-layout">
@@ -183,11 +183,8 @@
                   </div>
                 </div>
               </div>
-              <div class="map-status" id="map-status">Loading your flights&hellip;</div>
+              <div id="map-info-card" class="map-info-card hidden" aria-live="polite"></div>
             </div>
-            <aside class="map-side" aria-label="Active flights">
-              <div class="map-list" id="map-list"></div>
-            </aside>
           </div>
           <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layer: RainViewer radar</div>
         </section>

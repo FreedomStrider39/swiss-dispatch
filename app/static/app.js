@@ -3054,7 +3054,7 @@ function renderRow(f) {
         </div>
         <div class="leg-sub">
           ${statusTimingPill(f)}
-          <span class="leg-pilot"><i>Pilot</i> ${esc(flightPilotName(f))}</span>
+          <span class="leg-pilot"><i>Pilot ·</i> ${esc(flightPilotName(f))}</span>
           ${gateText}
         </div>
         ${cancelled ? '' : `
@@ -7648,7 +7648,7 @@ function renderRecapPage() {
         ${backBtn}
         <span class="page-eyebrow">SWISS · Flight recap</span>
         <h1>${esc(f.flight_number)} <span class="recap-route">${esc(orig)} <i>→</i> ${esc(destIata)}</span></h1>
-        <p class="page-sub recap-sub">${esc(dateLabel)} · ${esc(f.aircraft.type_name || f.aircraft.type_icao || '')} · <strong class="recap-pilot">Pilot ${esc(pilot)}</strong></p>
+        <p class="page-sub recap-sub">${esc(dateLabel)} · ${esc(f.aircraft.type_name || f.aircraft.type_icao || '')} · <strong class="recap-pilot">Pilot · ${esc(pilot)}</strong></p>
       </div>
       <div class="mf-head-actions recap-badges">
         <span class="badge green">COMPLETED</span>
@@ -7663,7 +7663,7 @@ function renderRecapPage() {
         <div class="recap-hero-route">
           <span class="recap-k">Flight</span>
           <strong class="mono">${esc(f.flight_number)}</strong>
-          <span class="recap-hero-pilot">Pilot <b>${esc(pilot)}</b></span>
+          <span class="recap-hero-pilot">Pilot · <b>${esc(pilot)}</b></span>
         </div>
         <div class="recap-times">
           ${timeItem(`Off-blocks · ${orig}`, tr.out_utc, oTz, true)}
@@ -7939,7 +7939,7 @@ function renderWatch() {
           <div class="watch-sub">
             <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
             <span>${esc(f.aircraft.type_name || f.aircraft.type_icao || '')}</span>
-            <span class="watch-pilot">· Pilot <strong>${esc(flightPilotName(f))}</strong></span>
+            <span class="watch-pilot">Pilot · <strong>${esc(flightPilotName(f))}</strong></span>
             ${isMyFlight(f) ? '' : '<span class="badge dim watch-preview" title="This flight belongs to another pilot — this is the read-only tracker view.">READ-ONLY</span>'}
           </div>
         </div>
@@ -8728,7 +8728,7 @@ function renderAircraftSchedule(ac) {
         const liveAir = f.status === 'live' && flightIsAirborne(f);
         const statusLabel = f.status === 'live' ? (liveAir ? 'IN FLIGHT' : 'ON STAND') : f.status === 'completed' ? 'COMPLETED' : f.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
         const statusCls = f.status === 'live' ? (liveAir ? 'red' : 'green') : f.status === 'completed' ? 'green' : f.status === 'cancelled' ? 'red' : 'dim';
-        const pilot = flightPilotName(f) ? ` · Pilot ${esc(flightPilotName(f))}` : '';
+        const pilot = flightPilotName(f) ? ` · Pilot · ${esc(flightPilotName(f))}` : '';
         const coord = f.coordinated ? ` · ETD coordinated from ${esc(f.filed_etd_local)} LT` : '';
         html += `
           <article class="schedule-item ${esc(f.status || 'upcoming')}">
@@ -10751,6 +10751,7 @@ const LIVE_MAP = {
   statusFilter: 'all', // all | live | upcoming | completed
   selectedId: null,
   query: '',
+  dropOpen: { data: true, graph: false, more: false },
   fitted: false,
   map: null,
   trailCache: {},
@@ -10951,18 +10952,28 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     [lat, lon] = liveMapCurveAt(routeCurve, 0);
   }
 
-  // Heading: use the real tracker heading when we have an exact position; only fall
-  // back to the route tangent for planned / completed flights without live telemetry.
+  // Heading: live flights always use the tracker's actual heading (or keep the last
+  // known actual heading if a sample is missing). Never rotate a live aircraft from
+  // the planned route tangent. Only planned/completed flights use the route tangent.
   const exactPos = f.status === 'live' && hasPos;
   const posHeading = Number(pos.hdg);
-  if (!exactPos && routeCurve.length) {
-    const a = liveMapCurveAt(routeCurve, Math.max(0, frac - 0.01));
-    const b = liveMapCurveAt(routeCurve, Math.min(1, frac + 0.01));
-    if (a && b && (a[0] !== b[0] || a[1] !== b[1])) {
-      heading = liveMapBearing(a[0], a[1], b[0], b[1]);
+  const prevHeading = (LIVE_MAP.flights || [])
+    .filter((x) => Number(x.flightId) === Number(f.id) && Number.isFinite(Number(x.heading)))
+    .map((x) => Number(x.heading))[0];
+  if (f.status === 'live') {
+    if (Number.isFinite(posHeading)) heading = posHeading;
+    else if (Number.isFinite(prevHeading)) heading = prevHeading;
+    else heading = 0;
+  } else {
+    if (routeCurve.length) {
+      const a = liveMapCurveAt(routeCurve, Math.max(0, frac - 0.01));
+      const b = liveMapCurveAt(routeCurve, Math.min(1, frac + 0.01));
+      if (a && b && (a[0] !== b[0] || a[1] !== b[1])) {
+        heading = liveMapBearing(a[0], a[1], b[0], b[1]);
+      }
     }
+    if (Number.isFinite(posHeading)) heading = posHeading;
   }
-  if (Number.isFinite(posHeading)) heading = posHeading;
 
   const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
@@ -11012,7 +11023,9 @@ function liveMapCurveHeading(points, frac) {
 
 function liveMapPlaceAircraft(a) {
   if (!a) return;
-  if (!a.actual) {
+  // Live flights always stay on the tracker position/heading. Only planned/completed
+  // flights (no live tracker) use the route curve to place the icon.
+  if (!a.actual && a.status !== 'live') {
     if (!Array.isArray(a.curve) || a.curve.length < 2) return;
     const f = Math.max(0, Math.min(1, Number(a.frac) || 0));
     const [lat, lon] = liveMapCurveAt(a.curve, f);
@@ -11208,6 +11221,10 @@ async function ensureWeatherLayer() {
 function applyFlightMapBase() {
   const map = LIVE_MAP.map;
   if (!map) return;
+  try {
+    const host = map.getContainer && map.getContainer();
+    if (host) host.classList.toggle('map-satellite', Boolean(LIVE_MAP.showSatellite));
+  } catch { /* ignore */ }
   if (LIVE_MAP.baseLayer && !map.hasLayer(LIVE_MAP.baseLayer)) LIVE_MAP.baseLayer.addTo(map);
   if (LIVE_MAP.showWeather && LIVE_MAP.weatherLayer) {
     if (map.hasLayer(LIVE_MAP.weatherLayer)) map.removeLayer(LIVE_MAP.weatherLayer);
@@ -11450,7 +11467,10 @@ async function ensureFlightMapTrail(flightId, { force = false } = {}) {
   } finally {
     delete LIVE_MAP.trailPending[key];
   }
-  if (LIVE_MAP.selectedId === `f:${key}`) drawFlightMapSelection();
+  if (LIVE_MAP.selectedId === `f:${key}`) {
+    drawFlightMapSelection();
+    renderLiveMapSelected();
+  }
 }
 
 function flightMapSimpleCurve(a) {
@@ -11487,11 +11507,13 @@ function redrawFlightMapWaypoints() {
   layer.clearLayers();
   const flights = liveMapFiltered();
   const seenAirports = new Set();
-  // Only the selected flight shows its route; unselected planes stay as dots-free markers
-  // with airport dots, and the route appears when the flight is selected.
-  for (const a of flights) {
-    if (!LIVE_MAP.selectedId || a.id !== LIVE_MAP.selectedId) continue;
-    const pts = flightMapSimpleCurve(a);
+  // Only the selected flight's own SimBrief OFP route is drawn — never another
+  // flight's route or a route snap for the aircraft icon.
+  const selected = LIVE_MAP.selectedId
+    ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId)
+    : null;
+  if (selected) {
+    const pts = flightMapSimpleCurve(selected);
     if (pts.length > 1) {
       addFlightMapRoute(layer, pts, {
         color: '#ffffff', weight: 1.5, opacity: 0.78,
@@ -11666,8 +11688,157 @@ function fitFlightMap({ animate = true } = {}) {
 function liveMapAltitudeText(a) {
   const alt = Number(a.alt_ft);
   if (a.alt_ft == null || !Number.isFinite(alt)) return '\u2014';
-  if (a.status === 'live' && alt >= 10000) return `FL${Math.round(alt / 100)}`;
   return `${Math.round(alt).toLocaleString('en-US')} ft`;
+}
+
+function mapHm(iso, tz) {
+  if (!iso) return '--';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--';
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'UTC', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+  } catch { return fmtZulu(iso).replace('Z', ''); }
+}
+
+function mapTzOffset(tz, iso) {
+  try {
+    const d = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz || 'UTC', timeZoneName: 'longOffset' }).formatToParts(d);
+    const name = (parts.find((p) => p.type === 'timeZoneName') || {}).value || '';
+    return name.replace('GMT', 'UTC');
+  } catch { return ''; }
+}
+
+function mapScheduledArrivalIso(f) {
+  if (f.filed_eta_utc) return f.filed_eta_utc;
+  const dep = Date.parse(f.filed_etd_utc || '');
+  const block = Number(f.block_min);
+  if (Number.isFinite(dep) && Number.isFinite(block) && block > 0) {
+    return new Date(dep + block * 60000).toISOString();
+  }
+  return f.eta_utc || '';
+}
+
+function mapAgeLabel(built) {
+  if (!built) return 'N/A';
+  const m = String(built).match(/(\d{4})/);
+  if (!m) return 'N/A';
+  const yrs = new Date().getFullYear() - Number(m[1]);
+  if (!Number.isFinite(yrs) || yrs < 0) return 'N/A';
+  return `${yrs} yr${yrs === 1 ? '' : 's'}`;
+}
+
+function mapPhotoHtml(ac) {
+  const httpUrl = (value) => {
+    const s = String(value || '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  };
+  const src = httpUrl(ac && (ac.photo_url || ac.photo_thumb_url));
+  if (!src) return '';
+  const credit = String((ac && ac.photo_credit) || '').trim();
+  const page = httpUrl(ac && ac.photo_page_url);
+  const creditHtml = credit
+    ? (page
+      ? `<a class="fr-photo-credit" href="${esc(page)}" target="_blank" rel="noopener">Photo: ${esc(credit)}</a>`
+      : `<span class="fr-photo-credit">Photo: ${esc(credit)}</span>`)
+    : '';
+  return `<div class="fr-photo">
+    <img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.fr-photo')?.remove()" />
+    ${creditHtml}
+  </div>`;
+}
+
+function frGraphSvg(points, tz) {
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  let pts = (Array.isArray(points) ? points : [])
+    .map((p) => ({ ms: Date.parse(p && p.t ? p.t : ''), alt: num(p && p.alt_ft), gs: num(p && p.gs_kt) }))
+    .filter((p) => Number.isFinite(p.ms) && (Number.isFinite(p.alt) || Number.isFinite(p.gs)))
+    .sort((a, b) => a.ms - b.ms);
+  if (pts.length < 2) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
+  if (pts.length > 120) {
+    const stride = Math.ceil(pts.length / 120);
+    const keep = [];
+    for (let i = 0; i < pts.length; i += stride) keep.push(pts[i]);
+    if (keep[keep.length - 1] !== pts[pts.length - 1]) keep.push(pts[pts.length - 1]);
+    pts = keep;
+  }
+  const altPts = pts.filter((p) => Number.isFinite(p.alt));
+  const gsPts = pts.filter((p) => Number.isFinite(p.gs));
+  if (!altPts.length && !gsPts.length) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
+  const W = 360, H = 190, ml = 38, mr = 38, mt = 10, mb = 24;
+  const plotW = W - ml - mr, plotH = H - mt - mb;
+  const tMin = pts[0].ms, tMax = pts[pts.length - 1].ms, span = Math.max(1, tMax - tMin);
+  const altMax = Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
+  const gsMax = Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
+  const xOf = (ms) => ml + ((ms - tMin) / span) * plotW;
+  const yAlt = (v) => mt + plotH - Math.max(0, Math.min(1, v / altMax)) * plotH;
+  const yGs = (v) => mt + plotH - Math.max(0, Math.min(1, v / gsMax)) * plotH;
+  const altLine = altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ');
+  const gsLine = gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ');
+  const altArea = altPts.length
+    ? `${altLine} L${xOf(altPts[altPts.length - 1].ms).toFixed(1)},${(mt + plotH).toFixed(1)} L${xOf(altPts[0].ms).toFixed(1)},${(mt + plotH).toFixed(1)} Z`
+    : '';
+  const grid = [];
+  for (let i = 0; i <= 3; i += 1) {
+    const y = mt + (plotH * i) / 3;
+    grid.push(`<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W - mr}" y2="${y.toFixed(1)}" class="fg-grid"/>`);
+    grid.push(`<text x="${ml - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="fg-text">${Math.round(altMax * (1 - i / 3)).toLocaleString('en-US')}</text>`);
+    grid.push(`<text x="${W - mr + 6}" y="${(y + 3).toFixed(1)}" text-anchor="start" class="fg-text">${Math.round(gsMax * (1 - i / 3))}</text>`);
+  }
+  const xLabels = [];
+  for (let i = 0; i < 4; i += 1) {
+    const ms = tMin + (span * i) / 3;
+    const x = xOf(ms);
+    const label = mapHm(new Date(ms).toISOString(), tz);
+    xLabels.push(`<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : (i === 3 ? 'end' : 'middle')}" class="fg-text">${esc(label)}</text>`);
+  }
+  return `<div class="fr-graph">
+    <div class="fr-graph-legend"><span><i class="fg-dot fg-dot-alt"></i>Altitude ft</span><span><i class="fg-dot fg-dot-gs"></i>Speed kt</span></div>
+    <svg class="fr-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitude and speed over time">
+      ${grid.join('')}
+      ${altArea ? `<path d="${altArea}" class="fg-area"/>` : ''}
+      ${altPts.length ? `<path d="${altLine}" class="fg-alt-line"/>` : ''}
+      ${gsPts.length ? `<path d="${gsLine}" class="fg-gs-line"/>` : ''}
+      ${xLabels.join('')}
+    </svg>
+  </div>`;
+}
+
+function frPlaneSvg() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12c-.8-1.1-2.4-1.1-3.4-1.1h-4.2L9.2 3.4C9 3.1 8.6 3 8.2 3H7c-.3 0-.5.3-.4.6l3 7.3H5.4L4.1 8.9c-.11-.15-.3-.2-.5-.2h-.7c-.2 0-.4.2-.3.4l.8 2.9-.8 2.9c-.1.2.1.4.3.4h.7c.2 0 .39-.05.5-.2l1.3-2h4.2l-3 7.3c-.1.3.1.6.4.6h1.2c.4 0 .8-.1 1-.4l5.2-7.5h4.2c1 0 2.6 0 3.4-1.1z"/></svg>';
+}
+
+function frDropHtml(key, title, bodyHtml, open) {
+  const isOpen = open !== false;
+  return `<div class="fr-more fr-drop${isOpen ? ' open' : ''}" data-fr-drop="${esc(key)}">
+    <button type="button" class="fr-more-head" data-fr-toggle="${esc(key)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+      <span class="fr-more-ico">${frPlaneSvg()}</span><span>${esc(title)}</span><span class="fr-drop-chev">\u2304</span>
+    </button>
+    <div class="fr-more-body fr-drop-body"${isOpen ? '' : ' hidden'}>${bodyHtml}</div>
+  </div>`;
+}
+
+function mapMoreInfoHtml(f, ac) {
+  const flightNo = f.flight_number || f.callsign || '';
+  const typeName = ac.type_name || ac.model || ac.type_icao || 'N/A';
+  const typeSub = [ac.manufacturer, ac.type_icao].filter(Boolean).join(' \u00b7 ');
+  const reg = ac.reg || '';
+  const msn = ac.msn || ac.line_number || '';
+  const age = mapAgeLabel(ac.built || ac.first_flight || '');
+  const category = ac.category_label || ac.aircraft_type || ac.category || '';
+  const pilot = f.pilot?.name || '';
+  const body = `
+      <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
+      <div class="fr-more-grid">
+        <div><span>REGISTRATION</span><b class="mono">${esc(reg || 'N/A')}</b></div>
+        <div><span>PILOT</span><b>${esc(pilot || 'N/A')}</b></div>
+        <div><span>SERIAL NUMBER (MSN)</span><b class="mono">${esc(msn || 'N/A')}</b></div>
+        <div><span>AGE</span><b>${esc(age)}</b></div>
+      </div>
+      <div class="fr-more-wide"><span>AIRCRAFT CATEGORY</span><b>${esc(category || 'N/A')}</b></div>
+      ${f.route ? `<div class="fr-more-wide"><span>ROUTE</span><b class="mono" style="white-space:normal">${esc(f.route)}</b></div>` : ''}`;
+  return frDropHtml('more', `More ${flightNo} information`, body, LIVE_MAP.dropOpen?.more === true);
 }
 
 function liveMapRowHtml(a) {
@@ -11728,76 +11899,104 @@ function renderLiveMapList() {
 }
 
 function renderLiveMapSelected() {
-  const host = $('#map-selected');
+  const host = $('#map-info-card');
   if (!host) return;
   const a = LIVE_MAP.selectedId ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId) : null;
   if (!a) {
-    host.innerHTML = `
-      <div class="map-hint">
-        <strong>${LIVE_MAP.flights.length ? 'Click a flight on the map' : ((state.flights || []).length ? 'No active flights' : 'No flights on the map yet')}</strong>
-        <span>${LIVE_MAP.flights.length ? 'or pick one from the list to see its route, times, aircraft and progress.' : ((state.flights || []).length ? 'The map shows active flights only - scheduled and completed flights are hidden.' : 'File or import a flight plan and its route will appear here once it is active.')}</span>
-        ${LIVE_MAP.flights.length ? `<div class="map-hint-counts"><span><i class="map-dot" style="background:#e5484d"></i>${LIVE_MAP.flights.length} active</span></div>` : ''}
-      </div>`;
+    host.classList.add('hidden');
+    if (host.dataset.mapSelSig !== 'none') {
+      host.dataset.mapSelSig = 'none';
+      host.innerHTML = '';
+    }
     return;
   }
   const f = a.ref;
   const o = a.origin, d = a.dest;
   const origC = o?.iata || o?.icao || '\u2014';
   const destC = d?.iata || d?.icao || '\u2014';
-  const routeOrigin = o?.name || o?.city || o?.icao || '\u2014';
-  const routeDest = d?.name || d?.city || d?.icao || '\u2014';
   const oTz = f.origin?.tz || 'UTC', dTz = f.dest?.tz || 'UTC';
+  const fc = flightForecast(f, Date.now());
   const statusLabel = STATUS_LABEL[f.status] || String(f.status);
-  let progressHtml = '';
-  if (a.totalNm > 0) {
-    const pct = Math.max(0, Math.min(100, a.frac * 100));
-    const remain = Math.max(0, a.totalNm * (1 - a.frac));
-    progressHtml = `
-      <div class="map-progress">
-        <div class="map-progress-bar" style="--map-progress:${a.color}"><span style="width:${pct.toFixed(1)}%"></span></div>
-        <div class="map-progress-meta">
-          <span>${Math.round(pct)}% flown</span>
-          <span>${Math.round(a.totalNm).toLocaleString('en-US')} nm</span>
-          <span>${Math.round(remain).toLocaleString('en-US')} nm to go</span>
-        </div>
-      </div>`;
+  const track = f.track || {};
+  const pos = track.position || {};
+  const ac = { ...(f.aircraft || {}), ...(findFleetAircraft(a.reg) || {}) };
+  const progress = Math.max(0, Math.min(100, Number(a.frac || 0) * 100));
+  const totalNm = Number.isFinite(Number(fc.totalNm)) ? Number(fc.totalNm) : Number(a.totalNm);
+  const remainingNm = Number.isFinite(Number(fc.remainingNm))
+    ? Math.max(0, Number(fc.remainingNm))
+    : (Number.isFinite(totalNm) ? totalNm * (1 - progress / 100) : NaN);
+  let remMin = Number(fc.eteMin);
+  if (!Number.isFinite(remMin)) {
+    const eta = Number(fc.etaMs);
+    if (Number.isFinite(eta)) remMin = Math.max(0, (eta - Date.now()) / 60000);
   }
+  const depIso = f.filed_etd_utc || f.etd_utc || '';
+  const schedArrIso = mapScheduledArrivalIso(f);
+  const actualDepIso = track.off_utc || track.out_utc || '';
+  const estIso = Number.isFinite(Number(fc.etaMs)) ? new Date(Number(fc.etaMs)).toISOString() : (f.eta_utc || '');
+  const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
+    ? `${fmtFlightMinutes(Math.max(0, (Date.now() - Date.parse(actualDepIso)) / 60000))} ago` : '';
+  const actualDep = mapHm(actualDepIso, oTz);
+  const estArr = mapHm(estIso, dTz);
   const gates = f.gates || {};
-  const gateHtml = (gates.departure || gates.arrival)
-    ? `<div class="map-sel-meta">Gate ${esc(gates.departure || '\u2014')} &rarr; ${esc(gates.arrival || '\u2014')}</div>` : '';
-  const subParts = [a.callsign && a.callsign !== a.flight ? a.callsign : '', a.reg, a.type].filter(Boolean);
+  const depGate = String(gates.departure || '').trim();
+  const arrGate = String(gates.arrival || '').trim();
+  const altFt = Number.isFinite(Number(a.alt_ft)) ? Number(a.alt_ft) : Number(pos.alt_ft);
+  const altTxt = Number.isFinite(altFt) && altFt >= 0 ? `${Math.round(altFt).toLocaleString('en-US')} ft` : 'N/A';
+  const gs = Number.isFinite(Number(a.gs_kt)) ? Number(a.gs_kt) : Number(pos.gs_kt);
+  const gsTxt = Number.isFinite(gs) && gs >= 0 ? `${Math.round(gs)} kt` : 'N/A';
+  const squawk = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
+  const origCity = String(o?.city || o?.name || '').toUpperCase();
+  const destCity = String(d?.city || d?.name || '').toUpperCase();
+  const pilot = flightPilotName(f);
   const selectedHtml = `
-    <div class="map-sel">
-      <div class="map-sel-top">
-        <span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>
-        ${timingChip(f)}
+    <div class="fr-top">
+      <div class="fr-top-left">
+        <b class="fr-flight mono">${esc(f.flight_number || '')}</b>
+        ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
       </div>
-      <div class="map-sel-title"><b>${esc(a.flight)}</b>${subParts.length ? `<span class="mono">${esc(subParts.join(' \u00b7 '))}</span>` : ''}</div>
-      <div class="map-sel-route">
-        <strong class="mono">${esc(origC)}</strong>
-        <i>&rarr;</i>
-        <strong class="mono">${esc(destC)}</strong>
+      <div class="chip-row"><span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>${timingChip(f)}</div>
+    </div>
+    <div class="fr-sub"><span>${esc(flightAirlineLabel(f))}</span></div>
+    ${mapPhotoHtml(ac)}
+    <div class="fr-route">
+      <div class="fr-ap">
+        <div class="fr-ap-code"><b>${esc(origC)}</b>${depGate ? `<span class="fr-gate">${esc(depGate)}</span>` : ''}</div>
+        <span>${esc(origCity)}</span><small>${esc(mapTzOffset(oTz, depIso))}</small>
       </div>
-      <div class="map-sel-names">${esc(routeOrigin)} &rarr; ${esc(routeDest)}</div>
-      ${progressHtml}
-      <div class="map-stats">
-        <div><span>OFF-BLOCKS</span><b class="mono">${esc(showTime(f.etd_utc, oTz))}</b></div>
-        <div><span>ON-BLOCKS</span><b class="mono">${esc(showTime(f.eta_utc, dTz))}</b></div>
-        <div><span>AIR TIME</span><b class="mono">${esc(fmtFlightMinutes(airTimeMin(f)))}</b></div>
+      <div class="fr-ap-plane">${frPlaneSvg()}</div>
+      <div class="fr-ap right">
+        <div class="fr-ap-code">${arrGate ? `<span class="fr-gate">${esc(arrGate)}</span>` : ''}<b>${esc(destC)}</b></div>
+        <span>${esc(destCity)}</span><small>${esc(mapTzOffset(dTz, schedArrIso))}</small>
       </div>
-      <div class="map-stats">
-        <div><span>ALT</span><b class="mono">${esc(liveMapAltitudeText(a))}</b></div>
-        <div><span>GS</span><b class="mono">${a.gs_kt != null ? `${Math.round(a.gs_kt)} kt` : 'N/A'}</b></div>
-        <div><span>HDG</span><b class="mono">${Number.isFinite(Number(a.heading)) ? `${Math.round(a.heading)}\u00b0` : 'N/A'}</b></div>
+    </div>
+    <div class="fr-times">
+      <div><span>Scheduled</span><b>${esc(mapHm(depIso, oTz))}</b><small>${esc(origC)} LT</small></div>
+      <div class="right"><span>Scheduled</span><b>${esc(mapHm(schedArrIso, dTz))}</b><small>${esc(destC)} LT</small></div>
+      <div><span>Actual</span><b class="${actualDep !== '--' ? 'ok' : ''}">${esc(actualDep)}</b><small>${esc(origC)} LT</small></div>
+      <div class="right"><span>Estimated</span><b class="ok">${esc(estArr)}</b><small>${esc(destC)} LT</small></div>
+    </div>
+    <div class="fr-progress-wrap">
+      <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${a.color}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
+      <div class="fr-progress-meta">
+        <span>${Number.isFinite(totalNm) ? `${Math.round(totalNm).toLocaleString('en-US')} NM total` : ''}${elapsedDep ? ` \u00b7 ${esc(elapsedDep)}` : ''}</span>
+        <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` \u00b7 in ${esc(fmtFlightMinutes(remMin))}` : ''}</span>
       </div>
-      ${gateHtml}
-      <div class="map-sel-actions">
-        <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight &rarr;</button>
-      </div>
+    </div>
+    ${frDropHtml('data', 'Flight data', `<div class="fr-stats">
+      <div><span>ALT</span><b>${esc(altTxt)}</b></div>
+      <div><span>GS</span><b>${esc(gsTxt)}</b></div>
+      <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
+    </div>`, LIVE_MAP.dropOpen?.data !== false)}
+    ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg((LIVE_MAP.trailCache[String(a.flightId)] || {}).points || [], oTz), LIVE_MAP.dropOpen?.graph === true)}
+    ${mapMoreInfoHtml(f, ac)}
+    <div class="map-sel-actions">
+      <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight \u2192</button>
     </div>`;
   if (host.dataset.mapSelSig === selectedHtml) return;
   host.dataset.mapSelSig = selectedHtml;
   host.innerHTML = selectedHtml;
+  host.classList.remove('hidden');
 }
 
 function renderLiveMapSide() {
@@ -11866,6 +12065,7 @@ function liveMapPick(id, { center = false } = {}) {
   const a = LIVE_MAP.flights.find((x) => x.id === id);
   if (!a) return;
   LIVE_MAP.selectedId = a.id;
+  if (a.ref) ensureOfpPlan(a.ref);
   renderLiveMapSide();
   drawFlightMapSelection();
   if (center && LIVE_MAP.map) {
@@ -11933,6 +12133,18 @@ function initLiveMap() {
       if (action === 'in') LIVE_MAP.map.zoomIn();
       else if (action === 'out') LIVE_MAP.map.zoomOut();
       else fitFlightMap({ animate: true });
+      return;
+    }
+    const dropBtn = ev.target.closest('[data-fr-toggle]');
+    if (dropBtn) {
+      const drop = dropBtn.closest('[data-fr-drop]');
+      const key = dropBtn.dataset.frToggle;
+      const isOpen = !(drop && drop.classList.contains('open'));
+      if (LIVE_MAP.dropOpen) LIVE_MAP.dropOpen[key] = isOpen;
+      if (drop) drop.classList.toggle('open', isOpen);
+      dropBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      const body = drop?.querySelector('.fr-drop-body');
+      if (body) body.hidden = !isOpen;
       return;
     }
     const pick = ev.target.closest('[data-map-pick]');

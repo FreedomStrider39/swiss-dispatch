@@ -331,6 +331,38 @@ def test_mobile_daily_ops_digest():
     assert mobile._digest_event(other, "u1", local.timestamp() * 1000.0, {}) is None
 
 
+def test_mobile_idle_reminder_only_when_no_live_or_upcoming_flights():
+    local = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    now_ms = local.timestamp() * 1000.0
+    upcoming = {
+        "id": 1, "flight_number": "LX777", "status": "upcoming",
+        "pilot": {"id": "u1"},
+    }
+    completed = {
+        "id": 2, "flight_number": "LX778", "status": "completed",
+        "pilot": {"id": "u1"},
+    }
+    # An upcoming own flight means no idle nudge.
+    assert mobile._idle_event([upcoming], "u1", now_ms, {}) is None
+    # Another pilot's upcoming flight does not block my idle nudge.
+    other = {**upcoming, "pilot": {"id": "someone-else"}}
+    ev = mobile._idle_event([completed, other], "u1", now_ms, {})
+    assert ev is not None
+    key, payload = ev
+    assert key == f"idle:{local.date().isoformat()}"
+    assert payload["kind"] == "idle"
+    assert payload["tag"] == "idle-reminder"
+    assert payload["title"] in mobile.IDLE_MESSAGES
+    # Already sent today -> no duplicate.
+    assert mobile._idle_event([completed], "u1", now_ms, {key: "sent"}) is None
+    # Quiet hours -> no nudge.
+    night = local.replace(hour=3)
+    assert mobile._idle_event([completed], "u1", night.timestamp() * 1000.0, {}) is None
+    # Preference toggle filtering for push subscriptions.
+    assert mobile._sub_accepts({"prefs": {"idle": False}}, "idle") is False
+    assert mobile._sub_accepts({"prefs": {"idle": True}}, "idle") is True
+
+
 def test_mobile_pairing_qr_endpoint():
     with TestClient(app) as client:
         res = client.get("/api/mobile/qr")

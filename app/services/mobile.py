@@ -789,6 +789,7 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "flight_level": f.get("flight_level"),
         "released": f.get("released"),
         "pilot": f.get("pilot"),
+        "airline": f.get("airline"),
         "simbrief_url": f.get("simbrief_url"),
         "track": {
             "status": t.get("status"),
@@ -973,7 +974,8 @@ def _airframe_media(conn, reg: Any) -> dict:
     try:
         found = row(
             conn,
-            "SELECT photo_url, photo_thumb_url, photo_credit, photo_page_url, manufacturer, model, operator "
+            "SELECT photo_url, photo_thumb_url, photo_credit, photo_page_url, manufacturer, model, operator, "
+            "msn, line_number, engines, built, first_flight, registered, operator_icao, owner, country, aircraft_type "
             "FROM airframe_db WHERE UPPER(reg) = ?",
             (code,),
         )
@@ -981,8 +983,43 @@ def _airframe_media(conn, reg: Any) -> dict:
         return {}
     if not found:
         return {}
-    keys = ("photo_url", "photo_thumb_url", "photo_credit", "photo_page_url", "manufacturer", "model", "operator")
+    keys = (
+        "photo_url", "photo_thumb_url", "photo_credit", "photo_page_url",
+        "manufacturer", "model", "operator", "msn", "line_number", "engines",
+        "built", "first_flight", "registered", "operator_icao", "owner",
+        "country", "aircraft_type",
+    )
     return {k: found.get(k) for k in keys if found.get(k)}
+
+
+def _track_chart_series(conn, flight_id: Any, max_points: int = 90) -> list[dict]:
+    """Compact altitude/speed samples for the mobile map card graph."""
+    if flight_id is None:
+        return []
+    try:
+        from . import recap as recap_service
+
+        pts = recap_service.track_points(conn, int(flight_id), limit=5000)
+    except Exception:  # noqa: BLE001 - chart is best effort
+        return []
+    series: list[dict] = []
+    for p in pts:
+        t = p.get("t")
+        if not t:
+            continue
+        alt = _num(p.get("alt_ft"))
+        gs = _num(p.get("gs_kt"))
+        if not (math.isfinite(alt) or math.isfinite(gs)):
+            continue
+        series.append({
+            "t": t,
+            "alt_ft": int(round(alt)) if math.isfinite(alt) else None,
+            "gs_kt": round(gs, 1) if math.isfinite(gs) else None,
+        })
+    if len(series) > max_points:
+        step = (len(series) - 1) / float(max_points - 1)
+        series = [series[int(round(i * step))] for i in range(max_points)]
+    return series
 
 
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, weather: list[dict] | None = None) -> dict:
@@ -997,6 +1034,10 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         media = _airframe_media(conn, ac.get("reg"))
         if media:
             sf["aircraft"] = {**ac, **media}
+        if sf.get("status") == "live":
+            chart_series = _track_chart_series(conn, f.get("id"))
+            if chart_series:
+                sf["track_series"] = chart_series
         flight_snaps.append(sf)
     profile = _profile_info(conn)
     profile_public = {k: v for k, v in profile.items() if k != "photo"}
@@ -1361,6 +1402,15 @@ def _wanted_options() -> dict[str, list[int]]:
         if not vals:
             vals.update(default_vals)
         out[kind] = sorted(vals)
+    allow_idle = True
+    if subs:
+        allow_idle = any(
+            not (isinstance(sub, dict)
+                 and isinstance(sub.get("prefs"), dict)
+                 and sub["prefs"].get("idle") is False)
+            for sub in subs
+        )
+    out["idle"] = [1] if allow_idle else []
     return out
 
 def _hhmm_z(value: Any) -> str:
@@ -1681,6 +1731,45 @@ def _digest_event(
     }
 
 
+IDLE_MESSAGES = (
+    "Where are we going, captain?",
+    "Time to fly!",
+    "No flights on the board — where to next, captain?",
+    "The cockpit is ready — time to fly!",
+)
+
+
+def _idle_event(
+    flights: list[dict],
+    desktop_user_id: str | None,
+    now_ms: float,
+    notified: dict,
+) -> tuple[str, dict] | None:
+    """Friendly once-a-day nudge when the pilot has no live or upcoming flights."""
+    local_now = datetime.fromtimestamp(now_ms / 1000.0).astimezone()
+    if not (8 <= local_now.hour < 22):
+        return None
+    for f in flights:
+        if f.get("status") not in ("live", "upcoming"):
+            continue
+        pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
+        if desktop_user_id and pilot and pilot != desktop_user_id:
+            continue
+        return None
+    today = local_now.date()
+    key = f"idle:{today.isoformat()}"
+    if notified.get(key):
+        return None
+    message = IDLE_MESSAGES[today.toordinal() % len(IDLE_MESSAGES)]
+    return key, {
+        "kind": "idle",
+        "title": message,
+        "body": "No live or upcoming flights in your schedule — file a flight when you're ready.",
+        "tag": "idle-reminder",
+        "url": "./",
+    }
+
+
 def _rotation_previous(all_flights: list[dict], f: dict) -> dict | None:
     """Immediate earlier non-cancelled flight on the same aircraft registration."""
     reg = str((f.get("aircraft") or {}).get("reg") or "").upper()
@@ -1722,6 +1811,10 @@ def due_notifications(
     digest = _digest_event(snapshot_flights, desktop_user_id, now_ms, notified, hours=opts.get("digest"))
     if digest:
         due.append(digest)
+    if opts.get("idle"):
+        idle = _idle_event(snapshot_flights, desktop_user_id, now_ms, notified)
+        if idle:
+            due.append(idle)
     for f in snapshot_flights:
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
         if desktop_user_id and pilot and pilot != desktop_user_id:

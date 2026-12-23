@@ -225,6 +225,254 @@ def _storage_dir(name: str) -> str:
     return path
 
 
+class _TrayIcon:
+    """Windows notification-area icon (pure ctypes) for minimize-to-tray.
+
+    Clicking the tray icon restores Dispatch; right-click offers Open / Quit.
+    """
+
+    _CLASS_NAME = "SWISSDispatchTrayWindow"
+
+    def __init__(self, title: str, icon_path: str | None, on_restore, on_quit) -> None:
+        self.title = (title or "SWISS Dispatch")[:127]
+        self.icon_path = icon_path
+        self.on_restore = on_restore
+        self.on_quit = on_quit
+        self.ok = False
+        self._hwnd = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._stop = False
+        self._wndproc_ref = None
+        self._nid = None
+        self._nid_cls = None
+        self._tray_msg = None
+        self._taskbar_msg = None
+        self._ctypes = None
+        self._user32 = None
+        self._shell32 = None
+
+    def start(self) -> bool:
+        if os.name != "nt":
+            return False
+        self._thread = threading.Thread(target=self._run, name="dispatch-tray", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=2.5)
+        return bool(self.ok)
+
+    def stop(self) -> None:
+        if os.name != "nt" or not self._hwnd:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+
+            self._stop = True
+            ctypes.windll.user32.PostMessageW(wt.HWND(self._hwnd), 0x0010, 0, 0)  # WM_CLOSE
+        except Exception:  # noqa: BLE001
+            pass
+        if self._thread:
+            self._thread.join(timeout=1.5)
+
+    def _run(self) -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            self._ctypes = ctypes
+            self._user32 = user32
+            self._shell32 = shell32
+
+            LRESULT = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+            class GUID(ctypes.Structure):
+                _fields_ = [
+                    ("Data1", wt.DWORD),
+                    ("Data2", wt.WORD),
+                    ("Data3", wt.WORD),
+                    ("Data4", ctypes.c_ubyte * 8),
+                ]
+
+            class WNDCLASSEXW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wt.UINT),
+                    ("style", wt.UINT),
+                    ("lpfnWndProc", WNDPROC),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wt.HINSTANCE),
+                    ("hIcon", wt.HICON),
+                    ("hCursor", wt.HANDLE),
+                    ("hbrBackground", wt.HBRUSH),
+                    ("lpszMenuName", wt.LPCWSTR),
+                    ("lpszClassName", wt.LPCWSTR),
+                    ("hIconSm", wt.HICON),
+                ]
+
+            class NOTIFYICONDATAW(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wt.DWORD),
+                    ("hWnd", wt.HWND),
+                    ("uID", wt.UINT),
+                    ("uFlags", wt.UINT),
+                    ("uCallbackMessage", wt.UINT),
+                    ("hIcon", wt.HICON),
+                    ("szTip", wt.WCHAR * 128),
+                    ("dwState", wt.DWORD),
+                    ("dwStateMask", wt.DWORD),
+                    ("szInfo", wt.WCHAR * 256),
+                    ("uVersion", wt.UINT),
+                    ("szInfoTitle", wt.WCHAR * 64),
+                    ("dwInfoFlags", wt.DWORD),
+                    ("guidItem", GUID),
+                    ("hBalloonIcon", wt.HICON),
+                ]
+
+            user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            user32.DefWindowProcW.restype = LRESULT
+            user32.CreateWindowExW.argtypes = [
+                wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID,
+            ]
+            user32.CreateWindowExW.restype = wt.HWND
+            user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+            user32.RegisterClassExW.restype = wt.ATOM
+            user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+            user32.LoadImageW.restype = wt.HANDLE
+            user32.LoadIconW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+            user32.LoadIconW.restype = wt.HICON
+            user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+            user32.GetMessageW.restype = ctypes.c_int
+            user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+            user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+            user32.DispatchMessageW.restype = LRESULT
+            user32.PostQuitMessage.argtypes = [ctypes.c_int]
+            user32.DestroyWindow.argtypes = [wt.HWND]
+            user32.CreatePopupMenu.restype = wt.HMENU
+            user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+            user32.TrackPopupMenu.argtypes = [
+                wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID,
+            ]
+            user32.TrackPopupMenu.restype = ctypes.c_int
+            user32.DestroyMenu.argtypes = [wt.HMENU]
+            user32.SetForegroundWindow.argtypes = [wt.HWND]
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+            kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = wt.HMODULE
+            shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+            shell32.Shell_NotifyIconW.restype = wt.BOOL
+
+            self._nid_cls = NOTIFYICONDATAW
+            WM_APP = 0x8000
+            WM_CLOSE = 0x0010
+            WM_LBUTTONUP = 0x0202
+            WM_LBUTTONDBLCLK = 0x0203
+            WM_RBUTTONUP = 0x0205
+            self._tray_msg = WM_APP + 17
+            try:
+                user32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
+                user32.RegisterWindowMessageW.restype = wt.UINT
+                self._taskbar_msg = int(user32.RegisterWindowMessageW("TaskbarCreated"))
+            except Exception:  # noqa: BLE001
+                self._taskbar_msg = None
+
+            hinst = kernel32.GetModuleHandleW(None)
+
+            def wndproc(hwnd, msg, wparam, lparam):
+                try:
+                    if msg == self._tray_msg:
+                        if lparam in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                            threading.Thread(target=self.on_restore, daemon=True).start()
+                        elif lparam == WM_RBUTTONUP:
+                            menu = user32.CreatePopupMenu()
+                            user32.AppendMenuW(menu, 0x0000, 1, "Open SWISS Dispatch")
+                            user32.AppendMenuW(menu, 0x0000, 2, "Quit SWISS Dispatch")
+                            pt = wt.POINT()
+                            user32.GetCursorPos(ctypes.byref(pt))
+                            user32.SetForegroundWindow(hwnd)
+                            cmd = user32.TrackPopupMenu(menu, 0x0100 | 0x0002, pt.x, pt.y, 0, hwnd, None)
+                            user32.DestroyMenu(menu)
+                            if cmd == 1:
+                                threading.Thread(target=self.on_restore, daemon=True).start()
+                            elif cmd == 2:
+                                threading.Thread(target=self.on_quit, daemon=True).start()
+                        return 0
+                    if self._taskbar_msg and msg == self._taskbar_msg:
+                        self._add_icon(hwnd, shell32)
+                        return 0
+                    if msg == WM_CLOSE:
+                        self._delete_icon(shell32)
+                        user32.DestroyWindow(hwnd)
+                        return 0
+                    if msg == 0x0002:  # WM_DESTROY
+                        user32.PostQuitMessage(0)
+                        return 0
+                except Exception:  # noqa: BLE001
+                    pass
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            self._wndproc_ref = WNDPROC(wndproc)
+            wc = WNDCLASSEXW()
+            wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+            wc.lpfnWndProc = self._wndproc_ref
+            wc.hInstance = hinst
+            wc.lpszClassName = self._CLASS_NAME
+            user32.RegisterClassExW(ctypes.byref(wc))
+            # HWND_MESSAGE = -3: hidden message-only window for tray callbacks.
+            hwnd = user32.CreateWindowExW(0, self._CLASS_NAME, "SWISS Dispatch Tray", 0, 0, 0, 0, 0, wt.HWND(-3), None, hinst, None)
+            if not hwnd:
+                self._ready.set()
+                return
+            self._hwnd = int(hwnd)
+            self.ok = self._add_icon(hwnd, shell32)
+            self._ready.set()
+            msg = wt.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        except Exception:  # noqa: BLE001
+            self.ok = False
+            self._ready.set()
+
+    def _make_nid(self, hwnd):
+        ctypes = self._ctypes
+        user32 = self._user32
+        hicon = None
+        if self.icon_path and os.path.isfile(self.icon_path):
+            hicon = user32.LoadImageW(None, self.icon_path, 1, 0, 0, 0x0010 | 0x0040)
+        if not hicon:
+            hicon = user32.LoadIconW(None, ctypes.c_void_p(32512))
+        nid = self._nid_cls()
+        nid.cbSize = ctypes.sizeof(self._nid_cls)
+        nid.hWnd = hwnd
+        nid.uID = 1
+        nid.uFlags = 0x0001 | 0x0002 | 0x0004  # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = self._tray_msg
+        nid.hIcon = hicon
+        nid.szTip = self.title
+        self._nid = nid
+        return nid
+
+    def _add_icon(self, hwnd, shell32) -> bool:
+        try:
+            nid = self._make_nid(hwnd)
+            return bool(shell32.Shell_NotifyIconW(0, self._ctypes.byref(nid)))  # NIM_ADD
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _delete_icon(self, shell32) -> None:
+        try:
+            if self._nid is not None:
+                shell32.Shell_NotifyIconW(2, self._ctypes.byref(self._nid))  # NIM_DELETE
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class _DispatchApi:
     """Small JS bridge exposed as window.pywebview.api for window controls."""
 
@@ -232,11 +480,65 @@ class _DispatchApi:
         # Keep the window reference private (underscore) so pywebview's JS-API
         # introspection does not recursively walk the whole Window/EventContainer graph.
         self._window = None
+        self._icon = None
+        self._tray: _TrayIcon | None = None
+        self._state_cb = None
 
-    def minimize(self) -> bool:
+    def _set_state(self, minimized: bool) -> None:
+        try:
+            if callable(self._state_cb):
+                self._state_cb(minimized)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _restore_from_tray(self) -> None:
         try:
             if self._window is not None:
-                self._window.minimize()
+                self._window.show()
+                self._window.restore()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self._set_state(False)
+
+    def _quit_from_tray(self) -> None:
+        try:
+            if self._window is not None:
+                self._window.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ensure_tray(self) -> _TrayIcon | None:
+        if os.name != "nt":
+            return None
+        if self._tray is not None:
+            return self._tray
+        tray = _TrayIcon("SWISS Dispatch", self._icon, self._restore_from_tray, self._quit_from_tray)
+        if tray.start():
+            self._tray = tray
+            return tray
+        return None
+
+    def _stop_tray(self) -> None:
+        if self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._tray = None
+
+    def minimize(self) -> bool:
+        """Minimize to the Windows notification area (like Steam's tray icon)."""
+        try:
+            if self._window is None:
+                return False
+            tray = self._ensure_tray()
+            if tray is not None:
+                self._window.hide()
+                self._set_state(True)
+                return True
+            # Tray unavailable: fall back to a normal taskbar minimize.
+            self._window.minimize()
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -266,6 +568,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             js_api=api,
         )
         api._window = window
+        api._icon = icon
 
         def push_window_state(minimized: bool) -> None:
             """Tell the UI it was minimised/restored so it can pause/resume timers and animations."""
@@ -281,17 +584,22 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
 
             threading.Thread(target=run, name="dispatch-window-state", daemon=True).start()
 
+        api._state_cb = push_window_state
+
         if window is not None and getattr(window, "events", None) is not None:
             window.events.minimized += lambda: push_window_state(True)
             window.events.restored += lambda: push_window_state(False)
             window.events.maximized += lambda: push_window_state(False)
         storage = _storage_dir("webview")
-        webview.start(
-            gui="edgechromium",
-            private_mode=False,  # keep localStorage (briefing notes, UI preferences)
-            storage_path=storage or None,
-            icon=icon,
-        )
+        try:
+            webview.start(
+                gui="edgechromium",
+                private_mode=False,  # keep localStorage (briefing notes, UI preferences)
+                storage_path=storage or None,
+                icon=icon,
+            )
+        finally:
+            api._stop_tray()
         return True
     except Exception as exc:  # noqa: BLE001
         print(f"Native window failed ({exc}).", flush=True)
