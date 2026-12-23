@@ -731,6 +731,7 @@
             changed = true;
           }
           if (changed) savePrefs();
+          if (state.prefs.tod === false) stopAlarm();
         }
       }
       const prefsSig = JSON.stringify(state.prefs);
@@ -1177,6 +1178,7 @@
   }
 
   function startAlarm(payload = {}) {
+    if (state.prefs.tod === false) { stopAlarm(); return; }
     if (state.alarm.active) return;
     const title = payload.title || 'TOD reached - start descent';
     const body = payload.body || 'Top of descent reached. Start your descent checks now.';
@@ -1233,7 +1235,7 @@
     } catch { /* ignore */ }
   }
   function tickLocalAlarmCheck() {
-    if (state.alarm.active || !state.snap) return;
+    if (state.prefs.tod === false || state.alarm.active || !state.snap) return;
     const live = ownFlights().filter((f) => f.status === 'live');
     for (const f of live) {
       const fc = f.forecast || {};
@@ -3006,6 +3008,10 @@ function mapCardHtml(f) {
         state.prefs[input.dataset.pref] = input.checked;
         savePrefs();
         try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        if (input.dataset.pref === 'tod' && !input.checked) {
+          stopAlarm();
+          try { window.AndroidAlarm?.cancelTodAlarms?.(); } catch { /* ignore */ }
+        }
         updatePrefsOnRelay().catch(() => {});
         if (input.dataset.pref === 'auto_update' && input.checked) {
           try { window.AndroidAlarm?.checkUpdate?.(); } catch { /* ignore */ }

@@ -231,8 +231,12 @@ public class NotificationSettingsActivity extends Activity {
         row.addView(texts);
         Switch sw = new Switch(this);
         sw.setChecked(RelayApi.prefs(this).getBoolean(prefKey, def));
-        sw.setOnCheckedChangeListener((buttonView, isChecked) ->
-                RelayApi.prefs(this).edit().putBoolean(prefKey, isChecked).apply());
+        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            RelayApi.prefs(this).edit().putBoolean(prefKey, isChecked).apply();
+            if ("pref_tod".equals(prefKey) && !isChecked) {
+                RelayService.cancelAllTodAlarms(this);
+            }
+        });
         row.addView(sw);
         root.addView(row);
     }

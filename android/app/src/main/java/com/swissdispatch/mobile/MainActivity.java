@@ -481,8 +481,16 @@ public class MainActivity extends Activity {
                     if ("math".equals(pk) || "word".equals(pk)) ed.putString("pref_puzzle_kind", pk);
                 }
                 ed.apply();
+                if (o.has("tod") && !o.optBoolean("tod", true)) {
+                    runOnUiThread(() -> RelayService.cancelAllTodAlarms(MainActivity.this));
+                }
             } catch (Exception ignored) {
             }
+        }
+
+        @JavascriptInterface
+        public void cancelTodAlarms() {
+            runOnUiThread(() -> RelayService.cancelAllTodAlarms(MainActivity.this));
         }
 
         @JavascriptInterface

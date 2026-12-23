@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -72,6 +73,11 @@ public class AlarmActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra("stop_alarm", false)) {
+            stopAlarm();
+            finish();
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
@@ -97,6 +103,11 @@ public class AlarmActivity extends Activity {
             origin = alarmInfo.optString("origin", "N/A");
             dest = alarmInfo.optString("dest", "N/A");
         } catch (Exception ignored) {
+        }
+        if (!"test-tod".equals(alarmInfo.optString("key", "")) && !RelayService.prefEnabled(this, "tod")) {
+            stopAlarm();
+            finish();
+            return;
         }
         final boolean puzzleOn = RelayService.puzzleEnabled(this);
         final int snoozeCount = alarmInfo.optInt("snooze_count", 0);
@@ -507,6 +518,24 @@ public class AlarmActivity extends Activity {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(9010);
         } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null && intent.getBooleanExtra("stop_alarm", false)) {
+            stopAlarm();
+            finish();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!"test-tod".equals(alarmInfo.optString("key", "")) && !RelayService.prefEnabled(this, "tod")) {
+            stopAlarm();
+            finish();
         }
     }
 

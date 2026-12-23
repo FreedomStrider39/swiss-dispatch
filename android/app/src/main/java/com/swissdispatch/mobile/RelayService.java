@@ -483,6 +483,44 @@ public class RelayService extends Service {
         }
     }
 
+    static void cancelScheduledTodAlarms(Context ctx) {
+        try {
+            SharedPreferences prefs = RelayApi.prefs(ctx);
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String k : new ArrayList<>(prefs.getAll().keySet())) {
+                if (k != null && k.startsWith("sched:tod:")) {
+                    String fid = k.substring("sched:tod:".length());
+                    try {
+                        JSONObject info = new JSONObject();
+                        info.put("key", "tod:" + fid);
+                        cancelAlarm(ctx, "tod", info);
+                    } catch (Exception ignored) {
+                    }
+                    ed.remove(k);
+                }
+            }
+            ed.apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void cancelAllTodAlarms(Context ctx) {
+        cancelScheduledTodAlarms(ctx);
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(9010);
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent stop = new Intent(ctx, AlarmActivity.class);
+            stop.putExtra("stop_alarm", true);
+            stop.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            ctx.startActivity(stop);
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---------- followed-flight live notification (Supabase relay snapshot) ----------
     static int followNotifId(String flightId) {
         int id = Math.abs((flightId == null ? "" : flightId).hashCode());
@@ -782,6 +820,8 @@ public class RelayService extends Service {
         boolean first = !firstPollPrimed || !prefs.getBoolean("primed_" + pair, false);
         JSONObject gsx = state.optJSONObject("gsx");
         long now = System.currentTimeMillis();
+        // Alarm switched off: drop every pending TOD alarm so nothing can ring later.
+        if (!prefEnabled(this, "tod")) cancelScheduledTodAlarms(this);
 
         List<JSONObject> own = new ArrayList<>();
         for (int i = 0; i < flights.length(); i++) {
