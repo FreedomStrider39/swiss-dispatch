@@ -182,3 +182,48 @@ def test_stale_in_block_flight_without_deboarding_completion_auto_completes():
     stale = datetime(2027, 6, 15, 7, 0, tzinfo=timezone.utc)
     assert flights_service._flight_status(recent, record) == "live"
     assert flights_service._flight_status(stale, record) == "completed"
+
+
+def test_recap_uses_simbrief_pax_and_tracker_landing_event_fpm():
+    with TestClient(app) as client:
+        flight = _file_flight(client)
+        fid = flight["id"]
+        plan = {
+            "src": "simbrief",
+            "fixes": [{"ident": "LSZH"}, {"ident": "EDDB"}],
+            "briefing": {
+                "passengers": 140,
+                "pax_actual": 140,
+                "weights": {"pax_count": 140},
+            },
+        }
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET simbrief_params_json = ?, actual_out_utc = ?, "
+                "actual_off_utc = ?, actual_on_utc = ?, actual_in_utc = ?, "
+                "track_status = 'in_block', deboarding_required = 0, deboarding_done_utc = NULL "
+                "WHERE id = ?",
+                (
+                    json.dumps({"_ofp_plan": json.dumps(plan)}),
+                    "2027-06-15T04:30:00Z", "2027-06-15T04:45:00Z",
+                    "2027-06-15T06:00:00Z", "2027-06-15T06:08:00Z", fid,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO track_snapshot (flight_id, source, observed_at, status, raw_json) "
+                "VALUES (?, 'elevatex', ?, 'landed', ?)",
+                (
+                    fid, "2027-06-15T06:00:00Z",
+                    json.dumps({"events": [{
+                        "eventType": "Landing",
+                        "args": json.dumps({"verticalSpeed": -98, "gforce": 1.0317, "groundSpeed": 58.048}),
+                        "DateTime": "2027-06-15T06:00:00Z",
+                    }]}),
+                ),
+            )
+        body = client.get(f"/api/flights/{fid}/recap?at=2027-06-15T06:30:00Z").json()
+        assert body["stats"]["pax"] == 140
+        # ElevateX client conversion: round(-abs(verticalSpeed / 0.3048)) = -322
+        assert body["stats"]["fpm"] == -322
+        assert abs(body["stats"]["landing_g"] - 1.03) < 0.005
+        assert abs(body["stats"]["landing_speed_kt"] - 112.8) < 0.5

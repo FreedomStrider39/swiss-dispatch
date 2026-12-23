@@ -7760,6 +7760,8 @@ function renderRecapPage() {
   const taxiIn = (tr.on_utc && tr.in_utc)
     ? Math.max(0, Math.round((Date.parse(tr.in_utc) - Date.parse(tr.on_utc)) / 60000)) : null;
   const fpm = stats.fpm != null ? `${stats.fpm} <small>fpm</small>` : 'N/A';
+  const landingG = stats.landing_g != null ? `${Number(stats.landing_g).toFixed(2)} <small>G</small>` : 'N/A';
+  const landingSpd = stats.landing_speed_kt != null ? `${Math.round(stats.landing_speed_kt)} <small>kt</small>` : 'N/A';
   const depWind = recapWindHtml(stats.wind_departure);
   const landWind = recapWindHtml(stats.wind_landing);
   const gates = f.gates || {};
@@ -7824,7 +7826,7 @@ function renderRecapPage() {
             ${item('Cruise level', esc(cruise))}
             ${item('Alternate', esc(f.alternate || 'N/A'))}
             ${item('Gates', gates.departure || gates.arrival ? `${esc(orig)} ${esc(gates.departure || 'N/A')} → ${esc(destIata)} ${esc(gates.arrival || 'N/A')}` : 'N/A')}
-            ${item('Passengers', f.pax != null ? esc(String(f.pax)) : 'N/A')}
+            ${item('Passengers', stats.pax != null ? esc(String(stats.pax)) : (f.pax != null ? esc(String(f.pax)) : 'N/A'))}
           </div>
         </section>
 
@@ -7838,6 +7840,8 @@ function renderRecapPage() {
             ${item('Departure delay', recapSignedMin(stats.departure_delay_min), 'actual off-blocks vs filed')}
             ${item('Arrival delay', recapSignedMin(stats.arrival_delay_min), 'actual in-block vs scheduled')}
             ${item('Landing FPM', fpm, stats.fpm != null ? 'vertical speed at touchdown' : 'not recorded')}
+            ${item('Landing G', landingG, stats.landing_g != null ? 'vertical load at touchdown' : 'not recorded')}
+            ${item('Landing speed', landingSpd, stats.landing_speed_kt != null ? 'ground speed at touchdown' : 'not recorded')}
             ${item('Wind departure', esc(depWind.value), depWind.sub)}
             ${item('Wind landing', esc(landWind.value), landWind.sub)}
             ${item('Max altitude', stats.max_alt_ft != null ? `${Number(stats.max_alt_ft).toLocaleString('en-US')} <small>ft</small>` : 'N/A')}

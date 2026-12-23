@@ -194,6 +194,93 @@ def _landing_fpm(points: list[dict], on_ms: float | None) -> int | None:
     return best[1] if best else None
 
 
+def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
+    """Landing metrics from the tracker's own Landing event.
+
+    ElevateX stores Landing events with args JSON containing verticalSpeed (or the
+    misspelled verticleSpeed), gforce and groundSpeed (m/s). Its client computes:
+        fpm = round(-abs(verticleSpeed ?? verticalSpeed / 0.3048))
+    We use the same conversion so the recap FPM matches ElevateX, and also expose
+    touchdown G and touchdown ground speed converted to knots.
+    """
+    snapshots = rows(
+        conn,
+        "SELECT raw_json FROM track_snapshot WHERE flight_id = ? AND raw_json IS NOT NULL "
+        "ORDER BY id DESC LIMIT 60",
+        (flight_id,),
+    )
+    for item in snapshots:
+        raw_text = item.get("raw_json")
+        if not raw_text or "Landing" not in str(raw_text):
+            continue
+        try:
+            raw = json.loads(raw_text) if isinstance(raw_text, str) else raw_text
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        events = raw.get("events")
+        if isinstance(events, str):
+            try:
+                events = json.loads(events)
+            except ValueError:
+                events = []
+        if not isinstance(events, list):
+            continue
+        found: dict = {}
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            kind = str(event.get("eventType") or event.get("type") or "").strip().lower()
+            if kind != "landing":
+                continue
+            args = event.get("args")
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict):
+                continue
+            if args.get("verticleSpeed") is not None:
+                val = _float_or_none(args.get("verticleSpeed"))
+                if val is not None:
+                    found["fpm"] = int(round(-abs(val)))
+            elif args.get("verticalSpeed") is not None:
+                val = _float_or_none(args.get("verticalSpeed"))
+                if val is not None:
+                    found["fpm"] = int(round(-abs(val / 0.3048)))
+            g = _float_or_none(args.get("gforce"))
+            if g is not None:
+                found["g"] = round(abs(g), 2)
+            speed = _float_or_none(args.get("groundSpeed"))
+            if speed is not None:
+                # ElevateX event groundSpeed is m/s; convert to knots.
+                found["speed_kt"] = round(abs(speed) * 1.943844, 1)
+        if found:
+            return found
+    return {}
+
+
+def tracker_landing_rate(conn: sqlite3.Connection, flight_id: int) -> int | None:
+    metrics = tracker_landing_metrics(conn, flight_id)
+    value = metrics.get("fpm")
+    return int(value) if value is not None else None
+
+
+def _simbrief_pax(flight: dict):
+    briefing = (flight.get("ofp_plan") or {}).get("briefing") or {}
+    if not isinstance(briefing, dict):
+        return None
+    weights = briefing.get("weights") if isinstance(briefing.get("weights"), dict) else {}
+    for source in (briefing, weights):
+        for key in ("passengers", "pax_actual", "pax_count"):
+            value = _float_or_none(source.get(key))
+            if value is not None and value >= 0:
+                return int(round(value))
+    return None
+
+
 def recap_stats(flight: dict, points: list[dict]) -> dict:
     """Aggregate landing FPM, winds, altitudes, speeds and delay stats for a recap."""
     track = flight.get("track") or {}
@@ -218,8 +305,14 @@ def recap_stats(flight: dict, points: list[dict]) -> dict:
     arr_delay = int(round((arr_ms - sched_eta_ms) / 60000.0)) if sched_eta_ms is not None and arr_ms is not None else None
     air_min = max(0, int(round((on_ms - off_ms) / 60000.0))) if off_ms is not None and on_ms is not None else None
     block_min = max(0, int(round((in_ms - out_ms) / 60000.0))) if out_ms is not None and in_ms is not None else None
+    pax = flight.get("pax")
+    if pax is None:
+        pax = _simbrief_pax(flight)
     return {
         "fpm": _landing_fpm(points, on_ms if on_ms is not None else in_ms),
+        "landing_g": None,
+        "landing_speed_kt": None,
+        "pax": pax,
         "wind_departure": dep_wind,
         "wind_landing": land_wind,
         "max_alt_ft": int(round(max(alts))) if alts else None,
@@ -242,7 +335,15 @@ def recap_payload(
     now = now or now_utc()
     flight = flights_service.flight_payload(conn, flight_id, now)
     points = track_points(conn, flight_id)
-    return {"flight": flight, "points": points, "stats": recap_stats(flight, points)}
+    stats = recap_stats(flight, points)
+    metrics = tracker_landing_metrics(conn, flight_id)
+    if metrics.get("fpm") is not None:
+        stats["fpm"] = metrics["fpm"]
+    if metrics.get("g") is not None:
+        stats["landing_g"] = metrics["g"]
+    if metrics.get("speed_kt") is not None:
+        stats["landing_speed_kt"] = metrics["speed_kt"]
+    return {"flight": flight, "points": points, "stats": stats}
 
 
 def complete_flight(

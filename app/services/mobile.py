@@ -1130,12 +1130,22 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
             try:
                 from . import recap as recap_service
 
-                on_ms = _ms(track.get("on_utc") or track.get("in_utc"))
-                fpm = recap_service._landing_fpm(
-                    pts, on_ms if math.isfinite(on_ms) else None
-                )
-                if fpm is not None:
-                    sf["landing_fpm"] = fpm
+                metrics = {}
+                if f.get("id") is not None:
+                    metrics = recap_service.tracker_landing_metrics(conn, int(f["id"]))
+                if metrics.get("fpm") is not None:
+                    sf["landing_fpm"] = metrics["fpm"]
+                    if metrics.get("g") is not None:
+                        sf["landing_g"] = metrics["g"]
+                    if metrics.get("speed_kt") is not None:
+                        sf["landing_speed_kt"] = metrics["speed_kt"]
+                else:
+                    on_ms = _ms(track.get("on_utc") or track.get("in_utc"))
+                    fpm = recap_service._landing_fpm(
+                        pts, on_ms if math.isfinite(on_ms) else None
+                    )
+                    if fpm is not None:
+                        sf["landing_fpm"] = fpm
             except Exception:  # noqa: BLE001
                 pass
     profile = _profile_info(conn)
