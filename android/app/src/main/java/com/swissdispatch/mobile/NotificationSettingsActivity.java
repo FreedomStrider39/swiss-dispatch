@@ -98,10 +98,10 @@ public class NotificationSettingsActivity extends Activity {
         alertsBox.setOrientation(LinearLayout.VERTICAL);
         alertsBox.setVisibility(View.GONE);
         int otherOn = 0;
-        for (String key : new String[]{"digest", "departure", "boarding", "takeoff", "approach", "landing", "gate", "delay", "aircraft"}) {
+        for (String key : new String[]{"digest", "departure", "boarding", "takeoff", "landing", "gate", "delay", "aircraft"}) {
             if (RelayService.prefEnabled(this, key)) otherOn++;
         }
-        final String collapsedLabel = "Show notification types  (" + otherOn + "/9 on)  ?";
+        final String collapsedLabel = "Show notification types  (" + otherOn + "/8 on)  ?";
         final String expandedLabel = "Hide notification types  ?";
         Button notifyToggle = makeButton(collapsedLabel, false);
         notifyToggle.setAllCaps(false);
@@ -112,7 +112,7 @@ public class NotificationSettingsActivity extends Activity {
         });
         root.addView(notifyToggle);
         root.addView(alertsBox);
-        alertSoundBtn = addSoundRow(alertsBox, "Flight alert sound", "departure, gate, takeoff, approach...", "alert_sound_uri",
+        alertSoundBtn = addSoundRow(alertsBox, "Flight alert sound", "departure, gate, takeoff, delay...", "alert_sound_uri",
                 RingtoneManager.TYPE_NOTIFICATION, REQ_ALERT_SOUND);
         addSwitchRow(alertsBox, "Daily Ops digest", "Morning summary of today's flights", "pref_digest", true);
         addSpinnerRow(alertsBox, "Daily Ops digest time", "When the morning summary arrives", "pref_digest_hour",
@@ -125,12 +125,7 @@ public class NotificationSettingsActivity extends Activity {
                         "20 min before ETD", "15 min before ETD", "10 min before ETD", "5 min before ETD"}, 0);
         addSwitchRow(alertsBox, "Boarding & pushback", "GSX boarding started / pushback", "pref_boarding", true);
         addSwitchRow(alertsBox, "Take-off / airborne", "Wheels up with ETA and TOD", "pref_takeoff", true);
-        addSwitchRow(alertsBox, "Approach soon", "Reminder before estimated landing", "pref_approach", true);
-        addSpinnerRow(alertsBox, "Approach reminder timing", "How early before landing", "pref_approach_min",
-                new int[]{30, 25, 20, 15, 10, 5},
-                new String[]{"30 min before landing", "25 min before landing", "20 min before landing",
-                        "15 min before landing", "10 min before landing", "5 min before landing"}, 20);
-        addSwitchRow(alertsBox, "Landing & on blocks", "Touchdown and arrival at the gate", "pref_landing", true);
+        addSwitchRow(alertsBox, "Landing", "When the aircraft has landed and will park at its gate", "pref_landing", true);
         addSwitchRow(alertsBox, "Gate assigned / changed", "Departure or arrival gate updates", "pref_gate", true);
         addSwitchRow(alertsBox, "Delays & schedule changes", "ETD slips by the chosen threshold", "pref_delay", true);
         addSpinnerRow(alertsBox, "Delay threshold", "How much delay triggers an alert", "pref_delay_min",

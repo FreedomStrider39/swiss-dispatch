@@ -277,9 +277,19 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (requestCode == 4101 && pendingOtherPermissions) {
-            pendingOtherPermissions = false;
-            requestOtherDispatchPermissions();
+        if (requestCode == 4101) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    if (!RelayApi.prefs(this).getString("follow_flight_id", "").isEmpty()) {
+                        RelayService.refreshFollowNow(this);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (pendingOtherPermissions) {
+                pendingOtherPermissions = false;
+                requestOtherDispatchPermissions();
+            }
         }
     }
 
@@ -362,7 +372,19 @@ public class MainActivity extends Activity {
                 JSONObject o = new JSONObject(json == null ? "{}" : json);
                 String id = o.optString("id", "");
                 if (id.isEmpty()) return false;
-                RelayApi.prefs(MainActivity.this).edit().putString("follow_flight_id", id).apply();
+                SharedPreferences prefs = RelayApi.prefs(MainActivity.this);
+                String prev = prefs.getString("follow_flight_id", "");
+                if (!prev.isEmpty() && !prev.equals(id)) {
+                    RelayService.cancelFollowById(MainActivity.this, prev);
+                }
+                prefs.edit()
+                        .putString("follow_flight_id", id)
+                        .remove("follow_dismissed_id")
+                        .putLong("follow_started_ms", System.currentTimeMillis())
+                        .putString("follow_seed_json", o.toString())
+                        .remove("follow_last_sig")
+                        .remove("follow_last_post_ms")
+                        .apply();
                 if (Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     runOnUiThread(() -> MainActivity.this.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4101));
@@ -379,8 +401,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void unfollowFlight() {
             try {
-                RelayApi.prefs(MainActivity.this).edit().remove("follow_flight_id").apply();
                 RelayService.cancelFollow(MainActivity.this);
+                RelayApi.prefs(MainActivity.this).edit()
+                        .remove("follow_flight_id")
+                        .remove("follow_seed_json")
+                        .remove("follow_dismissed_id")
+                        .remove("follow_last_sig")
+                        .remove("follow_last_post_ms")
+                        .apply();
             } catch (Exception ignored) {
             }
         }
@@ -519,6 +547,7 @@ public class MainActivity extends Activity {
                 o.put("lastAlertAt", RelayService.lastAlertAt());
                 o.put("lastAlertTitle", RelayService.lastAlertTitle());
                 o.put("lastAlertError", RelayService.lastAlertError());
+                o.put("followId", RelayApi.prefs(MainActivity.this).getString("follow_flight_id", ""));
                 o.put("version", "1.0.0");
             } catch (Exception ignored) {
             }

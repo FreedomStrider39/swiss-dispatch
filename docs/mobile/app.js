@@ -16,7 +16,8 @@
   };
   const DEFAULT_PREFS = {
     departure: true, departure_min: 0, boarding: true, takeoff: true,
-    tod10: true, tod10_nm: 10, tod: true, approach: true, approach_min: 20, landing: true,
+    ops_gate: true, ops_lastcall: true, ops_gateclosed: true,
+    tod10: true, tod10_nm: 10, tod: true, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
     aircraft: true, aircraft_min: 15, idle: true, auto_update: false, battery_saver: true,
     puzzle: false, puzzle_kind: 'word',
@@ -33,10 +34,6 @@
     tod10: {
       key: 'tod10_nm', values: [30, 20, 15, 10, 5], default: 10,
       label: (v) => `${v} NM before TOD`,
-    },
-    approach: {
-      key: 'approach_min', values: [30, 25, 20, 15, 10, 5], default: 20,
-      label: (v) => `${v} min before landing`,
     },
     delay: {
       key: 'delay_min', values: [60, 45, 30, 20, 15], default: 15,
@@ -57,13 +54,17 @@
       ['boarding', 'Boarding & pushback', 'Boarding started, then pushback/taxi'],
       ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
     ]],
+    ['Departure statuses', [
+      ['ops_gate', 'Go to gate', 'Heads-up when it is time to head to the gate'],
+      ['ops_lastcall', 'Last call', 'Final boarding call before the gate closes'],
+      ['ops_gateclosed', 'Gate closed', 'Doors/gate closed, waiting for pushback'],
+    ]],
     ['TOD alarm', [
       ['tod10', 'TOD heads-up', 'Heads-up before top of descent'],
       ['tod', 'TOD wake-up alarm', 'Full-screen alarm, looping ringtone, snooze & puzzle (Android)'],
     ]],
-    ['Descent & landing', [
-      ['approach', 'Approach soon', 'Reminder before estimated landing'],
-      ['landing', 'Landing & on blocks', 'Touchdown, then arrival at the gate'],
+    ['Landing', [
+      ['landing', 'Landing', 'When the aircraft has landed and will park at its gate'],
     ]],
     ['Operations', [
       ['gate', 'Gate assigned or changed', 'When GSX or Dispatch sets a new departure/arrival gate'],
@@ -73,6 +74,7 @@
   ];
   function sanitizePrefs(raw) {
     const out = { ...DEFAULT_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    for (const k of ['approach', 'approach_min', 'ops_refuel', 'ops_services', 'ops_boarding']) delete out[k];
     for (const opt of Object.values(PREF_OPTIONS)) {
       const allowed = opt.values.map(Number);
       const n = Number(out[opt.key]);
@@ -106,6 +108,7 @@
     progressPrev: {},
     routePrev: null,
     pillShowStatus: false,
+    followId: (() => { try { return localStorage.getItem('lx_mobile_follow_v1') || null; } catch { return null; } })(),
     alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null, answer: '', kind: 'word' },
     todAlarmFired: {},
     pendingAlarm: false,
@@ -117,7 +120,6 @@
     mapFitKey: '',
     mapPos: {},
     mapDropOpen: { data: true, graph: false, more: false },
-    followId: (() => { try { return localStorage.getItem('lx_mobile_follow_v1') || null; } catch { return null; } })(),
     query: '',
     prefs: loadPrefs(),
     syncAt: 0,
@@ -326,6 +328,131 @@
     return labels[phase] || phase.toUpperCase();
   }
 
+  // ---------- departure-card operational status (SWISS ground sequence) ----------
+  const SWISS_BOARDING_STAGES = {
+    continental: ['Pre-boarding', 'Group 1', 'Group 2', 'Group 3', 'Group 4', 'Group 5'],
+    intercontinental: ['Pre-boarding', 'Group 1', 'Group 2', 'Group 3', 'Group 4', 'Group 5', 'Group 6'],
+  };
+  const MOBILE_OPS_SERVICE_PRIORITY = ['Refueling', 'DeIce', 'Catering', 'Cleaning', 'Lavatory', 'Water', 'GPU'];
+  const MOBILE_OPS_SERVICE_META = {
+    Refueling: ['REFUELING', 'Refueling'], DeIce: ['DE-ICING', 'De-icing'],
+    Catering: ['CATERING', 'Catering'], Cleaning: ['CLEANING', 'Cleaning'],
+    Lavatory: ['LAVATORY', 'Lavatory'], Water: ['WATER', 'Water'], GPU: ['GPU', 'GPU'],
+  };
+  const MOBILE_OPS_PHASE_SERVICE = {
+    refueling: 'Refueling', 'de-icing': 'DeIce', deicing: 'DeIce', catering: 'Catering',
+    cleaning: 'Cleaning', lavatory: 'Lavatory', water: 'Water', gpu: 'GPU',
+    jetway: '__services__', stairs: '__services__',
+  };
+  const MOBILE_OPS_LEFT_PHASES = new Set([
+    'pushback', 'push-back', 'taxiing', 'taxi', 'airborne', 'departing', 'cruising',
+    'landing', 'on blocks', 'in_block', 'landed',
+  ]);
+  function mobileOpsMilestoneMin(f, code, fallback) {
+    const item = ((f && Array.isArray(f.milestones)) ? f.milestones : [])
+      .find((m) => m && String(m.code || '').toUpperCase() === code);
+    const value = item ? Number(item.offset_min) : NaN;
+    return Number.isFinite(value) ? value : fallback;
+  }
+  function mobileOpsIntercontinental(f) {
+    const ac = (f && f.aircraft) || {};
+    if (['heavy', 'widebody', 'super'].includes(String(ac.category || '').toLowerCase())) return true;
+    const type = String(ac.type_icao || ac.type_name || '').toUpperCase();
+    if (/^(A33|A34|A35|A38|B74|B76|B77|B78)/.test(type)) return true;
+    return Number(f && f.block_min) >= 300;
+  }
+  function mobileOpsServiceStatusFor(f) {
+    const g = state.snap && state.snap.gsx;
+    if (!g || g.available === false || g.running === false) return null;
+    if (mobileGsxPhaseKind() !== 'stand') return null;
+    const ap = String(g.airport || '').trim().toUpperCase();
+    const orig = String((f && f.origin && f.origin.icao) || '').trim().toUpperCase();
+    if (ap && orig && ap !== orig) return null;
+    const phase = String(g.phase || '').trim().toLowerCase();
+    if (MOBILE_OPS_LEFT_PHASES.has(phase)) return null;
+    const active = new Set();
+    for (const s of (Array.isArray(g.services) ? g.services : [])) {
+      if (!s) continue;
+      const st = String(s.state || '').trim().toLowerCase();
+      const isOn = Boolean(s.active) || st === 'requested' || st === 'in progress' || st === 'completing';
+      if (!isOn) continue;
+      if (s.id && MOBILE_OPS_SERVICE_META[String(s.id)]) active.add(String(s.id));
+      const name = String(s.name || '');
+      if (name && MOBILE_OPS_SERVICE_META[name]) active.add(name);
+    }
+    let picked = MOBILE_OPS_SERVICE_PRIORITY.find((id) => active.has(id)) || null;
+    if (!picked && active.size) {
+      return { kind: 'ops_services', key: 'services', caption: 'GSX', label: 'GROUND SERVICES' };
+    }
+    if (!picked) {
+      picked = MOBILE_OPS_PHASE_SERVICE[phase] || null;
+      if (!picked) return null;
+      if (picked === '__services__') {
+        return { kind: 'ops_services', key: 'services', caption: 'GSX', label: 'GROUND SERVICES' };
+      }
+    }
+    const meta = MOBILE_OPS_SERVICE_META[picked] || ['GROUND SERVICES', 'Ground services'];
+    return {
+      kind: picked === 'Refueling' ? 'ops_refuel' : 'ops_services',
+      key: picked.toLowerCase(), caption: 'GSX', label: meta[0],
+    };
+  }
+  function mobileOpsStatusFor(f, nowMs = Date.now()) {
+    if (!f || ['completed', 'cancelled', 'diverted'].includes(String(f.status || ''))) return null;
+    const t = f.track || {};
+    if (t.out_utc || t.off_utc || t.on_utc || t.in_utc) return null;
+    if (MOBILE_OPS_LEFT_PHASES.has(String(t.status || '').trim().toLowerCase())) return null;
+    const g = state.snap && state.snap.gsx;
+    const gsxPhase = g && g.available !== false ? String(g.phase || '').trim().toLowerCase() : '';
+    if (MOBILE_OPS_LEFT_PHASES.has(gsxPhase)) return null;
+    const etdMs = Date.parse(f.etd_utc || '');
+    if (!Number.isFinite(etdMs)) return null;
+    const ofpOff = mobileOpsMilestoneMin(f, 'OFP', -60);
+    const boardOff = mobileOpsMilestoneMin(f, 'BOARD', -35);
+    const closeOff = mobileOpsMilestoneMin(f, 'CLOSE', -10);
+    const goToGateMs = etdMs + ofpOff * 60000;
+    const boardingStart = etdMs + boardOff * 60000;
+    let gateClose = etdMs + closeOff * 60000;
+    if (gateClose <= boardingStart) gateClose = boardingStart + 60000;
+    const lastCallStart = Math.max(boardingStart + 60000, gateClose - 3 * 60000);
+    const stages = SWISS_BOARDING_STAGES[mobileOpsIntercontinental(f) ? 'intercontinental' : 'continental'];
+    if (nowMs < goToGateMs) return null;
+    if (nowMs < boardingStart) {
+      const service = mobileOpsServiceStatusFor(f);
+      if (service) return service;
+      if (gsxPhase.includes('boarding')) {
+        return { kind: 'ops_boarding', key: 'boarding', caption: 'BOARDING', label: stages[0].toUpperCase() };
+      }
+      return { kind: 'ops_gate', key: 'go_to_gate', caption: 'STATUS', label: 'GO TO GATE' };
+    }
+    if (nowMs < lastCallStart) {
+      const span = Math.max(1, lastCallStart - boardingStart);
+      const frac = Math.max(0, Math.min(0.999999, (nowMs - boardingStart) / span));
+      const idx = Math.min(stages.length - 1, Math.floor(frac * stages.length));
+      return { kind: 'ops_boarding', key: 'boarding', caption: 'BOARDING', label: stages[idx].toUpperCase() };
+    }
+    if (nowMs < gateClose) {
+      return { kind: 'ops_lastcall', key: 'last_call', caption: 'BOARDING', label: 'LAST CALL' };
+    }
+    return { kind: 'ops_gateclosed', key: 'gate_closed', caption: 'STATUS', label: 'GATE CLOSED' };
+  }
+  function mobileHeroOpsHtml(f, nowMs = Date.now()) {
+    const ops = mobileOpsStatusFor(f, nowMs);
+    if (!ops) return '';
+    return `<div class="hero-ops" data-hero-ops title="${esc(`${ops.caption} · ${ops.label}`)}"><span>${esc(ops.caption)}</span><b>${esc(ops.label)}</b></div>`;
+  }
+  function offBlocksLineHtml(f, now) {
+    const t = (f && f.track) || {};
+    if (!f || ['completed', 'cancelled'].includes(String(f.status || ''))) return '';
+    if (t.out_utc || t.off_utc) return '';
+    if (['taxi', 'airborne', 'landed', 'in_block'].includes(String(t.status || '').toLowerCase())) return '';
+    const etdMs = Date.parse(f.etd_utc || '');
+    if (!Number.isFinite(etdMs)) return '';
+    const diff = etdMs - now;
+    const late = diff < 0;
+    return `<div class="countdown-offblocks">${late ? 'Off-blocks overdue' : 'Off-blocks in'} <b class="mono">${esc(fmtDuration(Math.abs(diff)))}</b> &middot; ETD ${esc(fmtZ(f.etd_utc))}</div>`;
+  }
+
   function flightStatusChip(f) {
     const status = String((f && f.status) || 'upcoming');
     if (status === 'cancelled') return '';
@@ -482,7 +609,6 @@
       state.snap = snap;
       state.syncAt = Date.now();
       state.syncError = '';
-      syncFollowNotification(snap);
       syncNativeBridge();
       syncTrackerAlertOverlay();
       if (isNativeApp() && snapshotHasOwnActive(snap)) {
@@ -506,9 +632,11 @@
         const fid = state.pendingAlarmFlight;
         const af = allFlights().find((x) => String(x.id) === String(fid)) || pickLiveFlight();
         if (af) {
+          const afFc = af.forecast || {};
+          const afArr = Number.isFinite(Number(afFc.etaMs)) ? fmtMs(afFc.etaMs) : fmtZ(af.eta_utc);
           startAlarm({
             title: 'TOD reached - start descent',
-            body: `${af.flight_number} ${iata(af.origin)} → ${iata(af.dest)} — top of descent reached. Start descent now.`,
+            body: `Flight ${af.flight_number} from ${iata(af.origin)} to ${iata(af.dest)} - You will arrive at ${iata(af.dest)} at ${afArr}. At the TOD, tap to pause the flight.`,
             flight_id: af.id,
           });
         }
@@ -609,6 +737,18 @@
       if (state.nativeSessionSig !== sessSig) {
         state.nativeSessionSig = sessSig;
         window.AndroidAlarm.syncSession(sessSig);
+      }
+      const nst = androidStatus();
+      if (nst && typeof nst.followId === 'string') {
+        const fid = nst.followId || null;
+        if (String(state.followId || '') !== String(fid || '')) {
+          state.followId = fid;
+          try {
+            if (fid) localStorage.setItem(LS.follow, fid);
+            else localStorage.removeItem(LS.follow);
+          } catch { /* ignore */ }
+          if (state.tab === 'map') updateMobileMap();
+        }
       }
     } catch { /* bridge unavailable */ }
   }
@@ -869,7 +1009,7 @@
     }
   }
   // ---------- timing-coloured, smoothly animated progress bars ----------
-  const TIMING_COLORS = { on_time: '#6fb43c', early: '#4fb0ff', delayed: '#e39a1f', late: '#e5484d' };
+  const TIMING_COLORS = { on_time: '#6fb43c', early: '#4fb0ff', delayed: '#e39a1f', late: '#e60005' };
   function timingColor(code) { return TIMING_COLORS[String(code || 'on_time')] || TIMING_COLORS.on_time; }
   function timingColorStops(f, pct) {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -1084,9 +1224,10 @@
       const key = `${f.id}:${(f.track || {}).off_utc || f.etd_utc || ''}`;
       if (state.todAlarmFired[key]) continue;
       state.todAlarmFired[key] = true;
+      const arrTxt = Number.isFinite(Number(fc.etaMs)) ? fmtMs(fc.etaMs) : fmtZ(f.eta_utc);
       startAlarm({
         title: 'TOD reached - start descent',
-        body: `${f.flight_number} ${iata(f.origin)} → ${iata(f.dest)} — top of descent reached. Start descent now.`,
+        body: `Flight ${f.flight_number} from ${iata(f.origin)} to ${iata(f.dest)} - You will arrive at ${iata(f.dest)} at ${arrTxt}. At the TOD, tap to pause the flight.`,
         flight_id: f.id,
       });
       break;
@@ -1097,7 +1238,10 @@
     const box = document.querySelector('.countdown-box');
     const f = state.tab === 'detail' ? findFlightAny(state.detailId) : pickHomeFlight();
     if (!box || !f) return;
+    const now = Date.now();
     box.innerHTML = countdownBlock(f);
+    const opsSlot = document.querySelector('[data-hero-ops-slot]');
+    if (opsSlot) opsSlot.innerHTML = mobileHeroOpsHtml(f, now);
   }
   function pageHead(eyebrow, titleHtml, sub, badge = '') {
     return `<div class="page-head">
@@ -1137,7 +1281,7 @@
       // estimated flight time as a fixed value, never a live countdown.
       const estMin = Number(f.air_time_min) > 0 ? Number(f.air_time_min) : Number(f.block_min);
       const estMs = Number.isFinite(estMin) && estMin > 0 ? estMin * 60000 : 0;
-      return `<div class="${primary ? 'countdown-main-flight' : 'countdown-secondary'}"><div class="countdown-label">Estimated flight time</div><div class="countdown">${esc(fmtDuration(estMs))}</div><div class="countdown-sub">Planned flight time — live countdown starts airborne</div></div>`;
+      return `<div class="${primary ? 'countdown-main-flight' : 'countdown-secondary'}"><div class="countdown-label">Estimated flight time</div><div class="countdown">${esc(fmtDuration(estMs))}</div><div class="countdown-sub">Planned flight time — live countdown starts airborne</div>${offBlocksLineHtml(f, now)}</div>`;
     }
     let remMs = arrived ? 0 : targetMs - now;
     if (!arrived && !(remMs > 0)) remMs = 1000;
@@ -1466,6 +1610,7 @@
     const f = findFlightAny(state.detailId);
     if (!f) return `${backBtn}<div class="card empty-card"><b>Flight not found</b><br><span class="small">It may have been removed from Dispatch.</span></div>`;
     const timing = f.timing || {};
+    const tColor = timingColor(timing.code);
     const fc = f.forecast || {};
     const orig = f.origin || {};
     const dest = f.dest || {};
@@ -1505,7 +1650,10 @@
           <div class="chip-row">
             ${flightStatusChip(f)}${statusTimingPill(f)}
           </div>
-          <span class="mono small muted">${esc(ac.reg || '')}</span>
+          <div class="hero-top-right">
+            <div data-hero-ops-slot>${mobileHeroOpsHtml(f)}</div>
+            <span class="mono small muted">${esc(ac.reg || '')}</span>
+          </div>
         </div>
         <div class="countdown-box timing-${esc(timing.code || 'on_time')}">${countdownBlock(f)}</div>
         ${routeVisualHtml(f, progress)}
@@ -1516,8 +1664,8 @@
       <div class="card">
         <div class="card-head"><h3>Flight information</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
         <div class="grid-2">
-          <div class="stat"><span>DEPARTURE</span><b>${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} · ${esc(iata(orig))}</small></div>
-          <div class="stat"><span>ARRIVAL</span><b>${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} · ${esc(iata(dest))}</small></div>
+          <div class="stat"><span>DEPARTURE</span><b style="color:${tColor}">${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} · ${esc(iata(orig))}</small></div>
+          <div class="stat"><span>ARRIVAL</span><b style="color:${tColor}">${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} · ${esc(iata(dest))}</small></div>
           <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc(ac.operator || ac.manufacturer || 'SWISS fleet')}</small></div>
           <div class="stat"><span>TYPE</span><b class="txt">${esc(typeTxt)}</b></div>
           <div class="stat"><span>CALLSIGN</span><b>${esc(f.callsign || 'N/A')}</b></div>
@@ -1555,7 +1703,10 @@
           <div class="chip-row">
             ${flightStatusChip(f)}${statusTimingPill(f)}
           </div>
-          <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
+          <div class="hero-top-right">
+            <div data-hero-ops-slot>${mobileHeroOpsHtml(f)}</div>
+            <span class="mono small muted">${esc(f.aircraft && f.aircraft.reg || '')}</span>
+          </div>
         </div>
         <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
         <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
@@ -2043,6 +2194,80 @@
     const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
     return (Math.atan2(y, x) / toRad + 360) % 360;
   }
+  // Altitude colour ramp for the flown trail (same as desktop: low red -> high purple).
+  const MAP_ALT_STOPS = [
+    [0, '#e60005'], [5000, '#f5a623'], [10000, '#f7e26b'], [18000, '#6fe08a'],
+    [26000, '#4fb0ff'], [34000, '#7c6cff'], [42000, '#c26bff'],
+  ];
+  function mapHexRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    if (h.length !== 6) return [255, 255, 255];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function mapAltColor(alt) {
+    const a = Number(alt);
+    if (!Number.isFinite(a)) return '#9aa5ad';
+    if (a <= MAP_ALT_STOPS[0][0]) return MAP_ALT_STOPS[0][1];
+    if (a >= MAP_ALT_STOPS[MAP_ALT_STOPS.length - 1][0]) return MAP_ALT_STOPS[MAP_ALT_STOPS.length - 1][1];
+    for (let i = 1; i < MAP_ALT_STOPS.length; i += 1) {
+      const [a0, c0] = MAP_ALT_STOPS[i - 1], [a1, c1] = MAP_ALT_STOPS[i];
+      if (a <= a1) {
+        const t = (a - a0) / (a1 - a0);
+        const r0 = mapHexRgb(c0), r1 = mapHexRgb(c1);
+        const mix = r0.map((v, idx) => Math.round(v + (r1[idx] - v) * t));
+        return `rgb(${mix[0]},${mix[1]},${mix[2]})`;
+      }
+    }
+    return MAP_ALT_STOPS[MAP_ALT_STOPS.length - 1][1];
+  }
+  function isFollowing(f) {
+    return Boolean(f && state.followId != null && String(f.id) === String(state.followId));
+  }
+  function setFollowFlight(f) {
+    if (!f) return;
+    if (!isNativeApp() || !window.AndroidAlarm?.followFlight) {
+      toast('Follow live notification is available in the Android app', 'error');
+      return;
+    }
+    const payload = {
+      id: f.id,
+      flight_number: f.flight_number || '',
+      callsign: f.callsign || '',
+      status: f.status || '',
+      progress: f.progress || 0,
+      origin: f.origin || {},
+      dest: f.dest || {},
+      etd_utc: f.etd_utc || '',
+      eta_utc: f.eta_utc || '',
+      updated_at: f.updated_at || '',
+      track: f.track || {},
+      forecast: f.forecast || {},
+      aircraft: f.aircraft || {},
+      gates: f.gates || {},
+    };
+    let ok = false;
+    try {
+      ok = window.AndroidAlarm.followFlight(JSON.stringify(payload)) !== false;
+    } catch { ok = false; }
+    if (!ok) {
+      toast('Could not start follow notification', 'error');
+      return;
+    }
+    state.followId = String(f.id);
+    try { localStorage.setItem(LS.follow, state.followId); } catch { /* ignore */ }
+    toast(`Following ${f.callsign || f.flight_number} · live progress notification on`, 'ok');
+    if (state.tab === 'map') updateMobileMap(); else render();
+  }
+  function clearFollowFlight() {
+    if (isNativeApp() && window.AndroidAlarm?.unfollowFlight) {
+      try { window.AndroidAlarm.unfollowFlight(); } catch { /* ignore */ }
+    }
+    const had = state.followId != null;
+    state.followId = null;
+    try { localStorage.removeItem(LS.follow); } catch { /* ignore */ }
+    if (had) toast('Stopped following', 'ok');
+    if (state.tab === 'map') updateMobileMap(); else render();
+  }
   function mapCurveFor(f) {
     if (Array.isArray(f.curve) && f.curve.length > 1) return f.curve.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]);
     const o = f.origin || {}, d = f.dest || {};
@@ -2053,7 +2278,6 @@
     return `
       ${pageHead('LIVE TRACKING', 'Live <b>map</b>', 'Live flights only · live positions on real SimBrief OFP routes')}
       <div class="map-wrap">
-        <div id="map-follow-banner" class="map-follow-banner hidden"></div>
         <div class="map-flight-chips" id="map-flight-chips"></div>
         <div class="map-shell">
           <div id="mobile-map" aria-label="Live flight map"></div>
@@ -2080,7 +2304,7 @@
       zoomControl: false,
       attributionControl: true,
       minZoom: 2,
-      maxZoom: 11,
+      maxZoom: 18,
       maxBounds: [[-85, -180], [85, 180]],
       maxBoundsViscosity: 1.0,
       center: [48, 8],
@@ -2094,12 +2318,12 @@
     map.getPane('mapLabels').style.zIndex = 250;
     map.getPane('mapLabels').style.pointerEvents = 'none';
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 16,
+      maxZoom: 18,
       maxNativeZoom: 16,
       attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
     }).addTo(map);
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 16,
+      maxZoom: 18,
       maxNativeZoom: 16,
       pane: 'mapLabels',
     }).addTo(map);
@@ -2118,7 +2342,7 @@
       if (!btn) return;
       openFlightDetail(btn.dataset.pickFlight);
     });
-    // Follow / unfollow actions live on the dynamic map card and follow banner.
+    // Collapsible sections and Follow/Unfollow actions on the dynamic map card.
     el.closest('.map-wrap')?.addEventListener('click', (ev) => {
       const dropBtn = ev.target.closest('[data-fr-toggle]');
       if (dropBtn) {
@@ -2178,114 +2402,6 @@
     } else {
       state.map.fitBounds(bounds.pad(0.12), { maxZoom: 7, animate: false });
     }
-  }
-  function isFollowing(f) {
-    return Boolean(f && state.followId != null && String(f.id) === String(state.followId));
-  }
-  function followTimeParts(f) {
-    const fc = f.forecast || {};
-    let mins = Number(fc.eteMin);
-    if (!Number.isFinite(mins)) {
-      const etaMs = Number(fc.etaMs);
-      if (Number.isFinite(etaMs)) mins = Math.max(0, (etaMs - Date.now()) / 60000);
-    }
-    const nm = Number(fc.remainingNm);
-    return {
-      remTime: Number.isFinite(mins) ? fmtDuration(Math.max(0, mins) * 60000, { short: true }) : 'N/A',
-      remNm: Number.isFinite(nm) ? `${Math.max(0, Math.round(nm))} NM` : 'N/A',
-    };
-  }
-  function followPayload(f, final = false) {
-    const callsign = f.callsign || f.flight_number || 'Flight';
-    const dep = iata(f.origin);
-    const arr = iata(f.dest);
-    const pct = Math.max(0, Math.min(100, Math.round(Number(f.progress || 0) * 100)));
-    const parts = followTimeParts(f);
-    const title = `${callsign} · ${dep} → ${arr}`;
-    if (final) {
-      const body = f.status === 'completed'
-        ? `Landed at ${arr} · flight completed`
-        : `Flight ${f.status || 'ended'}`;
-      return { title, body, callsign, dep, arr, flightId: f.id, pct, final: true };
-    }
-    const body = `${f.flight_number || callsign} · ${pct}% flown · ${parts.remTime} remaining · ${parts.remNm} remaining`;
-    return { title, body, callsign, dep, arr, flightId: f.id, pct, ...parts, final: false };
-  }
-  async function showWebFollowNotification(f, final = false) {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    try {
-      const p = followPayload(f, final);
-      const reg = await navigator.serviceWorker.ready;
-      const icon = new URL('../assets/logo.png', location.href).href;
-      await reg.showNotification(p.title, {
-        body: p.body,
-        icon,
-        badge: icon,
-        tag: 'lx-follow-flight',
-        renotify: false,
-        silent: true,
-        requireInteraction: !final,
-        data: { url: './', flightId: p.flightId, follow: true },
-      });
-    } catch { /* notifications unsupported in this browser */ }
-  }
-  function setFollowFlight(f) {
-    if (!f) return;
-    state.followId = String(f.id);
-    try { localStorage.setItem(LS.follow, state.followId); } catch { /* ignore */ }
-    let ok = true;
-    if (isNativeApp() && window.AndroidAlarm.followFlight) {
-      try {
-        ok = window.AndroidAlarm.followFlight(JSON.stringify({
-          id: f.id,
-          flight_number: f.flight_number || '',
-          callsign: f.callsign || '',
-        })) !== false;
-      } catch { ok = false; }
-    } else {
-      showWebFollowNotification(f);
-    }
-    const permOk = isNativeApp()
-      ? androidStatus().notifications !== false
-      : ('Notification' in window && Notification.permission === 'granted');
-    if (!ok) toast('Could not start follow notification', 'error');
-    else if (!permOk) toast(`Following ${f.callsign || f.flight_number} · allow notifications in Alerts for phone alerts`, 'ok');
-    else toast(`Following ${f.callsign || f.flight_number} · live progress notification on`, 'ok');
-    if (state.tab === 'map') updateMobileMap(); else render();
-  }
-  function clearFollowFlight({ auto = false } = {}) {
-    const had = state.followId != null;
-    state.followId = null;
-    try { localStorage.removeItem(LS.follow); } catch { /* ignore */ }
-    if (isNativeApp()) {
-      if (!auto) {
-        try { window.AndroidAlarm.unfollowFlight?.(); } catch { /* ignore */ }
-      }
-    } else if (!auto) {
-      try {
-        navigator.serviceWorker.ready
-          .then((reg) => (reg.getNotifications ? reg.getNotifications({ tag: 'lx-follow-flight' }) : []))
-          .then((list) => list.forEach((n) => { try { n.close(); } catch { /* ignore */ } }))
-          .catch(() => {});
-      } catch { /* ignore */ }
-    }
-    if (!auto && had) toast('Stopped following', 'ok');
-    if (state.tab === 'map') updateMobileMap(); else if (!auto) render();
-  }
-  function syncFollowNotification(snap) {
-    if (state.followId == null) return;
-    const flights = snap && Array.isArray(snap.flights) ? snap.flights : [];
-    const f = flights.find((x) => String(x.id) === String(state.followId));
-    if (!f) {
-      clearFollowFlight({ auto: true });
-      return;
-    }
-    if (f.status !== 'live') {
-      if (!isNativeApp()) showWebFollowNotification(f, true);
-      clearFollowFlight({ auto: true });
-      return;
-    }
-    if (!isNativeApp()) showWebFollowNotification(f);
   }
   function mapHm(iso, tz) {
     if (!iso) return '--';
@@ -2448,6 +2564,8 @@
 function mapCardHtml(f) {
     const fc = f.forecast || {};
     const timing = f.timing || {};
+    const timingCode = String(timing.code || 'on_time');
+    const timeColor = timingColor(timingCode);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
     const totalNm = Number(fc.totalNm);
     const remainingNm = Number.isFinite(Number(fc.remainingNm))
@@ -2458,7 +2576,7 @@ function mapCardHtml(f) {
       const eta = Number(fc.etaMs);
       if (Number.isFinite(eta)) remMin = Math.max(0, (eta - Date.now()) / 60000);
     }
-    const timingHtml = timing.label ? `<span class="chip ${esc(timing.code || 'on_time')}">${esc(timingLabel(timing))}</span>` : '';
+    const timingHtml = timing.label ? `<span class="chip ${esc(timingCode)}">${esc(timingLabel(timing))}</span>` : '';
     const following = isFollowing(f);
     const followBtn = following
       ? '<button type="button" class="btn primary small" data-unfollow-flight="1">Following ✓ · Stop</button>'
@@ -2473,7 +2591,6 @@ function mapCardHtml(f) {
     const estIso = Number.isFinite(Number(fc.etaMs)) ? new Date(Number(fc.etaMs)).toISOString() : (f.eta_utc || '');
     const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
       ? `${fmtDuration(Math.max(0, Date.now() - Date.parse(actualDepIso)), { short: true })} ago` : '';
-    const callsign = f.callsign || f.flight_number || 'Flight';
     const airline = (f.airline && (f.airline.name || f.airline.icao)) || '';
     const origCity = String(orig.city || orig.name || '').toUpperCase();
     const destCity = String(dest.city || dest.name || '').toUpperCase();
@@ -2503,13 +2620,13 @@ function mapCardHtml(f) {
         </div>
       </div>
       <div class="fr-times">
-        <div><span>Scheduled</span><b>${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT</small></div>
-        <div class="right"><span>Scheduled</span><b>${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT</small></div>
-        <div><span>Actual</span><b class="${actualDep !== '--' ? 'ok' : ''}">${esc(actualDep)}</b><small>${esc(iata(orig))} LT</small></div>
-        <div class="right"><span>Estimated</span><b class="ok">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
+        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT</small></div>
+        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT</small></div>
+        <div><span>Actual</span><b style="color:${timeColor}">${esc(actualDep)}</b><small>${esc(iata(orig))} LT</small></div>
+        <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
       </div>
       <div class="fr-progress-wrap">
-        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${timingColor(timing.code)}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
+        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${timeColor}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
         <div class="fr-progress-meta">
           <span>${Number.isFinite(totalNm) ? `${Math.round(totalNm).toLocaleString('en-US')} NM total` : ''}${elapsedDep ? ` · ${esc(elapsedDep)}` : ''}</span>
           <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` · in ${esc(fmtDuration(remMin * 60000, { short: true }))}` : ''}</span>
@@ -2552,6 +2669,33 @@ function mapCardHtml(f) {
           lineJoin: 'round',
           interactive: false,
         }).addTo(state.mapRoutes);
+      }
+      // Altitude-coloured actual flown path (same ramp as the desktop map).
+      const trailPts = (Array.isArray(f.trail) ? f.trail : [])
+        .filter((p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
+      if (trailPts.length > 1 && (!selected || isSel)) {
+        const maxPts = 420;
+        const step = Math.max(1, Math.ceil(trailPts.length / maxPts));
+        const sampled = [];
+        for (let i = 0; i < trailPts.length; i += step) sampled.push(trailPts[i]);
+        if (sampled[sampled.length - 1] !== trailPts[trailPts.length - 1]) sampled.push(trailPts[trailPts.length - 1]);
+        for (let i = 1; i < sampled.length; i += 1) {
+          const p1 = sampled[i - 1], p2 = sampled[i];
+          const lat1 = Number(p1.lat), lon1 = Number(p1.lon), lat2 = Number(p2.lat), lon2 = Number(p2.lon);
+          if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) continue;
+          const alt1 = Number(p1.alt_ft), alt2 = Number(p2.alt_ft);
+          const alt = Number.isFinite(alt1) && Number.isFinite(alt2)
+            ? (alt1 + alt2) / 2
+            : (Number.isFinite(alt1) ? alt1 : (Number.isFinite(alt2) ? alt2 : null));
+          L.polyline([[lat1, lon1], [lat2, lon2]], {
+            color: mapAltColor(alt),
+            weight: isSel ? 3.4 : 2.4,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+          }).addTo(state.mapRoutes);
+        }
       }
       for (const ap of [f.origin, f.dest]) {
         const lat = Number(ap && ap.lat), lon = Number(ap && ap.lon);
@@ -2600,25 +2744,6 @@ function mapCardHtml(f) {
       state.mapFitKey = fitKey;
       if (active.length) setTimeout(() => { if (state.map) fitMobileMap(); }, 90);
       else if (state.map) state.map.setView([25, 6], 2, { animate: false });
-    }
-    const followed = state.followId != null
-      ? active.find((f) => String(f.id) === String(state.followId))
-      : null;
-    const followBanner = $('#map-follow-banner');
-    if (followBanner) {
-      if (followed) {
-        const info = followPayload(followed);
-        followBanner.classList.remove('hidden');
-        followBanner.innerHTML = `<div class="follow-banner-top">
-            <span><b>Following ${esc(info.callsign)}</b> · ${esc(info.dep)} → ${esc(info.arr)}</span>
-            <button type="button" class="btn ghost small" data-unfollow-flight="1">Stop</button>
-          </div>
-          ${progressTrackHtml(followed, info.pct, `follow:${followed.id}`)}
-          <div class="progress-meta"><span>${esc(info.flight_number || followed.flight_number || '')} · ${esc(info.remTime)} remaining · ${esc(info.remNm)} remaining</span><span>${info.pct}%</span></div>`;
-      } else {
-        followBanner.classList.add('hidden');
-        followBanner.innerHTML = '';
-      }
     }
     const card = $('#map-flight-card');
     if (card) {

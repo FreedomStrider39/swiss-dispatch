@@ -37,9 +37,9 @@ public class AlarmReceiver extends BroadcastReceiver {
                         .setSmallIcon(R.drawable.ic_stat_swiss)
                         .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
                         .setContentTitle("TOD reached - start descent")
-                        .setContentText(flt + " " + origin + " -> " + dest + " - top of descent reached. Tap to open the alarm.")
+                        .setContentText("Flight " + flt + " from " + origin + " to " + dest + " - top of descent reached. Tap to open the alarm.")
                         .setStyle(new Notification.BigTextStyle().bigText(
-                                flt + " " + origin + " -> " + dest + " — top of descent reached. Tap Stop alarm or Pause MSFS."))
+                                "Flight " + flt + " from " + origin + " to " + dest + " — top of descent reached. Tap Stop alarm or Pause MSFS."))
                         .setCategory(Notification.CATEGORY_ALARM)
                         .setFullScreenIntent(full, true)
                         .setContentIntent(full)

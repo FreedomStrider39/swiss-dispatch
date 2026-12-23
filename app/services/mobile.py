@@ -29,6 +29,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -818,6 +819,11 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "filed_eta_utc": f.get("filed_eta_utc"),
         "block_min": f.get("block_min"),
         "air_time_min": f.get("air_time_min"),
+        "milestones": [
+            {"code": m.get("code"), "offset_min": m.get("offset_min")}
+            for m in (f.get("milestones") or [])
+            if isinstance(m, dict)
+        ],
         "route": route,
         "alternate": alternate,
         "flight_level": flight_level,
@@ -1126,6 +1132,29 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
             chart_series = _track_chart_series(conn, f.get("id"), points=pts)
             if chart_series:
                 sf["track_series"] = chart_series
+            # Actual flown path (lat/lon/altitude) for the altitude-coloured map trail.
+            if pts:
+                try:
+                    trail_pts = [
+                        p for p in pts
+                        if p.get("lat") is not None and p.get("lon") is not None
+                    ]
+                    if len(trail_pts) > 500:
+                        step = (len(trail_pts) - 1) / 499.0
+                        trail_pts = [trail_pts[int(round(i * step))] for i in range(500)]
+                    sf["trail"] = [
+                        {
+                            "lat": round(float(p["lat"]), 5),
+                            "lon": round(float(p["lon"]), 5),
+                            "alt_ft": (
+                                int(round(float(p["alt_ft"])))
+                                if p.get("alt_ft") is not None else None
+                            ),
+                        }
+                        for p in trail_pts
+                    ]
+                except Exception:  # noqa: BLE001 - trail is best effort
+                    pass
         if landed and pts:
             try:
                 from . import recap as recap_service
@@ -1179,10 +1208,21 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         ),
         "gsx": {
             "available": bool(gsx.get("available")),
+            "running": bool(gsx.get("running")),
             "phase": gsx.get("phase") or "",
             "detail": gsx.get("detail") or "",
             "gate": gsx.get("gate") or "",
             "airport": (gsx.get("airport") or {}).get("icao") if isinstance(gsx.get("airport"), dict) else "",
+            "services": [
+                {
+                    "id": s.get("id"),
+                    "name": s.get("name"),
+                    "state": s.get("state"),
+                    "active": bool(s.get("active")),
+                }
+                for s in (gsx.get("services") or [])
+                if isinstance(s, dict)
+            ][:12],
         },
         "weather": weather or [],
         "news": _news,
@@ -1472,13 +1512,12 @@ async def _broadcast(
 
 
 # ---------------------------------------------------------------------------
-# Notification rules (departure reminders + TOD + approach + rotation delays)
+# Notification rules (departure reminders + TOD + rotation delays)
 # ---------------------------------------------------------------------------
 
 _PREF_OPTION_VALUES = {
     "departure": ("departure_min", (0, 60, 45, 30, 20, 15, 10, 5), 0),
     "tod10": ("tod10_nm", (30, 20, 15, 10, 5), 10),
-    "approach": ("approach_min", (30, 25, 20, 15, 10, 5), 20),
     "delay": ("delay_min", (60, 45, 30, 20, 15), 15),
     "digest": ("digest_hour", (11, 10, 9, 8, 7, 6, 5), 8),
     "aircraft": ("aircraft_min", (60, 45, 30, 20, 15, 10), 15),
@@ -1498,7 +1537,7 @@ def _pref_option(prefs: dict, kind: str) -> int:
 def _wanted_options() -> dict[str, list[int]]:
     """Timing options wanted by any subscribed Web Push device (safe defaults otherwise)."""
     subs = _subs if isinstance(_subs, list) else []
-    defaults = {"departure": (60, 30, 10), "tod10": (10,), "approach": (20,),
+    defaults = {"departure": (60, 30, 10), "tod10": (10,),
                 "delay": (15,), "digest": (8,), "aircraft": (15,)}
     out: dict[str, list[int]] = {}
     for kind, default_vals in defaults.items():
@@ -1535,6 +1574,275 @@ def _hhmm_z(value: Any) -> str:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%MZ")
 
 
+def _hhmm_z_ms(ms: float) -> str:
+    if not math.isfinite(ms):
+        return "N/A"
+    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%H:%MZ")
+
+
+def _fmt_delay_amount(minutes: float) -> str:
+    """Human delay duration, e.g. '35 minutes' or '2 hours 15 minutes'."""
+    m = max(1, int(round(minutes)))
+    if m >= 120:
+        h, rem = divmod(m, 60)
+        out = f"{h} hour{'s' if h != 1 else ''}"
+        if rem:
+            out += f" {rem} minutes"
+        return out
+    return f"{m} minutes"
+
+
+def _eta_message(ms: float, tz: str | None) -> str:
+    """Arrival time for passengers: local airport time plus Zulu, e.g. '12:08 local (11:08Z)'."""
+    if not math.isfinite(ms) or ms <= 0:
+        return "N/A"
+    zulu = _hhmm_z_ms(ms)
+    tz_text = str(tz or "").strip()
+    if tz_text:
+        try:
+            local = datetime.fromtimestamp(ms / 1000.0, tz=ZoneInfo(tz_text)).strftime("%H:%M")
+            if local != zulu[:5]:
+                return f"{local} local ({zulu})"
+        except Exception:  # noqa: BLE001 - unknown/invalid timezone
+            pass
+    return zulu
+
+
+# ---------------------------------------------------------------------------
+# Departure-card operational status (go to gate -> GSX services -> SWISS
+# boarding groups -> last call -> gate closed), hidden once off-blocks.
+# ---------------------------------------------------------------------------
+
+SWISS_BOARDING_STAGES = {
+    "continental": ("Pre-boarding", "Group 1", "Group 2", "Group 3", "Group 4", "Group 5"),
+    "intercontinental": (
+        "Pre-boarding", "Group 1", "Group 2", "Group 3", "Group 4", "Group 5", "Group 6",
+    ),
+}
+_OPS_SERVICE_PRIORITY = ("Refueling", "DeIce", "Catering", "Cleaning", "Lavatory", "Water", "GPU")
+_OPS_SERVICE_META = {
+    "Refueling": ("ops_refuel", "REFUELING", "Refueling"),
+    "DeIce": ("ops_services", "DE-ICING", "De-icing"),
+    "Catering": ("ops_services", "CATERING", "Catering"),
+    "Cleaning": ("ops_services", "CLEANING", "Cleaning"),
+    "Lavatory": ("ops_services", "LAVATORY", "Lavatory"),
+    "Water": ("ops_services", "WATER", "Water"),
+    "GPU": ("ops_services", "GPU", "GPU"),
+}
+_OPS_PHASE_SERVICE = {
+    "refueling": "Refueling",
+    "de-icing": "DeIce",
+    "deicing": "DeIce",
+    "catering": "Catering",
+    "cleaning": "Cleaning",
+    "lavatory": "Lavatory",
+    "water": "Water",
+    "gpu": "GPU",
+    "jetway": "__services__",
+    "stairs": "__services__",
+}
+_OPS_LEFT_PHASES = frozenset({
+    "pushback", "push-back", "taxiing", "taxi", "airborne", "departing", "cruising",
+    "landing", "on blocks", "in_block", "landed",
+})
+
+
+def _ops_milestone_offset(f: dict, code: str, default: int) -> int:
+    for m in f.get("milestones") or []:
+        if isinstance(m, dict) and str(m.get("code") or "").upper() == code:
+            try:
+                return int(m.get("offset_min"))
+            except (TypeError, ValueError):
+                break
+    return default
+
+
+def _ops_intercontinental(f: dict) -> bool:
+    ac = f.get("aircraft") if isinstance(f.get("aircraft"), dict) else {}
+    if str(ac.get("category") or "").lower() in ("heavy", "widebody", "super"):
+        return True
+    type_code = str(ac.get("type_icao") or ac.get("type_name") or "").upper()
+    if re.match(r"^(A33|A34|A35|A38|B74|B76|B77|B78)", type_code):
+        return True
+    return _num(f.get("block_min")) >= 300
+
+
+def _ops_service_status(f: dict, gsx: dict | None) -> dict | None:
+    """GSX refueling / ground services currently in progress for this flight."""
+    if not isinstance(gsx, dict) or not gsx.get("available"):
+        return None
+    if gsx.get("running") is False:
+        return None
+    gsx_ap = ""
+    if isinstance(gsx.get("airport"), dict):
+        gsx_ap = str(gsx["airport"].get("icao") or "").strip().upper()
+    orig = str((f.get("origin") or {}).get("icao") or "").strip().upper()
+    if gsx_ap and orig and gsx_ap != orig:
+        return None
+    phase = str(gsx.get("phase") or "").strip().lower()
+    if phase in _OPS_LEFT_PHASES:
+        return None
+    services = gsx.get("services") if isinstance(gsx.get("services"), list) else []
+    active_ids: set[str] = set()
+    for s in services:
+        if not isinstance(s, dict):
+            continue
+        state = str(s.get("state") or "").strip().lower()
+        is_active = bool(s.get("active")) or state in ("requested", "in progress", "completing")
+        if not is_active:
+            continue
+        sid = str(s.get("id") or "")
+        name = str(s.get("name") or "")
+        if sid in _OPS_SERVICE_META:
+            active_ids.add(sid)
+        if name in _OPS_SERVICE_META:
+            active_ids.add(name)
+    picked = next((sid for sid in _OPS_SERVICE_PRIORITY if sid in active_ids), None)
+    if picked is None and active_ids:
+        meta = ("ops_services", "GROUND SERVICES", "Ground services")
+        return {"kind": meta[0], "key": "services", "caption": "GSX", "label": meta[1], "service": meta[2]}
+    if picked is None:
+        picked = _OPS_PHASE_SERVICE.get(phase)
+        if not picked:
+            return None
+        if picked == "__services__":
+            return {"kind": "ops_services", "key": "services", "caption": "GSX",
+                    "label": "GROUND SERVICES", "service": "Ground services"}
+    meta = _OPS_SERVICE_META.get(picked, ("ops_services", "GROUND SERVICES", "Ground services"))
+    return {
+        "kind": meta[0],
+        "key": picked.lower(),
+        "caption": "GSX",
+        "label": meta[1],
+        "service": meta[2],
+    }
+
+
+def _departure_ops_status(f: dict, now_ms: float, gsx: dict | None = None) -> dict | None:
+    """Operational status shown on the right of the departure card, or None."""
+    if not isinstance(f, dict):
+        return None
+    status = str(f.get("status") or "")
+    if status in ("completed", "cancelled", "diverted"):
+        return None
+    track = f.get("track") if isinstance(f.get("track"), dict) else {}
+    if any(track.get(k) for k in ("out_utc", "off_utc", "on_utc", "in_utc")):
+        return None
+    track_status = str(track.get("status") or "").strip().lower()
+    if track_status in _OPS_LEFT_PHASES:
+        return None
+    gsx_phase = ""
+    if isinstance(gsx, dict):
+        gsx_phase = str(gsx.get("phase") or "").strip().lower()
+    if gsx_phase in _OPS_LEFT_PHASES:
+        return None
+    etd_ms = _ms(f.get("etd_utc"))
+    if not math.isfinite(etd_ms):
+        return None
+    ofp_off = _ops_milestone_offset(f, "OFP", -60)
+    board_off = _ops_milestone_offset(f, "BOARD", -35)
+    close_off = _ops_milestone_offset(f, "CLOSE", -10)
+    go_to_gate_ms = etd_ms + ofp_off * 60000.0
+    boarding_start = etd_ms + board_off * 60000.0
+    gate_close = etd_ms + close_off * 60000.0
+    if gate_close <= boarding_start:
+        gate_close = boarding_start + 60000.0
+    last_call_start = max(boarding_start + 60000.0, gate_close - 3 * 60000.0)
+    if now_ms < go_to_gate_ms:
+        return None
+    if now_ms < boarding_start:
+        service = _ops_service_status(f, gsx)
+        if service:
+            service["boarding_start_ms"] = boarding_start
+            return service
+        if "boarding" in gsx_phase:
+            stages = SWISS_BOARDING_STAGES[
+                "intercontinental" if _ops_intercontinental(f) else "continental"
+            ]
+            return {
+                "kind": "ops_boarding", "key": "boarding", "caption": "BOARDING",
+                "label": stages[0].upper(), "stage": 0, "group": stages[0],
+                "boarding_start_ms": boarding_start, "gate_close_ms": gate_close,
+            }
+        return {
+            "kind": "ops_gate", "key": "go_to_gate", "caption": "STATUS",
+            "label": "GO TO GATE", "boarding_start_ms": boarding_start,
+            "gate_close_ms": gate_close,
+        }
+    if now_ms < last_call_start:
+        stages = SWISS_BOARDING_STAGES[
+            "intercontinental" if _ops_intercontinental(f) else "continental"
+        ]
+        span = max(1.0, last_call_start - boarding_start)
+        frac = max(0.0, min(0.999999, (now_ms - boarding_start) / span))
+        idx = min(len(stages) - 1, int(frac * len(stages)))
+        return {
+            "kind": "ops_boarding", "key": "boarding", "caption": "BOARDING",
+            "label": stages[idx].upper(), "stage": idx, "group": stages[idx],
+            "boarding_start_ms": boarding_start, "gate_close_ms": gate_close,
+        }
+    if now_ms < gate_close:
+        return {
+            "kind": "ops_lastcall", "key": "last_call", "caption": "BOARDING",
+            "label": "LAST CALL", "gate_close_ms": gate_close,
+        }
+    return {
+        "kind": "ops_gateclosed", "key": "gate_closed", "caption": "STATUS",
+        "label": "GATE CLOSED", "gate_close_ms": gate_close,
+    }
+
+
+def _ops_notification(
+    f: dict,
+    ops: dict,
+    now_ms: float,
+    gsx: dict | None = None,
+) -> tuple[str, dict]:
+    fid = f.get("id")
+    flt = f.get("flight_number") or "Flight"
+    origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
+    dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
+    gates = f.get("gates") or {}
+    dep_gate = gates.get("departure") or "N/A"
+    etd_z = _hhmm_z(f.get("etd_utc"))
+    board_ms = _num(ops.get("boarding_start_ms"))
+    board_z = _hhmm_z_ms(board_ms) if math.isfinite(board_ms) else "N/A"
+    close_ms = _num(ops.get("gate_close_ms"))
+    close_z = _hhmm_z_ms(close_ms) if math.isfinite(close_ms) else "N/A"
+    anchor = f.get("etd_utc") or ""
+    key_part = f"ops:{ops['key']}"
+    if ops["kind"] == "ops_boarding":
+        key_part += f":{ops.get('stage', 0)}"
+    key = f"{fid}:{key_part}:{anchor}"
+    kind = ops["kind"]
+    base = f"Flight {flt} from {origin} to {dest}"
+    if kind == "ops_gate":
+        title = "Go to gate"
+        body = f"{base} - Your flight is departing soon! Please head over to gate {dep_gate}."
+    elif kind in ("ops_refuel", "ops_services"):
+        what = ops.get("service") or ("Refueling" if kind == "ops_refuel" else "Ground services")
+        title = f"{what} started" if kind == "ops_refuel" else f"{what} in progress"
+        body = f"{base} - GSX {what} at gate {dep_gate}. Boarding starts {board_z}; ETD {etd_z}."
+    elif kind == "ops_boarding":
+        group = ops.get("group") or ops.get("label") or ""
+        title = f"Boarding - {group}"
+        body = f"{base} - SWISS boarding: {group} at gate {dep_gate}. ETD {etd_z}."
+    elif kind == "ops_lastcall":
+        title = "Last call - boarding closing"
+        body = f"{base} - final boarding call at gate {dep_gate}; gate closes {close_z}."
+    else:
+        title = f"Gate closed - {flt}"
+        body = f"{base} - gate {dep_gate} closed at {close_z}; waiting for pushback."
+    return key, {
+        "kind": kind,
+        "title": title,
+        "body": body,
+        "tag": f"{fid}:{ops['key']}",
+        "url": f"./?flight={fid}",
+        "flight_id": fid,
+    }
+
+
 def _event_for_flight(
     f: dict,
     now_ms: float,
@@ -1547,7 +1855,6 @@ def _event_for_flight(
     opts = options or {}
     dep_thresholds = sorted({int(x) for x in (opts.get("departure") or (10, 30, 60))})
     tod10_thresholds = sorted({int(x) for x in (opts.get("tod10") or (10,))})
-    approach_thresholds = sorted({int(x) for x in (opts.get("approach") or (20,))})
     delay_thresholds = sorted({int(x) for x in (opts.get("delay") or (15,))})
     aircraft_thresholds = sorted({int(x) for x in (opts.get("aircraft") or (15,))})
     fid = f.get("id")
@@ -1572,26 +1879,16 @@ def _event_for_flight(
     eta_z = _hhmm_z(f.get("eta_utc"))
     eta_txt = eta_z if eta_z != "N/A" else _hhmm_z(eta_ms)
 
-    # 0) Touchdown / on-blocks, including once the flight has moved to Completed.
+    # 0) Landing only (no separate on-blocks notification), including once the
+    # flight has moved to Completed.
     if on_utc or track_status in ("landed", "in_block"):
-        key = f"{fid}:landed:{on_utc or f.get('eta_utc') or ''}"
+        key = f"{fid}:landed:{on_utc or in_utc or f.get('eta_utc') or ''}"
         if not notified.get(key):
             return key, {
                 "kind": "landing",
-                "title": f"Landed at {dest}",
-                "body": f"{flt} {origin} -> {dest} touched down at {_hhmm_z(on_utc) if on_utc else eta_txt} - taxi to gate {arr_gate or 'N/A'}.",
+                "title": f"Flight {flt} has landed",
+                "body": f"Flight {flt} from {origin} to {dest} has landed, flight will park at gate {arr_gate or 'N/A'}.",
                 "tag": f"{fid}:landed",
-                "url": f"./?flight={fid}",
-                "flight_id": fid,
-            }
-    if in_utc:
-        key = f"{fid}:arrived:{in_utc}"
-        if not notified.get(key):
-            return key, {
-                "kind": "landing",
-                "title": f"On blocks - {dest}",
-                "body": f"{flt} {origin} -> {dest} - flight complete at gate {arr_gate or 'N/A'}. Block time {f.get('block_min') or 'N/A'} min.",
-                "tag": f"{fid}:arrived",
                 "url": f"./?flight={fid}",
                 "flight_id": fid,
             }
@@ -1607,12 +1904,16 @@ def _event_for_flight(
             prev = notified.get(seen_key)
             ev_key = f"{fid}:gate:{side}:{gate}"
             if str(prev or "").upper() != str(gate).upper() and not notified.get(ev_key):
-                label = "Departure" if side == "departure" else "Arrival"
-                what = "changed to" if prev else "assigned"
+                if prev:
+                    title = "Gate changed"
+                    body = f"The gate for flight {flt} has changed. The new gate is gate {gate}."
+                else:
+                    title = "Gate assigned"
+                    body = f"Flight {flt} has been assigned gate {gate} in {ap}."
                 return ev_key, {
                     "kind": "gate",
-                    "title": f"{label} gate {what} {gate}",
-                    "body": f"{flt} {origin} -> {dest} - {side} gate at {ap} is {gate}.",
+                    "title": title,
+                    "body": body,
                     "tag": f"{fid}:gate:{side}",
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
@@ -1628,16 +1929,77 @@ def _event_for_flight(
         if due_delay:
             threshold = max(due_delay)
             delay = int(round(delay_min))
-            key = f"{fid}:delay:{f.get('etd_utc')}:{delay}:{threshold}"
-            if not notified.get(key):
+            # Stable per filed schedule/threshold: the delay value itself moves every
+            # few seconds during climb and coordinated ETDs drift with live tracking,
+            # so neither belongs in the dedupe key. A controlled follow-up is allowed
+            # only when the delay worsens by at least 30 minutes since the last alert.
+            anchor = f.get("filed_etd_utc") or f.get("etd_utc") or ""
+            key = f"{fid}:delay:{anchor}:{threshold}"
+            state_key = f"{fid}:delay_state:{anchor}:{threshold}"
+            last_raw = notified.get(state_key)
+            last_sent_delay = None
+            if last_raw is not None:
+                try:
+                    last_sent_delay = int(round(float(last_raw)))
+                except (TypeError, ValueError):
+                    last_sent_delay = None
+            should_send = not notified.get(key)
+            if not should_send:
+                if last_sent_delay is None:
+                    last_sent_delay = delay  # legacy dedupe entry without state
+                elif delay >= last_sent_delay + 30:
+                    should_send = True
+            if should_send:
+                timing_code = str(timing.get("code") or "").lower()
+                severity = "late" if (timing_code == "late" or delay >= 45) else "delayed"
+                eta_ms_msg = _num(fc.get("etaMs"))
+                if off_utc:
+                    if not (math.isfinite(eta_ms_msg) and eta_ms_msg > 0):
+                        eta_ms_msg = _ms(f.get("eta_utc"))
+                else:
+                    eta_ms_msg = _ms(f.get("eta_utc"))
+                    if not (math.isfinite(eta_ms_msg) and eta_ms_msg > 0):
+                        eta_ms_msg = _num(fc.get("etaMs"))
+                dest_tz = (f.get("dest") or {}).get("tz") if isinstance(f.get("dest"), dict) else None
+                eta_msg = _eta_message(eta_ms_msg, dest_tz)
+                if eta_msg == "N/A":
+                    eta_msg = eta_txt
+                route = f"Flight {flt} from {origin} to {dest}"
+                if severity == "late":
+                    title = f"Flight {flt} late"
+                    lead = (
+                        f"{route} is late by approximately {delay} minutes."
+                        if off_utc else
+                        f"{route} will be late by approximately {delay} minutes."
+                    )
+                    body = (
+                        f"{lead} The new estimated time of arrival (ETA) is {eta_msg}. "
+                        "We apologize for the inconvenience. For passengers with connections, "
+                        "please check the SWISS App for more information. In case of tight "
+                        "connections, free rebookings will be available."
+                    )
+                else:
+                    title = f"Flight {flt} delayed"
+                    lead = (
+                        f"{route} has a delay of approximately {delay} minutes."
+                        if off_utc else
+                        f"{route} will have a delay of approximately {delay} minutes."
+                    )
+                    body = (
+                        f"{lead} The new estimated time of arrival (ETA) is {eta_msg}. "
+                        "We apologize for the inconvenience. For passengers with a connection flight, "
+                        "please check the SWISS App for more information regarding connections."
+                    )
                 return key, {
                     "kind": "delay",
-                    "title": f"Flight delayed +{delay} min",
-                    "body": f"{flt} {origin} -> {dest} - new ETD {eta_txt if eta_txt != 'N/A' else _hhmm_z(f.get('etd_utc'))} - Gate {dep_gate or 'N/A'}.",
+                    "title": title,
+                    "body": body,
                     "tag": f"{fid}:delay",
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
                     "threshold": threshold,
+                    "_state_key": state_key,
+                    "_state_val": str(delay),
                 }
 
     # 2b) Aircraft rotation: the earlier flight on the same registration is running late.
@@ -1654,13 +2016,15 @@ def _event_for_flight(
             key = f"{fid}:aircraft:{prev_id}:{prev_etd}:{delay}:{threshold}"
             if not notified.get(key):
                 reg = str((f.get("aircraft") or {}).get("reg") or "Aircraft")
-                prev_num = prev.get("flight_number") or "Previous flight"
-                prev_orig = (prev.get("origin") or {}).get("iata") or (prev.get("origin") or {}).get("icao") or "N/A"
-                prev_dest = (prev.get("dest") or {}).get("iata") or (prev.get("dest") or {}).get("icao") or "N/A"
+                amount = _fmt_delay_amount(prev_delay)
                 return key, {
                     "kind": "aircraft",
-                    "title": f"{reg} running late +{delay} min",
-                    "body": f"{flt} {origin} -> {dest} may be affected - earlier flight {prev_num} ({prev_orig} -> {prev_dest}, ETD {_hhmm_z(prev_etd)}) is delayed +{delay} min.",
+                    "title": f"{reg} running late",
+                    "body": (
+                        f"{reg} is running late and will have a delay of about {amount}. "
+                        f"The next flight operating as {flt} to {dest} with ETD "
+                        f"{_hhmm_z(f.get('etd_utc'))} may be affected."
+                    ),
                     "tag": f"{fid}:aircraft",
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
@@ -1681,7 +2045,7 @@ def _event_for_flight(
                     return key, {
                         "kind": "departure",
                         "title": f"Departure in {max(0, round(mins))} min",
-                        "body": f"{flt} {origin} -> {dest} - ETD {when}{gate_txt}",
+                        "body": f"Flight {flt} from {origin} to {dest} - ETD {when}{gate_txt}",
                         "tag": f"{fid}:dep{threshold}",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
@@ -1700,7 +2064,7 @@ def _event_for_flight(
                     return key, {
                         "kind": "boarding",
                         "title": "Boarding started",
-                        "body": f"{flt} {origin} -> {dest} - boarding at gate {dep_gate or 'N/A'}. ETD {_hhmm_z(f.get('etd_utc'))}.",
+                        "body": f"Flight {flt} from {origin} to {dest} - boarding at gate {dep_gate or 'N/A'}. ETD {_hhmm_z(f.get('etd_utc'))}.",
                         "tag": f"{fid}:boarding",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
@@ -1711,11 +2075,25 @@ def _event_for_flight(
                     return key, {
                         "kind": "boarding",
                         "title": "Pushback started",
-                        "body": f"{flt} {origin} -> {dest} - doors closed and pushback underway from gate {dep_gate or 'N/A'}. Next: take-off.",
+                        "body": f"Flight {flt} from {origin} to {dest} - doors closed and pushback underway from gate {dep_gate or 'N/A'}. Next: take-off.",
                         "tag": f"{fid}:pushback",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
                     }
+
+    # 4b) Departure-card operational statuses. Only go-to-gate, last call and
+    # gate closed are sent to passengers; GSX refueling/services and the
+    # individual SWISS boarding groups are ignored for phone notifications.
+    # Once off-blocks is reported the statuses disappear (and no alerts are sent).
+    if status in ("upcoming", "live") and not off_utc:
+        ops = _departure_ops_status(f, now_ms, gsx)
+        if ops and ops.get("kind") in ("ops_gate", "ops_lastcall", "ops_gateclosed"):
+            if ops["kind"] == "ops_gate" and not dep_gate:
+                ops = None  # hold go-to-gate until a departure gate exists
+            if ops:
+                key, payload = _ops_notification(f, ops, now_ms, gsx)
+                if not notified.get(key):
+                    return key, payload
 
     # 5) Take-off / airborne.
     if status == "live" and off_utc:
@@ -1726,7 +2104,7 @@ def _event_for_flight(
             return key, {
                 "kind": "takeoff",
                 "title": "Airborne - wheels up",
-                "body": f"{flt} {origin} -> {dest} - ETA {eta_txt}{tod_txt}. Live tracking is active.",
+                "body": f"Flight {flt} from {origin} to {dest} - ETA {eta_txt}{tod_txt}. Live tracking is active.",
                 "tag": f"{fid}:takeoff",
                 "url": f"./?flight={fid}",
                 "flight_id": fid,
@@ -1738,14 +2116,14 @@ def _event_for_flight(
         dist = _num(fc.get("distToTodNm"))
         passed = bool(fc.get("todPassed"))
         anchor = off_utc or f.get("etd_utc") or ""
+        arrival_txt = _hhmm_z_ms(eta_ms) if math.isfinite(eta_ms) else eta_txt
         if passed or (math.isfinite(dist) and dist <= 0.5 and math.isfinite(tod_ms)):
             key = f"{fid}:tod:{anchor}"
             if not notified.get(key):
-                when = _hhmm_z(tod_ms)
                 return key, {
                     "kind": "tod",
                     "title": "TOD reached - start descent",
-                    "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to pause MSFS.",
+                    "body": f"Flight {flt} from {origin} to {dest} - You will arrive at {dest} at {arrival_txt}. At the TOD, tap to pause the flight.",
                     "tag": f"{fid}:tod",
                     "url": f"./?flight={fid}",
                     "flight_id": fid,
@@ -1756,33 +2134,15 @@ def _event_for_flight(
             if tod_th is not None:
                 key = f"{fid}:tod10:{anchor}:{tod_th}"
                 if not notified.get(key):
-                    when = _hhmm_z(tod_ms)
                     return key, {
                         "kind": "tod10",
                         "title": f"{tod_th} NM from TOD",
-                        "body": f"{flt} {origin} -> {dest} - top of descent at {when}. Tap to open and pause MSFS.",
+                        "body": f"Flight {flt} from {origin} to {dest} - You will arrive at {dest} at {arrival_txt}. At the TOD, tap to pause the flight.",
                         "tag": f"{fid}:tod10",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
                         "threshold": tod_th,
                     }
-
-    # 7) Approach soon (configurable minutes before landing).
-    if status == "live" and fc.get("airborne") and not fc.get("completed") and math.isfinite(eta_ms):
-        mins_to_land = (eta_ms - now_ms) / 60000.0
-        approach_th = next((t for t in approach_thresholds if 0 < mins_to_land <= t + 2), None)
-        if approach_th is not None:
-            key = f"{fid}:approach:{off_utc or f.get('etd_utc') or ''}:{approach_th}"
-            if not notified.get(key):
-                return key, {
-                    "kind": "approach",
-                    "title": f"Approach soon - {dest}",
-                    "body": f"{flt} landing at {dest} in about {max(1, round(mins_to_land))} min - ETA {eta_txt} - Arrival gate {arr_gate or 'N/A'}.",
-                    "tag": f"{fid}:approach",
-                    "url": f"./?flight={fid}",
-                    "flight_id": fid,
-                    "threshold": approach_th,
-                }
     return None
 
 
@@ -2131,6 +2491,8 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             notified[key] = iso(now_utc())
             if payload.get("_seen_key"):
                 notified[payload["_seen_key"]] = payload.get("_seen_val")
+            if payload.get("_state_key"):
+                notified[payload["_state_key"]] = payload.get("_state_val")
             notified_changed = True
             _runtime["last_event"] = f"{payload.get('title')} -> {sent} device(s)"
     if notified_changed or notified != notified_before:

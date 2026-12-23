@@ -225,12 +225,18 @@ def _num(value) -> float:
 def live_in_block_projection(
     conn: sqlite3.Connection, flight: dict, now: datetime | None = None
 ) -> tuple[datetime, str] | None:
-    """Project in-block from the live tracker position + ground speed.
+    """Project in-block from live tracking.
 
-    Uses the same formula as the ElevateX live map and the desktop/mobile
-    countdown: great-circle distance from the current aircraft position to the
-    destination airport, divided by the current ground speed, plus taxi-in.
-    Rounded to the nearest minute so downstream chain updates stay stable.
+    When the flight has a SimBrief OFP navlog, follow the real-world EFB/FMS
+    method: locate the aircraft along the planned route and use the remaining
+    planned leg times (including the slow climb legs), adjusted for the live
+    wind anomaly and performance ratio (see ``app.services.eta``). That keeps
+    the ETA stable while the aircraft is still climbing and accelerating.
+
+    Without an OFP navlog, fall back to great-circle distance from the current
+    aircraft position to the destination airport divided by the current ground
+    speed, plus taxi-in. Rounded to the nearest minute so downstream chain
+    updates stay stable.
     """
     if not flight:
         return None
@@ -252,8 +258,42 @@ def live_in_block_projection(
         return None
     lat, lon = _num(pos.get("lat")), _num(pos.get("lon"))
     gs = _num(pos.get("gs_kt"))
-    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(gs) and gs >= 40):
+    if not (math.isfinite(lat) and math.isfinite(lon)):
         return None
+    now = now or now_utc()
+    # Real-world EFB/FMS method: follow the SimBrief OFP navlog trajectory
+    # (climb/cruise/descent leg times + live wind & performance) whenever the
+    # flight has one. It naturally handles the slow initial climb without
+    # extrapolating the low climb ground speed over the whole route.
+    from . import eta as eta_service
+    from . import opsmeta
+
+    plan = opsmeta.plan_from_params(flight.get("simbrief_params_json"))
+    if plan:
+        projected = eta_service.project_in_block(plan, flight, pos, now)
+        if projected is not None:
+            return projected, "projected_live"
+    if not (math.isfinite(gs) and gs >= 40):
+        return None
+    # No OFP navlog (manual flight plan): fall back to distance / current GS.
+    # During the initial climb that raw formula inflates the ETA by hours, so
+    # leave it to the stable take-off + planned air-time fallback until the
+    # aircraft is established (below 15,000 ft or climbing > 600 fpm inside
+    # the first 20 minutes, or still slow early).
+    off_raw = flight.get("actual_off_utc")
+    if off_raw:
+        try:
+            elapsed_min = (now - parse_iso(off_raw)).total_seconds() / 60.0
+            alt_ft = _num(pos.get("alt_ft"))
+            vs_fpm = _num(pos.get("vs_fpm"))
+            still_climbing = elapsed_min < 20.0 and (
+                (math.isfinite(alt_ft) and alt_ft < 15000.0)
+                or (math.isfinite(vs_fpm) and vs_fpm > 600.0)
+            )
+            if still_climbing or (elapsed_min < 12.0 and gs < 250.0):
+                return None
+        except (TypeError, ValueError):
+            pass
     dest = row(conn, "SELECT lat, lon FROM airport WHERE id = ?", (flight.get("dest_id"),)) or {}
     dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
     if not (math.isfinite(dlat) and math.isfinite(dlon)):
@@ -261,7 +301,6 @@ def live_in_block_projection(
     dist_nm = _haversine_nm(lat, lon, dlat, dlon)
     if not math.isfinite(dist_nm):
         return None
-    now = now or now_utc()
     landing = now + timedelta(hours=dist_nm / gs)
     taxi_in = _airport_minutes(conn, flight.get("dest_id"), "max_taxi_in", 10)
     projected = landing + timedelta(minutes=taxi_in)

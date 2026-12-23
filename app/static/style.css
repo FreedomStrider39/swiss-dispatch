@@ -40,8 +40,8 @@
 }
 
 :root {
-  /* Brand ? SWISS red + warm grey (maui-lx brand primary / secondary) */
-  --red: #cc0000;
+  /* Brand ? official SWISS red (#E60005) + warm grey (maui-lx brand primary / secondary) */
+  --red: #e60005;
   --red-dark: #990000;
   --red-soft: #fbece7;
   --red-tint: #fdf7f5;
@@ -87,7 +87,7 @@
 /* ---------- dark mode: [data-theme="dark"] on <html>, toggled in the top bar ---------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --red: #e02424;
+  --red: #e60005;
   --red-dark: #ff7d7d;
   --red-soft: #3a1917;
   --red-tint: #2b1715;
@@ -620,6 +620,11 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .chip.completed { color: var(--muted); background: var(--bg); border-color: var(--line); }
 .chip.upcoming { color: var(--ink-2); background: var(--panel-2); border-color: var(--line); }
 .chip.live { position: relative; color: var(--red-dark); background: var(--red-soft); border-color: var(--red-line); }
+/* Flight phase / status chip (CLIMBING, CRUISE, BOARDING, ...) is neutral, not red. */
+.chip.gsx-phase-chip { color: var(--ink); background: var(--panel-2); border-color: var(--line-2); }
+:root[data-theme="dark"] .chip.gsx-phase-chip { color: #fff; background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.30); }
+:root .chip.gsx-phase-chip::before,
+:root .chip.gsx-phase-chip::after { background: currentColor; }
 .chip.live::before {
   content: "";
   position: relative;
@@ -1369,7 +1374,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   align-items: end;
   gap: 4px 12px;
   padding: 14px 16px 13px;
-  border: 2px solid var(--cd-color);
+  border: 3px solid var(--cd-color);
   border-radius: 12px;
   background: transparent;
   color: #fff;
@@ -1377,66 +1382,58 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 .watch-cd.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
 .watch-cd.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
-.watch-cd.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; }
+.watch-cd.timing-late { --cd-color: #e60005; --cd-accent: #f7d2cc; }
 .cd-hero.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; --cd-end: #345c00; }
 .cd-hero.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; --cd-end: #1b4f82; }
 .cd-hero.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; --cd-end: var(--amber-ink); }
-.cd-hero.timing-late { --cd-color: #e5484d; --cd-accent: #f7d2cc; --cd-end: #800000; }
-/* No aircraft photo: fall back to the timing-coloured fill so the white text stays readable. */
-.cd-hero:not(.has-photo) .watch-cd.timing-on-time {
-  background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
-}
-.cd-hero:not(.has-photo) .watch-cd.timing-delayed {
-  background: linear-gradient(135deg, #c97e00 0%, #a86000 55%, var(--amber-ink) 100%);
-}
+.cd-hero.timing-late { --cd-color: #e60005; --cd-accent: #f7d2cc; --cd-end: #800000; }
+/* No aircraft photo: dark card with the timing colour as the outline only. */
+.cd-hero:not(.has-photo) .watch-cd { background: #0b0e14; }
+.cd-hero:not(.has-photo) .watch-cd.timing-on-time,
+.cd-hero:not(.has-photo) .watch-cd.timing-early,
+.cd-hero:not(.has-photo) .watch-cd.timing-delayed,
 .cd-hero:not(.has-photo) .watch-cd.timing-late {
-  background: linear-gradient(135deg, #cc0000 0%, #a60000 55%, #800000 100%);
+  background: #0b0e14;
 }
 /* Wide countdown variant (My flight): timing-coloured info half on the left and the
    aircraft photo on the right in its own aspect ratio (no stretching across the whole bar). */
 .cd-hero.cd-wide.has-photo {
   display: block;
   min-height: 196px;
-  border: 2px solid var(--cd-color, #6fb43c);
+  border: 3px solid var(--cd-color, #6fb43c);
   background: #0b0e14;
 }
 .cd-hero.cd-wide.has-photo .cd-hero-bg {
   left: auto;
   right: 0;
-  width: 45%;
+  width: 50%;
   height: 100%;
   object-fit: cover;
   object-position: center 52%;
 }
 .cd-hero.cd-wide.has-photo::before {
   inset: 0 0 0 auto;
-  width: 45%;
+  width: 50%;
   background: linear-gradient(90deg,
-    var(--cd-end, #345c00) 0%,
-    color-mix(in srgb, var(--cd-end, #345c00) 55%, transparent) 2.5%,
-    color-mix(in srgb, var(--cd-end, #345c00) 18%, transparent) 5.5%,
-    rgba(8, 10, 15, 0) 9%,
-    rgba(8, 10, 15, 0) 100%);
+    #0b0e14 0%,
+    rgba(11, 14, 20, 0.45) 1.5%,
+    rgba(11, 14, 20, 0.12) 3.5%,
+    rgba(11, 14, 20, 0) 5.5%,
+    rgba(11, 14, 20, 0) 100%);
 }
 .cd-hero.cd-wide .watch-cd {
-  width: 55%;
+  width: 50%;
   min-height: 192px;
   align-content: space-between;
   border: 0;
   border-radius: 10px 0 0 10px;
-  padding: 16px 18px 15px;
+  padding: 16px 16px 15px 18px;
 }
-.cd-hero.cd-wide.has-photo .watch-cd.timing-on-time {
-  background: linear-gradient(135deg, #5b9400 0%, #477c00 55%, #345c00 100%);
-}
-.cd-hero.cd-wide.has-photo .watch-cd.timing-early {
-  background: linear-gradient(135deg, #2f81c9 0%, #2368a8 55%, #1b4f82 100%);
-}
-.cd-hero.cd-wide.has-photo .watch-cd.timing-delayed {
-  background: linear-gradient(135deg, #c97e00 0%, #a86000 55%, var(--amber-ink) 100%);
-}
+.cd-hero.cd-wide.has-photo .watch-cd.timing-on-time,
+.cd-hero.cd-wide.has-photo .watch-cd.timing-early,
+.cd-hero.cd-wide.has-photo .watch-cd.timing-delayed,
 .cd-hero.cd-wide.has-photo .watch-cd.timing-late {
-  background: linear-gradient(135deg, #cc0000 0%, #a60000 55%, #800000 100%);
+  background: transparent;
 }
 .cd-hero.cd-wide .cd-hero-credit {
   right: 10px;
@@ -1445,8 +1442,8 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 @media (max-width: 760px) {
   .cd-hero.cd-wide.has-photo .cd-hero-bg,
-  .cd-hero.cd-wide.has-photo::before { width: 38%; }
-  .cd-hero.cd-wide .watch-cd { width: 62%; padding: 13px 14px 12px; min-height: 0; }
+  .cd-hero.cd-wide.has-photo::before { width: 42%; }
+  .cd-hero.cd-wide .watch-cd { width: 58%; padding: 13px 14px 12px; min-height: 0; }
   .cd-hero.cd-wide.has-photo { min-height: 0; }
 }
 .cd-main { min-width: 0; }
@@ -1455,7 +1452,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.18em;
-  color: var(--cd-accent);
+  color: #fff;
 }
 .cd {
   display: block;
@@ -1483,6 +1480,15 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   line-height: 1.1;
   letter-spacing: 0.01em;
 }
+.cd-offblocks {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.86);
+}
+.cd-offblocks[hidden] { display: none; }
+.cd-offblocks b { font-size: 14px; font-weight: 800; color: #fff; }
 .cd-next {
   display: flex;
   flex-direction: column;
@@ -1496,7 +1502,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.18em;
-  color: rgba(255, 255, 255, 0.72);
+  color: #fff;
 }
 .next-label { font-size: 12px; font-weight: 600; color: #fff; }
 .cd-times {
@@ -1514,7 +1520,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   font-weight: 800;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--cd-accent);
+  color: rgba(255, 255, 255, 0.62);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1538,13 +1544,14 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .cd-times strong { font-size: 18px; font-weight: 700; line-height: 1.15; color: #fff; }
 .cd-times strong small { font-size: 9.5px; font-weight: 600; color: rgba(255, 255, 255, 0.72); }
 .cd-times small { font-size: 10px; line-height: 1.35; color: rgba(255, 255, 255, 0.82); }
-.cd-times em { font-style: normal; font-size: 9.5px; font-weight: 600; color: var(--cd-accent); }
+.cd-times em { font-style: normal; font-size: 9.5px; font-weight: 600; color: rgba(255, 255, 255, 0.72); }
 .phase-label {
   font-size: 14px;
   font-weight: 800;
   letter-spacing: 0.04em;
   line-height: 1.15;
   white-space: nowrap;
+  color: #fff;
 }
 .cd-live-eta {
   font-style: normal;
@@ -5325,6 +5332,7 @@ body { padding-bottom: 50px; }
 
 /* Flights tracker tabs: Live / Weather / Departure / Arrival with 20 s auto-cycle fade */
 .wd-tabs-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wd-tabs-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .wd-tabs-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .wd-panel.wd-fade { animation: wdFadeIn 0.45s ease both; }
 @keyframes wdFadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -5390,15 +5398,18 @@ body { padding-bottom: 50px; }
 .wx-loading, .wx-error { padding: 8px 2px; }
 
 /* ================= My flight page ================= */
-.myflight-wrap, .myschedule-wrap { max-width: 1440px; gap: 16px; }
+.myflight-wrap, .myschedule-wrap { max-width: 1440px; gap: 20px; }
 .mf-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px 18px;
+  gap: 14px 20px;
 }
-.mf-head h1 { margin: 0; font-size: clamp(26px, 3vw, 34px); font-weight: 700; letter-spacing: -0.01em; }
+.mf-head h1 { margin: 0; font-size: clamp(32px, 3.4vw, 42px); font-weight: 700; letter-spacing: -0.015em; line-height: 1.08; }
+#myflight-page .mf-head .page-eyebrow { font-size: 11px; letter-spacing: 0.14em; }
+#myflight-page .mf-head .page-sub { max-width: 980px; margin-top: 8px; font-size: 14px; line-height: 1.5; }
+#myflight-page .mf-head-actions .btn { padding: 10px 16px; font-size: 13.5px; }
 .mf-head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mf-selector { display: flex; flex-wrap: wrap; gap: 6px; }
 .mf-pick {
@@ -5754,7 +5765,7 @@ body { padding-bottom: 50px; }
 /* ================= v0.5.1: flight map tweaks (our flights only) ================= */
 .map-dot.src-ok { background: #6fb43c; }
 .map-dot.src-delayed { background: #e39a1f; }
-.map-dot.src-late { background: #e5484d; }
+.map-dot.src-late { background: #e60005; }
 .map-progress-bar span { background: var(--map-progress, var(--red)); }
 .map-sel-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
 .map-sel-top .chip, .map-sel-top .timing-chip { font-size: 8.5px; padding: 2px 8px; }
@@ -5841,7 +5852,7 @@ body { padding-bottom: 50px; }
 .fmap-plane .fp-body { fill: #ffffff; stroke: none; }
 .fmap-plane .fp-tail { fill: #e2001a; stroke: none; }
 
-.map-dot.src-trail { background: linear-gradient(90deg, #e5484d, #f5a623, #f7e26b, #6fe08a, #4fb0ff, #7c6cff, #c26bff); }
+.map-dot.src-trail { background: linear-gradient(90deg, #e60005, #f5a623, #f7e26b, #6fe08a, #4fb0ff, #7c6cff, #c26bff); }
 .map-dot.src-route { width: 16px; height: 0; border-radius: 0; border-top: 2px dotted #ffffff; background: transparent; }
 .map-dot.src-plane { background: #ffffff; box-shadow: inset 0 0 0 1.5px #e2001a; }
 .map-sel-route i { color: inherit; }
@@ -5875,7 +5886,7 @@ body { padding-bottom: 50px; }
 }
 .watch-cd.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; }
 .cd-hero:not(.has-photo) .watch-cd.timing-early {
-  background: linear-gradient(135deg, #2f81c9 0%, #2368a8 55%, #1b4f82 100%);
+  background: #0b0e14;
 }
 .st-pill.st-timing-early { --st-bg: var(--blue-soft); --st-border: var(--blue-line, rgba(44, 97, 135, 0.35)); --st-color: var(--blue); }
 
@@ -6051,12 +6062,12 @@ body { padding-bottom: 50px; }
 .ms-row.timing-on-time, .today-row.timing-on-time { border-left-color: #6fb43c; }
 .ms-row.timing-early, .today-row.timing-early { border-left-color: #4fb0ff; }
 .ms-row.timing-delayed, .today-row.timing-delayed { border-left-color: #e39a1f; }
-.ms-row.timing-late, .today-row.timing-late { border-left-color: #e5484d; }
+.ms-row.timing-late, .today-row.timing-late { border-left-color: #e60005; }
 .ms-row.cancelled { border-left-color: var(--red); }
 .ms-row.live.timing-on-time { border-left-color: #6fb43c; }
 .ms-row.live.timing-early { border-left-color: #4fb0ff; }
 .ms-row.live.timing-delayed { border-left-color: #e39a1f; }
-.ms-row.live.timing-late { border-left-color: #e5484d; }
+.ms-row.live.timing-late { border-left-color: #e60005; }
 /* Manual flight planning panel is a collapsible dropdown. */
 .file-panel > summary.panel-head {
   cursor: pointer;
@@ -6161,6 +6172,37 @@ body { padding-bottom: 50px; }
 .mf-nav-btn:hover { background: var(--panel); }
 .mf-nav-btn.active { background: var(--panel); border-color: var(--line-2); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
 .mf-nav-btn.active b { color: var(--red); }
+
+/* My flight page readability: larger header, flight identity, route strip, tabs and cards. */
+#myflight-page .mf-card { gap: 20px; }
+#myflight-page .watch-head { gap: 14px; }
+#myflight-page .watch-title { gap: 10px; }
+#myflight-page .watch-ident { gap: 7px 12px; align-items: center; }
+#myflight-page .watch-ident .flt { font-size: 30px; line-height: 1.05; }
+#myflight-page .watch-ident .route { font-size: 23px; }
+#myflight-page .watch-callsign { font-size: 13.5px; padding: 4px 8px; }
+#myflight-page .watch-ident .chip,
+#myflight-page .watch-ident .badge,
+#myflight-page .watch-ident .timing-chip { font-size: 10.5px; padding: 5px 9px; }
+#myflight-page .watch-sub { gap: 5px 10px; font-size: 13px; }
+#myflight-page .watch-sub .badge { font-size: 11px; padding: 4px 8px; }
+#myflight-page .watch-btns { gap: 8px; }
+#myflight-page .watch-btns .btn { padding: 10px 15px; font-size: 13.5px; }
+#myflight-page .mf-route-strip { padding: 11px 14px; gap: 6px 12px; }
+#myflight-page .mf-route-strip-label { font-size: 10px; }
+#myflight-page .mf-route-strip-text { font-size: 14px; line-height: 1.55; }
+#myflight-page .mf-nav { gap: 8px; padding: 6px; }
+#myflight-page .mf-nav-btn { padding: 11px 16px; gap: 3px; }
+#myflight-page .mf-nav-btn b { font-size: 15.5px; }
+#myflight-page .mf-nav-btn small { font-size: 12px; }
+#myflight-page .mf-col { gap: 14px; }
+#myflight-page .mf-col-title { margin: 6px 0 2px; font-size: 12.5px; letter-spacing: 0.12em; }
+#myflight-page .mf-col-title small { font-size: 11.5px; }
+#myflight-page .fcard { padding: 15px 16px; }
+#myflight-page .fcard-head h4 { font-size: 13px; letter-spacing: 0.07em; }
+#myflight-page .fcard-head .fcard-meta { font-size: 11.5px; }
+#myflight-page .fcard .muted.small,
+#myflight-page .fcard .empty.small { font-size: 12.5px; line-height: 1.5; }
 .mf-section-view { display: flex; flex-direction: column; gap: 12px; }
 .mf-detail-card { padding: 13px 14px; }
 .mf-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -6205,6 +6247,52 @@ body { padding-bottom: 50px; }
   .mf-brief-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+
+/* ---------- My flight OFP briefing summary (CI, fuel, payload, pax, weights) ---------- */
+.mf-ofp-card .fcard-head { flex-wrap: wrap; gap: 6px; }
+.mf-brief-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.mf-brief-cell {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.mf-brief-cell span {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mf-brief-cell b {
+  display: block;
+  font-family: Consolas, "SFMono-Regular", Menlo, monospace;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mf-brief-cell small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .mf-brief-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
+}
 
 /* ================= v0.15.23: My flight Departure/Arrival PERF (SimBrief TLR layout) ================= */
 .mf-perf-eyebrow { display: block; margin-bottom: 2px; font-size: 9px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--red); }
@@ -6286,7 +6374,7 @@ body { padding-bottom: 50px; }
 .fleet-map-marker { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 10px; font-weight: 800; letter-spacing: .02em; background: rgba(6,12,18,.88); border: 1px solid var(--line-2); border-radius: 999px; padding: 3px 8px 3px 6px; color: #fff; box-shadow: 0 2px 9px rgba(0,0,0,.55); }
 .fleet-map-marker svg { width: 14px; height: 14px; display: block; }
 .fleet-map-marker.live { border-color: rgba(229,72,77,.8); }
-.fleet-map-marker.live svg { fill: #e5484d; }
+.fleet-map-marker.live svg { fill: #e60005; }
 .fleet-map-marker.ground svg { fill: #6fb43c; }
 .fleet-map-marker.scheduled svg { fill: #4fb0ff; }
 .fleet-map-side { display: flex; flex-direction: column; gap: 7px; max-height: 560px; overflow-y: auto; padding-right: 2px; }
@@ -6624,6 +6712,41 @@ body { padding-bottom: 50px; }
 .fr-graph-empty { padding: 10px 0 4px; font-size: 11px; color: var(--muted); }
 
 
+/* Flights tab Live card (phone-map format) + Connections tab */
+.watch-live-card { padding: 14px; }
+.watch-live-card .fr-photo img { height: 170px; }
+.conn-card .fcard-head { flex-wrap: wrap; gap: 6px; }
+.conn-list { display: flex; flex-direction: column; gap: 6px; }
+.conn-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--green);
+  border-radius: 2px;
+  background: var(--panel-2);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.conn-row:hover, .conn-row:focus-visible { border-color: var(--line-2); border-left-color: var(--red); outline: none; }
+.conn-row.tight { border-left-color: var(--amber); }
+.conn-time { display: flex; flex-direction: column; gap: 1px; }
+.conn-time b { font-size: 16px; font-weight: 800; color: var(--ink); }
+.conn-time small { font-size: 9px; color: var(--muted); }
+.conn-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.conn-main b { font-size: 13px; color: var(--ink); }
+.conn-route { font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.conn-main small { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.conn-side { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right; }
+.conn-side b { font-size: 13px; color: var(--ink); }
+.conn-side small { font-size: 9px; color: var(--muted); }
+.conn-side em { padding: 1px 5px; border: 1px solid rgba(227, 154, 31, .5); border-radius: 2px; color: var(--amber); font-size: 8.5px; font-style: normal; font-weight: 800; letter-spacing: .06em; }
+
 /* ---------- Final UI polish: violet next-up border + flatten remaining bubble/pill shapes ---------- */
 .today-row.upcoming { border-left-color: #b794f4 !important; }
 .today-row.upcoming:hover, .today-row.upcoming:focus-visible { border-left-color: #c4b5fd !important; }
@@ -6673,4 +6796,120 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   font-weight: 600;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* ---------- hero career stats (no background, odometer counters) ---------- */
+.hero-stats-block {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 8px;
+  pointer-events: auto;
+}
+.hero-stats-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.hero-period-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0 1px 4px;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.52);
+  cursor: pointer;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.hero-period-btn:hover, .hero-period-btn:focus-visible { color: #fff; outline: none; }
+.hero-period-btn.active { color: #fff; border-bottom-color: var(--red); }
+.hero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 40px;
+  pointer-events: auto;
+}
+.hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 86px;
+}
+.hero-stat-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.72);
+  line-height: 1.3;
+  white-space: nowrap;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.32);
+}
+.hero-stat-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: clamp(22px, 2.4vw, 32px);
+  font-weight: 700;
+  line-height: 1.05;
+  color: #fff;
+  letter-spacing: -0.015em;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.34);
+  font-variant-numeric: tabular-nums;
+}
+.hero-stat-num {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.hero-stat-unit {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.7);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.3);
+}
+.odo-digit {
+  display: inline-block;
+  height: 1.16em;
+  line-height: 1.16em;
+  width: 0.62em;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+.odo-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 1.15s cubic-bezier(0.2, 0.85, 0.25, 1);
+  will-change: transform;
+}
+.odo-strip > span {
+  display: block;
+  height: 1.16em;
+  line-height: 1.16em;
+  text-align: center;
+}
+.odo-sep { display: inline-block; }
+@media (max-width: 820px) {
+  .hero-stats-block { gap: 8px; padding-bottom: 4px; }
+  .hero-stats-period { gap: 12px; }
+  .hero-stats { gap: 12px 20px; }
+  .hero-stat { min-width: 68px; }
+  .hero-stat-value { font-size: 21px; }
+  .hero-stat-label { font-size: 11px; white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .odo-strip { transition: none; }
 }

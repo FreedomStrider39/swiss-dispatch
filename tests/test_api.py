@@ -2182,6 +2182,78 @@ def test_live_position_updates_inflight_timing_and_next_flight_chain():
         assert "LX1022" in b_now["recalc_note"]
 
 
+def test_initial_climb_uses_stable_takeoff_projection():
+    # Early in the climb the instantaneous ground speed is still low: using
+    # distance / current GS would fabricate a +200 min delay that melts away as
+    # the aircraft accelerates. The timing must stay on the take-off + planned
+    # air-time projection until the aircraft is established.
+    with TestClient(app) as client:
+        for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]:
+            client.delete(f"/api/flights/{f['id']}")
+        a = file_flight(client)  # LX1022 LSZH->EDDB, filed 04:30Z, ETA 05:40Z
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", off_utc="2027-06-15T04:50:00Z",
+                    lat=47.50, lon=8.60, alt_ft=6000.0, vertical_speed_fpm=1800,
+                    ground_speed_kt=170.0, on_ground=False, source="elevatex",
+                ),
+                parse_iso("2027-06-15T04:57:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T04:57:00Z&track=false").json()["flights"]
+        }
+        a_now = out[a["id"]]
+        assert a_now["timing"]["delay_min"] == 0
+        assert a_now["timing"]["code"] == "on_time"
+        with session() as conn:
+            rec = row(conn, "SELECT * FROM flight WHERE id = ?", (a["id"],))
+            _inb, basis = chain_service.in_block(conn, rec, parse_iso("2027-06-15T04:57:00Z"))
+        assert basis == "projected_off"
+
+    # Still climbing at 14 minutes / 12,000 ft: keep the stable projection.
+    with TestClient(app) as client:
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", off_utc="2027-06-15T04:50:00Z",
+                    lat=48.30, lon=10.20, alt_ft=12000.0, vertical_speed_fpm=1500,
+                    ground_speed_kt=290.0, on_ground=False, source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:04:00Z"),
+            )
+        with session() as conn:
+            rec = row(conn, "SELECT * FROM flight WHERE id = ?", (a["id"],))
+            _inb, basis = chain_service.in_block(conn, rec, parse_iso("2027-06-15T05:04:00Z"))
+        assert basis == "projected_off"
+
+    # Established in cruise at 35 minutes: live position + GS projection resumes.
+    with TestClient(app) as client:
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", off_utc="2027-06-15T04:50:00Z",
+                    lat=50.70, lon=13.50, alt_ft=35000.0, vertical_speed_fpm=0,
+                    ground_speed_kt=430.0, on_ground=False, source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:25:00Z"),
+            )
+        with session() as conn:
+            rec = row(conn, "SELECT * FROM flight WHERE id = ?", (a["id"],))
+            _inb, basis = chain_service.in_block(conn, rec, parse_iso("2027-06-15T05:25:00Z"))
+        assert basis == "projected_live"
+
+
 def test_pilot_name_in_meta_and_settings():
     with TestClient(app) as client:
         assert client.get("/api/meta").json()["pilot_name"] == "Test Pilot"

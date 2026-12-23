@@ -83,7 +83,9 @@ def test_mobile_forecast_tod_and_notifications():
     assert event is not None
     key, payload = event
     assert payload["kind"] == "tod10" and payload["title"] == "10 NM from TOD"
-    assert payload["body"].startswith("LX123 ZRH -> GVA")
+    assert payload["body"].startswith("Flight LX123 from ZRH to GVA")
+    assert "You will arrive at GVA at" in payload["body"]
+    assert "At the TOD, tap to pause the flight." in payload["body"]
     # Already notified -> no duplicate.
     assert mobile._event_for_flight(snap, now_before_tod, {**seen, key: "sent"}) is None
 
@@ -117,15 +119,18 @@ def test_mobile_departure_reminders_thresholds():
     assert payload["kind"] == "departure" and payload["tag"].endswith(":dep30")
     assert payload["title"] == "Departure in 25 min"
     assert "Gate A48" in payload["body"]
-    # Already sent -> silent.
-    assert mobile._event_for_flight(snap, now - 25 * 60_000, {**seen, key: "sent"}) is None
+    # Already sent -> no duplicate departure reminder (a departure-status alert such as
+    # a boarding group may be next, but never the same reminder again).
+    again = mobile._event_for_flight(snap, now - 25 * 60_000, {**seen, key: "sent"})
+    assert again is None or again[1]["kind"] != "departure"
     # 5 minutes before ETD -> 10-minute reminder.
     snap2 = mobile.mobile_flight(upcoming, now - 5 * 60_000)
     _, payload2 = mobile._event_for_flight(snap2, now - 5 * 60_000, {**seen, key: "sent"})
     assert payload2["tag"].endswith(":dep10")
     # After ETD -> no negative-countdown departure alert.
     snap3 = mobile.mobile_flight(upcoming, now + 2 * 60_000)
-    assert mobile._event_for_flight(snap3, now + 2 * 60_000, dict(seen)) is None
+    after = mobile._event_for_flight(snap3, now + 2 * 60_000, dict(seen))
+    assert after is None or after[1]["kind"] != "departure"
 
 
 def test_mobile_snapshot_shape_and_push_prefs_filter():
@@ -146,6 +151,109 @@ def test_mobile_snapshot_shape_and_push_prefs_filter():
     assert mobile._sub_accepts(sub_no_tod, "tod") is False
     assert mobile._sub_accepts(sub_no_tod, "departure") is True
     assert mobile._sub_accepts(sub_no_tod, "test") is True
+
+
+def test_departure_ops_status_swiss_sequence_and_gsx_services():
+    f = _flight(status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None)
+    now = _ts("2026-12-21T10:00:00Z")
+    # Before the go-to-gate window (T-60) there is no operational status yet.
+    assert mobile._departure_ops_status(f, now - 70 * 60_000, None) is None
+    # T-55: go to gate.
+    ops = mobile._departure_ops_status(f, now - 55 * 60_000, None)
+    assert ops["kind"] == "ops_gate" and ops["label"] == "GO TO GATE"
+    # GSX refueling active -> REFUELING.
+    gsx = {
+        "available": True, "running": True, "phase": "Refueling",
+        "airport": {"icao": "LSZH"},
+        "services": [{"id": "Refueling", "name": "Refueling", "state": "In progress", "active": True}],
+    }
+    ops = mobile._departure_ops_status(f, now - 55 * 60_000, gsx)
+    assert ops["kind"] == "ops_refuel" and ops["label"] == "REFUELING"
+    # Catering (requested) -> ground services / CATERING.
+    gsx2 = {
+        **gsx, "phase": "Catering",
+        "services": [{"id": "Catering", "name": "Catering", "state": "Requested", "active": False}],
+    }
+    ops = mobile._departure_ops_status(f, now - 50 * 60_000, gsx2)
+    assert ops["kind"] == "ops_services" and ops["label"] == "CATERING"
+    # GSX boarding active early starts the boarding sequence instead of being
+    # mistaken for a ground service.
+    gsx_board = {
+        **gsx, "phase": "Boarding",
+        "services": [{"id": "Boarding", "name": "Boarding", "state": "In progress", "active": True}],
+    }
+    ops = mobile._departure_ops_status(f, now - 50 * 60_000, gsx_board)
+    assert ops["kind"] == "ops_boarding" and ops["label"] == "PRE-BOARDING"
+    # SWISS boarding groups ordered by boarding time remaining (continental: pre-board + 1-5).
+    labels = [
+        mobile._departure_ops_status(f, now - mins * 60_000, None)["label"]
+        for mins in (35, 31, 27, 23, 19, 15)
+    ]
+    assert labels == ["PRE-BOARDING", "GROUP 1", "GROUP 2", "GROUP 3", "GROUP 4", "GROUP 5"]
+    # Last call, then gate closed.
+    assert mobile._departure_ops_status(f, now - 12 * 60_000, None)["kind"] == "ops_lastcall"
+    closed = mobile._departure_ops_status(f, now - 5 * 60_000, None)
+    assert closed["kind"] == "ops_gateclosed" and closed["label"] == "GATE CLOSED"
+    # Intercontinental flights add Group 6.
+    wide = {"block_min": 480, "aircraft": {"reg": "HB-JNB", "type_icao": "A343", "category": "heavy"}}
+    wide_f = {**f, **wide}
+    late_group = mobile._departure_ops_status(wide_f, now - 14 * 60_000, None)
+    assert late_group["group"] == "Group 6"
+    # Statuses disappear after departure / off-blocks / pushback / completion.
+    off = {**f, "track": {"status": "taxi", "out_utc": "2026-12-21T10:00:00Z", "position": {}}}
+    assert mobile._departure_ops_status(off, now - 5 * 60_000, None) is None
+    assert mobile._departure_ops_status({**f, "status": "completed"}, now - 5 * 60_000, None) is None
+    assert mobile._departure_ops_status(f, now - 5 * 60_000, {**gsx, "phase": "Pushback"}) is None
+
+
+def test_mobile_ops_status_notifications_and_prefs():
+    f = _flight(status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None)
+    now = _ts("2026-12-21T10:00:00Z")
+    seen = {
+        "7:gate_seen:departure": "A48",
+        "7:dep60:2026-12-21T10:00:00Z": "sent",
+        "7:dep30:2026-12-21T10:00:00Z": "sent",
+        "7:dep10:2026-12-21T10:00:00Z": "sent",
+    }
+    snap = mobile.mobile_flight(f, now - 55 * 60_000)
+    ev = mobile._event_for_flight(snap, now - 55 * 60_000, dict(seen))
+    assert ev is not None
+    key, payload = ev
+    assert payload["kind"] == "ops_gate" and payload["title"] == "Go to gate"
+    assert payload["body"] == (
+        "Flight LX123 from ZRH to GVA - Your flight is departing soon! "
+        "Please head over to gate A48."
+    )
+    # Deduped once sent.
+    assert mobile._event_for_flight(snap, now - 55 * 60_000, {**seen, key: "sent"}) is None
+    # Go-to-gate is held until a departure gate exists.
+    no_gate = {**snap, "gates": {"departure": None, "arrival": None}}
+    ev_nogate = mobile._event_for_flight(no_gate, now - 55 * 60_000, dict(seen))
+    assert ev_nogate is None or ev_nogate[1]["kind"] != "ops_gate"
+    # SWISS boarding groups and GSX services are not sent to the phone.
+    snap_board = mobile.mobile_flight(f, now - 27 * 60_000)
+    ev_board = mobile._event_for_flight(snap_board, now - 27 * 60_000, {**seen, key: "sent"})
+    assert ev_board is None
+    snap_refuel = mobile.mobile_flight(f, now - 50 * 60_000)
+    gsx_refuel = {
+        "available": True, "running": True, "phase": "Refueling",
+        "airport": {"icao": "LSZH"},
+        "services": [{"id": "Refueling", "name": "Refueling", "state": "In progress", "active": True}],
+    }
+    ev_refuel = mobile._event_for_flight(snap_refuel, now - 50 * 60_000, dict(seen), gsx=gsx_refuel)
+    assert ev_refuel is None or ev_refuel[1]["kind"] not in ("ops_refuel", "ops_services")
+    # Per-status notification toggles.
+    assert mobile._sub_accepts({"prefs": {"ops_gate": False}}, "ops_gate") is False
+    assert mobile._sub_accepts({"prefs": {"ops_gateclosed": False}}, "ops_gateclosed") is False
+    assert mobile._sub_accepts({"prefs": {"ops_gate": False}}, "ops_lastcall") is True
+    # Snapshot carries milestones so the phone can show the same SWISS sequence.
+    f2 = _flight(
+        status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None,
+        milestones=[{"code": "OFP", "offset_min": -60}, {"code": "BOARD", "offset_min": -35},
+                    {"code": "CLOSE", "offset_min": -10}],
+    )
+    snap2 = mobile.mobile_flight(f2, now - 27 * 60_000)
+    assert [m["code"] for m in snap2["milestones"]] == ["OFP", "BOARD", "CLOSE"]
 
 
 def test_mobile_parse_simple_flying_feed():
@@ -185,41 +293,108 @@ def test_mobile_extra_notification_kinds():
     ev = mobile._event_for_flight(snap, now, {})
     assert ev is not None
     key, payload = ev
-    assert payload["kind"] == "gate" and "Departure gate assigned A48" == payload["title"]
+    assert payload["kind"] == "gate" and payload["title"] == "Gate assigned"
+    assert payload["body"] == "Flight LX123 has been assigned gate A48 in ZRH."
     # Gate changed -> new event; same gate after seen -> no gate event.
     snap_changed = {**snap, "gates": {"departure": "B12", "arrival": None}}
     ev2 = mobile._event_for_flight(snap_changed, now, {"7:gate_seen:departure": "A48"})
-    assert ev2 is not None and "changed to B12" in ev2[1]["title"]
+    assert ev2 is not None and ev2[1]["title"] == "Gate changed"
+    assert ev2[1]["body"] == (
+        "The gate for flight LX123 has changed. The new gate is gate B12."
+    )
 
     # Delay >= 15 min.
-    delayed = {**snap, "timing": {"code": "delayed", "label": "DELAYED", "delay_min": 25}}
+    ground_track = {"status": "scheduled", "position": {}}
+    delayed = {**snap, "timing": {"code": "delayed", "label": "DELAYED", "delay_min": 25},
+               "filed_etd_utc": "2026-12-21T10:00:00Z", "etd_utc": "2026-12-21T10:25:00Z",
+               "eta_utc": "2026-12-21T11:08:00Z", "track": ground_track}
     ev3 = mobile._event_for_flight(delayed, now, dict(base_seen))
-    assert ev3 is not None and ev3[1]["kind"] == "delay" and ev3[1]["title"] == "Flight delayed +25 min"
+    assert ev3 is not None and ev3[1]["kind"] == "delay"
+    assert ev3[1]["title"] == "Flight LX123 delayed"
+    assert ev3[1]["body"] == (
+        "Flight LX123 from ZRH to GVA will have a delay of approximately 25 minutes. "
+        "The new estimated time of arrival (ETA) is 12:08 local (11:08Z). "
+        "We apologize for the inconvenience. For passengers with a connection flight, "
+        "please check the SWISS App for more information regarding connections."
+    )
+    # Controlled escalation: only a worsening of >= 30 min re-alerts, not small moves.
+    sent_seen = {**base_seen, ev3[0]: "sent"}
+    escalated_seen = {
+        **sent_seen,
+        ev3[1]["_state_key"]: ev3[1]["_state_val"],
+    }
+    small = {**delayed, "timing": {"code": "late", "label": "LATE", "delay_min": 40}}
+    ev_small = mobile._event_for_flight(small, now, dict(escalated_seen))
+    assert ev_small is None or ev_small[1]["kind"] != "delay"
+    worse = {**delayed, "timing": {"code": "late", "label": "LATE", "delay_min": 60}}
+    ev_worse = mobile._event_for_flight(worse, now, dict(escalated_seen))
+    assert ev_worse is not None and ev_worse[1]["kind"] == "delay"
+    assert ev_worse[1]["title"] == "Flight LX123 late"
+    assert "approximately 60 minutes" in ev_worse[1]["body"]
+    # Once the +60 alert is sent, another +30 is needed before the next follow-up.
+    seen_after = {**escalated_seen, ev_worse[1]["_state_key"]: ev_worse[1]["_state_val"]}
+    same = {**delayed, "timing": {"code": "late", "label": "LATE", "delay_min": 75}}
+    ev_same = mobile._event_for_flight(same, now, dict(seen_after))
+    assert ev_same is None or ev_same[1]["kind"] != "delay"
+    later = {**delayed, "timing": {"code": "late", "label": "LATE", "delay_min": 95}}
+    ev_later = mobile._event_for_flight(later, now, dict(seen_after))
+    assert ev_later is not None and ev_later[1]["kind"] == "delay"
+    # The moving delay value is not part of the dedupe key: a live delay that keeps
+    # changing (+215 -> +100 -> +25) must not re-fire every few seconds.
+    assert ev3[0] == "7:delay:2026-12-21T10:00:00Z:15"
+    sent_seen = {**base_seen, ev3[0]: "sent"}
+    for moved, etd in ((215, "2026-12-21T10:25:00Z"), (100, "2026-12-21T10:35:00Z"),
+                       (30, "2026-12-21T10:40:00Z"), (15, "2026-12-21T10:25:00Z")):
+        changed = {**delayed, "etd_utc": etd,
+                   "timing": {"code": "late", "label": "LATE", "delay_min": moved}}
+        ev_moved = mobile._event_for_flight(changed, now, dict(sent_seen))
+        assert ev_moved is None or ev_moved[1]["kind"] != "delay"
+    # Late departure (>= 45 min) uses "late".
+    late = {**snap, "timing": {"code": "late", "label": "LATE", "delay_min": 50},
+            "filed_etd_utc": "2026-12-21T10:00:00Z", "etd_utc": "2026-12-21T10:50:00Z",
+            "eta_utc": "2026-12-21T11:33:00Z", "track": ground_track}
+    ev_late = mobile._event_for_flight(late, now, dict(base_seen))
+    assert ev_late is not None and ev_late[1]["kind"] == "delay"
+    assert ev_late[1]["title"] == "Flight LX123 late"
+    assert ev_late[1]["body"] == (
+        "Flight LX123 from ZRH to GVA will be late by approximately 50 minutes. "
+        "The new estimated time of arrival (ETA) is 12:33 local (11:33Z). "
+        "We apologize for the inconvenience. For passengers with connections, "
+        "please check the SWISS App for more information. In case of tight connections, "
+        "free rebookings will be available."
+    )
 
     # GSX boarding / pushback before off-blocks.
     pre = mobile.mobile_flight(_flight(status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None), now)
     ev4 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Boarding", "airport": {"icao": "LSZH"}})
     assert ev4 is not None and ev4[1]["kind"] == "boarding" and ev4[1]["title"] == "Boarding started"
+    assert ev4[1]["body"].startswith("Flight LX123 from ZRH to GVA")
     ev5 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Pushback", "airport": {"icao": "LSZH"}})
     assert ev5 is not None and ev5[1]["title"] == "Pushback started"
+    assert ev5[1]["body"].startswith("Flight LX123 from ZRH to GVA")
 
     # Takeoff.
     ev6 = mobile._event_for_flight(snap, now, dict(base_seen))
     assert ev6 is not None and ev6[1]["kind"] == "takeoff" and ev6[1]["title"].startswith("Airborne")
+    assert ev6[1]["body"].startswith("Flight LX123 from ZRH to GVA")
 
-    # Approach soon (about 20 min to landing) and TOD seen.
+    # No approach notification (even when TOD has passed and landing is close).
     snap_app = {**snap, "forecast": {**snap["forecast"], "todPassed": True}}
     now_app = now + 10 * 60_000
     seen = {**base_seen, f"7:takeoff:{snap['track']['off_utc']}": "sent", "7:tod:2026-12-21T10:00:00Z": "sent"}
     ev7 = mobile._event_for_flight(snap_app, now_app, seen)
-    assert ev7 is not None and ev7[1]["kind"] == "approach" and "Approach soon" in ev7[1]["title"]
+    assert ev7 is None
 
-    # Landed and on blocks (completed flight still gets arrival alerts).
+    # Landed only (no separate on-blocks notification).
     landed = {**snap, "status": "completed", "track": {**snap["track"], "on_utc": "2026-12-21T10:38:00Z", "in_utc": "2026-12-21T10:43:00Z", "status": "in_block"}}
     ev8 = mobile._event_for_flight(landed, now, {})
-    assert ev8 is not None and ev8[1]["kind"] == "landing" and ev8[1]["title"] == "Landed at GVA"
+    assert ev8 is not None and ev8[1]["kind"] == "landing"
+    assert ev8[1]["title"] == "Flight LX123 has landed"
+    assert ev8[1]["body"] == (
+        "Flight LX123 from ZRH to GVA has landed, flight will park at gate N/A."
+    )
     ev9 = mobile._event_for_flight(landed, now, {ev8[0]: "sent"})
-    assert ev9 is not None and ev9[1]["kind"] == "landing" and ev9[1]["title"].startswith("On blocks")
+    assert ev9 is None
 
 
 def test_mobile_timing_marks_for_progress_bar():
@@ -408,7 +583,7 @@ def test_mobile_configurable_notification_timings():
         ofp_plan=None,
     )
     now = _ts("2026-12-21T10:00:00Z")
-    opts = {"departure": [45], "tod10": [20], "approach": [25], "delay": [30], "aircraft": [20], "digest": [9]}
+    opts = {"departure": [45], "tod10": [20], "delay": [30], "aircraft": [20], "digest": [9]}
     snap = mobile.mobile_flight(upcoming, now - 40 * 60_000)
     ev = mobile._event_for_flight(snap, now - 40 * 60_000, dict(seen), options=opts)
     assert ev is not None
@@ -453,12 +628,12 @@ def test_mobile_tod_and_approach_custom_thresholds():
     assert ev_20 is not None and ev_20[1]["kind"] == "tod10" and ev_20[1]["threshold"] == 20
     assert ev_20[1]["title"] == "20 NM from TOD"
 
-    # Approach with a 25-minute setting fires about 24 minutes before ETA.
+    # Approach notifications were removed: no alert 19 minutes before landing.
     snap_app = {**snap, "forecast": {**snap["forecast"], "todPassed": True}}
     seen_app = {**seen, "7:tod:2026-12-21T10:00:00Z": "sent"}
     now_app = now + 19 * 60_000
-    ev_app = mobile._event_for_flight(snap_app, now_app, seen_app, options={"approach": [25]})
-    assert ev_app is not None and ev_app[1]["kind"] == "approach" and ev_app[1]["threshold"] == 25
+    ev_app = mobile._event_for_flight(snap_app, now_app, seen_app)
+    assert ev_app is None or ev_app[1]["kind"] != "approach"
 
 
 def test_mobile_aircraft_rotation_delay_notifies_other_pilot():
@@ -498,8 +673,11 @@ def test_mobile_aircraft_rotation_delay_notifies_other_pilot():
     aircraft_events = [p for _, p in due if p.get("kind") == "aircraft"]
     assert aircraft_events, due
     payload = aircraft_events[0]
-    assert "HB-JLQ" in payload["title"] and "35" in payload["title"]
-    assert "LX2820" in payload["body"] and "may be affected" in payload["body"]
+    assert payload["title"] == "HB-JLQ running late"
+    assert payload["body"] == (
+        "HB-JLQ is running late and will have a delay of about 35 minutes. "
+        "The next flight operating as LX2820 to GVA with ETD 12:00Z may be affected."
+    )
     assert payload["flight_id"] == 9
     # Pilot A's own late flight is filtered out for pilot B; the rotation event is for B.
     assert all(p.get("flight_id") != 8 for _, p in due)
