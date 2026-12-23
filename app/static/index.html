@@ -252,6 +252,18 @@
                   <small class="airport-picked" id="f-alternate-picked"></small>
                 </div>
               </div>
+              <label class="field">Departure Runway
+                <select name="origrwy" id="f-origrwy" data-sb="origrwy" data-runway="1" aria-label="Departure runway">
+                  <option value="">AUTO</option>
+                </select>
+                <small id="f-origrwy-note" class="muted">Optional ? pre-fills SimBrief with your departure runway.</small>
+              </label>
+              <label class="field">Arrival Runway
+                <select name="destrwy" id="f-destrwy" data-sb="destrwy" data-runway="1" aria-label="Arrival runway">
+                  <option value="">AUTO</option>
+                </select>
+                <small id="f-destrwy-note" class="muted">Optional ? pre-fills SimBrief with your arrival runway.</small>
+              </label>
               <div class="field">
                 <span class="field-label">Time of Departure &mdash; 24-hour clock <span class="unit">(origin LT)</span></span>
                 <div class="datetime-row">

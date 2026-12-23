@@ -595,7 +595,8 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         if not (rem_s > 0) and rem_plan_s > 0:
             rem_s = rem_plan_s / cruise_scale
         # Same formula as ElevateX's live map client: great-circle distance from the live
-        # aircraft position to the destination airport / current ground speed.
+        # aircraft position to the destination airport / ACTUAL current ground speed.
+        # As the aircraft slows for approach, live GS drops and the ETE extends naturally.
         live_ete_s = float("nan")
         if has_pos and math.isfinite(gs_live) and gs_live >= 1:
             dest = f.get("dest") or {}
@@ -816,6 +817,7 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "filed_etd_utc": f.get("filed_etd_utc"),
         "filed_eta_utc": f.get("filed_eta_utc"),
         "block_min": f.get("block_min"),
+        "air_time_min": f.get("air_time_min"),
         "route": route,
         "alternate": alternate,
         "flight_level": flight_level,

@@ -162,6 +162,25 @@ def apply_state(
     if flight is None:
         return None
 
+    # Some feeds (notably ElevateX) report verticalSpeed = 0 even in a real climb or
+    # descent. Derive it from the altitude change since the previous sample so the
+    # phase/timeline logic sees CLIMBING / DESCENT accurately.
+    if state.alt_ft is not None and (
+        state.vertical_speed_fpm is None or abs(float(state.vertical_speed_fpm)) < 1
+    ):
+        try:
+            prev_pos = json.loads(flight.get("position_json") or "{}")
+            prev_alt = prev_pos.get("alt_ft") if isinstance(prev_pos, dict) else None
+            prev_at = flight.get("track_updated_at")
+            if prev_alt is not None and prev_at:
+                dt_s = (now - parse_iso(prev_at)).total_seconds()
+                if 0.5 <= dt_s <= 120:
+                    delta_alt = float(state.alt_ft) - float(prev_alt)
+                    if abs(delta_alt) >= 5:
+                        state.vertical_speed_fpm = int(round((delta_alt / dt_s) * 60))
+        except Exception:  # noqa: BLE001 - derived VS is best effort
+            pass
+
     updates: dict = {}
     # Before off-blocks the tracker reports no actual times. Clear any actuals
     # left from an earlier observation (e.g. the sim clock moved backwards, or
@@ -262,8 +281,12 @@ def apply_state(
         "status": state.status,
         "changed": sorted(updates.keys()),
     }
-    # Any actual time can move this flight's in-block or the next flight's turnaround.
-    if any(column in updates for _, column in TIME_FIELDS):
+    # Any actual time or live position/status change can move this flight's projected
+    # in-block or the next flight's turnaround / expected departure.
+    changed_live = any(column in updates for _, column in TIME_FIELDS) or any(
+        key in updates for key in ("position_json", "track_status")
+    )
+    if changed_live:
         shifts = chain.coordinate_chain(conn, aircraft, now)
         if shifts:
             event["recalc"] = shifts

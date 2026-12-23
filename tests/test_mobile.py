@@ -579,5 +579,7 @@ def test_mobile_forecast_uses_live_distance_speed_not_stale_eibt():
     assert fc["etaSource"] == "live"
     assert fc["landingMs"] > now
     minutes_to_landing = (fc["landingMs"] - now) / 60000.0
+    # Direct distance / ACTUAL live ground speed: ~7.6 min. As live speed drops in the
+    # approach, this ETE automatically extends.
     assert 7.0 < minutes_to_landing < 8.5
     assert fc["etaMs"] > now

@@ -1006,6 +1006,30 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 .leg-time small.leg-zulu { letter-spacing: 0; color: var(--muted); }
 .leg-time small + small { margin-top: 1px; }
+.leg-old-etd, .ms-old-etd, .today-old-etd {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-2);
+  text-decoration: line-through;
+  white-space: nowrap;
+}
+.leg-old-etd { margin-top: -1px; }
+.ms-old-etd { margin-top: -1px; font-size: 11px; }
+.today-old-etd { margin-top: -2px; font-size: 10.5px; }
+.delay-note {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
 
 .leg-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .leg-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
@@ -6615,4 +6639,38 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .pilot-chip, .leg-gate, .map-src-badge, .map-sel-state, .map-sel-own, .gsx-chip,
 .mf-route-strip, .footer-version, .watch-mine, .update-pill {
   border-radius: 2px !important;
+}
+
+.watch-ident .watch-callsign {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 2px;
+}
+
+.leg-progress-foot {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+}
+.leg-air-big {
+  grid-column: 2;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.leg-remain {
+  grid-column: 3;
+  justify-self: end;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
 }

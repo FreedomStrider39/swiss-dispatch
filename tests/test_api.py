@@ -2062,7 +2062,7 @@ def test_projected_actuals_timing_matches_next_turnaround():
         return a, b
 
     # Landing 30' late, no in-block yet: projected in-block = 06:00 + 10' taxi-in
-    # = 06:10Z -> 30' delay (not 20'), next leg 06:10 + 55' = 07:05Z -> +60' late.
+    # = 06:10Z -> 30' delay (not 20'), next leg 06:10 + 55' turn + 5' margin = 07:10Z -> +65' late.
     with TestClient(app) as client:
         a, b = setup(client)
         with session() as conn:
@@ -2082,9 +2082,10 @@ def test_projected_actuals_timing_matches_next_turnaround():
         a_now, b_now = out[a["id"]], out[b["id"]]
         assert a_now["timing"]["basis"] == "actual_on"
         assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
-        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
-        assert b_now["turn"]["shift_min"] == 60
-        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 60
+        assert b_now["etd_utc"] == "2027-06-15T07:10:00Z"
+        assert b_now["turn"]["shift_min"] == 65
+        assert b_now["turn"]["propagation_margin_min"] == 5
+        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 65
 
     # Take-off 30' late (05:20Z vs scheduled 04:50Z), no landing/in-block yet:
     # projected in-block = 05:20 + 50' remaining = 06:10Z -> 30' delayed
@@ -2109,9 +2110,10 @@ def test_projected_actuals_timing_matches_next_turnaround():
         a_now, b_now = out[a["id"]], out[b["id"]]
         assert a_now["timing"]["basis"] == "actual_off"
         assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
-        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
-        assert b_now["turn"]["shift_min"] == 60
-        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 60
+        assert b_now["etd_utc"] == "2027-06-15T07:10:00Z"
+        assert b_now["turn"]["shift_min"] == 65
+        assert b_now["turn"]["propagation_margin_min"] == 5
+        assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 65
 
     # Off-blocks 30' late (05:00Z): projected in-block = 05:00 + 70' = 06:10Z.
     with TestClient(app) as client:
@@ -2134,8 +2136,50 @@ def test_projected_actuals_timing_matches_next_turnaround():
         a_now, b_now = out[a["id"]], out[b["id"]]
         assert a_now["timing"]["basis"] == "actual_out"
         assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
-        assert b_now["etd_utc"] == "2027-06-15T07:05:00Z"
-        assert b_now["turn"]["shift_min"] == 60
+        assert b_now["etd_utc"] == "2027-06-15T07:10:00Z"
+        assert b_now["turn"]["shift_min"] == 65
+        assert b_now["turn"]["propagation_margin_min"] == 5
+
+
+def test_live_position_updates_inflight_timing_and_next_flight_chain():
+    with TestClient(app) as client:
+        for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]:
+            client.delete(f"/api/flights/{f['id']}")
+        a = file_flight(client)  # LX1022 LSZH->EDDB, filed 04:30Z, ETA 05:40Z
+        b = file_flight(
+            client, flight_number="LX1023", origin="EDDB", dest="LSZH",
+            etd_local="08:05", block_min=70,  # filed 06:05Z
+        )
+        # Airborne at 05:25Z, 100 nm from EDDB at 240 kt -> landing in 25 min (05:50Z)
+        # + 10 min taxi-in = 06:00Z in-block -> 20 min late (DELAYED, not ON TIME).
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", off_utc="2027-06-15T04:50:00Z",
+                    lat=50.70, lon=13.50, alt_ft=30000, ground_speed_kt=240.0,
+                    on_ground=False, source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:25:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get("/api/flights?at=2027-06-15T05:25:00Z&track=false").json()["flights"]
+        }
+        a_now, b_now = out[a["id"]], out[b["id"]]
+        assert a_now["timing"]["basis"] == "projected_live"
+        assert a_now["timing"]["code"] == "delayed"
+        assert 18 <= a_now["timing"]["delay_min"] <= 22
+        # Next flight: live in-block 06:00Z + 55' outstation turnaround + 5' margin = 07:00Z.
+        assert b_now["turn"]["basis"] == "projected_live"
+        assert b_now["turn"]["propagation_margin_min"] == 5
+        assert b_now["etd_utc"] == "2027-06-15T07:00:00Z"
+        assert b_now["eta_utc"] == "2027-06-15T08:10:00Z"
+        assert b_now["turn"]["shift_min"] == 55
+        assert b_now["timing"]["delay_min"] == 55
+        assert "LX1022" in b_now["recalc_note"]
 
 
 def test_pilot_name_in_meta_and_settings():

@@ -15,15 +15,21 @@ flight's coordinated ETA is used.
 """
 from __future__ import annotations
 
+import json
+import math
 import sqlite3
 from datetime import datetime, timedelta
 
 from .. import config
 from ..db import row, rows
-from .times import iso, minutes_between, parse_iso
+from .times import iso, minutes_between, now_utc, parse_iso
+
+LIVE_PROPAGATION_MARGIN_MIN = 5
+PROJECTED_BASES = frozenset({"projected_live", "projected_on", "projected_off", "projected_out"})
 
 BASIS_LABELS = {
     "actual_in": "actual in-block",
+    "projected_live": "projected from live tracking",
     "projected_on": "projected from landing",
     "projected_off": "projected from take-off",
     "projected_out": "projected from off-blocks",
@@ -198,12 +204,83 @@ def turn_override_min(flight: dict | None) -> int | None:
     return opsmeta.turn_override_from_params(opsmeta.parse_params(flight.get("simbrief_params_json")))
 
 
-def in_block(conn: sqlite3.Connection, flight: dict) -> tuple[datetime, str]:
+def _haversine_nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius_nm = 3440.065
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * radius_nm * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _num(value) -> float:
+    try:
+        if value is None or value == "":
+            return float("nan")
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def live_in_block_projection(
+    conn: sqlite3.Connection, flight: dict, now: datetime | None = None
+) -> tuple[datetime, str] | None:
+    """Project in-block from the live tracker position + ground speed.
+
+    Uses the same formula as the ElevateX live map and the desktop/mobile
+    countdown: great-circle distance from the current aircraft position to the
+    destination airport, divided by the current ground speed, plus taxi-in.
+    Rounded to the nearest minute so downstream chain updates stay stable.
+    """
+    if not flight:
+        return None
+    if flight.get("actual_in_utc") or flight.get("actual_on_utc"):
+        return None
+    track_status = str(flight.get("track_status") or "").strip().lower()
+    if track_status in ("scheduled", "boarding", "taxi", "landed", "in_block", "cancelled", "diverted"):
+        return None
+    if track_status != "airborne" and not flight.get("actual_off_utc"):
+        return None
+    try:
+        pos = json.loads(flight.get("position_json") or "{}")
+    except (TypeError, ValueError):
+        pos = {}
+    if not isinstance(pos, dict):
+        return None
+    on_ground = pos.get("on_ground")
+    if on_ground in (True, 1, "1", "true", "True"):
+        return None
+    lat, lon = _num(pos.get("lat")), _num(pos.get("lon"))
+    gs = _num(pos.get("gs_kt"))
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(gs) and gs >= 40):
+        return None
+    dest = row(conn, "SELECT lat, lon FROM airport WHERE id = ?", (flight.get("dest_id"),)) or {}
+    dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
+    if not (math.isfinite(dlat) and math.isfinite(dlon)):
+        return None
+    dist_nm = _haversine_nm(lat, lon, dlat, dlon)
+    if not math.isfinite(dist_nm):
+        return None
+    now = now or now_utc()
+    landing = now + timedelta(hours=dist_nm / gs)
+    taxi_in = _airport_minutes(conn, flight.get("dest_id"), "max_taxi_in", 10)
+    projected = landing + timedelta(minutes=taxi_in)
+    secs = projected.second + projected.microsecond / 1_000_000
+    projected = projected.replace(second=0, microsecond=0)
+    if secs >= 30:
+        projected += timedelta(minutes=1)
+    return projected, "projected_live"
+
+
+def in_block(
+    conn: sqlite3.Connection, flight: dict, now: datetime | None = None
+) -> tuple[datetime, str]:
     """Best in-block estimate for a filed flight.
 
     Priority: actual in-block, projected from actual landing (plus taxi-in),
-    projected from actual take-off (plus taxi-in and remaining air time),
-    projected from actual off-blocks (plus block time), else coordinated ETA.
+    live tracked position + ground speed (plus taxi-in), projected from actual
+    take-off (plus remaining planned air time), projected from actual off-blocks
+    (plus block time), else coordinated ETA.
     """
     if flight.get("actual_in_utc"):
         return parse_iso(flight["actual_in_utc"]), "actual_in"
@@ -213,6 +290,9 @@ def in_block(conn: sqlite3.Connection, flight: dict) -> tuple[datetime, str]:
             parse_iso(flight["actual_on_utc"]) + timedelta(minutes=taxi_in),
             "projected_on",
         )
+    live = live_in_block_projection(conn, flight, now)
+    if live is not None:
+        return live
     block = max(1, int(flight.get("block_min") or 0))
     if flight.get("actual_off_utc"):
         taxi_out = _airport_minutes(conn, flight.get("origin_id"), "max_taxi_out", 12)
@@ -265,7 +345,7 @@ def coordinate_chain(
         etd = filed
         note = None
         if previous is not None:
-            ready, _basis = in_block(conn, previous)
+            ready, _basis = in_block(conn, previous, now)
             # The turnaround happens at the departure airport of this flight
             # (normally the destination of the previous flight).
             turn = turnaround_for(conn, aircraft, flight["origin_id"])
@@ -277,7 +357,11 @@ def coordinate_chain(
                 min_turn = override
             elif auto_return_turn:
                 min_turn = auto_return_gap
-            earliest = ready + timedelta(minutes=min_turn)
+            # Keep a 5-minute propagation margin on top of the estimated turnaround +
+            # return-flight estimate for every projected in-block (airborne, landed or
+            # off-blocks); it drops away only once the previous flight has actual in-block.
+            margin = LIVE_PROPAGATION_MARGIN_MIN if _basis in PROJECTED_BASES else 0
+            earliest = ready + timedelta(minutes=min_turn + margin)
             if etd < earliest:
                 shift = max(0, minutes_between(filed, earliest))
                 if override:
@@ -295,9 +379,10 @@ def coordinate_chain(
                         f" at {turn['airport_icao']} home base "
                         f"({turn['base_turn_min']}' {turn['category']})"
                     )
+                margin_txt = f" + {margin}' margin" if margin else ""
                 note = (
                     f"Turn after {_label(previous)}: earliest push {iso(earliest)} "
-                    f"(in-block {iso(ready)} + {min_turn}' min turn{where}), "
+                    f"(in-block {iso(ready)} + {min_turn}' min turn{margin_txt}{where}), "
                     f"coordinated +{shift}' from filed {iso(filed)}"
                 )
                 etd = earliest
@@ -354,7 +439,7 @@ def coordinate_chain(
 
 
 def turn_for(
-    conn: sqlite3.Connection, flight: dict, aircraft: dict
+    conn: sqlite3.Connection, flight: dict, aircraft: dict, now: datetime | None = None
 ) -> dict | None:
     """Turnaround context for one flight against the previous flight of its aircraft."""
     flights = chain_flights(conn, flight["aircraft_id"])
@@ -372,8 +457,9 @@ def turn_for(
         min_turn = auto_return_gap
     else:
         min_turn = int(turn["min_turn"])
-    ready, basis = in_block(conn, previous)
-    earliest = ready + timedelta(minutes=min_turn)
+    ready, basis = in_block(conn, previous, now)
+    margin = LIVE_PROPAGATION_MARGIN_MIN if basis in PROJECTED_BASES else 0
+    earliest = ready + timedelta(minutes=min_turn + margin)
     etd = parse_iso(flight["etd_utc"])
     filed = parse_iso(flight["filed_etd_utc"])
     return {
@@ -384,6 +470,7 @@ def turn_for(
         "in_utc": iso(ready),
         "earliest_push_utc": iso(earliest),
         "min_turn": min_turn,
+        "propagation_margin_min": margin,
         "base_turn_min": turn["base_turn_min"],
         "outstation_extra_min": turn["outstation_extra_min"],
         "custom_min_turn": override,

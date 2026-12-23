@@ -351,7 +351,7 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         assert restored["released"] is True
         flights = {f["flight_number"]: f for f in client.get(
             "/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
-        assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:40:00Z"
         assert flights["LX1023"]["recalc_note"]
 
 

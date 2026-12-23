@@ -715,3 +715,16 @@ input:focus { border-color: var(--red); }
 .chip, .badge, .btn.small, .btn.tiny, .sync-pill, .st-pill, .read, .cat {
   border-radius: 2px !important;
 }
+.fr-old-etd { text-decoration: line-through; opacity: 0.65; font-weight: 600; margin-left: 4px; }
+.delay-note {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid rgba(227, 154, 31, 0.45);
+  background: rgba(227, 154, 31, 0.16);
+  color: var(--orange);
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}

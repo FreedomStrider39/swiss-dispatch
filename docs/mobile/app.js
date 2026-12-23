@@ -1110,6 +1110,19 @@
     let targetMs = Number(fc.landingMs);
     if (!Number.isFinite(targetMs)) targetMs = etaMs;
     const arrived = f.status === 'completed' || Boolean(t.on_utc) || Boolean(t.in_utc);
+    const trackStatus = String(t.status || '').toLowerCase();
+    const pos = t.position || {};
+    const posGround = pos.on_ground === 1 || pos.on_ground === true || pos.on_ground === '1' || pos.on_ground === 'true';
+    const posAir = pos.on_ground === 0 || pos.on_ground === false || pos.on_ground === '0' || pos.on_ground === 'false';
+    const airborne = !arrived && f.status === 'live' && !['landed', 'in_block'].includes(trackStatus)
+      && (Boolean(t.off_utc) || trackStatus === 'airborne' || posAir) && !posGround;
+    if (!airborne && !arrived) {
+      // On the ground (preflight / delayed turnaround / boarding / taxi): show the planned
+      // estimated flight time as a fixed value, never a live countdown.
+      const estMin = Number(f.air_time_min) > 0 ? Number(f.air_time_min) : Number(f.block_min);
+      const estMs = Number.isFinite(estMin) && estMin > 0 ? estMin * 60000 : 0;
+      return `<div class="${primary ? 'countdown-main-flight' : 'countdown-secondary'}"><div class="countdown-label">Estimated flight time</div><div class="countdown">${esc(fmtDuration(estMs))}</div><div class="countdown-sub">Planned flight time — live countdown starts airborne</div></div>`;
+    }
     let remMs = arrived ? 0 : targetMs - now;
     if (!arrived && !(remMs > 0)) remMs = 1000;
     const cls = primary ? 'countdown-main-flight' : 'countdown-secondary';
@@ -1143,14 +1156,14 @@
       const late = diff < 0;
       if (f.status === 'live') {
         const schedMs = Date.parse(f.eta_utc || '');
-        return countdownRemainingHtml(f, now, schedMs, { primary: true }) + scheduledOnBlocksHtml(f, now);
+        return countdownRemainingHtml(f, now, schedMs, { primary: true });
       }
       const sub = 'Scheduled departure';
       return `<div class="countdown-label">${late ? 'ETD passed by' : 'Departure in'}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} ? ETD ${esc(fmtZ(f.etd_utc))} ? ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
     }
     const schedMs = Date.parse(f.eta_utc || '');
     const fallbackMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : schedMs;
-    return countdownRemainingHtml(f, now, fallbackMs, { primary: true }) + scheduledOnBlocksHtml(f, now);
+    return countdownRemainingHtml(f, now, fallbackMs, { primary: true });
   }
 
   function todayOpsHtml() {
@@ -1571,12 +1584,18 @@
     const isCancelled = f.status === 'cancelled';
     const dep = fmtZ(f.etd_utc);
     const arr = fmtZ(f.eta_utc);
+    const filedEtdMs = Date.parse(f.filed_etd_utc || f.etd_utc || '');
+    const etdMs = Date.parse(f.etd_utc || '');
+    const etdChanged = Number.isFinite(filedEtdMs) && Number.isFinite(etdMs) && Math.abs(etdMs - filedEtdMs) >= 60000;
+    const delayMin = Number(timing.delay_min || 0);
+    const delayNote = etdChanged && delayMin > 0 && f.status !== 'completed' && !isCancelled
+      ? `<span class="delay-note">Expected delay ${delayMin} min</span>` : '';
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
       <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
-      <div class="fr-meta"><span class="mono">${esc(dep)} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
-      <div class="fr-meta">${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
+      <div class="fr-meta"><span class="mono">${esc(dep)}${etdChanged ? ` <s class="fr-old-etd">${esc(fmtZ(f.filed_etd_utc))}</s>` : ''} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
+      <div class="fr-meta">${delayNote}${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
     </button>`;
   }
   function dayHeading(iso) {

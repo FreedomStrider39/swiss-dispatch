@@ -1502,16 +1502,21 @@ TIMING_ON_TIME_MAX_MIN = 14
 TIMING_DELAYED_MAX_MIN = 44
 
 
-def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
+def _timing(
+    record: dict,
+    conn: sqlite3.Connection | None = None,
+    now: datetime | None = None,
+) -> dict:
     """Green ON TIME (0-14 min), orange DELAYED (15-44), red LATE (45+), blue EARLY.
 
     Delay is measured against the scheduled arrival (ETA) from the actual in-block,
-    projected landing + taxi-in, or - while still airborne with only departure data -
-    the departure delay. An early departure never flags the flight EARLY by itself:
-    EARLY only applies when the actual arrival beats the schedule. Projected actuals
-    (landing without in-block, take-off without landing/in-block) are converted to a
-    projected in-block delay the same way the chain computes the next turnaround, so
-    the timing colour and the revised next ETD always agree.
+    projected landing + taxi-in, live tracked position + ground speed while airborne,
+    or - with only departure data - the departure delay. An early departure never
+    flags the flight EARLY by itself: EARLY only applies when the actual arrival beats
+    the schedule. Projected actuals (live ETA, landing without in-block, take-off
+    without landing/in-block) are converted to a projected in-block delay the same way
+    the chain computes the next turnaround, so the timing colour and the revised next
+    ETD always agree.
     """
     filed = parse_iso(record["filed_etd_utc"])
     delay = max(0, minutes_between(filed, parse_iso(record["etd_utc"])))
@@ -1536,19 +1541,28 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
             )
         arrival_diff = minutes_between(scheduled_arrival, projected)
         arrival_basis = "actual_on"
-    elif record.get("actual_off_utc"):
-        scheduled_takeoff = filed
-        if conn is not None:
-            scheduled_takeoff += timedelta(
-                minutes=chain._airport_minutes(
-                    conn, record.get("origin_id"), "max_taxi_out", 20
+    else:
+        live_projection = (
+            chain.live_in_block_projection(conn, record, now or now_utc())
+            if conn is not None
+            else None
+        )
+        if live_projection is not None:
+            arrival_diff = minutes_between(scheduled_arrival, live_projection[0])
+            arrival_basis = "projected_live"
+        elif record.get("actual_off_utc"):
+            scheduled_takeoff = filed
+            if conn is not None:
+                scheduled_takeoff += timedelta(
+                    minutes=chain._airport_minutes(
+                        conn, record.get("origin_id"), "max_taxi_out", 20
+                    )
                 )
-            )
-        departure_diff = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
-        departure_basis = "actual_off"
-    elif record.get("actual_out_utc"):
-        departure_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
-        departure_basis = "actual_out"
+            departure_diff = minutes_between(scheduled_takeoff, parse_iso(record["actual_off_utc"]))
+            departure_basis = "actual_off"
+        elif record.get("actual_out_utc"):
+            departure_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
+            departure_basis = "actual_out"
     if arrival_diff is not None and arrival_diff > delay:
         delay, basis = arrival_diff, arrival_basis
     elif departure_diff is not None and departure_diff > delay:
@@ -1831,7 +1845,7 @@ def flight_payload(
         "airline_id": pf["ac_airline_id"],
         "category": pf.get("ac_category") or "medium",
     }
-    turn = chain.turn_for(conn, pf, aircraft_ctx)
+    turn = chain.turn_for(conn, pf, aircraft_ctx, now)
     min_turn = chain.min_turn_for(conn, aircraft_ctx)
     category = chain.aircraft_category(aircraft_ctx)
 
@@ -2044,7 +2058,7 @@ def flight_payload(
         "callsign": pf["callsign"],
         "status": "cancelled" if cancelled else _flight_status(now, pf),
         "cancelled": cancelled,
-        "timing": _timing(pf, conn),
+        "timing": _timing(pf, conn, now),
         "filed_etd_utc": pf["filed_etd_utc"],
         "etd_utc": pf["etd_utc"],
         "eta_utc": pf["eta_utc"],
