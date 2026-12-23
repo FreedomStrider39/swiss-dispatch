@@ -1580,15 +1580,22 @@ def _timing(record: dict, conn: sqlite3.Connection | None = None) -> dict:
     }
 
 
+DEBOARDING_GRACE_MIN = 30
+
+
 def _flight_status(now: datetime, record: dict) -> str:
     """Upcoming / live / completed from coordinated times, tracker actuals and deboarding."""
     etd = parse_iso(record["etd_utc"])
     eta = parse_iso(record["eta_utc"])
     awaiting_deboarding = bool(record.get("deboarding_required")) and not record.get("deboarding_done_utc")
     if record.get("actual_in_utc"):
-        if awaiting_deboarding:
+        in_time = parse_iso(record["actual_in_utc"])
+        # GSX deboarding can keep a parked flight live briefly, but a flight that reached
+        # in-blocks and never got its deboarding completion (e.g. another pilot closed the
+        # sim) must not stay LIVE forever: auto-complete after the grace window.
+        if awaiting_deboarding and now < in_time + timedelta(minutes=DEBOARDING_GRACE_MIN):
             return "live"
-        return "completed" if now >= parse_iso(record["actual_in_utc"]) else "live"
+        return "completed" if now >= in_time else "live"
     if record.get("actual_on_utc") and now >= parse_iso(record["actual_on_utc"]) + timedelta(
         minutes=30
     ):
@@ -1689,9 +1696,11 @@ def _validate_aircraft_route(
 
 def _is_live_flight(record: dict, now: datetime) -> bool:
     """True while the tracker/GSX says this own flight is still active."""
-    if record.get("deboarding_required") and not record.get("deboarding_done_utc"):
-        return True
     actual_in = record.get("actual_in_utc")
+    if record.get("deboarding_required") and not record.get("deboarding_done_utc"):
+        if actual_in and now >= parse_iso(actual_in) + timedelta(minutes=DEBOARDING_GRACE_MIN):
+            return False
+        return True
     if actual_in and now >= parse_iso(actual_in):
         return False
     status = (record.get("track_status") or "").strip().lower()

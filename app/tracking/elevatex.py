@@ -115,14 +115,23 @@ def _derive_status(item: dict, out, off, on, inb) -> str:
 
 
 def normalize_payload(
-    payload, aircraft: dict | None = None, user_id: str | None = None
+    payload,
+    aircraft: dict | None = None,
+    user_id: str | None = None,
+    *,
+    allow_reg_mismatch: bool = False,
 ) -> list[TrackState]:
     """Turn ElevateX feed JSON (or one flight object) into TrackStates."""
     states: list[TrackState] = []
     for item in _items(payload):
         aircraft_obj = item.get("aircraft") if isinstance(item.get("aircraft"), dict) else {}
         reg = item.get("aircraftRegistration") or aircraft_obj.get("registration")
-        if aircraft:
+        # When the ElevateX account is configured it uniquely identifies this pilot, so we
+        # do NOT require the sim registration to match the Dispatch airframe (a different
+        # livery/registration in MSFS still reports the same pilot's live flight). The
+        # tracker adapter then keeps a mismatched-reg state only when its callsign/flight
+        # number matches a filed flight on the requested aircraft.
+        if aircraft and not (user_id and allow_reg_mismatch):
             if not reg or str(reg).strip().upper() != aircraft["reg"].strip().upper():
                 continue
         if user_id and not _matches_user(item, user_id):
@@ -262,7 +271,38 @@ class ElevateXTracker(Tracker):
         except ValueError as exc:
             raise TrackerError("ElevateX returned non-JSON") from exc
 
-        states = normalize_payload(payload, aircraft, user_id)
+        # With an ElevateX user ID configured, keep the pilot's states and narrow them to
+        # this aircraft: exact registration match, OR (when the sim registration differs)
+        # a callsign / exact flight number matching one of this aircraft's filed flights.
+        states = normalize_payload(
+            payload, aircraft, user_id, allow_reg_mismatch=bool(user_id)
+        )
+        if user_id and states:
+            flights = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT flight_number, callsign FROM flight WHERE aircraft_id = ?",
+                    (aircraft["id"],),
+                ).fetchall()
+            ]
+
+            def _digits(value) -> str:
+                return "".join(ch for ch in str(value or "") if ch.isdigit())
+
+            def _belongs(state: TrackState) -> bool:
+                ac_reg = str(aircraft.get("reg") or "").strip().upper()
+                if not state.reg or str(state.reg).strip().upper() == ac_reg:
+                    return True
+                cs = str(state.callsign or "").strip().upper()
+                digits = _digits(state.flight_number)
+                for f in flights:
+                    if cs and cs == str(f.get("callsign") or "").strip().upper():
+                        return True
+                    if digits and digits == _digits(f.get("flight_number")):
+                        return True
+                return False
+
+            states = [state for state in states if _belongs(state)]
         if not states and user_id:
             items = _items(payload)
             if items and not any(_matches_user(item, user_id) for item in items):

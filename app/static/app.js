@@ -6329,13 +6329,15 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const air = airTimeMin(f, nowMs);
   const offCell = countdownTimeCellHtml(etdIso, timeChanges.offMs, oTz, orig);
   const onCell = countdownTimeCellHtml(etaIso, timeChanges.onMs, dTz, destIata);
+  const hasLeftBlocks = Boolean(t.out_utc || t.off_utc || ['taxi', 'airborne', 'landed', 'in_block'].includes(String(t.status || '').toLowerCase()));
+  const showFlightTimePrimary = !isDone && !isCancelled && (f.status === 'live' || hasLeftBlocks);
   const card = `
       <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
         <div class="cd-main">
-          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : 'OFF-BLOCKS IN'}</span>
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : showFlightTimePrimary ? 'FLIGHT TIME REMAINING' : 'OFF-BLOCKS IN'}</span>
           <strong class="cd mono${isDone || isCancelled ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : isCancelled ? 'CANCELLED' : '--:--:--'}</strong>
-          <div class="cd-remaining" data-cd-remaining-wrap${isDone || isCancelled ? ' hidden' : ''}>
-            <span class="cd-label" data-cd-rem-label>FLIGHT TIME REMAINING</span>
+          <div class="cd-remaining" data-cd-remaining-wrap${showFlightTimePrimary ? '' : ' hidden'}>
+            <span class="cd-label" data-cd-rem-label>SCHEDULED ON-BLOCKS IN</span>
             <strong class="cd mono cd-rem" data-cd-remaining>--:--:--</strong>
           </div>
         </div>
@@ -8054,19 +8056,32 @@ function tickCountdowns() {
     const flightStatus = String(card.dataset.status || '');
     const released = card.dataset.released === '1';
     const cancelled = flightStatus === 'cancelled';
-    const completed = flightStatus === 'completed' || Boolean(inUtc);
+    // Trust the backend status so LIVE sections, Past sections and this card agree.
+    const completed = flightStatus === 'completed';
     const leftBlocks = completed || Number.isFinite(outUtc) || Number.isFinite(offUtc)
       || ['airborne', 'landed', 'in_block'].includes(trackStatus);
     const airborne = Number.isFinite(offUtc) || ['airborne', 'landed', 'in_block'].includes(trackStatus);
     const cdEl = card.querySelector('[data-countdown]');
     const labelEl = card.querySelector('[data-cd-label]');
+    const flight = (state.flights || []).find((x) => x.id === Number(card.dataset.flightId));
+    const primaryIsFlightTime = !completed && !cancelled && (leftBlocks || flightStatus === 'live');
+    let flightRemMs = NaN;
+    if (flight && primaryIsFlightTime) {
+      const fcNow = flightForecast(flight, now);
+      flightRemMs = Number.isFinite(fcNow.etaMs) ? fcNow.etaMs - now : (eta - now);
+      const arrived = Boolean(flight?.track?.on_utc) || Boolean(flight?.track?.in_utc);
+      if (arrived) flightRemMs = 0;
+      flightRemMs = Math.max(0, flightRemMs);
+    }
 
     // A completed flight stops counting up: the card reads STATUS · COMPLETED / PROGRESS · DONE.
-    // A cancelled flight reads FLIGHT · CANCELLED.
+    // A cancelled flight reads FLIGHT · CANCELLED. Once live/left blocks the big countdown is
+    // FLIGHT TIME REMAINING and the smaller one is the scheduled on-blocks countdown.
     if (cdEl) {
       cdEl.classList.toggle('is-text', completed || cancelled);
       if (completed) cdEl.textContent = 'COMPLETED';
       else if (cancelled) cdEl.textContent = 'CANCELLED';
+      else if (primaryIsFlightTime) cdEl.textContent = Number.isFinite(flightRemMs) ? fmtDur(flightRemMs) : '--:--:--';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) cdEl.textContent = fmtDur(etd - now);
       else if (now < eta) cdEl.textContent = fmtDur(eta - now);
       else cdEl.textContent = `+${fmtDur(now - eta)}`;
@@ -8074,6 +8089,7 @@ function tickCountdowns() {
     if (labelEl) {
       if (completed) labelEl.textContent = 'STATUS';
       else if (cancelled) labelEl.textContent = 'FLIGHT';
+      else if (primaryIsFlightTime) labelEl.textContent = 'FLIGHT TIME REMAINING';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
       else if (now < eta) labelEl.textContent = 'SCHEDULED ON-BLOCKS IN';
       else labelEl.textContent = 'SCHEDULED ON-BLOCKS OVERDUE';
@@ -8121,30 +8137,17 @@ function tickCountdowns() {
     const phaseCaption = card.querySelector('[data-phase-caption]');
     if (phaseCaption) phaseCaption.textContent = completed ? 'PROGRESS' : 'STATUS';
     // Wind-aware forecast card + the live ETA line in the countdown card tick every second.
-    const fid = Number(card.dataset.flightId);
-    const flight = (state.flights || []).find((x) => x.id === fid);
     if (flight) {
-      // Wind / delay adjusted flight time remaining (live forecast on-blocks), shown below
-      // the scheduled on-blocks countdown once the flight is live or has left the gate.
+      // Secondary countdown: scheduled on-blocks in (the big countdown is flight time left).
       const remWrap = card.querySelector('[data-cd-remaining-wrap]');
       const remEl = card.querySelector('[data-cd-remaining]');
       const remLabel = card.querySelector('[data-cd-rem-label]');
       if (remWrap && remEl) {
-        const showRem = !completed && !cancelled && (leftBlocks || flight.status === 'live');
-        remWrap.hidden = !showRem;
-        if (showRem) {
-          const fcNow = flightForecast(flight, now);
-          let remMs = Number.isFinite(fcNow.etaMs) ? fcNow.etaMs - now : NaN;
-          if (!Number.isFinite(remMs)) remMs = Date.parse(flight.eta_utc || '') - now;
-          if (Number.isFinite(remMs)) {
-            const arrived = completed || Boolean(flight?.track?.on_utc) || Boolean(flight?.track?.in_utc);
-            const leftMs = arrived ? 0 : Math.max(0, remMs);
-            if (remLabel) remLabel.textContent = 'FLIGHT TIME REMAINING';
-            remEl.textContent = fmtDur(leftMs);
-          } else {
-            if (remLabel) remLabel.textContent = 'FLIGHT TIME REMAINING';
-            remEl.textContent = '--:--:--';
-          }
+        remWrap.hidden = !primaryIsFlightTime;
+        if (primaryIsFlightTime) {
+          const schedMs = eta - now;
+          if (remLabel) remLabel.textContent = schedMs >= 0 ? 'SCHEDULED ON-BLOCKS IN' : 'SCHEDULED ON-BLOCKS OVERDUE';
+          remEl.textContent = Number.isFinite(schedMs) ? (schedMs >= 0 ? fmtDur(schedMs) : `+${fmtDur(-schedMs)}`) : '--:--:--';
         }
       }
       const changes = countdownTimeChanges(flight, now);
@@ -11834,7 +11837,6 @@ function frGraphSvg(points, tz) {
     .map((p) => ({ ms: Date.parse(p && p.t ? p.t : ''), alt: num(p && p.alt_ft), gs: num(p && p.gs_kt) }))
     .filter((p) => Number.isFinite(p.ms) && (Number.isFinite(p.alt) || Number.isFinite(p.gs)))
     .sort((a, b) => a.ms - b.ms);
-  if (pts.length < 2) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
   if (pts.length > 120) {
     const stride = Math.ceil(pts.length / 120);
     const keep = [];
@@ -11844,18 +11846,18 @@ function frGraphSvg(points, tz) {
   }
   const altPts = pts.filter((p) => Number.isFinite(p.alt));
   const gsPts = pts.filter((p) => Number.isFinite(p.gs));
-  if (!altPts.length && !gsPts.length) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
+  const empty = pts.length < 2 || (!altPts.length && !gsPts.length);
   const W = 360, H = 190, ml = 38, mr = 38, mt = 10, mb = 24;
   const plotW = W - ml - mr, plotH = H - mt - mb;
-  const tMin = pts[0].ms, tMax = pts[pts.length - 1].ms, span = Math.max(1, tMax - tMin);
-  const altMax = Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
-  const gsMax = Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
+  const tMin = empty ? 0 : pts[0].ms, tMax = empty ? 1 : pts[pts.length - 1].ms, span = Math.max(1, tMax - tMin);
+  const altMax = empty ? 40000 : Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
+  const gsMax = empty ? 500 : Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
   const xOf = (ms) => ml + ((ms - tMin) / span) * plotW;
   const yAlt = (v) => mt + plotH - Math.max(0, Math.min(1, v / altMax)) * plotH;
   const yGs = (v) => mt + plotH - Math.max(0, Math.min(1, v / gsMax)) * plotH;
-  const altLine = altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ');
-  const gsLine = gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ');
-  const altArea = altPts.length
+  const altLine = empty ? '' : altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ');
+  const gsLine = empty ? '' : gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ');
+  const altArea = !empty && altPts.length
     ? `${altLine} L${xOf(altPts[altPts.length - 1].ms).toFixed(1)},${(mt + plotH).toFixed(1)} L${xOf(altPts[0].ms).toFixed(1)},${(mt + plotH).toFixed(1)} Z`
     : '';
   const grid = [];
@@ -11866,21 +11868,24 @@ function frGraphSvg(points, tz) {
     grid.push(`<text x="${W - mr + 6}" y="${(y + 3).toFixed(1)}" text-anchor="start" class="fg-text">${Math.round(gsMax * (1 - i / 3))}</text>`);
   }
   const xLabels = [];
-  for (let i = 0; i < 4; i += 1) {
-    const ms = tMin + (span * i) / 3;
-    const x = xOf(ms);
-    const label = mapHm(new Date(ms).toISOString(), tz);
-    xLabels.push(`<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : (i === 3 ? 'end' : 'middle')}" class="fg-text">${esc(label)}</text>`);
+  if (!empty) {
+    for (let i = 0; i < 4; i += 1) {
+      const ms = tMin + (span * i) / 3;
+      const x = xOf(ms);
+      const label = mapHm(new Date(ms).toISOString(), tz);
+      xLabels.push(`<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : (i === 3 ? 'end' : 'middle')}" class="fg-text">${esc(label)}</text>`);
+    }
   }
-  return `<div class="fr-graph">
+  return `<div class="fr-graph${empty ? ' fr-graph-empty-state' : ''}">
     <div class="fr-graph-legend"><span><i class="fg-dot fg-dot-alt"></i>Altitude ft</span><span><i class="fg-dot fg-dot-gs"></i>Speed kt</span></div>
     <svg class="fr-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitude and speed over time">
       ${grid.join('')}
       ${altArea ? `<path d="${altArea}" class="fg-area"/>` : ''}
-      ${altPts.length ? `<path d="${altLine}" class="fg-alt-line"/>` : ''}
-      ${gsPts.length ? `<path d="${gsLine}" class="fg-gs-line"/>` : ''}
+      ${altLine ? `<path d="${altLine}" class="fg-alt-line"/>` : ''}
+      ${gsLine ? `<path d="${gsLine}" class="fg-gs-line"/>` : ''}
       ${xLabels.join('')}
     </svg>
+    ${empty ? '<div class="fr-graph-empty">Waiting for live altitude/speed samples\u2026</div>' : ''}
   </div>`;
 }
 
@@ -12053,9 +12058,13 @@ function renderLiveMapSelected() {
   const gates = f.gates || {};
   const depGate = String(gates.departure || '').trim();
   const arrGate = String(gates.arrival || '').trim();
-  const altFt = Number.isFinite(Number(a.alt_ft)) ? Number(a.alt_ft) : Number(pos.alt_ft);
+  const altRaw = a.alt_ft != null && a.alt_ft !== '' ? a.alt_ft : pos.alt_ft;
+  const altNum = altRaw != null && altRaw !== '' ? Number(altRaw) : NaN;
+  const altFt = Number.isFinite(altNum) ? altNum : NaN;
   const altTxt = Number.isFinite(altFt) && altFt >= 0 ? `${Math.round(altFt).toLocaleString('en-US')} ft` : 'N/A';
-  const gs = Number.isFinite(Number(a.gs_kt)) ? Number(a.gs_kt) : Number(pos.gs_kt);
+  const gsRaw = a.gs_kt != null && a.gs_kt !== '' ? a.gs_kt : pos.gs_kt;
+  const gsNum = gsRaw != null && gsRaw !== '' ? Number(gsRaw) : NaN;
+  const gs = Number.isFinite(gsNum) ? gsNum : NaN;
   const gsTxt = Number.isFinite(gs) && gs >= 0 ? `${Math.round(gs)} kt` : 'N/A';
   const squawk = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
   const origCity = String(o?.city || o?.name || '').toUpperCase();

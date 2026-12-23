@@ -110,6 +110,10 @@ def _match_flight(
             return True
         return _window_gap(candidate, state_window) <= MATCH_TOLERANCE
 
+    state_reg = str(state.reg or "").strip().upper()
+    ac_reg = str(aircraft.get("reg") or "").strip().upper()
+    reg_mismatch = bool(state_reg and ac_reg and state_reg != ac_reg)
+
     if state.callsign:
         wanted = state.callsign.strip().upper()
         hits = [
@@ -126,11 +130,18 @@ def _match_flight(
             hits = [
                 c
                 for c in candidates
-                if digits in "".join(ch for ch in (c.get("flight_number") or "") if ch.isdigit())
+                if (digits == "".join(ch for ch in (c.get("flight_number") or "") if ch.isdigit())
+                    if reg_mismatch else
+                    digits in "".join(ch for ch in (c.get("flight_number") or "") if ch.isdigit()))
                 and compatible(c)
             ]
             if hits:
                 return _pick_candidate(hits, state_window, now)
+
+    # A state from a different registration (the pilot's own sim livery/airframe) must
+    # never fall through to the blind active-window fallback: it needs an explicit match.
+    if reg_mismatch:
+        return None
 
     # No identity in the feed: only match if exactly one flight is in its active window.
     active = []

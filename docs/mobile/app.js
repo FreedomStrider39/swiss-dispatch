@@ -1102,14 +1102,26 @@
     if (Number.isFinite(wd) && Math.abs(wd) >= 3) parts.push(`${wd > 0 ? 'tailwind' : 'headwind'} ${Math.abs(Math.round(wd))} kt vs plan`);
     return parts.join(' · ');
   }
-  function countdownRemainingHtml(f, now, schedMs, extraClass = '') {
+  function countdownRemainingHtml(f, now, schedMs, { primary = false } = {}) {
     const t = f.track || {};
     const fc = f.forecast || {};
     let etaMs = Number(fc.etaMs);
     if (!Number.isFinite(etaMs)) etaMs = schedMs;
     const arrived = f.status === 'completed' || Boolean(t.on_utc) || Boolean(t.in_utc);
     const remMs = arrived ? 0 : Math.max(0, etaMs - now);
-    return `<div class="countdown-secondary${extraClass ? ' ' + extraClass : ''}"><div class="countdown-label">Flight time remaining</div><div class="countdown">${esc(fmtDuration(remMs))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
+    const cls = primary ? 'countdown-main-flight' : 'countdown-secondary';
+    return `<div class="${cls}"><div class="countdown-label">Flight time remaining</div><div class="countdown">${esc(fmtDuration(remMs))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
+  }
+  function scheduledOnBlocksHtml(f, now) {
+    const schedMs = Date.parse(f.eta_utc || '');
+    const schedDelta = Number.isFinite(schedMs) ? schedMs - now : NaN;
+    const schedLabel = !Number.isFinite(schedDelta) ? 'Scheduled on-blocks in'
+      : (schedDelta >= 0 ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue');
+    const schedVal = Number.isFinite(schedDelta) ? fmtDuration(Math.abs(schedDelta)) : '--';
+    const sub = Number.isFinite(schedMs)
+      ? `Scheduled ETA ${esc(fmtMs(schedMs))} ? ${esc(fmtMsLocal(schedMs, f.dest && f.dest.tz))}`
+      : 'On-blocks schedule unavailable';
+    return `<div class="countdown-secondary"><div class="countdown-label">${schedLabel}</div><div class="countdown">${esc(schedVal)}</div><div class="countdown-sub">${esc(sub)}</div></div>`;
   }
   function countdownBlock(f) {
     const now = Date.now();
@@ -1126,26 +1138,18 @@
       const etd = Date.parse(f.etd_utc || '');
       const diff = etd - now;
       const late = diff < 0;
-      const sub = f.status === 'live' ? 'Boarding / ground operations' : 'Scheduled departure';
-      const main = `<div class="countdown-label">${late ? 'ETD passed by' : (f.status === 'live' ? 'Off-blocks in' : 'Departure in')}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
-      if (f.status !== 'live') return main;
-      const schedMs = Date.parse(f.eta_utc || '');
-      const schedText = Number.isFinite(schedMs)
-        ? `<div class="countdown-secondary"><div class="countdown-label">${schedMs >= now ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue'}</div><div class="countdown">${esc(fmtDuration(Math.abs(schedMs - now)))}</div><div class="countdown-sub">Scheduled ETA ${esc(fmtMs(schedMs))} · ${esc(fmtMsLocal(schedMs, f.dest && f.dest.tz))}</div></div>`
-        : '';
-      return main + schedText + countdownRemainingHtml(f, now, schedMs, 'countdown-secondary-tight');
+      if (f.status === 'live') {
+        const schedMs = Date.parse(f.eta_utc || '');
+        return countdownRemainingHtml(f, now, schedMs, { primary: true }) + scheduledOnBlocksHtml(f, now);
+      }
+      const sub = 'Scheduled departure';
+      return `<div class="countdown-label">${late ? 'ETD passed by' : 'Departure in'}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} ? ETD ${esc(fmtZ(f.etd_utc))} ? ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
     }
     const schedMs = Date.parse(f.eta_utc || '');
     const fallbackMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : schedMs;
-    const schedDelta = Number.isFinite(schedMs) ? schedMs - now : NaN;
-    const schedLabel = !Number.isFinite(schedDelta) ? 'Scheduled on-blocks in'
-      : (schedDelta >= 0 ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue');
-    const schedVal = Number.isFinite(schedDelta) ? fmtDuration(Math.abs(schedDelta)) : '--';
-    const schedSub = Number.isFinite(schedMs)
-      ? `Scheduled ETA ${fmtMs(schedMs)} · ${fmtMsLocal(schedMs, f.dest && f.dest.tz)}${fc.todPassed ? ' · TOD passed' : ''}`
-      : 'On-blocks schedule unavailable';
-    return `<div class="countdown-label">${schedLabel}</div><div class="countdown">${esc(schedVal)}</div><div class="countdown-sub">${esc(schedSub)}</div>` + countdownRemainingHtml(f, now, fallbackMs);
+    return countdownRemainingHtml(f, now, fallbackMs, { primary: true }) + scheduledOnBlocksHtml(f, now);
   }
+
   function todayOpsHtml() {
     const mine = ownFlights().filter((f) => f.status !== 'cancelled');
     const todayKey = new Date().toDateString();
@@ -2368,61 +2372,64 @@
     return frDropHtml('more', `More ${flightNo} information`, body, state.mapDropOpen?.more === true);
   }
   function frGraphSvg(points, tz) {
-    const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
-    let pts = (Array.isArray(points) ? points : [])
-      .map((p) => ({ ms: Date.parse(p && p.t ? p.t : ''), alt: num(p && p.alt_ft), gs: num(p && p.gs_kt) }))
-      .filter((p) => Number.isFinite(p.ms) && (Number.isFinite(p.alt) || Number.isFinite(p.gs)))
-      .sort((a, b) => a.ms - b.ms);
-    if (pts.length < 2) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
-    if (pts.length > 120) {
-      const stride = Math.ceil(pts.length / 120);
-      const keep = [];
-      for (let i = 0; i < pts.length; i += stride) keep.push(pts[i]);
-      if (keep[keep.length - 1] !== pts[pts.length - 1]) keep.push(pts[pts.length - 1]);
-      pts = keep;
-    }
-    const altPts = pts.filter((p) => Number.isFinite(p.alt));
-    const gsPts = pts.filter((p) => Number.isFinite(p.gs));
-    if (!altPts.length && !gsPts.length) return '<div class="fr-graph-empty">No altitude/speed samples recorded yet for this flight.</div>';
-    const W = 360, H = 190, ml = 38, mr = 38, mt = 10, mb = 24;
-    const plotW = W - ml - mr, plotH = H - mt - mb;
-    const tMin = pts[0].ms, tMax = pts[pts.length - 1].ms, span = Math.max(1, tMax - tMin);
-    const altMax = Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
-    const gsMax = Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
-    const xOf = (ms) => ml + ((ms - tMin) / span) * plotW;
-    const yAlt = (v) => mt + plotH - Math.max(0, Math.min(1, v / altMax)) * plotH;
-    const yGs = (v) => mt + plotH - Math.max(0, Math.min(1, v / gsMax)) * plotH;
-    const altLine = altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ');
-    const gsLine = gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ');
-    const altArea = altPts.length
-      ? `${altLine} L${xOf(altPts[altPts.length - 1].ms).toFixed(1)},${(mt + plotH).toFixed(1)} L${xOf(altPts[0].ms).toFixed(1)},${(mt + plotH).toFixed(1)} Z`
-      : '';
-    const grid = [];
-    for (let i = 0; i <= 3; i += 1) {
-      const y = mt + (plotH * i) / 3;
-      grid.push(`<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W - mr}" y2="${y.toFixed(1)}" class="fg-grid"/>`);
-      grid.push(`<text x="${ml - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="fg-text">${Math.round(altMax * (1 - i / 3)).toLocaleString('en-US')}</text>`);
-      grid.push(`<text x="${W - mr + 6}" y="${(y + 3).toFixed(1)}" text-anchor="start" class="fg-text">${Math.round(gsMax * (1 - i / 3))}</text>`);
-    }
-    const xLabels = [];
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  let pts = (Array.isArray(points) ? points : [])
+    .map((p) => ({ ms: Date.parse(p && p.t ? p.t : ''), alt: num(p && p.alt_ft), gs: num(p && p.gs_kt) }))
+    .filter((p) => Number.isFinite(p.ms) && (Number.isFinite(p.alt) || Number.isFinite(p.gs)))
+    .sort((a, b) => a.ms - b.ms);
+  if (pts.length > 120) {
+    const stride = Math.ceil(pts.length / 120);
+    const keep = [];
+    for (let i = 0; i < pts.length; i += stride) keep.push(pts[i]);
+    if (keep[keep.length - 1] !== pts[pts.length - 1]) keep.push(pts[pts.length - 1]);
+    pts = keep;
+  }
+  const altPts = pts.filter((p) => Number.isFinite(p.alt));
+  const gsPts = pts.filter((p) => Number.isFinite(p.gs));
+  const empty = pts.length < 2 || (!altPts.length && !gsPts.length);
+  const W = 360, H = 190, ml = 38, mr = 38, mt = 10, mb = 24;
+  const plotW = W - ml - mr, plotH = H - mt - mb;
+  const tMin = empty ? 0 : pts[0].ms, tMax = empty ? 1 : pts[pts.length - 1].ms, span = Math.max(1, tMax - tMin);
+  const altMax = empty ? 40000 : Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
+  const gsMax = empty ? 500 : Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
+  const xOf = (ms) => ml + ((ms - tMin) / span) * plotW;
+  const yAlt = (v) => mt + plotH - Math.max(0, Math.min(1, v / altMax)) * plotH;
+  const yGs = (v) => mt + plotH - Math.max(0, Math.min(1, v / gsMax)) * plotH;
+  const altLine = empty ? '' : altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ');
+  const gsLine = empty ? '' : gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ');
+  const altArea = !empty && altPts.length
+    ? `${altLine} L${xOf(altPts[altPts.length - 1].ms).toFixed(1)},${(mt + plotH).toFixed(1)} L${xOf(altPts[0].ms).toFixed(1)},${(mt + plotH).toFixed(1)} Z`
+    : '';
+  const grid = [];
+  for (let i = 0; i <= 3; i += 1) {
+    const y = mt + (plotH * i) / 3;
+    grid.push(`<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W - mr}" y2="${y.toFixed(1)}" class="fg-grid"/>`);
+    grid.push(`<text x="${ml - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="fg-text">${Math.round(altMax * (1 - i / 3)).toLocaleString('en-US')}</text>`);
+    grid.push(`<text x="${W - mr + 6}" y="${(y + 3).toFixed(1)}" text-anchor="start" class="fg-text">${Math.round(gsMax * (1 - i / 3))}</text>`);
+  }
+  const xLabels = [];
+  if (!empty) {
     for (let i = 0; i < 4; i += 1) {
       const ms = tMin + (span * i) / 3;
       const x = xOf(ms);
       const label = mapHm(new Date(ms).toISOString(), tz);
       xLabels.push(`<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : (i === 3 ? 'end' : 'middle')}" class="fg-text">${esc(label)}</text>`);
     }
-    return `<div class="fr-graph">
-      <div class="fr-graph-legend"><span><i class="fg-dot fg-dot-alt"></i>Altitude ft</span><span><i class="fg-dot fg-dot-gs"></i>Speed kt</span></div>
-      <svg class="fr-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitude and speed over time">
-        ${grid.join('')}
-        ${altArea ? `<path d="${altArea}" class="fg-area"/>` : ''}
-        ${altPts.length ? `<path d="${altLine}" class="fg-alt-line"/>` : ''}
-        ${gsPts.length ? `<path d="${gsLine}" class="fg-gs-line"/>` : ''}
-        ${xLabels.join('')}
-      </svg>
-    </div>`;
   }
-  function mapCardHtml(f) {
+  return `<div class="fr-graph${empty ? ' fr-graph-empty-state' : ''}">
+    <div class="fr-graph-legend"><span><i class="fg-dot fg-dot-alt"></i>Altitude ft</span><span><i class="fg-dot fg-dot-gs"></i>Speed kt</span></div>
+    <svg class="fr-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitude and speed over time">
+      ${grid.join('')}
+      ${altArea ? `<path d="${altArea}" class="fg-area"/>` : ''}
+      ${altLine ? `<path d="${altLine}" class="fg-alt-line"/>` : ''}
+      ${gsLine ? `<path d="${gsLine}" class="fg-gs-line"/>` : ''}
+      ${xLabels.join('')}
+    </svg>
+    ${empty ? '<div class="fr-graph-empty">Waiting for live altitude/speed samples\u2026</div>' : ''}
+  </div>`;
+}
+
+function mapCardHtml(f) {
     const fc = f.forecast || {};
     const timing = f.timing || {};
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));

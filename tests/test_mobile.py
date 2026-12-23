@@ -532,3 +532,30 @@ def test_mobile_progress_is_full_when_landed_even_if_deboarding_keeps_flight_liv
     assert mf["progress"] == 1.0
     assert mf["forecast"]["completed"] is True
     assert mf["forecast"]["totalNm"] == 133
+
+
+def test_elevatex_user_state_can_match_when_sim_registration_differs():
+    from app.tracking.elevatex import normalize_payload
+
+    payload = [{
+        "userId": "uid-1",
+        "user": {"userId": "uid-1", "username": "SierraEcho_"},
+        "aircraftRegistration": "HB-JCS",
+        "callsign": "SWR3AG",
+        "flightNumber": "LX758",
+        "completed": False,
+        "aobt": "2027-06-15T04:30:00Z",
+        "atot": "2027-06-15T04:45:00Z",
+        "position": {
+            "latitude": 47.37, "longitude": 7.65, "altitude": 6500.0,
+            "groundSpeed": 170.0, "verticalSpeed": 0, "heading": 300.0,
+        },
+    }]
+    states = normalize_payload(
+        payload, {"reg": "HB-JCO"}, "SierraEcho_", allow_reg_mismatch=True
+    )
+    assert len(states) == 1
+    assert states[0].reg == "HB-JCS"
+    assert states[0].flight_number == "LX758"
+    assert states[0].alt_ft and states[0].ground_speed_kt
+    assert normalize_payload(payload, {"reg": "HB-JCO"}, "someone_else") == []

@@ -164,3 +164,21 @@ def test_mobile_flight_falls_back_to_ofp_briefing_for_level_and_alternate():
     assert snap["flight_level"] == "FL350"
     assert snap["alternate"] == "EDDH"
     assert snap["route"] == "DEGES1S DEGES Z2 EDDB"
+
+
+def test_stale_in_block_flight_without_deboarding_completion_auto_completes():
+    from datetime import datetime, timezone
+
+    from app.services import flights as flights_service
+
+    record = {
+        "etd_utc": "2027-06-15T04:30:00Z",
+        "eta_utc": "2027-06-15T06:00:00Z",
+        "actual_in_utc": "2027-06-15T06:08:00Z",
+        "deboarding_required": 1,
+        "deboarding_done_utc": None,
+    }
+    recent = datetime(2027, 6, 15, 6, 20, tzinfo=timezone.utc)
+    stale = datetime(2027, 6, 15, 7, 0, tzinfo=timezone.utc)
+    assert flights_service._flight_status(recent, record) == "live"
+    assert flights_service._flight_status(stale, record) == "completed"
