@@ -8157,25 +8157,24 @@ function tickCountdowns() {
       }
     }
 
-    // A completed flight stops counting up: the card reads STATUS · COMPLETED / PROGRESS · DONE.
-    // A cancelled flight reads FLIGHT · CANCELLED. Once live/left blocks the big countdown is
-    // FLIGHT TIME REMAINING and the smaller one is the scheduled on-blocks countdown.
+    // A completed flight stops counting up: the card reads STATUS / COMPLETED / PROGRESS / DONE.
+    // A cancelled flight reads FLIGHT / CANCELLED. Once live/left blocks the big countdown is
+    // FLIGHT TIME REMAINING (or ESTIMATED FLIGHT TIME on the ground); before departure it is
+    // the OFF-BLOCKS countdown. No scheduled arrival countdown is shown.
     if (cdEl) {
       cdEl.classList.toggle('is-text', completed || cancelled);
       if (completed) cdEl.textContent = 'COMPLETED';
       else if (cancelled) cdEl.textContent = 'CANCELLED';
       else if (primaryIsFlightTime) cdEl.textContent = Number.isFinite(flightRemMs) ? fmtDur(flightRemMs) : '--:--:--';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) cdEl.textContent = fmtDur(etd - now);
-      else if (now < eta) cdEl.textContent = fmtDur(eta - now);
-      else cdEl.textContent = `+${fmtDur(now - eta)}`;
+      else cdEl.textContent = `+${fmtDur(Math.max(0, now - etd))}`;
     }
     if (labelEl) {
       if (completed) labelEl.textContent = 'STATUS';
       else if (cancelled) labelEl.textContent = 'FLIGHT';
       else if (primaryIsFlightTime) labelEl.textContent = airborneNow ? 'FLIGHT TIME REMAINING' : 'ESTIMATED FLIGHT TIME';
       else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
-      else if (now < eta) labelEl.textContent = 'SCHEDULED ON-BLOCKS IN';
-      else labelEl.textContent = 'SCHEDULED ON-BLOCKS OVERDUE';
+      else labelEl.textContent = 'OFF-BLOCKS OVERDUE';
     }
 
     // Milestones are never struck out just because the clock passed them: the OFP one is

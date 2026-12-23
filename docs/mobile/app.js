@@ -1144,17 +1144,6 @@
     const cls = primary ? 'countdown-main-flight' : 'countdown-secondary';
     return `<div class="${cls}"><div class="countdown-label">Flight time remaining</div><div class="countdown">${esc(fmtDuration(remMs))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
   }
-  function scheduledOnBlocksHtml(f, now) {
-    const schedMs = Date.parse(f.eta_utc || '');
-    const schedDelta = Number.isFinite(schedMs) ? schedMs - now : NaN;
-    const schedLabel = !Number.isFinite(schedDelta) ? 'Scheduled on-blocks in'
-      : (schedDelta >= 0 ? 'Scheduled on-blocks in' : 'Scheduled on-blocks overdue');
-    const schedVal = Number.isFinite(schedDelta) ? fmtDuration(Math.abs(schedDelta)) : '--';
-    const sub = Number.isFinite(schedMs)
-      ? `Scheduled ETA ${esc(fmtMs(schedMs))} ? ${esc(fmtMsLocal(schedMs, f.dest && f.dest.tz))}`
-      : 'On-blocks schedule unavailable';
-    return `<div class="countdown-secondary"><div class="countdown-label">${schedLabel}</div><div class="countdown">${esc(schedVal)}</div><div class="countdown-sub">${esc(sub)}</div></div>`;
-  }
   function countdownBlock(f) {
     const now = Date.now();
     const t = f.track || {};
