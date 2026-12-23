@@ -57,6 +57,15 @@ _AIRPORT_EXTRA_COLUMNS = (
 
 _AIRCRAFT_EXTRA_COLUMNS = (("category", "TEXT NOT NULL DEFAULT 'medium'"),)
 
+_TRACK_EXTRA_COLUMNS = (
+    ("speed_kt", "REAL"),
+    ("vs_fpm", "REAL"),
+    ("heading_deg", "REAL"),
+    ("wind_dir_deg", "REAL"),
+    ("wind_speed_kt", "REAL"),
+    ("oat_c", "REAL"),
+)
+
 
 def _ensure_columns(conn: sqlite3.Connection) -> None:
     columns = {record[1] for record in conn.execute("PRAGMA table_info(flight)")}
@@ -79,6 +88,10 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
     for name, ddl in _AIRCRAFT_EXTRA_COLUMNS:
         if name not in aircraft_columns:
             conn.execute(f"ALTER TABLE aircraft ADD COLUMN {name} {ddl}")
+    track_columns = {record[1] for record in conn.execute("PRAGMA table_info(track_snapshot)")}
+    for name, ddl in _TRACK_EXTRA_COLUMNS:
+        if name not in track_columns:
+            conn.execute(f"ALTER TABLE track_snapshot ADD COLUMN {name} {ddl}")
 
 
 def connect() -> sqlite3.Connection:

@@ -216,8 +216,9 @@ def apply_state(
     conn.execute(
         """INSERT INTO track_snapshot
            (aircraft_id, flight_id, source, observed_at, status,
-            out_utc, off_utc, on_utc, in_utc, lat, lon, alt_ft, on_ground, delay_min, raw_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            out_utc, off_utc, on_utc, in_utc, lat, lon, alt_ft, on_ground, delay_min,
+            speed_kt, vs_fpm, heading_deg, wind_dir_deg, wind_speed_kt, oat_c, raw_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             aircraft["id"],
             flight["id"],
@@ -233,6 +234,12 @@ def apply_state(
             state.alt_ft,
             None if state.on_ground is None else int(state.on_ground),
             state.delay_min,
+            state.ground_speed_kt,
+            state.vertical_speed_fpm,
+            state.heading_deg,
+            state.wind_dir_deg,
+            state.wind_speed_kt,
+            state.temperature_c,
             json.dumps(state.raw) if state.raw else None,
         ),
     )

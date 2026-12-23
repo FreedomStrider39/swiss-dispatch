@@ -164,6 +164,12 @@ CREATE TABLE IF NOT EXISTS track_snapshot (
     alt_ft      INTEGER,
     on_ground   INTEGER,
     delay_min   INTEGER,
+    speed_kt    REAL,
+    vs_fpm      REAL,
+    heading_deg REAL,
+    wind_dir_deg REAL,
+    wind_speed_kt REAL,
+    oat_c       REAL,
     raw_json    TEXT
 );
 

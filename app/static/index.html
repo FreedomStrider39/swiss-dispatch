@@ -338,6 +338,13 @@
       </div>
     </section>
 
+    <!-- ============================== FLIGHT RECAP (completed flights) ============================== -->
+    <section id="tab-recap" class="tab-panel" role="tabpanel" aria-label="Flight recap">
+      <div class="page-wrap recap-wrap" id="recap-page">
+        <div class="empty">Select a completed flight from Flights or My schedule to view its recap.</div>
+      </div>
+    </section>
+
     <!-- ============================== MY SCHEDULE ============================== -->
     <section id="tab-myschedule" class="tab-panel" role="tabpanel" aria-labelledby="nav-myschedule">
       <div class="page-wrap myschedule-wrap" id="myschedule-page"><div class="empty">Loading…</div></div>
@@ -403,41 +410,13 @@
       <header class="modal-head">
         <div>
           <h2 id="settings-title">Settings</h2>
-          <p class="muted small">IDs and keys are stored locally in <code>dispatch.db</code>. Leave a field blank to use <code>.env</code> or the default.</p>
+          <p class="muted small">Your name, date of birth, photo and SimBrief Pilot ID are in your Pilot profile (click your name in the top bar). Tracker IDs, keys and app options stay here and are stored locally in <code>dispatch.db</code>.</p>
         </div>
         <button type="button" id="settings-close" class="btn ghost icon-btn" aria-label="Close settings">✕</button>
       </header>
       <form id="settings-form" class="settings-form" autocomplete="off">
-        <fieldset id="settings-profile-fieldset" class="hidden">
-          <legend>Pilot profile · Supabase</legend>
-          <div class="auth-profile-row">
-            <div>
-              <strong id="settings-profile-name">—</strong>
-              <small id="settings-profile-email" class="muted"></small>
-            </div>
-            <button type="button" id="signout-btn" class="btn small ghost danger">Sign out</button>
-          </div>
-          <small class="muted">Flights you file are tagged with your pilot profile and shared with all pilots in the fleet. Click your name in the top bar to open your pilot identity card and edit your full name, date of birth, photo and SimBrief Pilot ID.</small>
-        </fieldset>
-
         <fieldset>
-          <legend>Pilot</legend>
-          <label>Display name
-            <input name="pilot_name" type="text" maxlength="40" spellcheck="false" placeholder="e.g. Alex" />
-            <small class="muted">Shown on the Home page as “Welcome, …”. Defaults to your computer user name.</small>
-          </label>
-        </fieldset>
-
-        <fieldset>
-          <legend>SimBrief · import &amp; OFP</legend>
-          <label>SimBrief Pilot ID
-            <input name="simbrief_user" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456" />
-            <small class="muted">Used to import your latest SimBrief OFP on the Flight Plan tab and for the OFP fetch link.</small>
-          </label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Flight tracking</legend>
+          <legend>Flight tracking · Volanta &amp; ElevateX</legend>
           <small class="muted">Choose which tracker follows your own sim flight. It reports actual times (AOBT, ATOT, ALDT, AIBT), position and status; an actual in-block revises the next flight's ETD automatically.</small>
           <label>Tracker
             <select name="tracker" id="settings-tracker">

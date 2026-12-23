@@ -28,6 +28,7 @@ from .services import discord_rpc as discord_rpc_service
 from .services import flights as flights_service
 from .services import metar as metar_service
 from .services import mobile as mobile_service
+from .services import recap as recap_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
@@ -989,20 +990,41 @@ def get_one_flight(flight_id: int, at: str | None = None) -> dict:
 
 @app.get("/api/flights/{flight_id}/track")
 def get_flight_track(flight_id: int, limit: int = 5000) -> dict:
-    """Chronological tracker snapshots for one flight (used for the altitude-coloured trail)."""
+    """Chronological tracker snapshots for one flight (map trail + recap chart)."""
     with session() as conn:
         if not row(conn, "SELECT id FROM flight WHERE id = ?", (flight_id,)):
             raise HTTPException(status_code=404, detail="Flight not found")
-        points = rows(
-            conn,
-            """SELECT observed_at AS t, lat, lon, alt_ft, status
-               FROM track_snapshot
-               WHERE flight_id = ? AND lat IS NOT NULL AND lon IS NOT NULL
-               ORDER BY observed_at ASC, id ASC
-               LIMIT ?""",
-            (flight_id, max(1, min(int(limit), 20000))),
-        )
+        points = [
+            point for point in recap_service.track_points(conn, flight_id, limit)
+            if point.get("lat") is not None and point.get("lon") is not None
+        ]
     return {"flight_id": flight_id, "count": len(points), "points": points}
+
+
+@app.get("/api/flights/{flight_id}/recap")
+def get_flight_recap(flight_id: int, at: str | None = None) -> dict:
+    """Completed-flight recap payload: flight details, track samples and landing stats."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            return recap_service.recap_payload(conn, flight_id, clock)
+    except LookupError as exc:
+        raise _http(exc) from exc
+
+
+@app.post("/api/flights/{flight_id}/complete")
+def complete_flight(flight_id: int, at: str | None = None) -> dict:
+    """Complete a landed flight now instead of waiting for GSX deboarding."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            _cloud_pre(conn)
+            _assert_flight_owner(conn, flight_id)
+            result = recap_service.complete_flight(conn, flight_id, clock)
+            result["cloud_error"] = _cloud_post(conn)
+            return result
+    except (LookupError, ValueError) as exc:
+        raise _http(exc) from exc
 
 
 @app.patch("/api/flights/{flight_id}")

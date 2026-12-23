@@ -3,7 +3,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-const TAB_IDS = ['home', 'rotation', 'myflight', 'myschedule', 'flightplan', 'fleet'];
+const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'flightplan', 'fleet'];
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
@@ -201,6 +201,10 @@ const state = {
   simbriefGenTimer: null,
   ofpImportNotice: null, // {fid, ok, text} confirmation/error shown by the SimBrief import buttons
   watchTab: 'live',     // Flights tracker detail tab: live | weather
+  recapId: null,        // Completed flight shown on the Flight recap page
+  recapReturnTab: 'rotation',
+  recapCache: {},       // flight id -> { at, data } for /api/flights/{id}/recap
+  recapLoading: {},
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
   myFlightId: null,     // selected flight on the My flight page
@@ -565,6 +569,14 @@ function setTab(tab, { push = true } = {}) {
   if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
   if (tab === 'rotation') { renderChain(); renderWatch(); }
   if (tab === 'myflight') renderMyFlightPage();
+  if (tab === 'recap') {
+    const rf = state.recapId ? findFlight(state.recapId) : null;
+    if (!rf || rf.status !== 'completed') {
+      if (changed) setTab(state.recapReturnTab || 'rotation', { push });
+      return;
+    }
+    renderRecapPage();
+  }
   if (tab === 'myschedule') renderMySchedulePage();
   if (tab === 'fleet') renderFleet();
   if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
@@ -2365,6 +2377,12 @@ function withEffectiveStatus(f) {
 
 // True only while a live flight is actually in the air. A live flight that has
 // already landed / is waiting at the stand for deboarding is ON STAND, not IN FLIGHT.
+function flightHasLanded(f) {
+  const t = (f && f.track) || {};
+  const status = String(t.status || '').toLowerCase();
+  return Boolean(f && (t.on_utc || t.in_utc || ['landed', 'in_block'].includes(status)));
+}
+
 function flightIsAirborne(f) {
   if (!f || f.status !== 'live') return false;
   const t = f.track || {};
@@ -3036,6 +3054,7 @@ function renderRow(f) {
         </div>
         <div class="leg-sub">
           ${statusTimingPill(f)}
+          <span class="leg-pilot"><i>Pilot</i> ${esc(flightPilotName(f))}</span>
           ${gateText}
         </div>
         ${cancelled ? '' : `
@@ -3555,6 +3574,103 @@ function renderFlightDataCard(f) {
         ${altCell}${elevCell}${spdCell}${vsCell}
         ${hdgCell}${windCell}${oatCell}${sqkCell}
       </div>
+    </section>`;
+}
+
+/* Clean, flat Live tab block: actual OOOI times + live telemetry in one place.
+   Completed flights never show live altitude/speed/etc — those fields read N/A. */
+function renderLiveDataCard(f) {
+  const t = f.track || {};
+  const pos = t.position || {};
+  const done = f.status === 'completed';
+  const num = (value) => (value === null || value === undefined || value === '' ? NaN : Number(value));
+  const known = {
+    AOBT: [t.out_utc, f.origin.tz || 'UTC', 'Actual off-blocks'],
+    ATOT: [t.off_utc, f.origin.tz || 'UTC', 'Actual take-off'],
+    ALDT: [t.on_utc, f.dest.tz || 'UTC', 'Actual landing'],
+    AIBT: [t.in_utc, f.dest.tz || 'UTC', 'Actual in-block'],
+  };
+  const hasTimes = Object.values(known).some(([v]) => v);
+  const posBits = [];
+  if (!done && pos.lat != null && pos.lon != null) {
+    posBits.push(`${Number(pos.lat).toFixed(2)}, ${Number(pos.lon).toFixed(2)}`);
+  }
+  if (!done && pos.on_ground != null) posBits.push(pos.on_ground ? 'ON GROUND' : 'AIRBORNE');
+  const effStatus = t.in_utc ? 'in_block' : t.status;
+  const status = effStatus ? (TRACK_STATUS_LABEL[effStatus] || effStatus) : null;
+  const cls = done ? 'green' : (effStatus === 'in_block' ? 'green' : (effStatus && effStatus !== 'scheduled' ? 'red' : 'dim'));
+  const observed = t.updated_at ? `observed ${fmtClockUtc(t.updated_at)}Z` : 'no observation yet';
+  const hasData = done || hasTimes || posBits.length > 0 || (t.status && t.status !== 'scheduled');
+  if (!hasData) return '';
+
+  const timesHtml = ['AOBT', 'ATOT', 'ALDT', 'AIBT'].map((code) => {
+    const [raw, tz, title] = known[code];
+    const big = raw ? showTime(raw, tz) : 'N/A';
+    const small = raw ? (isZuluMode() ? `${fmtTime(raw, tz)} ${tz === (f.origin.tz || 'UTC') ? 'origin' : 'dest'} LT` : fmtZulu(raw)) : '';
+    return `
+      <div class="lv-time${raw ? '' : ' is-na'}" title="${esc(title)}">
+        <span class="lv-label">${code}</span>
+        <strong class="mono">${esc(big)}</strong>
+        <small class="mono">${esc(small)}</small>
+      </div>`;
+  }).join('');
+
+  const fmt = (v, digits = 0) => Number(v).toLocaleString('en-US', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+  const withUnit = (value, unit) => `${esc(value)} <small>${esc(unit)}</small>`;
+  const val = (v) => (done ? NaN : num(v));
+  const altFt = val(pos.alt_ft);
+  const elevFt = val(f?.[flightIsAirborne(f) || done ? 'arrival_briefing' : 'departure_briefing']?.airport?.elevation_ft);
+  const elevLabel = (flightIsAirborne(f) || done) ? 'ELEV · DEST' : 'ELEV · DEP';
+  const gsKt = val(pos.gs_kt);
+  const vsFpm = val(pos.vs_fpm);
+  const hdg = val(pos.hdg);
+  const windDir = val(pos.wind_dir);
+  const windKt = val(pos.wind_kt);
+  const oatC = val(pos.oat_c);
+  const xpdr = !done && pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : '';
+
+  const cell = (label, title, html) => `
+      <div class="lv-cell${html ? '' : ' is-na'}" title="${esc(title)}">
+        <span class="lv-label">${esc(label)}</span>
+        <span class="lv-val mono">${html || 'N/A'}</span>
+      </div>`;
+  const altHtml = Number.isFinite(altFt) ? withUnit(fmt(altFt), 'ft') : '';
+  const elevHtml = Number.isFinite(elevFt) ? withUnit(fmt(elevFt), 'ft') : '';
+  const spdHtml = Number.isFinite(gsKt) ? withUnit(fmt(gsKt), 'kt') : '';
+  const vsHtml = Number.isFinite(vsFpm) ? withUnit(`${vsFpm > 0 ? '+' : ''}${fmt(vsFpm)}`, 'fpm') : '';
+  const hdgHtml = Number.isFinite(hdg) ? `${String(Math.round(hdg) % 360).padStart(3, '0')}°` : '';
+  const windHtml = (Number.isFinite(windDir) || Number.isFinite(windKt))
+    ? `${Number.isFinite(windDir) ? `${String(Math.round(windDir)).padStart(3, '0')}°` : 'N/A'} / ${Number.isFinite(windKt) ? Math.round(windKt) : 'N/A'} kt`
+    : '';
+  const oatHtml = Number.isFinite(oatC) ? `${oatC > 0 ? '+' : ''}${Math.round(oatC)} °C` : '';
+
+  return `
+    <section class="fcard lv-card" data-card="flight-data">
+      <header class="fcard-head">
+        <h4>Live data</h4>
+        <span class="badge ${cls}">${esc(done ? 'COMPLETED' : (status || 'no signal'))}</span>
+        <span class="fcard-meta">${esc(done ? 'flight finished' : `${t.source || trackerShortName()} · ${observed}`)}</span>
+      </header>
+      <div class="lv-sec">
+        <div class="lv-sec-title">Actual times</div>
+        <div class="lv-times">${timesHtml}</div>
+      </div>
+      <div class="lv-sec">
+        <div class="lv-sec-title">Telemetry${done ? ' · not available after landing' : ''}</div>
+        <div class="lv-grid">
+          ${cell('ALT', 'Live altitude (MSL)', altHtml)}
+          ${cell(elevLabel, 'Airport field elevation', elevHtml)}
+          ${cell('SPEED', 'Live ground speed', spdHtml)}
+          ${cell('V/S', 'Live vertical speed', vsHtml)}
+          ${cell('HDG', 'Heading as reported by the tracker', hdgHtml)}
+          ${cell('WIND', 'Wind at the aircraft (direction / speed)', windHtml)}
+          ${cell('OAT', 'Outside air temperature', oatHtml)}
+          ${cell('SQUAWK', 'Transponder squawk', xpdr)}
+        </div>
+      </div>
+      ${posBits.length ? `<div class="lv-pos mono">${esc(posBits.join(' · '))}</div>` : ''}
     </section>`;
 }
 
@@ -4496,7 +4612,7 @@ function renderReleaseModal(f) {
   const isOfp = state.releaseMode === 'ofp';
   const links = [];
   if (f.simbrief_url) {
-    links.push(`<a class="btn tiny ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open SimBrief in a new tab with this flight plan prefilled, to generate or refresh the OFP">Generate / refresh on SimBrief ↗</a>`);
+    links.push(`<a class="btn tiny ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open this flight's OFP on SimBrief">${f.ofp_plan ? 'Open OFP on SimBrief ↗' : 'Generate / refresh on SimBrief ↗'}</a>`);
   }
   const linkNote = isOfp
     ? 'This is the SimBrief OFP briefing. Use the tools to write on it — notes stay on this device.'
@@ -6396,19 +6512,28 @@ function renderReleaseCard(f) {
 
 function renderOfpLinks(f) {
   const links = [];
+  const plan = f.ofp_plan && typeof f.ofp_plan === 'object' ? f.ofp_plan : null;
+  const imported = Boolean(plan && (
+    (Array.isArray(plan.fixes) && plan.fixes.length > 1)
+    || plan.briefing || plan.perf || plan.freqs
+  ));
   if (f.ofp_url) {
     links.push(`<button type="button" class="btn small primary" data-ofp-open="${f.id}" title="Open the SimBrief OFP and briefing PDF inside Dispatch">Open OFP</button>`);
   } else {
     links.push('<span class="muted small">Set your SimBrief Pilot ID in Settings to open the OFP.</span>');
   }
+  const open = f.status !== 'completed' && f.status !== 'cancelled';
+  if (f.simbrief_url && open && imported) {
+    links.push(`<a class="btn small ghost" href="${esc(f.simbrief_url)}" target="_blank" rel="noopener" title="Open this flight's OFP on SimBrief">Open OFP on SimBrief ↗</a>`);
+  }
   const generating = Boolean(state.simbriefGen && Number(state.simbriefGen.fid) === Number(f.id));
-  if (f.simbrief_url && f.status !== 'completed' && f.status !== 'cancelled') {
+  if (f.simbrief_url && open && !imported) {
     links.push(generating
       ? `<button type="button" class="btn small ghost" disabled title="Waiting for the SimBrief OFP generated for this flight"><span class="spinner-dot"></span> Waiting for SimBrief OFP...</button>
          <button type="button" class="btn small ghost" data-cancel-simbrief-gen="${f.id}" title="Stop waiting for SimBrief">Cancel</button>`
       : `<button type="button" class="btn small primary" data-generate-simbrief="${f.id}" title="Open SimBrief prefilled, generate the OFP there and import it automatically into Dispatch">Generate OFP &amp; auto-import</button>`);
   }
-  if (f.status !== 'completed' && f.status !== 'cancelled') {
+  if (open && !imported) {
     links.push(`<button type="button" class="btn small ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight - updates only the route">Import SimBrief OFP</button>`);
   }
   const notice = state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id)
@@ -7026,6 +7151,8 @@ function renderMyFlightPage() {
   if (host.dataset.rendered === '1' && myFlightFormBusy()) return;
   const mine = myFlightsList();
   const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
+  const f = pickMyFlight();
+  const canCompleteNow = Boolean(f && f.status === 'live' && flightHasLanded(f));
   const head = `
     <header class="page-head mf-head">
       <div>
@@ -7033,8 +7160,10 @@ function renderMyFlightPage() {
         <h1>My flight</h1>
         <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
       </div>
+      <div class="mf-head-actions">
+        ${canCompleteNow ? `<button type="button" class="btn small green" data-complete-now="${f.id}" title="Complete this flight now instead of waiting for GSX deboarding — only available after landing is detected">Complete now</button>` : ''}
+      </div>
     </header>`;
-  const f = pickMyFlight();
   if (!f) {
     updateMyFlightRouteMap(null);
     host.innerHTML = `${head}<div class="empty">No upcoming flights.<br><span class="muted">Completed flights leave My flight - file your next flight plan on the Flight Plan tab.</span></div>`;
@@ -7304,7 +7433,308 @@ function updateMyFlightRouteMap(f) {
     MF_ROUTE_FITTED = true;
   }
 }
+/* ---------- Flight recap (completed flights, all pilots) ---------- */
+
+async function loadFlightRecap(id, { force = false } = {}) {
+  const key = String(id);
+  const cached = state.recapCache[key];
+  if (!force && cached && Date.now() - cached.at < 30000) return cached.data;
+  if (state.recapLoading[key]) return null;
+  state.recapLoading[key] = true;
+  try {
+    const data = await api(`/api/flights/${key}/recap`, { timeout: 20000 });
+    state.recapCache[key] = { at: Date.now(), data, error: '' };
+    if (state.activeTab === 'recap' && Number(state.recapId) === Number(id)) renderRecapPage();
+    return data;
+  } catch (e) {
+    state.recapCache[key] = { at: Date.now(), data: null, error: e.message || 'Could not load flight recap' };
+    if (state.activeTab === 'recap' && Number(state.recapId) === Number(id)) renderRecapPage();
+    return null;
+  } finally {
+    delete state.recapLoading[key];
+  }
+}
+
+function openFlightRecap(id, fromTab = null) {
+  const fid = Number(id);
+  const f = findFlight(fid);
+  if (!f || f.status !== 'completed') {
+    toast('Flight recap is available for completed flights only.');
+    return;
+  }
+  const from = fromTab || (state.activeTab !== 'recap' ? state.activeTab : state.recapReturnTab);
+  if (from && from !== 'recap') state.recapReturnTab = from;
+  state.recapId = fid;
+  setTab('recap');
+  loadFlightRecap(fid);
+}
+
+function recapSignedMin(min) {
+  if (min == null || !Number.isFinite(Number(min))) return 'N/A';
+  const n = Math.round(Number(min));
+  if (n === 0) return '0 min';
+  return `${n > 0 ? '+' : ''}${n} min`;
+}
+
+function recapWindHtml(wind) {
+  if (!wind || (wind.dir == null && wind.speed_kt == null)) return { value: 'N/A', sub: '' };
+  const dir = wind.dir != null ? `${String(Math.round(wind.dir) % 360).padStart(3, '0')}°` : 'N/A';
+  const spd = wind.speed_kt != null ? `${Math.round(wind.speed_kt)} kt` : 'N/A';
+  const sub = wind.source === 'tracker' ? 'recorded wind' : (wind.source === 'plan' ? 'planned wind' : '');
+  return { value: `${dir} / ${spd}`, sub };
+}
+
+function recapChartSvg(flight, points) {
+  const t = flight.track || {};
+  const startMs = Date.parse(t.out_utc || t.off_utc || '');
+  const endMs = Date.parse(t.in_utc || t.on_utc || '');
+  const parseT = (p) => Date.parse(p?.t || '');
+  let pts = points
+    .map((p) => ({
+      ms: parseT(p),
+      alt: Number.isFinite(Number(p.alt_ft)) && p.alt_ft !== null ? Number(p.alt_ft) : NaN,
+      gs: Number.isFinite(Number(p.gs_kt)) && p.gs_kt !== null ? Number(p.gs_kt) : NaN,
+    }))
+    .filter((p) => Number.isFinite(p.ms));
+  if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+    const from = Math.min(startMs, endMs) - 5 * 60000;
+    const to = Math.max(startMs, endMs) + 10 * 60000;
+    pts = pts.filter((p) => p.ms >= from && p.ms <= to);
+  }
+  pts.sort((a, b) => a.ms - b.ms);
+  const altPts = pts.filter((p) => Number.isFinite(p.alt));
+  const gsPts = pts.filter((p) => Number.isFinite(p.gs));
+  if (!pts.length || (!altPts.length && !gsPts.length)) return '';
+  // Downsample very dense tracks; keep first/last so the shape stays accurate.
+  const stride = Math.max(1, Math.ceil(pts.length / 260));
+  if (stride > 1) {
+    const keep = [];
+    for (let i = 0; i < pts.length; i += stride) keep.push(pts[i]);
+    if (keep[keep.length - 1] !== pts[pts.length - 1]) keep.push(pts[pts.length - 1]);
+    pts = keep;
+    altPts.length = 0; gsPts.length = 0;
+    pts.forEach((p) => { if (Number.isFinite(p.alt)) altPts.push(p); if (Number.isFinite(p.gs)) gsPts.push(p); });
+  }
+  const W = 920, H = 320, ml = 58, mr = 58, mt = 18, mb = 38;
+  const plotW = W - ml - mr, plotH = H - mt - mb;
+  const tMin = pts[0].ms, tMax = pts[pts.length - 1].ms;
+  const span = Math.max(1, tMax - tMin);
+  const altMax = Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
+  const gsMax = Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
+  const xOf = (ms) => ml + ((ms - tMin) / span) * plotW;
+  const yAlt = (v) => mt + plotH - Math.max(0, Math.min(1, v / altMax)) * plotH;
+  const yGs = (v) => mt + plotH - Math.max(0, Math.min(1, v / gsMax)) * plotH;
+  const altLine = altPts.length ? altPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yAlt(p.alt).toFixed(1)}`).join(' ') : '';
+  const gsLine = gsPts.length ? gsPts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.ms).toFixed(1)},${yGs(p.gs).toFixed(1)}`).join(' ') : '';
+  const altArea = altPts.length
+    ? `${altLine} L${xOf(altPts[altPts.length - 1].ms).toFixed(1)},${(mt + plotH).toFixed(1)} L${xOf(altPts[0].ms).toFixed(1)},${(mt + plotH).toFixed(1)} Z`
+    : '';
+  const tz = flight.origin?.tz || 'UTC';
+  const grid = [];
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i += 1) {
+    const y = mt + (plotH * i) / ticks;
+    const altVal = Math.round(altMax * (1 - i / ticks));
+    const gsVal = Math.round(gsMax * (1 - i / ticks));
+    grid.push(`<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W - mr}" y2="${y.toFixed(1)}" class="rc-grid"/>`);
+    grid.push(`<text x="${ml - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="rc-axis-text">${altVal.toLocaleString('en-US')}</text>`);
+    grid.push(`<text x="${W - mr + 8}" y="${(y + 3).toFixed(1)}" text-anchor="start" class="rc-axis-text">${gsVal}</text>`);
+  }
+  const xTickCount = 5;
+  const xLabels = [];
+  for (let i = 0; i < xTickCount; i += 1) {
+    const ms = tMin + (span * i) / (xTickCount - 1);
+    const iso = new Date(ms).toISOString();
+    const label = fmtTime(iso, tz);
+    const x = xOf(ms);
+    xLabels.push(`<line x1="${x.toFixed(1)}" y1="${mt + plotH}" x2="${x.toFixed(1)}" y2="${mt + plotH + 5}" class="rc-grid"/>`);
+    xLabels.push(`<text x="${x.toFixed(1)}" y="${H - 12}" text-anchor="${i === 0 ? 'start' : (i === xTickCount - 1 ? 'end' : 'middle')}" class="rc-axis-text">${esc(label)}</text>`);
+  }
+  return `
+    <div class="rc-legend">
+      <span><i class="rc-dot rc-dot-alt"></i>Altitude (ft)</span>
+      <span><i class="rc-dot rc-dot-gs"></i>Ground speed (kt)</span>
+      <span class="muted">Times in ${esc(isZuluMode() ? 'UTC' : `${flight.origin?.iata || flight.origin?.icao || 'origin'} local`)}</span>
+    </div>
+    <svg class="recap-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Altitude and ground speed over time for ${esc(flight.flight_number)}" preserveAspectRatio="xMidYMid meet">
+      ${grid.join('')}
+      ${altArea ? `<path d="${altArea}" class="rc-alt-area"/>` : ''}
+      ${altLine ? `<path d="${altLine}" class="rc-alt-line"/>` : ''}
+      ${gsLine ? `<path d="${gsLine}" class="rc-gs-line"/>` : ''}
+      ${xLabels.join('')}
+      <text x="${ml}" y="12" class="rc-axis-title">ALT ft</text>
+      <text x="${W - mr}" y="12" text-anchor="end" class="rc-axis-title">GS kt</text>
+    </svg>`;
+}
+
+function renderRecapPage() {
+  const host = $('#recap-page');
+  if (!host) return;
+  const fid = Number(state.recapId || 0);
+  const cached = state.recapCache[String(fid)] || null;
+  const data = cached?.data || null;
+  const f = data?.flight || (fid ? findFlight(fid) : null);
+  const backLabel = state.recapReturnTab === 'myschedule' ? 'Back to My schedule' : 'Back to Flights';
+  const backBtn = `<button type="button" class="btn tiny ghost recap-back" data-recap-back>← ${esc(backLabel)}</button>`;
+  if (!f) {
+    host.innerHTML = `<header class="page-head mf-head"><div>${backBtn}<span class="page-eyebrow">SWISS · Flight recap</span><h1>Flight recap</h1></div></header>
+      <div class="empty">Select a completed flight from Flights or My schedule to view its recap.</div>`;
+    return;
+  }
+  if (!cached) {
+    // Show the page immediately from the flight payload while the recap data loads.
+    if (!state.recapLoading[String(fid)]) {
+      loadFlightRecap(fid);
+    }
+  }
+  const points = Array.isArray(data?.points) ? data.points : [];
+  const stats = data?.stats || {};
+  const tr = f.track || {};
+  const orig = f.origin.iata || f.origin.icao;
+  const destIata = f.dest.iata || f.dest.icao;
+  const oTz = f.origin.tz || 'UTC';
+  const dTz = f.dest.tz || 'UTC';
+  const pilot = flightPilotName(f);
+  const dateLabel = dateInTz(tr.out_utc || f.etd_utc, oTz);
+
+  const timeItem = (label, iso, tz, actual = false) => {
+    const ok = Boolean(iso);
+    return `
+      <div class="recap-time${ok ? '' : ' is-na'}">
+        <span class="recap-k">${esc(label)}</span>
+        <strong class="mono">${ok ? esc(showTime(iso, tz)) : 'N/A'}</strong>
+        <small class="mono">${ok ? esc(isZuluMode() ? `${fmtTime(iso, tz)} LT` : fmtZulu(iso)) : ''}</small>
+        ${actual ? '<em>actual</em>' : ''}
+      </div>`;
+  };
+
+  const item = (label, value, sub = '') => `
+    <div class="recap-item${value === 'N/A' || value === '' ? ' is-na' : ''}">
+      <span class="recap-k">${esc(label)}</span>
+      <strong class="recap-v mono">${value === '' || value == null ? 'N/A' : value}</strong>
+      ${sub ? `<small>${esc(sub)}</small>` : ''}
+    </div>`;
+
+  const airMin = stats.air_time_min != null ? stats.air_time_min : (Number.isFinite(airTimeMin(f)) ? airTimeMin(f) : null);
+  const blockMin = stats.block_time_min != null ? stats.block_time_min : f.block_min;
+  const taxiOut = (tr.out_utc && tr.off_utc)
+    ? Math.max(0, Math.round((Date.parse(tr.off_utc) - Date.parse(tr.out_utc)) / 60000)) : null;
+  const taxiIn = (tr.on_utc && tr.in_utc)
+    ? Math.max(0, Math.round((Date.parse(tr.in_utc) - Date.parse(tr.on_utc)) / 60000)) : null;
+  const fpm = stats.fpm != null ? `${stats.fpm} <small>fpm</small>` : 'N/A';
+  const depWind = recapWindHtml(stats.wind_departure);
+  const landWind = recapWindHtml(stats.wind_landing);
+  const gates = f.gates || {};
+  const fuel = f.fuel_burn_kg != null && Number.isFinite(Number(f.fuel_burn_kg)) ? fmtFuelKg(f.fuel_burn_kg) : 'N/A';
+  const dist = f.distance_nm != null && Number.isFinite(Number(f.distance_nm)) ? fmtNm(f.distance_nm) : 'N/A';
+  const cruiseRaw = f.flight_level || (f.ofp_plan?.briefing?.cruise_alt_ft ? `FL${Math.round(Number(f.ofp_plan.briefing.cruise_alt_ft) / 100)}` : '');
+  const cruise = cruiseRaw ? (/^FL\d/i.test(String(cruiseRaw)) ? String(cruiseRaw).toUpperCase() : `FL${cruiseRaw}`) : 'N/A';
+  const chartHtml = recapChartSvg(f, points);
+  const chartBlock = chartHtml
+    ? `<section class="fcard recap-chart-card" data-card="recap-chart">
+        <header class="fcard-head"><h4>Speed &amp; altitude</h4><span class="fcard-meta">${points.length} samples · ${esc(dateLabel)}</span></header>
+        ${chartHtml}
+      </section>`
+    : `<section class="fcard recap-chart-card" data-card="recap-chart">
+        <header class="fcard-head"><h4>Speed &amp; altitude</h4><span class="fcard-meta">${cached ? `${points.length} samples` : 'loading…'}</span></header>
+        <div class="recap-chart-empty">${cached
+          ? 'No recorded track data for this flight — the chart is available when the flight was tracked live by ElevateX / Volanta.'
+          : 'Loading flight track…'}</div>
+      </section>`;
+
+  host.innerHTML = `
+    <header class="page-head mf-head recap-head">
+      <div>
+        ${backBtn}
+        <span class="page-eyebrow">SWISS · Flight recap</span>
+        <h1>${esc(f.flight_number)} <span class="recap-route">${esc(orig)} <i>→</i> ${esc(destIata)}</span></h1>
+        <p class="page-sub recap-sub">${esc(dateLabel)} · ${esc(f.aircraft.type_name || f.aircraft.type_icao || '')} · <strong class="recap-pilot">Pilot ${esc(pilot)}</strong></p>
+      </div>
+      <div class="mf-head-actions recap-badges">
+        <span class="badge green">COMPLETED</span>
+        ${timingChip(f)}
+      </div>
+    </header>
+
+    <article class="watch-card mf-card recap-card" data-flight-id="${f.id}" data-recap-flight="${f.id}">
+      ${renderFullRouteStrip(f)}
+
+      <section class="recap-hero">
+        <div class="recap-hero-route">
+          <span class="recap-k">Flight</span>
+          <strong class="mono">${esc(f.flight_number)}</strong>
+          <span class="recap-hero-pilot">Pilot <b>${esc(pilot)}</b></span>
+        </div>
+        <div class="recap-times">
+          ${timeItem(`Off-blocks · ${orig}`, tr.out_utc, oTz, true)}
+          ${timeItem(`Take-off · ${orig}`, tr.off_utc, oTz, true)}
+          ${timeItem(`Landing · ${destIata}`, tr.on_utc, dTz, true)}
+          ${timeItem(`In-block · ${destIata}`, tr.in_utc, dTz, true)}
+        </div>
+      </section>
+
+      <div class="recap-sections">
+        <section class="recap-section">
+          <h3>Flight</h3>
+          <div class="recap-grid">
+            ${item('Pilot', esc(pilot))}
+            ${item('Aircraft', esc(`${f.aircraft.reg} · ${f.aircraft.type_name || f.aircraft.type_icao || ''}`))}
+            ${item('Airline', esc(flightAirlineLabel(f)))}
+            ${item('Callsign', esc(f.callsign || 'N/A'))}
+            ${item('Route', `${esc(f.origin.icao)} → ${esc(f.dest.icao)}`)}
+            ${item('Distance', esc(dist))}
+            ${item('Cruise level', esc(cruise))}
+            ${item('Alternate', esc(f.alternate || 'N/A'))}
+            ${item('Gates', gates.departure || gates.arrival ? `${esc(orig)} ${esc(gates.departure || 'N/A')} → ${esc(destIata)} ${esc(gates.arrival || 'N/A')}` : 'N/A')}
+            ${item('Passengers', f.pax != null ? esc(String(f.pax)) : 'N/A')}
+          </div>
+        </section>
+
+        <section class="recap-section">
+          <h3>Times &amp; performance</h3>
+          <div class="recap-grid">
+            ${item('Air time', airMin != null ? esc(fmtFlightMinutes(airMin)) : 'N/A', tr.off_utc && tr.on_utc ? 'take-off to landing' : '')}
+            ${item('Block time', blockMin != null ? esc(fmtFlightMinutes(blockMin)) : 'N/A', tr.out_utc && tr.in_utc ? 'off-blocks to in-block' : '')}
+            ${item('Taxi out', taxiOut != null ? `${taxiOut} min` : 'N/A')}
+            ${item('Taxi in', taxiIn != null ? `${taxiIn} min` : 'N/A')}
+            ${item('Departure delay', recapSignedMin(stats.departure_delay_min), 'actual off-blocks vs filed')}
+            ${item('Arrival delay', recapSignedMin(stats.arrival_delay_min), 'actual in-block vs scheduled')}
+            ${item('Landing FPM', fpm, stats.fpm != null ? 'vertical speed at touchdown' : 'not recorded')}
+            ${item('Wind departure', esc(depWind.value), depWind.sub)}
+            ${item('Wind landing', esc(landWind.value), landWind.sub)}
+            ${item('Max altitude', stats.max_alt_ft != null ? `${Number(stats.max_alt_ft).toLocaleString('en-US')} <small>ft</small>` : 'N/A')}
+            ${item('Average GS', stats.avg_gs_kt != null ? `${Math.round(stats.avg_gs_kt)} <small>kt</small>` : 'N/A')}
+            ${item('Max GS', stats.max_gs_kt != null ? `${Math.round(stats.max_gs_kt)} <small>kt</small>` : 'N/A')}
+            ${item('Fuel burned (est.)', esc(fuel))}
+            ${item('Route waypoints', Array.isArray(f.ofp_plan?.fixes) && f.ofp_plan.fixes.length ? String(f.ofp_plan.fixes.length) : 'N/A')}
+          </div>
+        </section>
+      </div>
+
+      ${chartBlock}
+      ${renderTimelineCard(f, flightForecast(f))}
+    </article>`;
+}
+
 /* ---------- My schedule page (owner only): agenda + amend/cancel ---------- */
+
+async function completeFlightNow(fid, btn = null) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Completing...'; }
+  try {
+    await api(`/api/flights/${fid}/complete`, { method: 'POST' });
+    await loadFlights({ force: true });
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    renderMyFlightPage();
+    renderChain();
+    renderWatch();
+    if (state.activeTab === 'myschedule') renderMySchedulePage();
+    toast('Flight completed', 'ok');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Complete now'; }
+    toast(e.message);
+  }
+}
 
 async function cancelFlight(fid, cancel) {
   const f = findFlight(fid);
@@ -7360,13 +7790,14 @@ function renderMySchedulePage() {
           </div>
           <div class="ms-sub">
             ${statusTimingPill(f)}
-            ${isCancelled ? '<span class="muted small">Cancelled - not in the aircraft chain</span>' : ''}
             <span class="muted small mono">${esc(f.aircraft.reg)} · ${esc(f.aircraft.type_icao || '')}</span>
             ${gateText}
           </div>
         </div>
         <div class="ms-actions">
-          <button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>
+          ${f.status === 'completed'
+            ? `<button type="button" class="btn tiny ghost" data-open-recap="${f.id}" title="Open the Flight recap for this completed flight">Open recap</button>`
+            : `<button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>`}
           ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight">Import OFP</button>` : ''}
           ${state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id) ? `<span class="ofp-import-status ${state.ofpImportNotice.ok ? 'ok' : 'error'}" role="status">${esc(state.ofpImportNotice.text)}</span>` : ''}
           ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
@@ -7448,20 +7879,19 @@ function renderWatch() {
   const destIcao = f.dest?.icao || '';
   const depIcao = f.origin?.icao || '';
 
-  // Live tab — FR24-style live view: wind-aware forecast, ElevateX live indications, the
-  // coloured whole-flight timeline and the other flights on this registration.
+  // Live tab — weather/wind forecast for active flights, one clean flat Live data block
+  // (actual times + telemetry), the coloured whole-flight timeline and the other flights
+  // on this registration. No duplicated tracking/telemetry cards.
   const forecastCard = renderForecastCard(f);
-  const trackingCard = renderTracker(f);
-  const flightDataCard = renderFlightDataCard(f);
+  const liveDataCard = renderLiveDataCard(f);
   const timelineCard = renderTimelineCard(f, forecast);
   const regCard = renderRegistrationCard(f);
   const livePanel = `
       ${forecastCard}
-      ${trackingCard}
-      ${flightDataCard}
+      ${liveDataCard}
       ${timelineCard}
       ${regCard}
-      ${(!forecastCard && !trackingCard && !flightDataCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
+      ${(!forecastCard && !liveDataCard && !timelineCard) ? '<div class="wd-empty">No live data yet — the forecast and tracking appear here once the flight is moving.</div>' : ''}`;
 
   // Weather tab — full-size METAR boards for the arrival and departure airports, cross-fading
   // in and out every 12 s (the pane title says which airport is on show).
@@ -7502,13 +7932,14 @@ function renderWatch() {
           <div class="watch-ident">
             <span class="flt">${esc(f.flight_number)}</span>
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-            ${isMyFlight(f) ? `<button type="button" class="badge blue watch-mine" data-open-myflight="${f.id}" title="Your flight — open the full briefing on the My flight tab">MY FLIGHT ↗</button>` : ''}
+            ${f.status === 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-recap="${f.id}" title="Open the full Flight recap for this completed flight">FLIGHT RECAP ↗</button>` : ''}
+            ${isMyFlight(f) && f.status !== 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-myflight="${f.id}" title="Your flight — open the full briefing on the My flight tab">MY FLIGHT ↗</button>` : ''}
             ${f.cancelled ? '<span class="badge red">CANCELLED</span>' : ''}
           </div>
           <div class="watch-sub">
             <span class="badge dim mono">${esc(f.aircraft.reg)}</span>
             <span>${esc(f.aircraft.type_name || f.aircraft.type_icao || '')}</span>
-            <span>· Pilot ${esc(flightPilotName(f))}</span>
+            <span class="watch-pilot">· Pilot <strong>${esc(flightPilotName(f))}</strong></span>
             ${isMyFlight(f) ? '' : '<span class="badge dim watch-preview" title="This flight belongs to another pilot — this is the read-only tracker view.">READ-ONLY</span>'}
           </div>
         </div>
@@ -8855,9 +9286,6 @@ async function openSettings() {
   const stored = data.stored_secrets || {};
   const f = form.elements;
 
-  f.pilot_name.value = values.pilot_name || '';
-  f.pilot_name.placeholder = env.pilot_name ? `default: ${env.pilot_name}` : 'e.g. Alex';
-  f.simbrief_user.value = values.simbrief_user || '';
   f.elevatex_user_id.value = values.elevatex_user_id || '';
   f.elevatex_url.value = values.elevatex_url || '';
   f.elevatex_api_key.value = '';
@@ -8873,7 +9301,6 @@ async function openSettings() {
     else drs.textContent = `Waiting for the Discord desktop app${st.last_error ? ` (${st.last_error})` : ''}.`;
   }
 
-  f.simbrief_user.placeholder = env.simbrief_user ? `env: ${env.simbrief_user}` : 'e.g. 123456';
   f.elevatex_user_id.placeholder = env.elevatex_user_id
     ? `env: ${env.elevatex_user_id}` : 'your ElevateX user ID / username';
   f.elevatex_url.placeholder = env.elevatex_url || 'https://api.elevatex.app/live/elvtx-traffic.json';
@@ -8891,18 +9318,6 @@ async function openSettings() {
   $$('[data-clear-secret]', form).forEach((btn) => {
     btn.classList.toggle('hidden', !stored[btn.dataset.clearSecret]);
   });
-
-  const auth = state.meta?.auth || {};
-  const profileFieldset = $('#settings-profile-fieldset');
-  if (profileFieldset) {
-    const signedIn = !!(auth.configured && auth.authenticated && auth.user);
-    profileFieldset.classList.toggle('hidden', !signedIn);
-    if (signedIn) {
-      $('#settings-profile-name').textContent = auth.user.display_name || 'Pilot';
-      $('#settings-profile-email').textContent = auth.user.email || '';
-      f.pilot_name.value = auth.user.display_name || f.pilot_name.value;
-    }
-  }
 
   status.textContent = '';
   status.classList.remove('error');
@@ -8937,8 +9352,6 @@ async function saveSettings(ev) {
   }
   const payload = {
     tracker,
-    pilot_name: f.pilot_name.value.trim(),
-    simbrief_user: f.simbrief_user.value.trim(),
     elevatex_user_id: f.elevatex_user_id.value.trim(),
     elevatex_url: f.elevatex_url.value.trim(),
     volanta_username: volantaUsername,
@@ -9807,7 +10220,12 @@ function bindEvents() {
       return;
     }
     const row = ev.target.closest('[data-flight-id]');
-    if (row) selectFlight(Number(row.dataset.flightId));
+    if (row) {
+      const fid = Number(row.dataset.flightId);
+      const flight = findFlight(fid);
+      if (flight && flight.status === 'completed') openFlightRecap(fid, 'rotation');
+      else selectFlight(fid);
+    }
   });
 
   $('#watch-body').addEventListener('click', (ev) => {
@@ -9819,6 +10237,11 @@ function bindEvents() {
     const regRow = ev.target.closest('[data-open-reg-flight]');
     if (regRow) {
       selectFlight(Number(regRow.dataset.openRegFlight));
+      return;
+    }
+    const openRecap = ev.target.closest('[data-open-recap]');
+    if (openRecap) {
+      openFlightRecap(Number(openRecap.dataset.openRecap), state.activeTab);
       return;
     }
     const openMine = ev.target.closest('[data-open-myflight]');
@@ -9892,8 +10315,27 @@ function bindEvents() {
       setTab('flightplan');
       return;
     }
+    const openRecap = ev.target.closest('[data-open-recap]');
+    if (openRecap) {
+      openFlightRecap(Number(openRecap.dataset.openRecap), state.activeTab);
+      return;
+    }
+    if (ev.target.closest('[data-recap-back]')) {
+      setTab(state.recapReturnTab || 'rotation');
+      return;
+    }
+    const completeBtn = ev.target.closest('[data-complete-now]');
+    if (completeBtn) {
+      completeFlightNow(Number(completeBtn.dataset.completeNow), completeBtn);
+      return;
+    }
     const msOpen = ev.target.closest('[data-ms-open]');
     if (msOpen) {
+      const msFlight = findFlight(Number(msOpen.dataset.msOpen));
+      if (msFlight && msFlight.status === 'completed') {
+        openFlightRecap(msFlight.id, 'myschedule');
+        return;
+      }
       state.myFlightId = Number(msOpen.dataset.msOpen);
       setTab('myflight');
       return;
@@ -10070,7 +10512,6 @@ function bindEvents() {
     }
   });
   $('#pilot-chip')?.addEventListener('click', openProfile);
-  $('#signout-btn')?.addEventListener('click', signOutPilot);
 
   // Profile modal (SWISS identity card + edit form)
   $('#profile-modal')?.addEventListener('click', async (ev) => {
