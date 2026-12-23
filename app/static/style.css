@@ -902,6 +902,39 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 .chain-rows { display: flex; flex-direction: column; gap: 8px; }
 
+/* Flights board status sections: LIVE / Upcoming / Past */
+.flight-section { display: flex; flex-direction: column; gap: 8px; }
+.flight-section + .flight-section { margin-top: 20px; }
+.flight-section-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 2px 7px;
+  border-bottom: 1px solid var(--line);
+}
+.flight-section-head h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.flight-section-live .flight-section-head { border-bottom-color: var(--red-line); }
+.flight-section-live .flight-section-head h3 { color: var(--red); }
+.flight-section-upcoming .flight-section-head h3 { color: #b794f4; }
+.flight-section-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 3px 6px;
+  background: var(--surface);
+}
+
 .leg {
   /* Frame colour = schedule timing: green on time, orange delayed, red late. */
   --tone: var(--green-ink);

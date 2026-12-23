@@ -2305,10 +2305,17 @@ async function fileImportedPlan() {
 
 /* ---------- current location (home + fleet) ---------- */
 
+function ownFirstSorted(list) {
+  const own = (f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true);
+  return [...list].sort((a, b) =>
+    (own(a) ? 0 : 1) - (own(b) ? 0 : 1)
+    || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
+}
+
 function locationSummary(flights) {
-  const sorted = [...flights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
-  const live = sorted.find((f) => flightIsAirborne(f));
-  if (live) {
+  const sorted = ownFirstSorted(flights);
+  const live = sorted.find((f) => f.status === 'live');
+  if (live && flightIsAirborne(live)) {
     const o = live.origin.iata || live.origin.icao;
     const d = live.dest.iata || live.dest.icao;
     return {
@@ -2318,7 +2325,9 @@ function locationSummary(flights) {
       flight: live,
     };
   }
-  const liveGround = sorted.find((f) => f.status === 'live' && !flightIsAirborne(f));
+  const liveGround = live && !flightIsAirborne(live)
+    ? live
+    : sorted.find((f) => f.status === 'live' && !flightIsAirborne(f));
   if (liveGround) {
     const arrived = liveGround.track?.in_utc || liveGround.track?.on_utc || liveGround.eta_utc;
     return {
@@ -2363,9 +2372,29 @@ function locationSummary(flights) {
 function effectiveFlightStatus(f) {
   if (!f) return 'upcoming';
   if (f.status === 'completed' || f.status === 'cancelled' || f.status === 'live') return f.status;
-  const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(f) : 'on_stand';
-  if (phase !== 'on_stand' && phase !== 'at_stand') return 'live';
-  if (typeof gsxGroundPhaseLabelFor === 'function' && gsxGroundPhaseLabelFor(f)) return 'live';
+  if (typeof isMyFlight === 'function' && !isMyFlight(f)) return f.status;
+  const t = f.track || {};
+  const trackStatus = String(t.status || '').toLowerCase();
+  // The flight's own tracker actuals/status make it live immediately.
+  if (t.out_utc || t.off_utc || t.on_utc || t.in_utc) return 'live';
+  if (['boarding', 'taxi', 'airborne', 'landed'].includes(trackStatus)) return 'live';
+  // GSX runs on this pilot's sim aircraft, so its live phase only applies to the ONE
+  // current own flight (the nearest upcoming flight when none is live). Never let a GSX
+  // Pushback/Taxi state promote every other scheduled flight to live.
+  if (typeof myFlightsList === 'function' && typeof flightDepartureMs === 'function') {
+    const mine = myFlightsList().filter((x) => x.status === 'live' || x.status === 'upcoming');
+    const hasLive = mine.some((x) => x.status === 'live');
+    if (!hasLive) {
+      const next = mine
+        .filter((x) => x.status === 'upcoming')
+        .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id))[0];
+      if (next && Number(next.id) === Number(f.id)) {
+        const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(f) : 'on_stand';
+        if (phase !== 'on_stand' && phase !== 'at_stand') return 'live';
+        if (typeof gsxGroundPhaseLabelFor === 'function' && gsxGroundPhaseLabelFor(f)) return 'live';
+      }
+    }
+  }
   return f.status;
 }
 
@@ -2568,11 +2597,17 @@ function openFlightInRotation(id) {
 /* ---------- airframe rotation chain ---------- */
 
 function pickDefaultFlight(flights) {
-  const live = flights.find((f) => f.status === 'live');
-  if (live) return live.id;
+  const own = (f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true);
+  const live = [...flights]
+    .filter((f) => f.status === 'live')
+    .sort((a, b) => (own(a) ? 0 : 1) - (own(b) ? 0 : 1)
+      || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0)
+      || Number(a.id) - Number(b.id));
+  if (live.length) return live[0].id;
   const upcoming = flights
     .filter((f) => f.status === 'upcoming')
-    .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+    .sort((a, b) => (own(a) ? 0 : 1) - (own(b) ? 0 : 1)
+      || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
   if (upcoming.length) return upcoming[0].id;
   if (flights.length) return flights[flights.length - 1].id;
   return null;
@@ -2730,6 +2765,7 @@ const CHAIN_STATUS_FILTERS = ['all', 'live', 'upcoming', 'completed'];
 // been running longest), then scheduled departures (soonest first) and completed flights
 // pushed to the bottom (most recent first).
 function sortChainFlights(list) {
+  const own = (f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true);
   const rankOf = (f) => ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
   const etdOf = (f) => {
     const ms = Date.parse(f.filed_etd_utc || f.etd_utc || '');
@@ -2738,6 +2774,9 @@ function sortChainFlights(list) {
   return [...list].sort((a, b) => {
     const ra = rankOf(a), rb = rankOf(b);
     if (ra !== rb) return ra - rb;
+    // My own live/upcoming flight always comes before another pilot's flight.
+    const oa = own(a) ? 0 : 1, ob = own(b) ? 0 : 1;
+    if (oa !== ob) return oa - ob;
     const ta = etdOf(a), tb = etdOf(b);
     if (ta !== tb) return ra >= 2 ? tb - ta : ta - tb;
     return Number(a.id) - Number(b.id);
@@ -2791,9 +2830,22 @@ function renderChain() {
     return;
   }
 
-  // One flat list, ordered active -> scheduled -> completed; every flight shows its own
-  // operating aircraft + airline, so no aircraft group header is needed.
-  board.innerHTML = `<div class="chain-rows">${sortChainFlights(visible).map(renderRow).join('')}</div>`;
+  // Flights board sections: LIVE flights first (my own live flight on top), then Upcoming
+  // flights, then Past flights (completed + cancelled, newest first).
+  const sortedVisible = sortChainFlights(visible);
+  const sections = [
+    { key: 'live', title: 'LIVE flights', items: sortedVisible.filter((f) => f.status === 'live') },
+    { key: 'upcoming', title: 'Upcoming flights', items: sortedVisible.filter((f) => f.status === 'upcoming') },
+    { key: 'past', title: 'Past flights', items: sortedVisible.filter((f) => f.status === 'completed' || f.status === 'cancelled') },
+  ].filter((sec) => sec.items.length);
+  board.innerHTML = sections.map((sec) => `
+    <section class="flight-section flight-section-${sec.key}">
+      <header class="flight-section-head">
+        <h3>${sec.title}</h3>
+        <span class="flight-section-count">${sec.items.length}</span>
+      </header>
+      <div class="chain-rows">${sec.items.map(renderRow).join('')}</div>
+    </section>`).join('');
 }
 
 /* ---------- slip: flight progression (off-blocks -> on-blocks) with a plane icon ---------- */
@@ -4368,7 +4420,9 @@ function refreshGsxSlot() {
 // the climb / cruise / descent phase (it resumes automatically for approach, landing and
 // ground operations).
 function gsxPollingNeeded() {
-  const live = (state.flights || []).find((f) => f && f.status === 'live');
+  const own = (f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true);
+  const liveFlights = (state.flights || []).filter((f) => f && f.status === 'live');
+  const live = liveFlights.find((f) => own(f)) || liveFlights[0];
   let target = live || (typeof pickMyFlight === 'function' ? pickMyFlight() : null);
   if (!target || target.status === 'completed' || target.status === 'cancelled') {
     // Keep reading GSX briefly after landing so the arrival gate is filled from the
@@ -5851,6 +5905,27 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
   return 'on_stand';
 }
 
+// GSX belongs to the pilot's current sim aircraft only. Scope its live phase to a flight
+// that is actually at GSX's airport: its origin before landing, or destination after landing.
+function gsxKindForFlight(f) {
+  const kind = typeof gsxPhaseKind === 'function' ? gsxPhaseKind() : '';
+  const g = state.gsx;
+  if (!kind || !f || !g || !g.available || !g.running) return '';
+  if (typeof isMyFlight === 'function' && !isMyFlight(f)) return '';
+  if (f.status === 'completed' || f.status === 'cancelled') return '';
+  const ap = String(g.airport?.icao || '').trim().toUpperCase();
+  if (!ap) return '';
+  const orig = String(f.origin?.icao || '').trim().toUpperCase();
+  const dest = String(f.dest?.icao || '').trim().toUpperCase();
+  const track = String(f.track?.status || '').toLowerCase();
+  const landed = Boolean(
+    f.track?.on_utc || f.track?.in_utc || ['landed', 'in_block'].includes(track)
+  );
+  if (landed && dest && ap !== dest) return '';
+  if (!landed && orig && ap !== orig) return '';
+  return kind;
+}
+
 function flightPhaseFor(f, nowMs = Date.now()) {
   if (!f) return 'on_stand';
   const t = f.track || {};
@@ -5862,7 +5937,7 @@ function flightPhaseFor(f, nowMs = Date.now()) {
     onMs: t.on_utc ? Date.parse(t.on_utc) : NaN,
     inMs: t.in_utc ? Date.parse(t.in_utc) : NaN,
     nowMs,
-    gsxKind: gsxPhaseKind(),
+    gsxKind: gsxKindForFlight(f),
     pos: t.position || {},
     flight: f,
   });
@@ -5972,7 +6047,7 @@ function renderGroundTimeCard(f) {
   const hint = hasOwn
     ? `Custom ground time: ${esc(f.aircraft.reg)} cannot depart ${esc(dest)} again before this flight is in-blocks plus <b>${esc(fmtGroundDuration(own))}</b>.`
     : (autoReturn > 0
-      ? `Automatic return turnaround: ${esc(autoNext)} departs ${autoReturn} min after scheduled arrival on ${esc(f.aircraft.reg)} ${D} no manual ground time needed.`
+      ? `Automatic return turnaround: ${esc(autoNext)} departs ${autoReturn} min after scheduled arrival on ${esc(f.aircraft.reg)} · no manual ground time needed.`
       : `Using the aircraft/airport rule (${ruleMin != null ? `${ruleMin} min` : 'standard turnaround'}). Set any ground time from 1 minute to 7 days.`);
   return `
     <section class="fcard gt-card" data-card="ground-time">

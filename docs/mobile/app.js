@@ -1643,12 +1643,27 @@
         .some((v) => String(v || '').toLowerCase().includes(q)));
     }
     const filters = [['all', 'All'], ['live', 'Live'], ['upcoming', 'Upcoming'], ['completed', 'Completed'], ['cancelled', 'Cancelled']];
+    const ownIds = new Set(ownFlights().map((f) => String(f.id)));
+    const ownFirst = (a, b) => (ownIds.has(String(a.id)) ? 0 : 1) - (ownIds.has(String(b.id)) ? 0 : 1);
+    const liveRows = rows.filter((f) => f.status === 'live')
+      .sort((a, b) => ownFirst(a, b) || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
+    const upcomingRows = rows.filter((f) => f.status === 'upcoming')
+      .sort((a, b) => ownFirst(a, b) || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
+    const pastRows = rows.filter((f) => f.status === 'completed' || f.status === 'cancelled')
+      .sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+    const sections = [
+      { key: 'live', title: 'LIVE flights', items: liveRows },
+      { key: 'upcoming', title: 'Upcoming flights', items: upcomingRows },
+      { key: 'past', title: 'Past flights', items: pastRows },
+    ].filter((sec) => sec.items.length);
+    const board = sections.length
+      ? sections.map((sec) => `<div class="section-title">${sec.title} <span class="count">${sec.items.length}</span></div>${sec.items.map((f) => flightRowHtml(f, { activeNow: f.status === 'live' })).join('')}`).join('')
+      : `<div class="card empty-card">No flights match this view.</div>`;
     return `
       ${pageHead('FLIGHT BOARD', 'Flights', 'Every flight known to Dispatch · search or filter by status', `${all.length} total`)}
       <div class="search-row"><input id="flight-search" type="search" placeholder="Search flight, route, registration or type" value="${esc(state.query)}" autocomplete="off" spellcheck="false" /></div>
       <div class="filter-row">${filters.map(([k, l]) => `<button type="button" class="filter-btn${state.flightFilter === k ? ' active' : ''}" data-ffilter="${k}">${l}</button>`).join('')}</div>
-      <div class="section-title">All flights <span class="count">${rows.length}</span></div>
-      ${rows.length ? rows.map((f) => flightRowHtml(f, { activeNow: f.status === 'live' })).join('') : `<div class="card empty-card">No flights match this view.</div>`}`;
+      ${board}`;
   }
 
   // ---------- News tab (Simple Flying RSS via desktop relay) ----------
