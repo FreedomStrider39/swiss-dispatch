@@ -6670,18 +6670,20 @@ function myFlightsList() {
 function rankOfFlight(f) {
   return ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
 }
+function flightDepartureMs(f) {
+  const ms = Date.parse(f?.etd_utc || f?.filed_etd_utc || '');
+  return Number.isFinite(ms) ? ms : Infinity;
+}
 function pickMyFlight() {
   const mine = myFlightsList().filter((f) => f.status === 'live' || f.status === 'upcoming');
   if (!mine.length) return null;
+  // An active flight always wins. Otherwise My flight is always the upcoming flight
+  // with the closest departure time (never the last one clicked/filed).
   const live = mine.filter((f) => f.status === 'live')
-    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
+    .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
   if (live.length) return live[0];
   const upcoming = mine.filter((f) => f.status === 'upcoming')
-    .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
-  if (state.myFlightId) {
-    const picked = upcoming.find((f) => f.id === Number(state.myFlightId));
-    if (picked) return picked;
-  }
+    .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
   return upcoming[0] || null;
 }
 
