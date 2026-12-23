@@ -129,6 +129,9 @@
           <span class="profile-chip-name" id="profile-short">Pilot</span>
           <span class="profile-avatar" id="profile-avatar">P</span>
         </button>
+        <button type="button" class="top-icon-btn" id="pause-btn" aria-label="Pause MSFS" title="Pause MSFS">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        </button>
         <button type="button" class="top-icon-btn" id="alerts-btn" aria-label="Alerts and settings" title="Alerts & settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.2 2.2 0 0 0 2.2-2.2H9.8A2.2 2.2 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.2-6.8V3.5a1.8 1.8 0 1 0-3.6 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>
           <i id="alerts-dot" class="alerts-dot hidden"></i>
@@ -184,7 +187,6 @@
         <input id="alarm-slide" type="range" min="0" max="100" value="0" step="1" aria-label="Slide to stop alarm" />
       </div>
       <button type="button" id="alarm-dismiss" class="btn primary block hidden">Stop alarm</button>
-      <button type="button" id="alarm-pause" class="btn ghost block">Pause MSFS</button>
       <div class="alarm-hint">Sound and vibration loop until you stop the alarm. Keep LX Dispatch open in the foreground for the full alarm.</div>
     </div>
   </div>

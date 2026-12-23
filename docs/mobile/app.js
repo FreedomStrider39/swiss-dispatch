@@ -126,6 +126,7 @@
     tickTimer: null,
     cmdBusy: false,
     cmdStatus: '',
+    simPaused: (() => { try { return localStorage.getItem('lx_mobile_sim_paused_v1') === '1'; } catch { return false; } })(),
     pushBusy: false,
     pushSub: null,
     pushMessage: '',
@@ -838,6 +839,21 @@
       const pushReady = isNativeApp() || ('Notification' in window && Notification.permission === 'granted' && state.pushSub);
       $('#alerts-dot')?.classList.toggle('hidden', Boolean(pushReady));
     }
+    const pauseBtn = $('#pause-btn');
+    if (pauseBtn) {
+      pauseBtn.classList.toggle('active', Boolean(state.simPaused));
+      pauseBtn.disabled = Boolean(state.cmdBusy);
+      const label = state.simPaused ? 'Resume MSFS' : 'Pause MSFS';
+      pauseBtn.title = label;
+      pauseBtn.setAttribute('aria-label', label);
+      const icon = state.simPaused
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+      if (pauseBtn.dataset.icon !== (state.simPaused ? 'play' : 'pause')) {
+        pauseBtn.dataset.icon = state.simPaused ? 'play' : 'pause';
+        pauseBtn.innerHTML = icon;
+      }
+    }
     const pill = $('#sync-pill');
     if (!pill) return;
     pill.classList.remove('live', 'error');
@@ -1215,7 +1231,7 @@
     const dist = Number(fc.distToTodNm);
     const mins = Number(fc.todInMin);
     let detail = '';
-    if (reached) detail = 'Start descent now. Tap Pause MSFS now below if you want to hold at TOD.';
+    if (reached) detail = 'Start descent now. Tap the pause button in the top bar if you want to hold at TOD.';
     else if (airborne) {
       const bits = [];
       if (Number.isFinite(dist)) bits.push(`${dist.toFixed(1)} NM to go`);
@@ -1524,7 +1540,7 @@
         </div>
         <div class="stat" style="margin-top:8px"><span>ROUTE</span><b class="txt mono" style="white-space:normal;overflow:visible">${esc(f.route || 'N/A')}</b></div>
       </div>
-      ${renderMiniControls(f)}`;
+      `;
   }
 
   function renderHomeTab() {
@@ -1564,17 +1580,6 @@
       ${nextUpCardHtml(f)}
       ${weatherWidgetHtml()}`;
   }
-  function renderMiniControls(f) {
-    return `<div class="card"><div class="card-head"><h3>Simulator control</h3><span class="chip ${f && f.status === 'live' ? 'live' : 'upcoming'}">${f && f.status === 'live' ? 'In flight' : 'Standby'}</span></div>
-      <div class="muted small" style="margin-bottom:9px">Pause or resume Microsoft Flight Simulator from your phone (requires MSFS + Dispatch running on the PC).</div>
-      <div class="actions-row" style="margin-top:0">
-        <button type="button" class="btn primary" data-cmd="pause" ${state.cmdBusy ? 'disabled' : ''}>Pause MSFS at TOD</button>
-        <button type="button" class="btn ghost" data-cmd="resume" ${state.cmdBusy ? 'disabled' : ''}>Resume MSFS</button>
-      </div>
-      <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
-    </div>`;
-  }
-
   // ---------- Schedule tab ----------
   function flightRowHtml(f, { activeNow = false } = {}) {
     const timing = f.timing || {};
@@ -2673,6 +2678,11 @@ function mapCardHtml(f) {
       }
       if (result) {
         state.cmdStatus = result.result || (result.status === 'done' ? 'Command completed' : 'Command failed');
+        if (result.status === 'done' && (command === 'pause' || command === 'resume')) {
+          state.simPaused = command === 'pause';
+          try { localStorage.setItem('lx_mobile_sim_paused_v1', state.simPaused ? '1' : '0'); } catch { /* ignore */ }
+          updateChrome();
+        }
         toast(state.cmdStatus, result.status === 'done' ? 'ok' : 'error');
       } else {
         state.cmdStatus = 'Command sent, waiting for the desktop app.';
@@ -3018,6 +3028,12 @@ function mapCardHtml(f) {
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
+    $('#pause-btn')?.addEventListener('click', () => {
+      if (state.cmdBusy) return;
+      const command = state.simPaused ? 'resume' : 'pause';
+      const f = state.tab === 'detail' ? findFlightAny(state.detailId) : pickLiveFlight();
+      sendCommand(command, f ? f.id : null);
+    });
     $('#profile-btn')?.addEventListener('click', openProfileModal);
     $('#profile-close')?.addEventListener('click', closeProfileModal);
     $('#tracker-alert-dismiss')?.addEventListener('click', () => {
@@ -3043,11 +3059,6 @@ function mapCardHtml(f) {
     });
     $('#alarm-slide')?.addEventListener('change', (ev) => {
       if (state.alarm.active && Number(ev.target.value) < 95) ev.target.value = '0';
-    });
-    $('#alarm-pause')?.addEventListener('click', () => {
-      const fid = state.alarm.flightId != null ? state.alarm.flightId : (pickLiveFlight() ? pickLiveFlight().id : null);
-      stopAlarm();
-      sendCommand('pause', fid);
     });
     document.addEventListener('pointerdown', () => {
       if (!state.alarm.active) return;

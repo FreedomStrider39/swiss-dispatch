@@ -1358,10 +1358,16 @@ def set_sim_pause(paused: bool) -> tuple[bool, str]:
         sm = SimConnect()
         events = AircraftEvents(sm)
         event = events.find("PAUSE_ON" if paused else "PAUSE_OFF")
-        if event is None:
-            return False, "Pause event not available in SimConnect"
-        event()
-        time.sleep(0.15)
+        if event is not None:
+            event()
+        else:
+            # Fallback for SimConnect builds without the discrete pause events.
+            setter = events.find("PAUSE_SET")
+            if setter is None:
+                return False, "Pause event not available in SimConnect"
+            setter(1 if paused else 0)
+        # Give SimConnect a moment to transmit the event before disconnecting.
+        time.sleep(0.25)
         return True, "MSFS paused" if paused else "MSFS resumed"
     except ConnectionError:
         return False, "MSFS is not running"
