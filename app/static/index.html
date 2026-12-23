@@ -115,7 +115,12 @@
         <div class="hero-inner">
           <div class="hero-left">
             <span class="hero-eyebrow">SWISS Operations Control · <span id="hero-home">LSZH</span></span>
-            <h2 class="hero-welcome">Welcome, <span id="hero-name">Pilot</span></h2>
+            <div class="hero-cycle" id="hero-cycle" aria-live="polite" aria-label="Welcome and pilot stats"></div>
+            <div class="hero-stats-period hero-cycle-period" id="hero-stats-period" role="tablist" aria-label="Pilot stats period">
+              <button type="button" class="hero-period-btn" data-hero-period="today" role="tab" aria-selected="false">Today</button>
+              <button type="button" class="hero-period-btn active" data-hero-period="week" role="tab" aria-selected="true">This week</button>
+              <button type="button" class="hero-period-btn" data-hero-period="month" role="tab" aria-selected="false">This month</button>
+            </div>
             <div class="hero-rule" aria-hidden="true"></div>
             <div class="hero-location">
               <span class="hero-loc-label">Current location</span>
@@ -125,35 +130,6 @@
           </div>
           <div class="hero-side">
             <div class="hero-date" id="hero-date"></div>
-          </div>
-          <div class="hero-stats-block">
-            <div class="hero-stats-period" id="hero-stats-period" role="tablist" aria-label="Pilot stats period">
-              <button type="button" class="hero-period-btn" data-hero-period="today" role="tab" aria-selected="false">Today</button>
-              <button type="button" class="hero-period-btn active" data-hero-period="week" role="tab" aria-selected="true">This week</button>
-              <button type="button" class="hero-period-btn" data-hero-period="month" role="tab" aria-selected="false">This month</button>
-            </div>
-            <div class="hero-stats" id="hero-stats" aria-label="Pilot career stats">
-              <div class="hero-stat">
-                <span class="hero-stat-value"><span class="hero-stat-num" data-hero-stat="pax"></span></span>
-                <span class="hero-stat-label" data-hero-label="pax">passengers carried this week</span>
-              </div>
-              <div class="hero-stat">
-                <span class="hero-stat-value"><span class="hero-stat-num" data-hero-stat="dist"></span><span class="hero-stat-unit">nm</span></span>
-                <span class="hero-stat-label" data-hero-label="dist">travelled this week</span>
-              </div>
-              <div class="hero-stat">
-                <span class="hero-stat-value"><span class="hero-stat-num" data-hero-stat="fuel"></span><span class="hero-stat-unit">kg</span></span>
-                <span class="hero-stat-label" data-hero-label="fuel">burnt this week</span>
-              </div>
-              <div class="hero-stat">
-                <span class="hero-stat-value"><span class="hero-stat-num" data-hero-stat="cargo"></span><span class="hero-stat-unit">kg</span></span>
-                <span class="hero-stat-label" data-hero-label="cargo">payload carried this week</span>
-              </div>
-              <div class="hero-stat">
-                <span class="hero-stat-value"><span class="hero-stat-num" data-hero-stat="hours"></span><span class="hero-stat-unit">h</span></span>
-                <span class="hero-stat-label" data-hero-label="hours">flown this week</span>
-              </div>
-            </div>
           </div>
         </div>
       </section>

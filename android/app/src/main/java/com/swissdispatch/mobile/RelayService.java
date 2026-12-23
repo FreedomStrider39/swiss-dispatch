@@ -1078,6 +1078,45 @@ public class RelayService extends Service {
         return o;
     }
 
+    private void processGateAlerts(JSONObject f, SharedPreferences prefs,
+                                   SharedPreferences.Editor ed, boolean first) {
+        if (!prefEnabled(this, "gate")) return;
+        String status = jstr(f, "status");
+        if (!"upcoming".equals(status) && !"live".equals(status)) return;
+        String fid = String.valueOf(f.opt("id"));
+        String flt = jstr(f, "flight_number");
+        if (flt.isEmpty()) flt = "Flight";
+        String origin = airportCode(f.optJSONObject("origin"));
+        String dest = airportCode(f.optJSONObject("dest"));
+        JSONObject gates = f.optJSONObject("gates");
+        if (gates == null) gates = new JSONObject();
+        String depGate = jstr(gates, "departure");
+        String arrGate = jstr(gates, "arrival");
+        String pair = prefs.getString("pair", "");
+        boolean previouslyPrimed = !pair.isEmpty() && prefs.getBoolean("primed_" + pair, false);
+        String[][] gatePairs = {{"departure", depGate, origin}, {"arrival", arrGate, dest}};
+        for (String[] gp : gatePairs) {
+            String side = gp[0], gate = gp[1], ap = gp[2];
+            if (gate.isEmpty()) continue;
+            String seenKey = "gate_seen:" + fid + ":" + side;
+            String prev = prefs.getString(seenKey, "");
+            if (prev.equalsIgnoreCase(gate)) continue;
+            String key = "gate:" + side + ":" + fid + ":" + gate;
+            boolean canSend = prev.isEmpty() ? !first : (!first || previouslyPrimed);
+            if (canSend && !prefs.getBoolean("fired:" + key, false)) {
+                if (prev.isEmpty()) {
+                    sendAlert(key, "Gate assigned",
+                            "Flight " + flt + " has been assigned gate " + gate + " in " + ap + ".");
+                } else {
+                    sendAlert(key, "Gate changed",
+                            "The gate for flight " + flt + " has changed. The new gate is gate " + gate + ".");
+                }
+            }
+            markFired(ed, key);
+            ed.putString(seenKey, gate);
+        }
+    }
+
     private void processFlight(JSONObject f, JSONObject gsx, SharedPreferences prefs,
                                SharedPreferences.Editor ed, boolean first, long now,
                                List<JSONObject> allFlights) throws Exception {
@@ -1135,6 +1174,7 @@ public class RelayService extends Service {
                     markFired(ed, key);
                 }
             }
+            if ("live".equals(status)) processGateAlerts(f, prefs, ed, first);
             return;
         }
 
@@ -1304,30 +1344,8 @@ public class RelayService extends Service {
             }
         }
 
-        // 8) Gate assigned / changed.
-        if (prefEnabled(this, "gate") && ("upcoming".equals(status) || "live".equals(status))) {
-            String[][] gatePairs = {{"departure", depGate, origin}, {"arrival", arrGate, dest}};
-            for (String[] gp : gatePairs) {
-                String side = gp[0], gate = gp[1], ap = gp[2];
-                if (gate.isEmpty()) continue;
-                String seenKey = "gate_seen:" + fid + ":" + side;
-                String prev = prefs.getString(seenKey, "");
-                if (!prev.equalsIgnoreCase(gate)) {
-                    String key = "gate:" + side + ":" + fid + ":" + gate;
-                    if (!first && !prefs.getBoolean("fired:" + key, false)) {
-                        if (prev.isEmpty()) {
-                            sendAlert(key, "Gate assigned",
-                                    "Flight " + flt + " has been assigned gate " + gate + " in " + ap + ".");
-                        } else {
-                            sendAlert(key, "Gate changed",
-                                    "The gate for flight " + flt + " has changed. The new gate is gate " + gate + ".");
-                        }
-                    }
-                    markFired(ed, key);
-                    ed.putString(seenKey, gate);
-                }
-            }
-        }
+        // 8) Gate assigned / changed (also while live and deboarding at the stand).
+        processGateAlerts(f, prefs, ed, first);
 
         // 9) Delays above the chosen threshold (passenger wording).
         double delay = timing.optDouble("delay_min", Double.NaN);

@@ -458,3 +458,26 @@ def test_extract_ofp_plan_carries_simbrief_tlr_performance():
     assert ld["wet"]["actual_ft"] == 3600
     assert ld["runways"][0]["ils"] == "110.30"
     assert ld["runways"][0]["max_weight_wet"] == 64000
+
+
+def test_extract_ofp_plan_collects_origin_and_destination_notams():
+    payload = _sample_simbrief_payload(
+        navlog={"fix": [
+            {"ident": "LSZH", "pos_lat": "47.46", "pos_long": "8.55", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.41", "pos_long": "9.20", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.50", "stage": "DSC"},
+        ]},
+        notams={
+            "notam": [
+                {"icao": "LSZH", "notam": "A1234/26 LSZH TWY A CLSD"},
+                {"icao": "EDDB", "notam": "B5678/26 EDDB RWY 25R WIP"},
+                {"icao": "LSGG", "notam": "C9999/26 LSGG UNRELATED"},
+            ]
+        },
+    )
+    plan = extract_ofp_plan(payload)
+    assert plan["notams"]["LSZH"] == ["A1234/26 LSZH TWY A CLSD"]
+    assert plan["notams"]["EDDB"] == ["B5678/26 EDDB RWY 25R WIP"]
+    assert "LSGG" not in plan["notams"]
+    assert plan["briefing"]["origin"]["notams"] == ["A1234/26 LSZH TWY A CLSD"]
+    assert plan["briefing"]["dest"]["notams"] == ["B5678/26 EDDB RWY 25R WIP"]

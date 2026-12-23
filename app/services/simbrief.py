@@ -166,6 +166,7 @@ def build_prefill_url(
         ("taxiout", str(int(taxi_out))),
         ("taxiin", str(int(taxi_in))),
         ("static_id", f"DISPATCH_{planned_id}"),
+        ("notams", "1"),
     ]
     # PAX is only sent when the flight specifies it; otherwise SimBrief keeps it AUTO.
     if pax is not None:
@@ -476,6 +477,110 @@ async def download_briefing_pdf(url: str) -> bytes:
     return response.content
 
 
+def _extract_notams(payload: dict, orig_icao: str, dest_icao: str, altn_icao: str = "") -> dict:
+    """Collect airport NOTAMs from the SimBrief OFP payload keyed by ICAO."""
+    out: dict[str, list[str]] = {}
+    targets = [x for x in (orig_icao, dest_icao) if x]
+
+    def norm(text) -> str:
+        s = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not s:
+            return ""
+        lines = [re.sub(r"[ \t]+", " ", line).strip() for line in s.split("\n")]
+        return "\n".join(line for line in lines if line)[:1800]
+
+    def add(icao, text) -> None:
+        key = str(icao or "").strip().upper()
+        if key not in targets:
+            return
+        clean = norm(text)
+        if not clean:
+            return
+        bucket = out.setdefault(key, [])
+        if clean not in bucket and len(bucket) < 20:
+            bucket.append(clean)
+
+    def icao_of(item) -> str:
+        if not isinstance(item, dict):
+            return ""
+        for key in ("icao", "icao_code", "airport", "airport_icao", "station", "location", "ident"):
+            value = item.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z]{4}", value.strip()):
+                return value.strip().upper()
+        return ""
+
+    def text_of(item) -> str:
+        if isinstance(item, str):
+            return norm(item)
+        if not isinstance(item, dict):
+            return ""
+        for key in ("notam", "raw", "text", "message", "body", "description", "summary", "title"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return norm(value)
+        return ""
+
+    def parse(value, default_icao="") -> None:
+        if value is None:
+            return
+        if isinstance(value, str):
+            m = re.match(r"^\s*!?([A-Za-z]{4})\b", value)
+            if not default_icao and m and m.group(1).upper() in targets:
+                add(m.group(1), value[m.end():].lstrip(" :/-"))
+            else:
+                for chunk in re.split(r"\n{2,}", value):
+                    add(default_icao, chunk)
+            return
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    icao = icao_of(item) or default_icao
+                    text = text_of(item)
+                    if text:
+                        add(icao, text)
+                    else:
+                        parse(item, icao)
+                else:
+                    parse(item, default_icao)
+            return
+        if isinstance(value, dict):
+            direct = text_of(value)
+            if direct:
+                add(icao_of(value) or default_icao, direct)
+                return
+            for k, v in value.items():
+                kl = str(k).lower()
+                if kl in ("origin", "orig", "departure", "dep"):
+                    parse(v, orig_icao or default_icao)
+                elif kl in ("destination", "dest", "arrival", "arr"):
+                    parse(v, dest_icao or default_icao)
+                elif kl in ("alternate", "altn", "alternates"):
+                    parse(v, altn_icao or default_icao)
+                elif kl in ("enroute", "fir", "firnotams", "fir_notams"):
+                    continue
+                elif kl in ("notam", "notams", "list", "items"):
+                    parse(v, default_icao)
+                elif re.fullmatch(r"[A-Za-z]{4}", str(k)):
+                    parse(v, str(k).upper())
+                elif kl not in ("icao", "icao_code", "airport", "airport_icao", "station", "location", "ident",
+                                "raw", "text", "message", "body", "description", "summary", "title", "type"):
+                    parse(v, default_icao)
+            return
+
+    if isinstance(payload, dict):
+        parse(payload.get("notams"))
+        for raw_ap, icao in (
+            (payload.get("origin"), orig_icao),
+            (payload.get("destination"), dest_icao),
+            (payload.get("alternate"), altn_icao),
+        ):
+            if isinstance(raw_ap, dict):
+                for key in ("notams", "notam"):
+                    if key in raw_ap:
+                        parse(raw_ap.get(key), icao)
+    return out
+
+
 def extract_ofp_plan(payload: dict) -> dict | None:
     """Compact OFP navlog snapshot for the wind-aware ETA / top-of-descent forecast.
 
@@ -573,6 +678,10 @@ def extract_ofp_plan(payload: dict) -> dict | None:
     origin_raw = _dict(payload.get("origin"))
     dest_raw = _dict(payload.get("destination"))
     altn_raw = _dict(payload.get("alternate"))
+    orig_icao = _text(origin_raw.get("icao_code")).upper()
+    dest_icao = _text(dest_raw.get("icao_code")).upper()
+    altn_icao = _text(altn_raw.get("icao_code")).upper()
+    plan_notams = _extract_notams(payload, orig_icao, dest_icao, altn_icao)
 
     def _airport_brief(raw: dict, include_altn: bool = False) -> dict:
         out_ap = {
@@ -681,6 +790,12 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "dest": _airport_brief(dest_raw),
         "alternate": _airport_brief(altn_raw, include_altn=True),
     }
+    if plan_notams:
+        briefing["notams"] = plan_notams
+        if plan_notams.get(orig_icao):
+            briefing["origin"]["notams"] = plan_notams[orig_icao]
+        if plan_notams.get(dest_icao):
+            briefing["dest"]["notams"] = plan_notams[dest_icao]
     # SimBrief TLR performance data (takeoff/landing runways, V-speeds, flex/thrust,
     # field lengths and landing distances) for the My flight Departure/Arrival PERF tabs.
     def _perf_text(value) -> str | None:
@@ -815,6 +930,7 @@ def extract_ofp_plan(payload: dict) -> dict | None:
         "fixes": fixes,
         "freqs": freqs,
         "briefing": briefing,
+        "notams": plan_notams or None,
         "perf": perf or None,
     }
 

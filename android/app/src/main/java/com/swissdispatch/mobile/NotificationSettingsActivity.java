@@ -232,7 +232,7 @@ public class NotificationSettingsActivity extends Activity {
         Switch sw = new Switch(this);
         sw.setChecked(RelayApi.prefs(this).getBoolean(prefKey, def));
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            RelayApi.prefs(this).edit().putBoolean(prefKey, isChecked).apply();
+            RelayApi.prefs(this).edit().putBoolean(prefKey, isChecked).commit();
             if ("pref_tod".equals(prefKey) && !isChecked) {
                 RelayService.cancelAllTodAlarms(this);
             }
@@ -451,8 +451,8 @@ public class NotificationSettingsActivity extends Activity {
         String prefKey = requestCode == REQ_ALARM_SOUND ? "alarm_sound_uri" : "alert_sound_uri";
         int ringerType = requestCode == REQ_ALARM_SOUND ? RingtoneManager.TYPE_ALARM : RingtoneManager.TYPE_NOTIFICATION;
         Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
-        if (picked == null) RelayApi.prefs(this).edit().putString(prefKey, "silent").apply();
-        else RelayApi.prefs(this).edit().putString(prefKey, picked.toString()).apply();
+        if (picked == null) RelayApi.prefs(this).edit().putString(prefKey, "silent").commit();
+        else RelayApi.prefs(this).edit().putString(prefKey, picked.toString()).commit();
         RelayService.createChannels(this);
         Button btn = requestCode == REQ_ALARM_SOUND ? alarmSoundBtn : alertSoundBtn;
         if (btn != null) btn.setText(soundLabel(prefKey, ringerType));

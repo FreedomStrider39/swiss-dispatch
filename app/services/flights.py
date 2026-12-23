@@ -935,6 +935,51 @@ def _turnaround_plan(
     }
 
 
+def _airport_notams(plan: dict | None, icao: str) -> list[str]:
+    """NOTAMs for one airport from the stored SimBrief OFP plan."""
+    if not isinstance(plan, dict):
+        return []
+    key = str(icao or "").strip().upper()
+    if not key:
+        return []
+
+    def norm_list(vals) -> list[str]:
+        if isinstance(vals, str):
+            vals = [vals]
+        if not isinstance(vals, list):
+            return []
+        out = []
+        for item in vals:
+            if isinstance(item, dict):
+                item = item.get("notam") or item.get("text") or item.get("raw") or ""
+            text = str(item or "").strip()
+            if text and text not in out:
+                out.append(text[:1800])
+        return out[:20]
+
+    raw = plan.get("notams")
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if str(k).upper() == key:
+                got = norm_list(v)
+                if got:
+                    return got
+    briefing = plan.get("briefing") if isinstance(plan.get("briefing"), dict) else {}
+    if isinstance(briefing.get("notams"), dict):
+        for k, v in briefing["notams"].items():
+            if str(k).upper() == key:
+                got = norm_list(v)
+                if got:
+                    return got
+    for side in ("origin", "dest", "alternate"):
+        ap = briefing.get(side) if isinstance(briefing.get(side), dict) else {}
+        if str(ap.get("icao") or "").upper() == key:
+            got = norm_list(ap.get("notams"))
+            if got:
+                return got
+    return []
+
+
 def _arrival_briefing(
     airport: dict,
     runways: list[dict],
@@ -1955,10 +2000,15 @@ def flight_payload(
                         "auto_return_turn_min": gap,
                         "auto_return_next_flight": next_row.get("flight_number"),
                     }
+    try:
+        _notam_plan = opsmeta.plan_from_params(json.loads(pf.get("simbrief_params_json") or "{}"))
+    except (TypeError, ValueError):
+        _notam_plan = None
     arrival_briefing = _arrival_briefing(
         dest_airport, dest_runways, dest_turn,
         next_leg=next_leg_info, fallback_eta_utc=pf.get("eta_utc"),
     )
+    arrival_briefing["notams"] = _airport_notams(_notam_plan, dest_airport.get("icao") or pf.get("dest_icao"))
     # Departure airport briefing for the Flight details "Departure" tab (public info).
     origin_airport = row(conn, "SELECT * FROM airport WHERE id = ?", (pf["origin_id"],)) or {}
     origin_runways = rows(
@@ -1989,6 +2039,7 @@ def flight_payload(
         },
         "runways": origin_runways,
         "metar_station": origin_airport.get("icao") or pf.get("origin_icao"),
+        "notams": _airport_notams(_notam_plan, origin_airport.get("icao") or pf.get("origin_icao")),
     }
     origin_turn = chain.turnaround_for(conn, aircraft_ctx, pf["origin_id"])
     origin_next_leg = {

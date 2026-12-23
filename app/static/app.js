@@ -219,6 +219,8 @@ const state = {
   editingId: null,
   activeTab: 'home',
   heroStatsPeriod: 'week',
+  heroCycleIndex: 0,
+  heroCycleTimer: null,
   homeTz: 'UTC',
   homeBases: ['LSZH', 'LSGG'],
   polling: false,
@@ -2616,43 +2618,59 @@ function odometerHtml(prevText, targetText) {
   }).join('');
 }
 
+function cycleDesktopHero() {
+  if (document.hidden || state.activeTab !== 'home') return;
+  const slides = $$('#hero-cycle .hero-cycle-slide');
+  if (slides.length < 2) return;
+  const cur = Math.max(0, slides.findIndex((s) => s.classList.contains('active')));
+  const nextIdx = (cur + 1) % slides.length;
+  state.heroCycleIndex = nextIdx;
+  const old = slides[cur];
+  const next = slides[nextIdx];
+  if (old && old !== next) {
+    old.classList.remove('active');
+    old.classList.add('leaving-up');
+    setTimeout(() => { try { old.classList.remove('leaving-up'); } catch { /* ignore */ } }, 700);
+  }
+  if (next) {
+    next.classList.remove('leaving-up');
+    void next.offsetWidth;
+    next.classList.add('active');
+  }
+}
+
 function renderHeroStats(flights) {
   const period = ['today', 'week', 'month'].includes(state.heroStatsPeriod) ? state.heroStatsPeriod : 'week';
   const stats = heroCareerStats(flights, period);
   const periodLabel = period === 'today' ? 'today' : (period === 'month' ? 'this month' : 'this week');
-  const phrases = {
-    pax: 'passengers carried',
-    dist: 'travelled',
-    fuel: 'burnt',
-    cargo: 'payload carried',
-    hours: 'flown',
-  };
-  $$('[data-hero-label]').forEach((el) => {
-    const key = el.dataset.heroLabel;
-    if (phrases[key]) el.textContent = `${phrases[key]} ${periodLabel}`;
-  });
+  const defs = [
+    ['pax', '', 'passengers carried'],
+    ['dist', 'nm', 'travelled'],
+    ['fuel', 'kg', 'burnt'],
+    ['cargo', 'kg', 'payload carried'],
+    ['hours', 'h', 'flown'],
+  ];
   $$('[data-hero-period]').forEach((btn) => {
     const active = btn.dataset.heroPeriod === period;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
-  $$('[data-hero-stat]').forEach((host) => {
-    const key = host.dataset.heroStat;
-    const target = heroStatText(key, stats[key]);
-    const initial = heroStatText(key, 0);
-    const prev = host.dataset.valueText || initial;
-    if (host.dataset.valueText === target) return;
-    host.innerHTML = odometerHtml(prev, target);
-    host.dataset.valueText = target;
-    if (prev === target) return;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      host.querySelectorAll('.odo-digit').forEach((el) => {
-        const digit = Number(el.dataset.to || 0);
-        const stripEl = el.querySelector('.odo-strip');
-        if (stripEl) stripEl.style.transform = `translateY(-${digit * 1.16}em)`;
-      });
-    }));
-  });
+  const host = $('#hero-cycle');
+  if (host) {
+    const pilot = (state.meta?.pilot_name || '').trim() || 'Pilot';
+    const welcomeHtml = `<h2 class="hero-welcome"><span class="hero-welcome-red">Welcome,</span><br /><span>${esc(pilot)}</span></h2>`;
+    const slides = [welcomeHtml];
+    defs.forEach(([key, unit, phrase], idx) => {
+      const value = heroStatText(key, stats[key]);
+      slides.push(`<div class="hero-cycle-stat"><span class="hero-cycle-kicker">${esc(periodLabel)}</span><div class="hero-cycle-value">${esc(value)}${unit ? `<span class="hero-cycle-unit">${esc(unit)}</span>` : ''}</div><div class="hero-cycle-label">${esc(phrase)} ${esc(periodLabel)}</div></div>`);
+      if (idx < defs.length - 1) slides.push(welcomeHtml);
+    });
+    const active = ((state.heroCycleIndex % slides.length) + slides.length) % slides.length;
+    host.innerHTML = slides.map((html, i) => `<div class="hero-cycle-slide${i === active ? ' active' : ''}">${html}</div>`).join('');
+  }
+  if (!state.heroCycleTimer) {
+    state.heroCycleTimer = setInterval(cycleDesktopHero, 4200);
+  }
 }
 
 function renderHome() {
@@ -3445,6 +3463,10 @@ function briefingDropdownsHtml(f, briefing, side) {
     `<span class="ops-runway ops-freq">RWY ${esc(x.rwy)} · ${esc(x.freq)} MHz</span>`).join('');
   const rwSec = `${side}-runways`;
   const frSec = `${side}-freqs`;
+  const ntSec = `${side}-notams`;
+  const notams = (Array.isArray(briefing.notams) ? briefing.notams : [])
+    .map((n) => String(n || '').trim()).filter(Boolean);
+  const notamHtml = notams.map((n) => `<div class="ops-notam">${esc(n)}</div>`).join('');
   return `
       <div class="ops-drops">
         <details class="ops-more fdrop" data-sec="${rwSec}"${detailOpenAttr(rwSec, false)}>
@@ -3466,6 +3488,14 @@ function briefingDropdownsHtml(f, briefing, side) {
           <div class="ops-more-body">
             <div class="ops-runway-list">${freqChips || '<span class="muted small">No ILS / LOC frequencies in the SimBrief OFP yet - generate or import the OFP first.</span>'}</div>
           </div>
+        </details>
+        <details class="ops-more fdrop" data-sec="${ntSec}"${detailOpenAttr(ntSec, false)}>
+          <summary>
+            <span class="ops-more-label">NOTAMs</span>
+            <span class="ops-more-count">${notams.length || 'N/A'}</span>
+            ${dropChev()}
+          </summary>
+          <div class="ops-more-body ops-notes">${notamHtml || '<span class="muted small">No NOTAMs in the imported SimBrief OFP for this airport - regenerate or refresh the OFP to include them.</span>'}</div>
         </details>
       </div>`;
 }
@@ -7679,7 +7709,6 @@ function renderMyFlightPage() {
             ${!isCancelled ? timingChip(f) : ''}
             ${f.coordinated && Number(f.timing?.delay_min || 0) > 0 && !isCancelled && f.status !== 'completed'
               ? `<span class="delay-note">Expected delay ${Number(f.timing.delay_min)} min</span>` : ''}
-            ${f.released ? '<span class="badge green">RELEASED</span>' : ''}
             ${f.coordinated ? `<span class="muted small">filed ${esc(isZuluMode() ? fmtZulu(f.filed_etd_utc) : `${f.filed_etd_local} LT`)}</span>` : ''}
           </div>
           <div class="watch-sub">
@@ -8453,7 +8482,7 @@ function renderWatchFlightCard(f) {
         <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(destC)} LT</small></div>
       </div>
       <div class="fr-progress-wrap">
-        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${timeColor}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
+        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
         <div class="fr-progress-meta">
           <span>${Number.isFinite(totalNm) ? `${Math.round(totalNm).toLocaleString('en-US')} NM total` : ''}${elapsedDep ? ` · ${esc(elapsedDep)}` : ''}</span>
           <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` · in ${esc(fmtFlightMinutes(remMin))}` : ''}</span>
@@ -12760,7 +12789,7 @@ function renderLiveMapSelected() {
       <div class="right"><span>Estimated</span><b class="ok">${esc(estArr)}</b><small>${esc(destC)} LT</small></div>
     </div>
     <div class="fr-progress-wrap">
-      <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${a.color}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
+      <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
       <div class="fr-progress-meta">
         <span>${Number.isFinite(totalNm) ? `${Math.round(totalNm).toLocaleString('en-US')} NM total` : ''}${elapsedDep ? ` \u00b7 ${esc(elapsedDep)}` : ''}</span>
         <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` \u00b7 in ${esc(fmtFlightMinutes(remMin))}` : ''}</span>

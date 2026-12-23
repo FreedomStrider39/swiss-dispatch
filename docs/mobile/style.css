@@ -895,3 +895,28 @@ html[data-theme="light"] .detail-top-card, html[data-theme="light"] .hero-flight
   .hero-reg b { font-size: 15px; }
   .hero-stat-value { font-size: 32px; }
 }
+
+
+/* ---------- v0.15.49: HDG + cycling GS/AIRSPEED stats, deboarding pill ---------- */
+.stat-strip .stat-gate,
+.stat-strip .stat:last-child:nth-child(odd) { grid-column: 1 / -1; border-left: 0 !important; }
+.stat-strip .stat-speed b, .stat-strip .stat-speed span { transition: opacity .22s ease; }
+.stat-strip .stat-speed b.is-swapping { opacity: 0; }
+.stat-strip .stat-speed span { font-size: 8px; letter-spacing: .08em; }
+.st-pill .st-face { transition: opacity .22s ease; }
+
+
+/* Flight time remaining stays neutral/white; timing colour stays on the pill. */
+.countdown-box .countdown,
+.countdown-box[class*="timing-"] .countdown-label { color: var(--ink) !important; }
+
+
+/* Weather card on Home: flat layout, no inner bubbles. */
+.wx-mobile-icon { width: 56px; height: 56px; background: transparent; border: 0; border-radius: 0; }
+.wx-mobile-icon svg { width: 50px; height: 50px; }
+.wx-cat { padding: 0; border: 0; border-radius: 0; background: transparent !important; }
+.wx-mobile-grid { gap: 0; border-top: 1px solid var(--line); margin-bottom: 6px; }
+.wx-mobile-grid > div { background: transparent; border: 0; border-radius: 0; padding: 8px 0; }
+.wx-mobile-grid > div:nth-child(even) { border-left: 1px solid var(--line); padding-left: 10px; }
+.wx-mobile-grid > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+.wx-mobile-raw code { background: transparent; border: 0; border-radius: 0; padding: 6px 0 0; }

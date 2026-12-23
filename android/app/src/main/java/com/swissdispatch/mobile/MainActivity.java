@@ -480,7 +480,7 @@ public class MainActivity extends Activity {
                     String pk = o.optString("puzzle_kind", "word");
                     if ("math".equals(pk) || "word".equals(pk)) ed.putString("pref_puzzle_kind", pk);
                 }
-                ed.apply();
+                ed.commit();
                 if (o.has("tod") && !o.optBoolean("tod", true)) {
                     runOnUiThread(() -> RelayService.cancelAllTodAlarms(MainActivity.this));
                 }

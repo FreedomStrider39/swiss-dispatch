@@ -894,3 +894,31 @@ def test_mobile_pilot_week_stats_for_welcome_hero():
     assert stats["cargo"] == 14000
     assert stats["hours"] == 1.3
     assert stats["flights"] == 1
+
+
+def test_gate_change_notifies_live_deboarding_but_not_completed():
+    now = _ts("2026-12-21T11:00:00Z")
+    # Live flight parked at the stand for deboarding: a gate change must still alert.
+    f = _flight(
+        status="live",
+        track={
+            "status": "in_block",
+            "on_utc": "2026-12-21T10:50:00Z",
+            "in_utc": "2026-12-21T10:55:00Z",
+            "deboarding_required": True,
+        },
+    )
+    snap = mobile.mobile_flight(f, now)
+    snap["gates"] = {"departure": "A48", "arrival": "B12"}
+    seen = {
+        "7:gate_seen:departure": "A48",
+        "7:gate_seen:arrival": "B10",
+        f"7:landed:{f['track']['on_utc']}": "sent",
+    }
+    ev = mobile._event_for_flight(snap, now, seen)
+    assert ev is not None
+    assert ev[1]["kind"] == "gate" and ev[1]["title"] == "Gate changed"
+    assert ev[1]["body"] == "The gate for flight LX123 has changed. The new gate is gate B12."
+    # Completed flights stay terminal: no gate alerts afterwards.
+    done = {**snap, "status": "completed"}
+    assert mobile._event_for_flight(done, now, seen) is None

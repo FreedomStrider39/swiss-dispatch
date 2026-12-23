@@ -839,6 +839,8 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
             "off_utc": t.get("off_utc"),
             "on_utc": t.get("on_utc"),
             "in_utc": t.get("in_utc"),
+            "deboarding_required": bool(t.get("deboarding_required")),
+            "deboarding_done_utc": t.get("deboarding_done_utc"),
             "position": t.get("position") or {},
             "trend": t.get("trend") or "",
         },
@@ -1934,6 +1936,44 @@ def _ops_notification(
     }
 
 
+def _gate_event(f: dict, notified: dict) -> tuple[str, dict] | None:
+    """Gate assigned / changed alert for an upcoming or live flight."""
+    status = f.get("status")
+    if status not in ("upcoming", "live"):
+        return None
+    fid = f.get("id")
+    flt = f.get("flight_number") or "Flight"
+    origin = (f.get("origin") or {}).get("iata") or (f.get("origin") or {}).get("icao") or "N/A"
+    dest = (f.get("dest") or {}).get("iata") or (f.get("dest") or {}).get("icao") or "N/A"
+    gates = f.get("gates") or {}
+    dep_gate = gates.get("departure") or ""
+    arr_gate = gates.get("arrival") or ""
+    for side, gate, ap in (("departure", dep_gate, origin), ("arrival", arr_gate, dest)):
+        if not gate:
+            continue
+        seen_key = f"{fid}:gate_seen:{side}"
+        prev = notified.get(seen_key)
+        ev_key = f"{fid}:gate:{side}:{gate}"
+        if str(prev or "").upper() != str(gate).upper() and not notified.get(ev_key):
+            if prev:
+                title = "Gate changed"
+                body = f"The gate for flight {flt} has changed. The new gate is gate {gate}."
+            else:
+                title = "Gate assigned"
+                body = f"Flight {flt} has been assigned gate {gate} in {ap}."
+            return ev_key, {
+                "kind": "gate",
+                "title": title,
+                "body": body,
+                "tag": f"{fid}:gate:{side}",
+                "url": f"./?flight={fid}",
+                "flight_id": fid,
+                "_seen_key": seen_key,
+                "_seen_val": gate,
+            }
+    return None
+
+
 def _event_for_flight(
     f: dict,
     now_ms: float,
@@ -2000,34 +2040,16 @@ def _event_for_flight(
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
                     }
-        # A landed / completed flight never receives any other alert afterwards.
-        return None
+        # Completed flights never receive other alerts. A live flight still at the
+        # stand for deboarding may still get a gate-change alert.
+        if status == "completed":
+            return None
+        return _gate_event(f, notified)
 
     # 1) Gate assigned / changed (from GSX or manual entry).
-    if status in ("upcoming", "live"):
-        for side, gate, ap in (("departure", dep_gate, origin), ("arrival", arr_gate, dest)):
-            if not gate:
-                continue
-            seen_key = f"{fid}:gate_seen:{side}"
-            prev = notified.get(seen_key)
-            ev_key = f"{fid}:gate:{side}:{gate}"
-            if str(prev or "").upper() != str(gate).upper() and not notified.get(ev_key):
-                if prev:
-                    title = "Gate changed"
-                    body = f"The gate for flight {flt} has changed. The new gate is gate {gate}."
-                else:
-                    title = "Gate assigned"
-                    body = f"Flight {flt} has been assigned gate {gate} in {ap}."
-                return ev_key, {
-                    "kind": "gate",
-                    "title": title,
-                    "body": body,
-                    "tag": f"{fid}:gate:{side}",
-                    "url": f"./?flight={fid}",
-                    "flight_id": fid,
-                    "_seen_key": seen_key,
-                    "_seen_val": gate,
-                }
+    gate_event = _gate_event(f, notified)
+    if gate_event:
+        return gate_event
 
     # 2) Delay / schedule change (threshold configurable per device).
     timing = f.get("timing") or {}

@@ -112,6 +112,8 @@
     progressPrev: {},
     routePrev: null,
     pillShowStatus: false,
+    pillPhaseAlt: false,
+    speedShowAirspeed: false,
     followId: (() => { try { return localStorage.getItem('lx_mobile_follow_v1') || null; } catch { return null; } })(),
     alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null, answer: '', kind: 'word' },
     todAlarmFired: {},
@@ -488,25 +490,55 @@
     if (status === 'cancelled') {
       return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
     }
-    const showStatus = Boolean(state.pillShowStatus);
-    const face = showStatus ? statusText : timingText;
-    return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}${showStatus ? ' show-status' : ''}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}" title="Timing: ${esc(timingText)} · Status: ${esc(statusText)}" aria-label="Timing ${esc(timingText)}, status ${esc(statusText)}"><span class="st-face">${esc(face)}</span></span>`;
+    const deboarding = mobileIsDeboarding(f) && ['AT STAND', 'ON STAND'].includes(statusText);
+    const statusAlt = deboarding ? 'DEBOARDING' : '';
+    const showStatus = deboarding || Boolean(state.pillShowStatus);
+    const face = deboarding
+      ? (state.pillPhaseAlt ? statusAlt : statusText)
+      : (showStatus ? statusText : timingText);
+    const title = deboarding ? 'Status: AT STAND / DEBOARDING' : `Timing: ${timingText} · Status: ${statusText}`;
+    const aria = deboarding ? 'Status AT STAND / DEBOARDING' : `Timing ${timingText}, status ${statusText}`;
+    return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}${showStatus ? ' show-status' : ''}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}"${statusAlt ? ` data-status-alt="${esc(statusAlt)}"` : ''} title="${esc(title)}" aria-label="${esc(aria)}"><span class="st-face">${esc(face)}</span></span>`;
   }
   function cycleStatusPills() {
     const pills = $$('.st-pill[data-st-cycle]');
-    if (!pills.length) return;
+    const speedCells = $$('.stat-strip[data-gs]');
+    if (!pills.length && !speedCells.length) return;
     const target = !Boolean(state.pillShowStatus);
+    const targetSpeed = !Boolean(state.speedShowAirspeed);
+    const targetPhaseAlt = !Boolean(state.pillPhaseAlt);
     pills.forEach((el) => el.classList.add('is-swapping'));
+    speedCells.forEach((el) => {
+      const val = el.querySelector('[data-speed-value]');
+      if (val) val.classList.add('is-swapping');
+    });
     setTimeout(() => {
       state.pillShowStatus = target;
+      state.speedShowAirspeed = targetSpeed;
+      state.pillPhaseAlt = targetPhaseAlt;
       const current = $$('.st-pill[data-st-cycle]');
       current.forEach((el) => {
         const face = el.querySelector('.st-face');
-        if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
-        el.classList.toggle('show-status', target);
+        const alt = el.dataset.statusAlt || '';
+        if (alt) {
+          if (face) face.textContent = targetPhaseAlt ? alt : (el.dataset.status || '');
+          el.classList.toggle('show-status', true);
+        } else {
+          if (face) face.textContent = target ? (el.dataset.status || '') : (el.dataset.timing || '');
+          el.classList.toggle('show-status', target);
+        }
+      });
+      $$('.stat-strip[data-gs]').forEach((strip) => {
+        const label = strip.querySelector('[data-speed-label]');
+        const val = strip.querySelector('[data-speed-value]');
+        if (label) label.textContent = targetSpeed ? 'AIRSPEED' : 'GS';
+        if (val) val.textContent = targetSpeed ? (strip.dataset.airspeed || 'N/A') : (strip.dataset.gs || 'N/A');
       });
       requestAnimationFrame(() => {
         $$('.st-pill[data-st-cycle]').forEach((el) => {
+          if (el.isConnected) el.classList.remove('is-swapping');
+        });
+        $$('.stat-strip[data-gs] [data-speed-value]').forEach((el) => {
           if (el.isConnected) el.classList.remove('is-swapping');
         });
       });
@@ -730,7 +762,10 @@
             state.prefs.puzzle_kind = np.puzzle_kind;
             changed = true;
           }
-          if (changed) savePrefs();
+          if (changed) {
+            savePrefs();
+            updatePrefsOnRelay().catch(() => {});
+          }
           if (state.prefs.tod === false) stopAlarm();
         }
       }
@@ -1069,7 +1104,7 @@
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
     const prev = state.progressPrev[key];
     const from = Number.isFinite(Number(prev)) ? Math.max(0, Math.min(100, Number(prev))) : 0;
-    return `<div class="progress-track" aria-label="Flight progress"><span class="progress-fill" data-progress-key="${esc(key)}" data-pct="${p.toFixed(2)}" style="width:${from.toFixed(2)}%;background:${progressGradient(f)}"></span></div>`;
+    return `<div class="progress-track" aria-label="Flight progress"><span class="progress-fill" data-progress-key="${esc(key)}" data-pct="${p.toFixed(2)}" style="width:${from.toFixed(2)}%;background:#e60005"></span></div>`;
   }
   function animateProgressBars() {
     $$('.progress-fill').forEach((el) => {
@@ -1402,18 +1437,55 @@
         <div class="muted small" style="margin-top:4px">${esc(detail)}</div>
       </div>`;
   }
+  function estimatedAirspeedKt(f) {
+    const pos = (f.track && f.track.position) || {};
+    const gs = Number(pos.gs_kt);
+    if (!Number.isFinite(gs) || pos.gs_kt == null) return NaN;
+    const hdg = Number(pos.hdg), wd = Number(pos.wind_dir), wk = Number(pos.wind_kt);
+    if (Number.isFinite(hdg) && Number.isFinite(wd) && Number.isFinite(wk) && wk >= 0) {
+      // Wind direction is where the wind comes from: headwind slows ground speed,
+      // so TAS = GS + headwind component.
+      const headwind = wk * Math.cos(((wd - hdg) * Math.PI) / 180);
+      const tas = gs + headwind;
+      if (Number.isFinite(tas) && tas > 0) return Math.round(tas);
+    }
+    return Math.max(0, Math.round(gs));
+  }
+  function mobileIsDeboarding(f) {
+    if (!f || String(f.status || '') !== 'live') return false;
+    const t = f.track || {};
+    if (t.deboarding_done_utc) return false;
+    if (t.deboarding_required) return true;
+    const g = state.snap && state.snap.gsx;
+    if (!g || g.available === false) return false;
+    const phase = String(g.phase || '').trim().toLowerCase();
+    if (!phase.includes('deboard')) return false;
+    const ap = String(typeof g.airport === 'string' ? g.airport : (g.airport && g.airport.icao) || '').trim().toUpperCase();
+    const dest = String((f.dest && f.dest.icao) || '').trim().toUpperCase();
+    return !ap || !dest || ap === dest;
+  }
   function flightStats(f) {
     const pos = (f.track && f.track.position) || {};
     const alt = Number(pos.alt_ft);
     const gs = Number(pos.gs_kt);
+    const hdgRaw = Number(pos.hdg);
+    const hdgTxt = Number.isFinite(hdgRaw) && pos.hdg != null
+      ? `${String(((Math.round(hdgRaw) % 360) + 360) % 360).padStart(3, '0')}°` : 'N/A';
     const gates = f.gates || {};
     const xpdr = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
-    const stats = [];
-    stats.push(['ALT', Number.isFinite(alt) && pos.alt_ft != null ? `${Math.round(alt).toLocaleString('en-US')} ft` : 'N/A']);
-    stats.push(['GS', Number.isFinite(gs) && pos.gs_kt != null ? `${Math.round(gs)} kt` : 'N/A']);
-    stats.push(['SQUAWK', xpdr]);
-    stats.push(['GATE', `${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`]);
-    return `<div class="stat-strip">${stats.map(([k, v]) => `<div class="stat"><span>${esc(k)}</span><b class="${k === 'GATE' || k === 'ALT' || k === 'SQUAWK' ? 'txt' : ''}">${esc(v)}</b></div>`).join('')}</div>`;
+    const gsTxt = Number.isFinite(gs) && pos.gs_kt != null ? `${Math.round(gs)} kt` : 'N/A';
+    const tas = estimatedAirspeedKt(f);
+    const aspTxt = Number.isFinite(tas) ? `${tas} kt` : 'N/A';
+    const showAsp = Boolean(state.speedShowAirspeed);
+    const speedCell = `<div class="stat stat-speed" title="Ground speed / estimated airspeed"><span data-speed-label>${showAsp ? 'AIRSPEED' : 'GS'}</span><b data-speed-value>${esc(showAsp ? aspTxt : gsTxt)}</b></div>`;
+    const cells = [
+      `<div class="stat"><span>ALT</span><b class="txt">${esc(Number.isFinite(alt) && pos.alt_ft != null ? `${Math.round(alt).toLocaleString('en-US')} ft` : 'N/A')}</b></div>`,
+      speedCell,
+      `<div class="stat"><span>HDG</span><b class="txt">${esc(hdgTxt)}</b></div>`,
+      `<div class="stat"><span>SQUAWK</span><b class="txt">${esc(xpdr)}</b></div>`,
+      `<div class="stat stat-gate"><span>GATE</span><b class="txt">${esc(`${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`)}</b></div>`,
+    ];
+    return `<div class="stat-strip" data-gs="${esc(gsTxt)}" data-airspeed="${esc(aspTxt)}">${cells.join('')}</div>`;
   }
   function pilotName() {
     return (state.snap && state.snap.pilot_name)
@@ -1522,16 +1594,10 @@
     const pct = Math.max(0, Math.min(100, Number(progress) || 0));
     const x1 = 14, x2 = 336, y = 18;
     const planeX = x1 + (x2 - x1) * (pct / 100);
-    const gradId = `rv-grad-${String(f.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-    const gradStops = timingColorStops(f, pct)
-      .map((s) => `<stop offset="${(s.offset * 100).toFixed(1)}%" stop-color="${s.color}" />`).join('');
     return `<div class="route-visual" aria-hidden="true">
       <svg class="rv-svg" viewBox="0 0 350 46" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}">${gradStops}</linearGradient>
-        </defs>
         <line class="rv-track" x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke-width="2.4" stroke-linecap="round" />
-        ${pct > 0.05 ? `<line x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}" stroke="url(#${gradId})" stroke-width="3.2" stroke-linecap="round" />` : ''}
+        ${pct > 0.05 ? `<line class="rv-progress-line" x1="${x1}" y1="${y}" x2="${planeX.toFixed(1)}" y2="${y}" stroke="#e60005" stroke-width="3.2" stroke-linecap="round" />` : ''}
         <g class="rv-plane-group" data-flight="${esc(f.id)}" data-tx="${planeX.toFixed(1)}" data-ty="${y}" data-ang="90" data-pct="${pct.toFixed(2)}" transform="translate(${planeX.toFixed(1)} ${y}) rotate(90) scale(0.78) translate(-12 -12)">
           <path d="${PLANE_PATH}" fill="#ffffff" stroke="none" />
         </g>
@@ -2072,9 +2138,19 @@
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
       </div>`;
 
+    const soundCard = nativeApp ? `<div class="card">
+        <div class="card-head"><h3>Notification sounds</h3><span class="chip upcoming">Custom</span></div>
+        <p class="muted small pref-card-desc">Choose the flight alert sound and the TOD alarm ringtone separately. Sounds use Android's ringtone picker and are saved on this phone.</p>
+        <button type="button" id="customize-sounds" class="btn ghost block">Customize notification sounds</button>
+      </div>` : `<div class="card">
+        <div class="card-head"><h3>Notification sounds</h3><span class="chip completed">System</span></div>
+        <p class="muted small pref-card-desc" style="margin:0">This browser version uses your phone's system notification sound. Install the Android app to pick separate flight alert and TOD alarm ringtones.</p>
+      </div>`;
+
     const notificationsPage = `
       ${pushCard(false)}
       <div class="notice alerts-overview"><b>${otherOn}/${otherCount}</b> notification types enabled. Turn each one on or off and tune its timing below ? changes save instantly.</div>
+      ${soundCard}
       ${otherGroups.map(([group, gdesc, items]) => {
         const onCount = items.filter(([k]) => state.prefs[k] !== false).length;
         return `<section class="card pref-card">
@@ -2722,7 +2798,7 @@ function mapCardHtml(f) {
         <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
       </div>
       <div class="fr-progress-wrap">
-        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:${timeColor}"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
+        <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%;background:#e60005"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
         <div class="fr-progress-meta">
           <span>${Number.isFinite(totalNm) ? `${Math.round(totalNm).toLocaleString('en-US')} NM total` : ''}${elapsedDep ? ` · ${esc(elapsedDep)}` : ''}</span>
           <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` · in ${esc(fmtDuration(remMin * 60000, { short: true }))}` : ''}</span>
@@ -2969,6 +3045,7 @@ function mapCardHtml(f) {
       });
     });
     $('#native-notify-settings', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
+    $('#customize-sounds', view)?.addEventListener('click', () => { try { window.AndroidAlarm.openNotificationSettings?.(); } catch { /* ignore */ } });
     $('#android-update-action', view)?.addEventListener('click', () => {
       try {
         const st = androidUpdateStatus();
@@ -2998,7 +3075,8 @@ function mapCardHtml(f) {
         const kind = btn.dataset.puzzleKind === 'math' ? 'math' : 'word';
         state.prefs.puzzle_kind = kind;
         savePrefs();
-        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        state.nativePrefsSig = JSON.stringify(state.prefs);
+        try { window.AndroidAlarm?.setPrefs?.(state.nativePrefsSig); } catch { /* ignore */ }
         updatePrefsOnRelay().catch(() => {});
         render();
       });
@@ -3007,7 +3085,8 @@ function mapCardHtml(f) {
       input.addEventListener('change', () => {
         state.prefs[input.dataset.pref] = input.checked;
         savePrefs();
-        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        state.nativePrefsSig = JSON.stringify(state.prefs);
+        try { window.AndroidAlarm?.setPrefs?.(state.nativePrefsSig); } catch { /* ignore */ }
         if (input.dataset.pref === 'tod' && !input.checked) {
           stopAlarm();
           try { window.AndroidAlarm?.cancelTodAlarms?.(); } catch { /* ignore */ }
@@ -3027,7 +3106,8 @@ function mapCardHtml(f) {
         if (!group) return;
         state.prefs[group.key] = Number(select.value);
         savePrefs();
-        try { window.AndroidAlarm?.setPrefs?.(JSON.stringify(state.prefs)); } catch { /* ignore */ }
+        state.nativePrefsSig = JSON.stringify(state.prefs);
+        try { window.AndroidAlarm?.setPrefs?.(state.nativePrefsSig); } catch { /* ignore */ }
         updatePrefsOnRelay().catch(() => {});
         render();
       });
