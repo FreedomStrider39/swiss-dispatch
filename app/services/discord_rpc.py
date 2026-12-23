@@ -330,11 +330,32 @@ def _clip(text: str, limit: int = 128) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _assets() -> dict:
-    return {
+TRACKER_IMAGE_URLS = {
+    "elevatex": "https://freedomstrider39.github.io/swiss-dispatch/assets/tracker-elevatex.png",
+    "volanta": "https://freedomstrider39.github.io/swiss-dispatch/assets/tracker-volanta.png",
+}
+TRACKER_LABELS = {
+    "elevatex": "ElevateX",
+    "volanta": "Volanta",
+}
+
+
+def _tracker_key(value) -> str:
+    text = str(value or "").strip().lower()
+    if "volanta" in text:
+        return "volanta"
+    return "elevatex"
+
+
+def _assets(tracker: str = "elevatex") -> dict:
+    key = _tracker_key(tracker)
+    assets = {
         "large_image": "mweb-swiss_1_",
-        "large_text": "SWISS Dispatch",
+        "large_text": "SWISS Operations Control",
+        "small_image": TRACKER_IMAGE_URLS[key],
+        "small_text": f"Live track by {TRACKER_LABELS[key]}",
     }
+    return assets
 
 
 IDLE_LINES = (
@@ -364,14 +385,73 @@ def _gate_text(f: dict) -> str:
     return ""
 
 
-def idle_activity(now_ms: float | None = None) -> dict:
+def _hm_utc(ms: float) -> str:
+    if not math.isfinite(ms) or ms <= 0:
+        return "N/A"
+    return datetime.fromtimestamp(ms / 1000.0, timezone.utc).strftime("%H:%M") + "Z"
+
+
+def _duration_text(minutes: float) -> str:
+    total = max(0, int(round(minutes)))
+    h, m = divmod(total, 60)
+    if h and m:
+        return f"{h}h {m:02d}m"
+    if h:
+        return f"{h}h"
+    return f"{m}m"
+
+
+def idle_activity(now_ms: float | None = None, flights: list[dict] | None = None,
+                  tracker_name: str = "elevatex") -> dict:
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
-    # Rotate the idle line every 45 s so Discord stays alive with a bit of personality.
+    upcoming = []
+    for f in flights or []:
+        if not isinstance(f, dict) or str(f.get("status") or "") != "upcoming":
+            continue
+        etd_ms = _ms(f.get("etd_utc"))
+        if math.isfinite(etd_ms):
+            upcoming.append((etd_ms, f))
+    upcoming.sort(key=lambda item: item[0])
+    if upcoming:
+        etd_ms, f = upcoming[0]
+        flight_no = str(f.get("flight_number") or f.get("callsign") or "LX").strip()
+        origin = _iata(f.get("origin"))
+        dest = _iata(f.get("dest"))
+        ac = f.get("aircraft") if isinstance(f.get("aircraft"), dict) else {}
+        ac_type = str(ac.get("type_icao") or ac.get("type") or "").strip()
+        reg = str(ac.get("reg") or "").strip()
+        aircraft_txt = f"{ac_type} ({reg})" if ac_type and reg else (reg or ac_type)
+        details = f"Next: {flight_no} ? {origin}-{dest}"
+        if aircraft_txt:
+            details = f"{details} ? {aircraft_txt}"
+        gate = _gate_text(f)
+        mins = max(0.0, (etd_ms - now_ms) / 60000.0)
+        when = f"Departs in {_duration_text(mins)}" if mins >= 1 else "Departure due now"
+        states = []
+        states.append(f"{when} ? {gate}" if gate else when)
+        sched = f"Scheduled {_hm_utc(etd_ms)}"
+        if aircraft_txt:
+            sched = f"{sched} ? {aircraft_txt}"
+        states.append(sched)
+        timing = _timing_label(f)
+        states.append(f"{timing} ? {origin} to {dest}")
+        track = f.get("track") if isinstance(f.get("track"), dict) else {}
+        tracker = _tracker_key(track.get("source") or tracker_name)
+        state = states[int(now_ms // 10000) % len(states)]
+        return {
+            "details": _clip(details),
+            "state": _clip(state),
+            "assets": _assets(tracker),
+            "instance": False,
+        }
+    # Between flights: put something lively on BOTH lines instead of repeating the app name.
     idx = int(now_ms // 45000) % len(IDLE_LINES)
+    local_hm = datetime.now().strftime("%H:%M")
+    details = f"Between flights ? {config.HOME_AIRPORT} ? {local_hm} LT"
     return {
-        "details": "SWISS Dispatch",
+        "details": _clip(details),
         "state": _clip(IDLE_LINES[idx]),
-        "assets": _assets(),
+        "assets": _assets(tracker_name),
         "instance": False,
     }
 
@@ -456,13 +536,14 @@ def _location_label(f: dict) -> str:
     dest = f.get("dest") or {}
     return str(dest.get("city") or dest.get("name") or _iata(dest) or "").strip()
 
-def build_activity(flights: list[dict], now_ms: float | None = None) -> dict:
-    """Discord presence: live flight (ElevateX-style) or rotating idle lines."""
+def build_activity(flights: list[dict], now_ms: float | None = None,
+                   tracker_name: str = "elevatex") -> dict:
+    """Discord presence: live flight or next flight / idle lines."""
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
     live = [f for f in flights if str(f.get("status") or "") == "live"]
     live.sort(key=lambda f: str(f.get("etd_utc") or ""))
     if not live:
-        return idle_activity(now_ms)
+        return idle_activity(now_ms, flights, tracker_name=tracker_name)
     f = live[0]
     try:
         from .mobile import flight_forecast
@@ -507,13 +588,14 @@ def build_activity(flights: list[dict], now_ms: float | None = None) -> dict:
     states = [s for s in (state_remaining, state_location, state_ete) if s]
     state = states[int(now_ms // 10000) % len(states)] if states else state_remaining
 
+    t = f.get("track") or {}
+    tracker = _tracker_key(t.get("source") or tracker_name)
     activity: dict[str, Any] = {
         "details": _clip(details),
         "state": _clip(state),
-        "assets": _assets(),
+        "assets": _assets(tracker),
         "instance": False,
     }
-    t = f.get("track") or {}
     started_ms = _ms(t.get("off_utc"))
     if not math.isfinite(started_ms):
         started_ms = _ms(t.get("out_utc"))
@@ -538,9 +620,12 @@ def _run() -> None:
         now = now_utc()
         now_ms = now.timestamp() * 1000.0
         try:
+            tracker_name = "elevatex"
             with session() as conn:
                 enabled = runtime_settings.discord_rpc_enabled(conn)
                 flights = flights_service.list_flights(conn, now) if enabled else []
+                if enabled:
+                    tracker_name = runtime_settings.tracker(conn)
             if not enabled:
                 if client.connected and not disabled_sent:
                     try:
@@ -559,7 +644,7 @@ def _run() -> None:
                 )
             else:
                 disabled_sent = False
-                activity = build_activity(flights, now_ms)
+                activity = build_activity(flights, now_ms, tracker_name=tracker_name)
                 payload = json.dumps(activity, sort_keys=True, ensure_ascii=False)
                 if not client.connected:
                     client.connect()

@@ -79,13 +79,27 @@ def test_discord_live_activity_elevatex_style():
 def test_discord_idle_lines_rotate_when_no_live_flight():
     a = idle_activity(0)
     b = idle_activity(45000)
-    assert a["details"] == "SWISS Dispatch"
+    assert a["details"].startswith("Between flights ? LSZH ?")
     assert a["state"] == IDLE_LINES[0]
     assert b["state"] == IDLE_LINES[1]
-    upcoming = {**_live_flight(), "status": "upcoming"}
+    upcoming = {**_live_flight(), "status": "upcoming", "track": {"status": "scheduled", "source": "volanta"}}
     no_live = build_activity([upcoming], 0)
-    assert no_live["details"] == "SWISS Dispatch"
-    assert no_live["state"] == IDLE_LINES[0]
+    assert no_live["details"].startswith("Next: LX1165 ? STR-ZRH")
+    assert no_live["state"]  # useful next-flight line instead of the app name
+    assert "tracker-volanta.png" in no_live["assets"]["small_image"]
+    assert "Volanta" in no_live["assets"]["small_text"]
+
+
+def test_discord_live_activity_uses_tracker_small_image():
+    f = _live_flight()
+    f["track"]["source"] = "volanta"
+    vol = build_activity([f], time.time() * 1000)
+    assert "tracker-volanta.png" in vol["assets"]["small_image"]
+    assert "Volanta" in vol["assets"]["small_text"]
+    f["track"]["source"] = "elevatex"
+    ex = build_activity([f], time.time() * 1000)
+    assert "tracker-elevatex.png" in ex["assets"]["small_image"]
+    assert "ElevateX" in ex["assets"]["small_text"]
 
 
 def test_discord_ipc_handshake_and_set_activity_framing():
