@@ -309,8 +309,10 @@
           let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
           const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
           if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
-          if (stageNow.startsWith('CLB')
-            || (Number.isFinite(cruiseAlt) && cruiseAlt > 0 && Number.isFinite(alt) && alt < cruiseAlt - 400)) phase = 'climbing';
+          const climbingNow = Number.isFinite(vs) && vs > 200;
+          if ((stageNow.startsWith('CLB') && (climbingNow || !Number.isFinite(vs) || (Number.isFinite(alt) && alt < 15000)))
+            || (Number.isFinite(cruiseAlt) && cruiseAlt > 0 && Number.isFinite(alt)
+              && alt < cruiseAlt - 400 && climbingNow)) phase = 'climbing';
           else phase = 'cruise';
         }
       }

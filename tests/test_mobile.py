@@ -385,16 +385,25 @@ def test_mobile_extra_notification_kinds():
     ev7 = mobile._event_for_flight(snap_app, now_app, seen)
     assert ev7 is None
 
-    # Landed only (no separate on-blocks notification).
+    # Landed only (no separate on-blocks notification), for a recent touchdown.
+    landed_now = _ts("2026-12-21T10:50:00Z")
     landed = {**snap, "status": "completed", "track": {**snap["track"], "on_utc": "2026-12-21T10:38:00Z", "in_utc": "2026-12-21T10:43:00Z", "status": "in_block"}}
-    ev8 = mobile._event_for_flight(landed, now, {})
+    ev8 = mobile._event_for_flight(landed, landed_now, {})
     assert ev8 is not None and ev8[1]["kind"] == "landing"
     assert ev8[1]["title"] == "Flight LX123 has landed"
     assert ev8[1]["body"] == (
         "Flight LX123 from ZRH to GVA has landed, flight will park at gate N/A."
     )
-    ev9 = mobile._event_for_flight(landed, now, {ev8[0]: "sent"})
+    ev9 = mobile._event_for_flight(landed, landed_now, {ev8[0]: "sent"})
     assert ev9 is None
+
+    # Old completed flights are never replayed after an update / fresh state.
+    old = {**landed, "track": {**landed["track"], "on_utc": "2026-12-20T10:38:00Z", "in_utc": "2026-12-20T10:43:00Z"}}
+    assert mobile._event_for_flight(old, landed_now, {}) is None
+    # A live flight that is still airborne never gets a landed alert.
+    still_flying = {**snap, "status": "live", "track": {**snap["track"], "status": "landed"}, "forecast": {**snap["forecast"], "airborne": True}}
+    ev_flying = mobile._event_for_flight(still_flying, landed_now, {})
+    assert ev_flying is None or ev_flying[1]["kind"] != "landing"
 
 
 def test_mobile_timing_marks_for_progress_bar():

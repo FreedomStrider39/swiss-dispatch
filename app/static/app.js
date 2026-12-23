@@ -6271,8 +6271,10 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
     let cruiseAltFt = Number(flight?.ofp_plan?.briefing?.cruise_alt_ft);
     const flMatch = /^FL\s*(\d{1,3})$/i.exec(String(flight?.flight_level || '').trim());
     if (flMatch && Number.isFinite(Number(flMatch[1]))) cruiseAltFt = Number(flMatch[1]) * 100;
-    if (stageNow.startsWith('CLB')
-      || (Number.isFinite(cruiseAltFt) && cruiseAltFt > 0 && Number.isFinite(alt) && alt < cruiseAltFt - 400)) {
+    const climbingNow = Number.isFinite(vs) && vs > 200;
+    if ((stageNow.startsWith('CLB') && (climbingNow || !Number.isFinite(vs) || (Number.isFinite(alt) && alt < 15000)))
+      || (Number.isFinite(cruiseAltFt) && cruiseAltFt > 0 && Number.isFinite(alt)
+        && alt < cruiseAltFt - 400 && climbingNow)) {
       return 'climbing';
     }
     return 'cruise';

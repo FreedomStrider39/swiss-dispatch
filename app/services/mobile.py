@@ -1880,19 +1880,36 @@ def _event_for_flight(
     eta_txt = eta_z if eta_z != "N/A" else _hhmm_z(eta_ms)
 
     # 0) Landing only (no separate on-blocks notification), including once the
-    # flight has moved to Completed.
-    if on_utc or track_status in ("landed", "in_block"):
-        key = f"{fid}:landed:{on_utc or in_utc or f.get('eta_utc') or ''}"
-        if not notified.get(key):
-            return key, {
-                "kind": "landing",
-                "title": f"Flight {flt} has landed",
-                "body": f"Flight {flt} from {origin} to {dest} has landed, flight will park at gate {arr_gate or 'N/A'}.",
-                "tag": f"{fid}:landed",
-                "url": f"./?flight={fid}",
-                "flight_id": fid,
-            }
-    if status == "completed":
+    # flight has moved to Completed. Keep the legacy dedupe anchor (on-block or
+    # scheduled ETA) and only alert for a recent touchdown, so an app update or
+    # fresh notification state never replays every old completed flight.
+    still_airborne = (
+        status == "live" and bool(fc.get("airborne"))
+        and not on_utc and not in_utc
+    )
+    landed_now = not still_airborne and (
+        status == "completed" or bool(on_utc or in_utc) or track_status in ("landed", "in_block")
+    )
+    if landed_now:
+        if on_utc or track_status in ("landed", "in_block"):
+            key = f"{fid}:landed:{on_utc or f.get('eta_utc') or ''}"
+            if not notified.get(key):
+                event_ms = _ms(on_utc or in_utc or (track.get("updated_at") if isinstance(track, dict) else None) or f.get("eta_utc"))
+                recent = (
+                    math.isfinite(event_ms)
+                    and (now_ms - event_ms) <= 3 * 3600 * 1000
+                    and event_ms <= now_ms + 10 * 60 * 1000
+                )
+                if recent:
+                    return key, {
+                        "kind": "landing",
+                        "title": f"Flight {flt} has landed",
+                        "body": f"Flight {flt} from {origin} to {dest} has landed, flight will park at gate {arr_gate or 'N/A'}.",
+                        "tag": f"{fid}:landed",
+                        "url": f"./?flight={fid}",
+                        "flight_id": fid,
+                    }
+        # A landed / completed flight never receives any other alert afterwards.
         return None
 
     # 1) Gate assigned / changed (from GSX or manual entry).
