@@ -66,6 +66,37 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "AndroidAlarm");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                // Links with target="_blank" (e.g. Simple Flying news cards) must open in the
+                // phone's browser/app rather than being dropped by the WebView.
+                try {
+                    WebView.HitTestResult result = view.getHitTestResult();
+                    String url = result != null ? result.getExtra() : null;
+                    if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        openExternalUrl(url);
+                        return false;
+                    }
+                } catch (Exception ignored) {
+                }
+                try {
+                    final WebView temp = new WebView(MainActivity.this);
+                    temp.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                            openExternalUrl(request.getUrl().toString());
+                            return true;
+                        }
+                    });
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(temp);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+
+            @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> {
                     boolean wantsCamera = false;
@@ -114,6 +145,16 @@ public class MainActivity extends Activity {
         if (AppUpdater.autoUpdateEnabled(this)) {
             AppUpdater.checkAsync(this, false, this::maybePromptUpdate);
         }
+    }
+
+    private void openExternalUrl(String url) {
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
+        runOnUiThread(() -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     private void handleUpdateIntent(Intent intent) {
@@ -306,6 +347,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void ensureMonitoring() {
             if (RelayApi.hasSession(MainActivity.this)) RelayService.start(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean openExternal(String url) {
+            if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return false;
+            openExternalUrl(url);
+            return true;
         }
 
         @JavascriptInterface

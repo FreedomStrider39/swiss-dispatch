@@ -125,3 +125,42 @@ def test_recap_returns_fpm_winds_and_track_series():
         track = client.get(f"/api/flights/{fid}/track").json()
         assert track["count"] == 2
         assert track["points"][1]["vs_fpm"] == -700
+
+
+def test_boarding_track_status_marks_flight_live_before_etd():
+    with TestClient(app) as client:
+        flight = _file_flight(client)
+        with session() as conn:
+            conn.execute("UPDATE flight SET track_status = 'boarding' WHERE id = ?", (flight["id"],))
+        listed = client.get("/api/flights?at=2027-06-15T04:00:00Z&track=false").json()["flights"]
+        assert listed[0]["status"] == "live"
+        single = client.get(f"/api/flights/{flight['id']}?at=2027-06-15T04:00:00Z").json()
+        assert single["status"] == "live"
+
+
+def test_mobile_flight_falls_back_to_ofp_briefing_for_level_and_alternate():
+    from app.services import mobile
+
+    with TestClient(app) as client:
+        payload = _file_flight(client)
+    flight = payload
+    plan = {
+        "src": "simbrief",
+        "fixes": [{"ident": "LSZH"}, {"ident": "EDDB"}],
+        "briefing": {
+            "cruise_alt_ft": 35000,
+            "alternate": {"icao": "EDDH", "iata": "HAM", "name": "HAMBURG"},
+            "route": "DEGES1S DEGES Z2 EDDB",
+        },
+    }
+    flight.update({
+        "flight_level": None,
+        "alternate": None,
+        "route": None,
+        "ofp_plan": plan,
+        "track": {"status": "scheduled"},
+    })
+    snap = mobile.mobile_flight(flight, 1_800_000_000_000.0)
+    assert snap["flight_level"] == "FL350"
+    assert snap["alternate"] == "EDDH"
+    assert snap["route"] == "DEGES1S DEGES Z2 EDDB"

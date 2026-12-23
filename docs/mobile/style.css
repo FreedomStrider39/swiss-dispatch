@@ -698,3 +698,20 @@ input:focus { border-color: var(--red); }
 .fg-alt-line { fill: none; stroke: #4fb0ff; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .fg-gs-line { fill: none; stroke: #6fb43c; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .fr-graph-empty { padding: 10px 0 4px; font-size: 11px; color: var(--muted); }
+
+
+/* ---------- Final UI polish: violet next-up border + flatten remaining bubble/pill shapes ---------- */
+:root { --radius: 2px; }
+.next-card { border-left: 3px solid #b794f4 !important; }
+.flight-row.upcoming { border-left-color: #b794f4 !important; }
+.card, .panel, .hero-flight, .detail-top-card, .map-card, .map-shell, .map-menu, .modal-card,
+.flight-row, .today-row, .stat, .stat-strip, .progress-track, .fr-more, .fr-photo, .fr-stats,
+.fr-progress-track, .news-card, .notice, .map-chip, .map-flight-card, .map-follow-banner,
+.btn, .chip, .map-ctl, .filter-btn, .pref-select, .pref-choice, .nav-btn, .news-hero,
+.toggle-row, .field, input:not([type="checkbox"]):not([type="radio"]) {
+  border-radius: 2px !important;
+}
+.switch i { border-radius: 2px !important; }
+.chip, .badge, .btn.small, .btn.tiny, .sync-pill, .st-pill, .read, .cat {
+  border-radius: 2px !important;
+}

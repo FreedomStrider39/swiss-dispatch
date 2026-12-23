@@ -752,6 +752,24 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         fc["flownNm"] = 0.0
         if math.isfinite(total_nm) and total_nm > 0:
             fc["remainingNm"] = total_nm
+    # The flight form can leave cruise level / alternate blank even when a SimBrief OFP
+    # has been imported. Fall back to the OFP briefing so the phone's Flight information
+    # card shows the real level, alternate and route instead of N/A.
+    plan = f.get("ofp_plan") if isinstance(f.get("ofp_plan"), dict) else {}
+    briefing = plan.get("briefing") if isinstance(plan.get("briefing"), dict) else {}
+    flight_level = f.get("flight_level")
+    if not flight_level and briefing.get("cruise_alt_ft") not in (None, ""):
+        try:
+            cruise_alt = float(briefing.get("cruise_alt_ft"))
+            if cruise_alt >= 1000:
+                flight_level = f"FL{int(round(cruise_alt / 100))}"
+        except (TypeError, ValueError):
+            pass
+    alternate = f.get("alternate")
+    if not alternate and isinstance(briefing.get("alternate"), dict):
+        altn = briefing["alternate"]
+        alternate = altn.get("icao") or altn.get("iata") or None
+    route = f.get("route") or briefing.get("route") or None
     return _clean({
         "id": f.get("id"),
         "flight_number": f.get("flight_number"),
@@ -784,9 +802,9 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "filed_etd_utc": f.get("filed_etd_utc"),
         "filed_eta_utc": f.get("filed_eta_utc"),
         "block_min": f.get("block_min"),
-        "route": f.get("route"),
-        "alternate": f.get("alternate"),
-        "flight_level": f.get("flight_level"),
+        "route": route,
+        "alternate": alternate,
+        "flight_level": flight_level,
         "released": f.get("released"),
         "pilot": f.get("pilot"),
         "airline": f.get("airline"),
@@ -992,16 +1010,21 @@ def _airframe_media(conn, reg: Any) -> dict:
     return {k: found.get(k) for k in keys if found.get(k)}
 
 
-def _track_chart_series(conn, flight_id: Any, max_points: int = 90) -> list[dict]:
+def _track_chart_series(
+    conn, flight_id: Any, max_points: int = 90, points: list[dict] | None = None
+) -> list[dict]:
     """Compact altitude/speed samples for the mobile map card graph."""
-    if flight_id is None:
+    if flight_id is None and points is None:
         return []
-    try:
-        from . import recap as recap_service
+    if points is None:
+        try:
+            from . import recap as recap_service
 
-        pts = recap_service.track_points(conn, int(flight_id), limit=5000)
-    except Exception:  # noqa: BLE001 - chart is best effort
-        return []
+            pts = recap_service.track_points(conn, int(flight_id), limit=5000)
+        except Exception:  # noqa: BLE001 - chart is best effort
+            return []
+    else:
+        pts = points
     series: list[dict] = []
     for p in pts:
         t = p.get("t")
@@ -1022,11 +1045,43 @@ def _track_chart_series(conn, flight_id: Any, max_points: int = 90) -> list[dict
     return series
 
 
+GSX_STAND_PHASES = frozenset({
+    "on stand", "boarding", "deboarding", "refueling", "catering", "cleaning", "lavatory",
+    "water", "de-icing", "services completed", "gsx ready", "gpu", "jetway", "stairs",
+})
+
+
+def _promote_gsx_stand_flight(flight_snaps: list[dict], gsx: dict | None, desktop_uid: str | None) -> None:
+    """Mark the next own upcoming flight LIVE while GSX reports the aircraft at the stand."""
+    if not isinstance(gsx, dict) or not gsx.get("available"):
+        return
+    phase = str(gsx.get("phase") or "").strip().lower()
+    if phase not in GSX_STAND_PHASES:
+        return
+
+    def is_own(sf: dict) -> bool:
+        pilot = (sf.get("pilot") or {}).get("id") if isinstance(sf.get("pilot"), dict) else None
+        return not desktop_uid or not pilot or pilot == desktop_uid
+
+    own = [sf for sf in flight_snaps if is_own(sf) and sf.get("status") != "cancelled"]
+    if any(sf.get("status") == "live" for sf in own):
+        return
+    upcoming = [sf for sf in own if sf.get("status") == "upcoming"]
+    if not upcoming:
+        return
+    def departure(sf: dict) -> float:
+        ms = _ms(sf.get("etd_utc"))
+        return ms if math.isfinite(ms) else float("inf")
+    target = min(upcoming, key=departure)
+    target["status"] = "live"
+
+
 def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, weather: list[dict] | None = None) -> dict:
     now_ms = now.timestamp() * 1000.0
     _, public_b64 = ensure_vapid(conn)
     token = get_pair_token(conn)
     gsx = gsx or {}
+    desktop_uid = _own_uid(conn)
     flight_snaps = []
     for f in items:
         sf = mobile_flight(f, now_ms)
@@ -1034,11 +1089,39 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         media = _airframe_media(conn, ac.get("reg"))
         if media:
             sf["aircraft"] = {**ac, **media}
+        flight_snaps.append(sf)
+    _promote_gsx_stand_flight(flight_snaps, gsx, desktop_uid)
+    for f, sf in zip(items, flight_snaps):
+        track = sf.get("track") if isinstance(sf.get("track"), dict) else {}
+        landed = bool(
+            sf.get("status") == "completed"
+            or track.get("on_utc") or track.get("in_utc")
+        )
+        needs_points = sf.get("status") == "live" or landed
+        pts = None
+        if needs_points and f.get("id") is not None:
+            try:
+                from . import recap as recap_service
+
+                pts = recap_service.track_points(conn, int(f["id"]), limit=5000)
+            except Exception:  # noqa: BLE001
+                pts = None
         if sf.get("status") == "live":
-            chart_series = _track_chart_series(conn, f.get("id"))
+            chart_series = _track_chart_series(conn, f.get("id"), points=pts)
             if chart_series:
                 sf["track_series"] = chart_series
-        flight_snaps.append(sf)
+        if landed and pts:
+            try:
+                from . import recap as recap_service
+
+                on_ms = _ms(track.get("on_utc") or track.get("in_utc"))
+                fpm = recap_service._landing_fpm(
+                    pts, on_ms if math.isfinite(on_ms) else None
+                )
+                if fpm is not None:
+                    sf["landing_fpm"] = fpm
+            except Exception:  # noqa: BLE001
+                pass
     profile = _profile_info(conn)
     profile_public = {k: v for k, v in profile.items() if k != "photo"}
     profile_hash = hashlib.sha1(
@@ -1049,7 +1132,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "updated_at": iso(now),
         "relay_configured": relay_configured(),
         "pair_token_hint": token[:4],
-        "desktop_user_id": _own_uid(conn),
+        "desktop_user_id": desktop_uid,
         "pilot_name": _pilot_name(conn),
         "profile": profile_public,
         "profile_hash": profile_hash,

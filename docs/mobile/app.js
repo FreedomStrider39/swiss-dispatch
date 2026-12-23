@@ -1698,7 +1698,8 @@
     const src = (state.snap && state.snap.news_source) || { name: 'Simple Flying', url: 'https://simpleflying.com/' };
     const header = `<div class="page-head news-head"><div><h2>Simple <b>Flying</b></h2></div></div>`;
     if (!items.length) {
-      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the Simple Flying RSS feed and publishes it here automatically while it is running and online.</span></div>`;
+      const err = state.snap && state.snap.news_error ? `<br><span class="small">Last feed error: ${esc(state.snap.news_error)}</span>` : '';
+      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the Simple Flying RSS feed and publishes it here automatically while it is running and online.</span>${err}</div>`;
     }
     return `${header}${items.map((item, idx) => newsCardHtml(item, { feature: idx === 0 })).join('')}
       <div class="muted small" style="text-align:center;padding:4px 8px 8px">News by <a href="${esc(safeHttpUrl(src.url) || 'https://simpleflying.com/')}" target="_blank" rel="noopener noreferrer">Simple Flying</a> · refreshed automatically</div>`;
@@ -2335,8 +2336,12 @@
     const age = mapAgeLabel(ac.built || ac.first_flight || '');
     const category = ac.category_label || ac.aircraft_type || ac.category || '';
     const pilot = (f.pilot && f.pilot.name) || '';
+    const track = f.track || {};
+    const landed = Boolean(f.status === 'completed' || track.on_utc || track.in_utc);
+    const fpm = f.landing_fpm != null && Number.isFinite(Number(f.landing_fpm)) ? Number(f.landing_fpm) : null;
     const body = `
       <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
+      ${landed ? `<div class="fr-more-wide"><span>LANDING RATE</span><b>${fpm != null ? `${esc(String(Math.round(fpm)))} fpm` : 'N/A'}</b></div>` : ''}
       <div class="fr-more-grid">
         <div><span>REGISTRATION</span><b class="mono">${esc(reg || 'N/A')}</b></div>
         <div><span>PILOT</span><b>${esc(pilot || 'N/A')}</b></div>
@@ -3005,6 +3010,20 @@
       const ctx = ensureAlarmAudio();
       if (ctx && ctx.state === 'suspended') {
         ctx.resume().then(() => { try { alarmBeep(ctx); } catch { /* ignore */ } }).catch(() => {});
+      }
+    }, true);
+
+    // Open external links (news articles / Simple Flying) in the phone browser or app.
+    document.addEventListener('click', (ev) => {
+      const link = ev.target.closest && ev.target.closest('a[href]');
+      if (!link) return;
+      const href = link.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(href)) return;
+      if (link.target === '_blank' || !href.startsWith(location.origin)) {
+        if (isNativeApp() && window.AndroidAlarm.openExternal) {
+          ev.preventDefault();
+          window.AndroidAlarm.openExternal(href);
+        }
       }
     }, true);
 

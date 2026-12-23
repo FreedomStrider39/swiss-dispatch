@@ -6565,3 +6565,21 @@ body { padding-bottom: 50px; }
 .fg-alt-line { fill: none; stroke: #4fb0ff; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .fg-gs-line { fill: none; stroke: #6fb43c; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .fr-graph-empty { padding: 10px 0 4px; font-size: 11px; color: var(--muted); }
+
+
+/* ---------- Final UI polish: violet next-up border + flatten remaining bubble/pill shapes ---------- */
+.today-row.upcoming { border-left-color: #b794f4 !important; }
+.today-row.upcoming:hover, .today-row.upcoming:focus-visible { border-left-color: #c4b5fd !important; }
+.card, .panel, .fcard, .hero-flight, .detail-top-card, .map-card, .map-menu, .modal-card,
+.today-row, .ms-row, .leg, .map-info-card, .fr-more, .fr-photo, .fr-stats, .fr-progress-track,
+.progress-track, .progress-bar, .map-sel, .map-row, .map-stage, .schedule-item, .today-summary,
+.notice, .release-box, .turn-box, .auth-profile-row, .map-tip, .map-menu .map-btn,
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+  border-radius: 2px !important;
+}
+.btn:not(.icon-btn), .btn.small, .btn.tiny, .nav-tab, .chip, .badge, .timing-chip, .st-pill,
+.map-btn, .map-chip, .filter, .sum, .mf-nav-btn, .fleet-filter, .fleet-view-tab,
+.pilot-chip, .leg-gate, .map-src-badge, .map-sel-state, .map-sel-own, .gsx-chip,
+.mf-route-strip, .footer-version, .watch-mine, .update-pill {
+  border-radius: 2px !important;
+}

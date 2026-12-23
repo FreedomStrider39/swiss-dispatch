@@ -1598,7 +1598,7 @@ def _flight_status(now: datetime, record: dict) -> str:
     track_status = str(record.get("track_status") or "").strip().lower()
     if record.get("actual_out_utc") or record.get("actual_off_utc") or record.get("actual_on_utc"):
         return "live"
-    if track_status in ("taxi", "airborne", "landed"):
+    if track_status in ("boarding", "taxi", "airborne", "landed"):
         return "live"
     # Even before the first actual timestamp arrives, an airborne position or a takeoff
     # roll above 50 kt means the flight is already active.

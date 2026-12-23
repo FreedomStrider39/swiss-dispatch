@@ -363,6 +363,29 @@ def test_mobile_idle_reminder_only_when_no_live_or_upcoming_flights():
     assert mobile._sub_accepts({"prefs": {"idle": True}}, "idle") is True
 
 
+def test_mobile_gsx_stand_promotes_nearest_upcoming_flight_to_live():
+    snaps = [
+        {"id": 1, "status": "upcoming", "etd_utc": "2027-06-15T06:00:00Z", "pilot": {"id": "u1"}},
+        {"id": 2, "status": "upcoming", "etd_utc": "2027-06-15T08:00:00Z", "pilot": {"id": "u1"}},
+    ]
+    mobile._promote_gsx_stand_flight(snaps, {"available": True, "phase": "Boarding"}, "u1")
+    assert snaps[0]["status"] == "live" and snaps[1]["status"] == "upcoming"
+    # Existing live flight: do not promote the next one.
+    snaps2 = [
+        {"id": 1, "status": "live", "pilot": {"id": "u1"}},
+        {"id": 2, "status": "upcoming", "etd_utc": "2027-06-15T08:00:00Z", "pilot": {"id": "u1"}},
+    ]
+    mobile._promote_gsx_stand_flight(snaps2, {"available": True, "phase": "On stand"}, "u1")
+    assert snaps2[1]["status"] == "upcoming"
+    # Another pilot's flight is never promoted for my account; non-stand phase never promotes.
+    other = [{"id": 3, "status": "upcoming", "etd_utc": "2027-06-15T06:00:00Z", "pilot": {"id": "other"}}]
+    mobile._promote_gsx_stand_flight(other, {"available": True, "phase": "Boarding"}, "u1")
+    assert other[0]["status"] == "upcoming"
+    mine = [{"id": 4, "status": "upcoming", "etd_utc": "2027-06-15T06:00:00Z", "pilot": {"id": "u1"}}]
+    mobile._promote_gsx_stand_flight(mine, {"available": True, "phase": "Pushback"}, "u1")
+    assert mine[0]["status"] == "upcoming"
+
+
 def test_mobile_pairing_qr_endpoint():
     with TestClient(app) as client:
         res = client.get("/api/mobile/qr")

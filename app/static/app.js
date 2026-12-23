@@ -2748,7 +2748,7 @@ function renderChain() {
   const board = $('#chain-board');
   const summary = $('#chain-summary');
   if (!board || !summary) return;
-  const all = state.flights || [];
+  const all = (state.flights || []).map(withEffectiveStatus);
   if (!all.length) {
     summary.innerHTML = '';
     board.innerHTML =
@@ -7153,7 +7153,8 @@ function renderMyFlightPage() {
   if (host.dataset.rendered === '1' && myFlightFormBusy()) return;
   const mine = myFlightsList();
   const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
-  const f = pickMyFlight();
+  const pickedFlight = pickMyFlight();
+  const f = pickedFlight ? withEffectiveStatus(pickedFlight) : null;
   const canCompleteNow = Boolean(f && f.status === 'live' && flightHasLanded(f));
   const head = `
     <header class="page-head mf-head">
@@ -7836,7 +7837,8 @@ function renderMySchedulePage() {
 }
 
 function renderWatch() {
-  const f = selectedFlight();
+  const selected = selectedFlight();
+  const f = selected ? withEffectiveStatus(selected) : selected;
   const tracker = state.tracker || {};
   const trackerName = tracker.name || 'elevatex';
   const badge = $('#watch-badge');
@@ -11821,7 +11823,36 @@ function frDropHtml(key, title, bodyHtml, open) {
   </div>`;
 }
 
-function mapMoreInfoHtml(f, ac) {
+function landingFpmFromPoints(points, onMs) {
+  if (!Number.isFinite(onMs)) return null;
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  const pts = [];
+  let lastExplicit = null;
+  for (const p of Array.isArray(points) ? points : []) {
+    const t = Date.parse(p && p.t ? p.t : '');
+    if (!Number.isFinite(t)) continue;
+    const vs = num(p && p.vs_fpm);
+    if (Number.isFinite(vs) && Math.abs(vs) >= 20 && t >= onMs - 240000 && t <= onMs + 90000) {
+      lastExplicit = vs;
+    }
+    const alt = num(p && p.alt_ft);
+    if (Number.isFinite(alt) && t >= onMs - 360000 && t <= onMs + 60000) pts.push([t, alt]);
+  }
+  if (lastExplicit != null) return Math.round(lastExplicit);
+  pts.sort((a, b) => a[0] - b[0]);
+  let best = null;
+  for (let i = 1; i < pts.length; i += 1) {
+    const dtMin = (pts[i][0] - pts[i - 1][0]) / 60000;
+    if (!(dtMin >= 1 / 30 && dtMin <= 3)) continue;
+    const drop = pts[i - 1][1] - pts[i][1];
+    if (drop < 20) continue;
+    const fpm = Math.round(-drop / dtMin);
+    if (fpm >= -6500 && fpm <= -20) best = fpm;
+  }
+  return best;
+}
+
+function mapMoreInfoHtml(f, ac, landingFpm = null) {
   const flightNo = f.flight_number || f.callsign || '';
   const typeName = ac.type_name || ac.model || ac.type_icao || 'N/A';
   const typeSub = [ac.manufacturer, ac.type_icao].filter(Boolean).join(' \u00b7 ');
@@ -11830,8 +11861,12 @@ function mapMoreInfoHtml(f, ac) {
   const age = mapAgeLabel(ac.built || ac.first_flight || '');
   const category = ac.category_label || ac.aircraft_type || ac.category || '';
   const pilot = f.pilot?.name || '';
+  const landed = Boolean(f.status === 'completed' || f.track?.on_utc || f.track?.in_utc);
+  const fpmTxt = landingFpm != null && Number.isFinite(Number(landingFpm))
+    ? `${Math.round(Number(landingFpm))} fpm` : 'N/A';
   const body = `
       <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
+      ${landed ? `<div class="fr-more-wide"><span>LANDING RATE</span><b>${esc(fpmTxt)}</b></div>` : ''}
       <div class="fr-more-grid">
         <div><span>REGISTRATION</span><b class="mono">${esc(reg || 'N/A')}</b></div>
         <div><span>PILOT</span><b>${esc(pilot || 'N/A')}</b></div>
@@ -11951,6 +11986,11 @@ function renderLiveMapSelected() {
   const origCity = String(o?.city || o?.name || '').toUpperCase();
   const destCity = String(d?.city || d?.name || '').toUpperCase();
   const pilot = flightPilotName(f);
+  const trailPoints = (LIVE_MAP.trailCache[String(a.flightId)] || {}).points || [];
+  const landed = Boolean(track.on_utc || track.in_utc || f.status === 'completed');
+  const landingFpm = landed
+    ? landingFpmFromPoints(trailPoints, Date.parse(track.on_utc || track.in_utc || ''))
+    : null;
   const selectedHtml = `
     <div class="fr-top">
       <div class="fr-top-left">
@@ -11990,8 +12030,8 @@ function renderLiveMapSelected() {
       <div><span>GS</span><b>${esc(gsTxt)}</b></div>
       <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
     </div>`, LIVE_MAP.dropOpen?.data !== false)}
-    ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg((LIVE_MAP.trailCache[String(a.flightId)] || {}).points || [], oTz), LIVE_MAP.dropOpen?.graph === true)}
-    ${mapMoreInfoHtml(f, ac)}
+    ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), LIVE_MAP.dropOpen?.graph === true)}
+    ${mapMoreInfoHtml(f, ac, landingFpm)}
     <div class="map-sel-actions">
       <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight \u2192</button>
     </div>`;
