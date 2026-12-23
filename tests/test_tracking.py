@@ -174,7 +174,10 @@ def volanta_live_item(**overrides):
             "latitude": 47.6,
             "longitude": 10.2,
             "altitude": 15000,
+            "headingTrue": 254.35,
             "groundSpeed": 280,
+            "verticalSpeed": 1250.4,
+            "transponder": 4177,
             "onGround": False,
             "time": "2027-06-15T04:50:10.123456Z",
             "simZuluTime": "2027-06-15T04:50:05Z",
@@ -267,6 +270,10 @@ def test_volanta_live_item_maps_position_status_and_provisional_times():
     assert airborne.lat == 47.6 and airborne.lon == 10.2
     # Volanta altitude is already in feet (not metres like ElevateX).
     assert airborne.alt_ft == 15000
+    assert airborne.heading_deg == 254.3
+    assert airborne.vertical_speed_fpm == 1250
+    assert airborne.transponder == "4177"
+    assert airborne.ground_speed_kt == 280
     assert airborne.out_utc == "2027-06-15T04:33:00Z"
     assert airborne.off_utc == "2027-06-15T04:41:00Z"
     assert airborne.observed_at == "2027-06-15T04:50:10Z"

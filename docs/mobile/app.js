@@ -1107,8 +1107,11 @@
     const fc = f.forecast || {};
     let etaMs = Number(fc.etaMs);
     if (!Number.isFinite(etaMs)) etaMs = schedMs;
+    let targetMs = Number(fc.landingMs);
+    if (!Number.isFinite(targetMs)) targetMs = etaMs;
     const arrived = f.status === 'completed' || Boolean(t.on_utc) || Boolean(t.in_utc);
-    const remMs = arrived ? 0 : Math.max(0, etaMs - now);
+    let remMs = arrived ? 0 : targetMs - now;
+    if (!arrived && !(remMs > 0)) remMs = 1000;
     const cls = primary ? 'countdown-main-flight' : 'countdown-secondary';
     return `<div class="${cls}"><div class="countdown-label">Flight time remaining</div><div class="countdown">${esc(fmtDuration(remMs))}</div><div class="countdown-sub">${esc(countdownForecastText(f, etaMs))}</div></div>`;
   }

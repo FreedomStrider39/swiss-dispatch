@@ -467,6 +467,7 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         tod_idx = -1
 
     along_nm = float("nan")
+    along_from_pos = False
     if has_pos and airborne:
         best = None
         for i in range(1, len(fixes)):
@@ -483,6 +484,7 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         if best and best["cross"] <= 220:
             a, b = fixes[best["i"] - 1], fixes[best["i"]]
             along_nm = _num(a.get("d")) + best["t"] * (_num(b.get("d")) - _num(a.get("d")))
+            along_from_pos = True
     elapsed_s = (now_ms - off_ms) / 1000.0 if math.isfinite(off_ms) else float("nan")
     using_live = airborne and (math.isfinite(along_nm) or math.isfinite(elapsed_s))
     if not math.isfinite(along_nm):
@@ -592,6 +594,18 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         )
         if not (rem_s > 0) and rem_plan_s > 0:
             rem_s = rem_plan_s / cruise_scale
+        # Same formula as ElevateX's live map client: great-circle distance from the live
+        # aircraft position to the destination airport / current ground speed.
+        live_ete_s = float("nan")
+        if has_pos and math.isfinite(gs_live) and gs_live >= 1:
+            dest = f.get("dest") or {}
+            dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
+            if math.isfinite(dlat) and math.isfinite(dlon):
+                rem_dist_nm = _nm_between(lat, lon, dlat, dlon)
+                if math.isfinite(rem_dist_nm):
+                    live_ete_s = (rem_dist_nm / gs_live) * 3600.0
+        if math.isfinite(live_ete_s) and live_ete_s > 0:
+            rem_s = live_ete_s
         if rem_s > 0 and rem_plan_s > 0:
             effective_ratio = rem_plan_s / rem_s
         eta_ms = now_ms + rem_s * 1000.0 + taxi_in_s * 1000.0
@@ -601,7 +615,7 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
             if math.isfinite(est_in_ms)
             else (est_on_ms + taxi_in_s * 1000.0 if math.isfinite(est_on_ms) else float("nan"))
         )
-        if math.isfinite(tracker_eta_ms) and tracker_eta_ms > now_ms - 60000.0:
+        if not (math.isfinite(live_ete_s) and live_ete_s > 0) and math.isfinite(tracker_eta_ms) and tracker_eta_ms > now_ms + 30000.0:
             eta_ms = tracker_eta_ms
             out["etaSource"] = "tracker"
         if tod_idx > 0:

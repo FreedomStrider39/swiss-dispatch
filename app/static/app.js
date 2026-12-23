@@ -4027,7 +4027,7 @@ function flightForecast(f, nowMs = Date.now()) {
   // 1) Distance flown along the route: project the live position on the route legs (airborne
   //    only — on the ground the position is the gate, not a point on the route); fall back to
   //    elapsed time since take-off, or the planned position before departure.
-  let alongNm = NaN, crossNm = NaN;
+  let alongNm = NaN, crossNm = NaN, alongFromPos = false;
   if (hasPos && airborne) {
     let best = null;
     for (let i = 1; i < fixes.length; i++) {
@@ -4041,6 +4041,7 @@ function flightForecast(f, nowMs = Date.now()) {
       const a = fixes[best.i - 1], b = fixes[best.i];
       alongNm = Number(a.d) + best.t * (Number(b.d) - Number(a.d));
       crossNm = best.cross;
+      alongFromPos = true;
     }
   }
   const elapsedS = Number.isFinite(offMs) ? (nowMs - offMs) / 1000 : NaN;
@@ -4146,15 +4147,28 @@ function flightForecast(f, nowMs = Date.now()) {
       ? _windAdjustedSeconds(fixes, alongNm, totalNm, windOpts)
       : remPlanS / cruiseScale;
     if (!(remS > 0) && remPlanS > 0) remS = remPlanS / cruiseScale;
+    // Exact ElevateX ETE/ETA formula (from their live map client): great-circle distance
+    // from the live aircraft position to the destination airport / current ground speed.
+    // This is the same "remaining" value ElevateX displays, never depends on the stale
+    // planned eibt/eldt, and cannot hit 0 while the aircraft is still short of destination.
+    let liveEteS = NaN;
+    if (hasPos && Number.isFinite(gsLive) && gsLive >= 1) {
+      const dLatNow = Number(f?.dest?.lat), dLonNow = Number(f?.dest?.lon);
+      if (Number.isFinite(dLatNow) && Number.isFinite(dLonNow)) {
+        const remDistNm = liveMapDistanceNm(lat, lon, dLatNow, dLonNow);
+        if (Number.isFinite(remDistNm)) liveEteS = (remDistNm / gsLive) * 3600;
+      }
+    }
+    if (Number.isFinite(liveEteS) && liveEteS > 0) remS = liveEteS;
     if (remS > 0 && remPlanS > 0) effectiveRatio = remPlanS / remS;
     etaMs = nowMs + remS * 1000 + taxiInS * 1000;
     out.etaSource = 'live';
-    // Prefer the tracker's own live on-blocks estimate (ElevateX eibt / Volanta estimate)
-    // when it is available and not stale; the wind model is the fallback.
+    // Tracker EIBT/ELDT is only a fallback when no live position+GS distance estimate is
+    // available, and only when it is still in the future (never past -> 0).
     const trackerEtaMs = Number.isFinite(estInMs)
       ? estInMs
       : (Number.isFinite(estOnMs) ? estOnMs + taxiInS * 1000 : NaN);
-    if (Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs - 60000) {
+    if (!Number.isFinite(liveEteS) && Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs + 30000) {
       etaMs = trackerEtaMs;
       out.etaSource = 'tracker';
     }
@@ -4255,7 +4269,7 @@ function renderForecastCard(f) {
   const etaLocal = etaOk ? fmtTime(new Date(fc.etaMs).toISOString(), dTz) : 'N/A';
   const sbEta = f.eta_utc ? fmtZulu(f.eta_utc) : null;
   const trkEta = Number.isFinite(fc.estInMs) ? fmtZulu(new Date(fc.estInMs).toISOString()) : null;
-  const sourceLabel = fc.etaSource === 'live' ? 'live with winds'
+  const sourceLabel = fc.etaSource === 'live' ? 'live position & speed'
     : (fc.etaSource === 'tracker' ? 'tracker estimate' : 'SimBrief plan');
   const badgeCls = fc.etaSource === 'live' ? 'blue' : 'dim';
   const metaBits = [];
@@ -8068,9 +8082,14 @@ function tickCountdowns() {
     let flightRemMs = NaN;
     if (flight && primaryIsFlightTime) {
       const fcNow = flightForecast(flight, now);
-      flightRemMs = Number.isFinite(fcNow.etaMs) ? fcNow.etaMs - now : (eta - now);
+      // Flight time remaining = live time to touchdown (from ElevateX position + GS), not
+      // the stale planned in-block estimate. Fall back to on-blocks ETA only if needed.
+      const targetMs = Number.isFinite(fcNow.landingMs) ? fcNow.landingMs
+        : (Number.isFinite(fcNow.etaMs) ? fcNow.etaMs : eta);
+      flightRemMs = targetMs - now;
       const arrived = Boolean(flight?.track?.on_utc) || Boolean(flight?.track?.in_utc);
       if (arrived) flightRemMs = 0;
+      else if (!(flightRemMs > 0)) flightRemMs = 1000;
       flightRemMs = Math.max(0, flightRemMs);
     }
 

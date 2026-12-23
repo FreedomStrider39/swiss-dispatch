@@ -288,20 +288,22 @@ def test_mobile_wind_aware_eta_and_tod():
     fc = mobile.flight_forecast(f, now)
     assert fc["windAdjusted"] is True
     assert fc["windDeltaKt"] < -80  # tailwind -100 kt vs plan
-    # Remaining 200 nm at 300 kt = 40 min, plus 5 min taxi-in => ETA 11:00Z.
-    # The wind anomaly decays over distance, so ETA lands just under 11:00Z (still ~8 min later than plan).
-    assert abs(fc["etaMs"] - _ts("2026-12-21T11:00:00Z")) < 120000
-    # TOD 100 nm ahead at ~300 kt => around 10:35Z (plan was 10:30Z).
+    # Flight time remaining uses ElevateX's own formula: great-circle distance to the
+    # destination airport / current live ground speed (+ taxi-in for on-blocks ETA).
+    direct_nm = mobile._nm_between(47.0, 7.0, 46.24, 6.11)
+    expected_landing = now + (direct_nm / 300.0) * 3600.0 * 1000.0
+    assert abs(fc["landingMs"] - expected_landing) < 5000
+    assert abs(fc["etaMs"] - (expected_landing + 300000.0)) < 5000
+    # TOD still uses the wind-aware route profile: 100 nm ahead at ~300 kt => ~10:35Z.
     assert abs(fc["todMs"] - _ts("2026-12-21T10:35:00Z")) < 60000
-    # Planned ETA (10:50Z) is earlier than the wind-corrected ETA.
-    assert fc["etaMs"] > _ts("2026-12-21T10:50:00Z")
 
-    # Same wind as planned -> wind anomaly ~0; the live speed sets the performance ratio.
+    # Same wind as planned -> wind anomaly ~0; the live ground speed still sets the ETE.
     f2 = {**f, "track": {**f["track"], "position": {**f["track"]["position"], "gs_kt": 400, "wind_dir": 270, "wind_kt": 50}}}
     fc2 = mobile.flight_forecast(f2, now)
     assert fc2["windAdjusted"] is True
     assert abs(fc2["windDeltaKt"]) < 2
-    assert abs(fc2["etaMs"] - _ts("2026-12-21T10:50:00Z")) < 5000
+    expected2 = now + (direct_nm / 400.0) * 3600.0 * 1000.0
+    assert abs(fc2["landingMs"] - expected2) < 5000
     assert abs(fc2["todMs"] - _ts("2026-12-21T10:30:00Z")) < 5000
 
 
@@ -559,3 +561,23 @@ def test_elevatex_user_state_can_match_when_sim_registration_differs():
     assert states[0].flight_number == "LX758"
     assert states[0].alt_ft and states[0].ground_speed_kt
     assert normalize_payload(payload, {"reg": "HB-JCO"}, "someone_else") == []
+
+
+def test_mobile_forecast_uses_live_distance_speed_not_stale_eibt():
+    f = _flight()
+    now = _ts("2026-12-21T10:20:00Z")
+    f["track"] = {
+        "status": "airborne",
+        "off_utc": "2026-12-21T10:00:00Z",
+        "position": {
+            "lat": 47.0, "lon": 6.11, "alt_ft": 30000, "gs_kt": 360,
+            "est_in_utc": "2026-12-21T10:10:00Z",
+            "est_on_utc": "2026-12-21T10:00:00Z",
+        },
+    }
+    fc = mobile.flight_forecast(f, now)
+    assert fc["etaSource"] == "live"
+    assert fc["landingMs"] > now
+    minutes_to_landing = (fc["landingMs"] - now) / 60000.0
+    assert 7.0 < minutes_to_landing < 8.5
+    assert fc["etaMs"] > now

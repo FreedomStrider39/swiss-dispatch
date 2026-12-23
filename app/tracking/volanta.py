@@ -217,14 +217,24 @@ def normalize_live_item(
     alt = _safe_float(position.get("altitude"))
     alt_ft = int(round(alt)) if alt is not None else None
     ground_speed = _safe_float(position.get("groundSpeed"))
+    if ground_speed is not None:
+        ground_speed = max(0.0, ground_speed)
     heading_raw = None
-    for key in ("heading", "trueHeading", "hdg", "track"):
+    for key in ("headingTrue", "trueHeading", "headingMagnetic", "heading", "hdg", "track", "trueTrack"):
         heading_raw = _safe_float(position.get(key))
         if heading_raw is None:
             heading_raw = _safe_float(item.get(key))
         if heading_raw is not None:
             break
     heading_deg = round(heading_raw, 1) if heading_raw is not None else None
+    vs_raw = _safe_float(position.get("verticalSpeed"))
+    vertical_speed_fpm = round(vs_raw) if vs_raw is not None else None
+    xpdr_raw = position.get("transponder")
+    transponder = None
+    if xpdr_raw not in (None, ""):
+        xpdr_txt = str(xpdr_raw).strip()
+        if xpdr_txt:
+            transponder = xpdr_txt.zfill(4) if xpdr_txt.isdigit() and len(xpdr_txt) <= 4 else xpdr_txt
     on_ground_raw = position.get("onGround")
     on_ground = on_ground_raw if isinstance(on_ground_raw, bool) else None
     if phase is None:
@@ -253,6 +263,8 @@ def normalize_live_item(
         alt_ft=alt_ft,
         ground_speed_kt=round(ground_speed, 1) if ground_speed is not None else None,
         heading_deg=heading_deg,
+        vertical_speed_fpm=vertical_speed_fpm,
+        transponder=transponder,
         on_ground=on_ground,
         observed_at=observed,
         source="volanta",
