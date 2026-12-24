@@ -920,3 +920,9 @@ html[data-theme="light"] .detail-top-card, html[data-theme="light"] .hero-flight
 .wx-mobile-grid > div:nth-child(even) { border-left: 1px solid var(--line); padding-left: 10px; }
 .wx-mobile-grid > div:nth-child(n+3) { border-top: 1px solid var(--line); }
 .wx-mobile-raw code { background: transparent; border: 0; border-radius: 0; padding: 6px 0 0; }
+
+
+/* Flight number: IATA prefix SWISS red, number white. */
+.flt-code { color: #e60005; font-weight: inherit; }
+.flt-num { color: #ffffff; font-weight: inherit; }
+html[data-theme="light"] .flt-num { color: var(--ink); }

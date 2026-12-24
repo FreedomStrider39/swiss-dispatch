@@ -3,7 +3,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet'];
+const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet', 'news'];
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
@@ -260,6 +260,15 @@ const state = {
   zrhBoardLoading: false,
   zrhBoardError: '',
   zrhBoardLastFetch: 0,
+  zrhBoardTimeFilter: 'all',
+  zrhBoardTimeValue: '',
+  newsFeed: null,
+  newsLoading: false,
+  newsError: '',
+  newsLastFetch: 0,
+  gateSuggestion: null,
+  gateSuggestionKey: '',
+  gateSuggestionTimer: null,
 };
 
 /* ---------- helpers ---------- */
@@ -593,6 +602,10 @@ function setTab(tab, { push = true } = {}) {
     if (!state.zrhBoardLoading && Date.now() - (state.zrhBoardLastFetch || 0) > 60000) loadZrhBoard();
   }
   if (tab === 'fleet') renderFleet();
+  if (tab === 'news') {
+    renderNewsPage();
+    if (!state.newsLoading && Date.now() - (state.newsLastFetch || 0) > 60000) loadNews();
+  }
   if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
 }
 
@@ -1281,11 +1294,56 @@ function normalizeTime24(value) {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
+const GROUP_AIRLINES = ['SWR', 'EDW', 'OAW'];
+const AIRLINE_IATA = { SWR: 'LX', EDW: 'WK', OAW: '2L' };
+const AIRLINE_CALLSIGN = { SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
+
+function formAirlines() {
+  const list = fleetAirlines().filter((al) => GROUP_AIRLINES.includes(String(al.icao || '').toUpperCase()));
+  const base = list.length ? list : fleetAirlines();
+  const have = new Set(base.map((al) => String(al.icao || '').toUpperCase()));
+  const fallback = [
+    { icao: 'SWR', iata: 'LX', name: 'SWISS International Air Lines' },
+    { icao: 'EDW', iata: 'WK', name: 'Edelweiss Air' },
+    { icao: 'OAW', iata: '2L', name: 'Helvetic Airways' },
+  ];
+  for (const al of fallback) if (!have.has(al.icao)) base.push(al);
+  return base;
+}
+
+function selectedAirline() {
+  const el = $('#f-airline');
+  const code = String(el?.value || state.meta?.airline?.icao || 'SWR').toUpperCase();
+  return formAirlines().find((al) => String(al.icao || '').toUpperCase() === code)
+    || { icao: 'SWR', iata: 'LX', name: 'SWISS International Air Lines' };
+}
+
+function selectedAirlineIata() {
+  const al = selectedAirline();
+  return String(al.iata || AIRLINE_IATA[al.icao] || 'LX').toUpperCase();
+}
+
+function normalizeFlightNumberForAirline(raw) {
+  const text = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!text) return '';
+  const m = /^(?:SWR|EDW|OAW|LX|WK|2L)?(\d+)$/.exec(text);
+  if (m) return `${selectedAirlineIata()}${m[1]}`;
+  return text;
+}
+
+function flightNoHtml(value) {
+  const raw = String(value ?? '').trim();
+  const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
+  if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
+  return `<span class="flt-code">${esc(m[1].toUpperCase())}</span><span class="flt-num">${esc(m[2])}</span>`;
+}
+
 function computedCallsign() {
   const raw = String($('#f-flight-number')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
   const digits = raw.replace(/\D/g, '');
   const prefixes = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
-  const callsign = prefixes[raw.slice(0, 2)] || prefixes[raw.slice(0, 3)] || 'SWR';
+  const selected = selectedAirline().icao || 'SWR';
+  const callsign = prefixes[raw.slice(0, 2)] || prefixes[raw.slice(0, 3)] || AIRLINE_CALLSIGN[selected] || 'SWR';
   return digits ? `${callsign}${digits}` : '';
 }
 
@@ -1656,16 +1714,21 @@ function refreshFleetSelects() {
   const acEl = $('#f-aircraft');
   if (acEl) {
     const prev = acEl.value;
-    const groups = airlines
+    const chosen = String($('#f-airline')?.value || '').toUpperCase();
+    const chosenAirline = airlines.filter((al) => String(al.icao || '').toUpperCase() === chosen && (al.aircraft || []).length);
+    const list = chosenAirline.length ? chosenAirline : airlines;
+    const shownAircraft = list.flatMap((al) => al.aircraft || []);
+    const groups = list
       .filter((al) => (al.aircraft || []).length)
       .map((al) => `<optgroup label="${esc(al.name)} (${esc(al.iata || al.icao)})">` +
         al.aircraft.map((ac) =>
           `<option value="${esc(ac.reg)}">${esc(ac.reg)} · ${esc(ac.type_icao)}</option>`).join('') +
         '</optgroup>');
-    acEl.innerHTML = aircraft.length
+    acEl.innerHTML = shownAircraft.length
       ? groups.join('')
       : '<option value="">No airframes — register one in Fleet</option>';
-    if (prev && aircraft.some((ac) => ac.reg === prev)) acEl.value = prev;
+    if (prev && shownAircraft.some((ac) => ac.reg === prev)) acEl.value = prev;
+    else if (shownAircraft.length) acEl.value = shownAircraft[0].reg;
   }
   const chainEl = $('#chain-filter');
   if (chainEl) {
@@ -1695,8 +1758,17 @@ function populateStatic() {
 
   const airlineEl = $('#f-airline');
   if (airlineEl) {
-    airlineEl.textContent = airline ? airline.icao : 'SWR';
-    airlineEl.title = airline?.name || 'SWISS International Air Lines';
+    if (airlineEl.tagName === 'SELECT') {
+      airlineEl.innerHTML = formAirlines().map((al) => {
+        const code = String(al.icao || '').toUpperCase();
+        return `<option value="${esc(code)}">${esc(code)} · ${esc(airlineDisplayName(al))} (${esc(al.iata || AIRLINE_IATA[code] || '')})</option>`;
+      }).join('');
+      setSelectValue(airlineEl, airline?.icao || 'SWR');
+      airlineEl.title = airline?.name || 'SWISS International Air Lines';
+    } else {
+      airlineEl.textContent = airline ? airline.icao : 'SWR';
+      airlineEl.title = airline?.name || 'SWISS International Air Lines';
+    }
   }
   populateSbSelects();
   refreshFleetSelects();
@@ -1735,9 +1807,12 @@ function resetForm(prefill = null) {
   refreshToday();
   const f = $('#flight-form').elements;
   state.editingId = null;
+  if (f.airline) setSelectValue(f.airline, prefill?.airline || state.meta?.airline?.icao || 'SWR');
+  refreshFleetSelects();
   const aircraft = prefill?.aircraft || f.aircraft.value || '';
   setSelectValue(f.aircraft, aircraft);
   f.flight_number.value = '';
+  if (f.dep_gate) f.dep_gate.value = '';
   if (f.callsign) { f.callsign.value = ''; f.callsign.dataset.autoCallsign = '1'; }
   f.date.value = prefill?.date || state.meta?.today || '';
   f.etd_local.value = '';
@@ -1764,8 +1839,14 @@ function resetForm(prefill = null) {
 function fillForm(flight) {
   const f = $('#flight-form').elements;
   const sb = flight.simbrief_params || {};
+  if (f.airline) {
+    const airCode = String(flight.airline?.icao || '').toUpperCase() || (String(flight.flight_number || '').startsWith('WK') ? 'EDW' : (String(flight.flight_number || '').startsWith('2L') ? 'OAW' : 'SWR'));
+    setSelectValue(f.airline, airCode);
+  }
+  refreshFleetSelects();
   setSelectValue(f.aircraft, flight.aircraft.reg);
   f.flight_number.value = flight.flight_number;
+  if (f.dep_gate) f.dep_gate.value = flight.gates?.departure || '';
   f.date.value = dateInTz(flight.filed_etd_utc, flight.origin.tz || 'UTC');
   f.etd_local.value = flight.filed_etd_local;
   setBlockTime(flight.block_min);
@@ -1807,7 +1888,15 @@ function fillManualFromImport(preview) {
   const reg = preview.aircraft?.fleet_reg || fleet[0]?.reg || '';
   const sb = preview.simbrief_params || preview.filing?.simbrief_params || {};
   state.editingId = null;
+  if (f.airline) {
+    const fn = String(preview.filing?.flight_number || preview.flight_number || '').toUpperCase();
+    const airCode = String(preview.airline?.icao || preview.filing?.airline_icao || '').toUpperCase()
+      || (fn.startsWith('WK') ? 'EDW' : (fn.startsWith('2L') ? 'OAW' : 'SWR'));
+    setSelectValue(f.airline, airCode);
+  }
+  refreshFleetSelects();
   setSelectValue(f.aircraft, reg);
+  if (f.dep_gate) f.dep_gate.value = '';
   const originSearch = $('#f-origin-search');
   if (originSearch) { originSearch.readOnly = false; originSearch.classList.remove('is-locked'); originSearch.title = ''; }
   f.flight_number.value = preview.filing?.flight_number || preview.flight_number || '';
@@ -1887,7 +1976,8 @@ function readForm() {
   const callsign = String(fd.get('callsign') || '').trim().toUpperCase() || computedCallsign();
   return {
     aircraft: String(fd.get('aircraft') || ''),
-    flight_number: String(fd.get('flight_number') || '').trim(),
+    flight_number: normalizeFlightNumberForAirline(fd.get('flight_number') || ''),
+    dep_gate: textOrNull(fd.get('dep_gate')),
     callsign: callsign || null,
     origin: String(fd.get('origin') || ''),
     dest: String(fd.get('dest') || ''),
@@ -2235,7 +2325,7 @@ function renderSimbriefPreview() {
 
   box.innerHTML = `
     <div class="sb-head">
-      <span class="flt">${esc(preview.flight_number || 'N/A')}</span>
+      <span class="flt">${flightNoHtml(preview.flight_number || 'N/A')}</span>
       <span class="route">${esc(orig.iata || orig.icao || 'N/A')} <i>→</i> ${esc(dest.iata || dest.icao || 'N/A')}</span>
       <span class="muted small">${esc(preview.airline_icao || '')}${preview.callsign ? ` · ${esc(preview.callsign)}` : ''}</span>
       <span class="badge ${preview.can_file ? 'green' : 'red'}">${preview.can_file ? 'ready to file' : 'cannot file'}</span>
@@ -2506,7 +2596,7 @@ function renderTodayRow(f) {
       </div>
       <div class="today-main">
         <div class="today-route">
-          <span class="today-flt mono">${esc(f.flight_number)}</span>
+          <span class="today-flt mono">${flightNoHtml(f.flight_number)}</span>
           <span class="today-route-code">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
         </div>
         <div class="today-sub">
@@ -2726,7 +2816,7 @@ function zrhBoardRowHtml(row, view) {
   const status = row.status || '';
   return `<div class="zrh-board-row ${row.type === 'A' ? 'is-arr' : 'is-dep'}">
     <div class="zrh-time">${zrhBoardTimeHtml(row)}</div>
-    <div class="zrh-flight"><b>${esc(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small></div>
+    <div class="zrh-flight"><b>${flightNoHtml(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small></div>
     <div class="zrh-route"><b>${esc(routeCity)}</b><small>${esc(routeCode)}</small></div>
     <div class="zrh-info">${esc(info)}</div>
     <div class="zrh-status status-${zrhBoardStatusClass(status)}">${esc(status)}</div>
@@ -2751,12 +2841,33 @@ function renderZrhBoard() {
     listEl.innerHTML = `<div class="zrh-board-empty">${state.zrhBoardLoading ? 'Loading…' : 'No Zurich board data yet.'}</div>`;
     return;
   }
-  const rows = Array.isArray(data[view]) ? data[view] : [];
+  let rows = Array.isArray(data[view]) ? data[view] : [];
+  const filterEl = $('#zrh-time-filter');
+  const timeEl = $('#zrh-time-input');
+  const mode = ['all', 'now', 'time'].includes(state.zrhBoardTimeFilter) ? state.zrhBoardTimeFilter : 'all';
+  if (filterEl) filterEl.value = mode;
+  if (timeEl) {
+    timeEl.classList.toggle('hidden', mode !== 'time');
+    if (!state.zrhBoardTimeValue) {
+      state.zrhBoardTimeValue = fmtTime(new Date().toISOString(), 'Europe/Zurich');
+    }
+    if (timeEl.value !== state.zrhBoardTimeValue) timeEl.value = state.zrhBoardTimeValue;
+  }
+  let fromTime = '';
+  if (mode === 'now') fromTime = fmtTime(new Date().toISOString(), 'Europe/Zurich');
+  if (mode === 'time') fromTime = state.zrhBoardTimeValue || fmtTime(new Date().toISOString(), 'Europe/Zurich');
+  if (fromTime) {
+    rows = rows.filter((row) => {
+      const t = String(row.actual_local || row.estimated_local || row.scheduled_local || '').trim();
+      return t && t >= fromTime;
+    });
+  }
   const updated = data.updated_at ? fmtTime(data.updated_at, 'Europe/Zurich') : '';
   const staleTxt = data.stale ? ' · Cached — airport feed temporarily unreachable' : '';
-  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${staleTxt}`;
+  const filterTxt = fromTime ? ` · from ${fromTime} LT` : ' · all day';
+  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${staleTxt}`;
   if (!rows.length) {
-    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights for this day.</div>`;
+    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights for this filter.</div>`;
     return;
   }
   listEl.innerHTML = rows.map((row) => zrhBoardRowHtml(row, view)).join('');
@@ -2777,6 +2888,123 @@ async function loadZrhBoard(force = false) {
     state.zrhBoardLastFetch = Date.now();
     renderZrhBoard();
   }
+}
+
+/* ---------- official SWISS Group news page ---------- */
+
+function newsDateText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function renderNewsPage() {
+  const host = $('#news-page');
+  if (!host) return;
+  const feed = state.newsFeed;
+  const head = `<div class="today-head news-page-head">
+      <div>
+        <span class="today-eyebrow">Official airline newsrooms</span>
+        <h2>SWISS Group News</h2>
+      </div>
+      <div class="news-page-tools">
+        <a class="news-source-link" href="https://newsroom.swiss.com/en/" target="_blank" rel="noopener noreferrer">SWISS</a>
+        <a class="news-source-link" href="https://newsroom.flyedelweiss.com/en/" target="_blank" rel="noopener noreferrer">Edelweiss</a>
+        <a class="news-source-link" href="https://www.helvetic.com/en/mediacentre/mediarelease" target="_blank" rel="noopener noreferrer">Helvetic</a>
+        <button type="button" class="news-refresh-btn" id="news-refresh" title="Refresh news" aria-label="Refresh news">${'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>'}</button>
+      </div>
+    </div>`;
+  if (!feed) {
+    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news…';
+    host.innerHTML = `${head}<div class="news-empty">${msg}</div>`;
+    return;
+  }
+  const items = Array.isArray(feed.items) ? feed.items : [];
+  const updated = feed.updated_at ? fmtTime(feed.updated_at, 'Europe/Zurich') : '';
+  const meta = `<div class="news-page-meta">${updated ? `Updated ${esc(updated)} LT · ` : ''}${items.length} stories${feed.error ? ` · ${esc(feed.error)}` : ''}</div>`;
+  if (!items.length) {
+    host.innerHTML = `${head}${meta}<div class="news-empty">No stories returned by the official newsrooms right now.</div>`;
+    return;
+  }
+  const rows = items.map((item) => {
+    const link = /^https?:\/\//i.test(String(item.link || '')) ? item.link : '';
+    const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
+    const inner = `${img ? `<div class="news-item-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></div>` : ''}
+      <div class="news-item-body">
+        <div class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>· ${esc(newsDateText(item.published))}</span>` : ''}${item.categories && item.categories.length ? `<span>· ${esc(item.categories[0])}</span>` : ''}</div>
+        <h3>${esc(item.title || '')}</h3>
+        ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
+      </div>`;
+    return link
+      ? `<a class="news-item" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+      : `<div class="news-item">${inner}</div>`;
+  }).join('');
+  host.innerHTML = `${head}${meta}<div class="news-list">${rows}</div>`;
+}
+
+async function loadNews(force = false) {
+  if (state.newsLoading) return;
+  state.newsLoading = true;
+  if (!state.newsFeed) renderNewsPage();
+  try {
+    const data = await api(`/api/news${force ? '?refresh=1' : ''}`, { timeout: 25000 });
+    state.newsFeed = data;
+    state.newsError = data && data.error ? String(data.error) : '';
+  } catch (e) {
+    state.newsError = e && e.message ? e.message : String(e);
+  } finally {
+    state.newsLoading = false;
+    state.newsLastFetch = Date.now();
+    renderNewsPage();
+  }
+}
+
+/* ---------- real-world departure gate suggestion while filing (ZRH only) ---------- */
+
+function closeGateSuggestion() {
+  $('#gate-suggest-modal')?.classList.add('hidden');
+  state.gateSuggestion = null;
+}
+
+function showGateSuggestion(data) {
+  state.gateSuggestion = data;
+  const body = $('#gate-suggest-body');
+  const useBtn = $('#gate-suggest-use');
+  if (body) {
+    const timeTxt = [data.scheduled_local, data.actual_local && data.actual_local !== data.scheduled_local ? `departed ${data.actual_local}` : '']
+      .filter(Boolean).join(' · ');
+    body.innerHTML = `<p class="gate-suggest-line">Real-world <b class="mono">${esc(data.flight_number || '')}</b> departed Zurich today${data.city || data.airport_iata ? ` to <b>${esc(data.city || data.airport_iata)}${data.airport_iata && data.city ? ` (${esc(data.airport_iata)})` : ''}</b>` : ''} from:</p>
+      <div class="gate-suggest-value mono">Gate ${esc(data.gate || '')}</div>
+      ${timeTxt ? `<p class="muted small">${esc(timeTxt)} LT · ${esc(data.status || 'Departed')}</p>` : ''}
+      <p class="muted small">Use this gate for your filed departure from LSZH?</p>`;
+  }
+  if (useBtn) useBtn.textContent = `Use gate ${data.gate || ''}`;
+  $('#gate-suggest-modal')?.classList.remove('hidden');
+}
+
+async function checkGateSuggestion() {
+  const origin = String($('#f-origin')?.value || '').trim().toUpperCase();
+  if (origin !== 'LSZH') return;
+  const gateInput = $('#f-dep-gate');
+  if (gateInput && gateInput.value.trim()) return;
+  const fn = normalizeFlightNumberForAirline($('#f-flight-number')?.value || '');
+  if (!/^(LX|WK|2L)\d+$/i.test(fn)) return;
+  const day = String($('#f-date')?.value || '').trim();
+  const key = `${fn}|${day}`;
+  if (state.gateSuggestionKey === key) return;
+  state.gateSuggestionKey = key;
+  try {
+    const params = new URLSearchParams({ flight_number: fn });
+    if (day) params.set('date', day);
+    const data = await api(`/api/zurich-gate-suggestion?${params.toString()}`, { timeout: 15000 });
+    if (data && data.found && data.gate && !(gateInput && gateInput.value.trim())) showGateSuggestion(data);
+  } catch { /* suggestion is best effort */ }
+}
+
+function scheduleGateSuggestion() {
+  clearTimeout(state.gateSuggestionTimer);
+  state.gateSuggestionTimer = setTimeout(() => { checkGateSuggestion(); }, 450);
 }
 
 function renderHome() {
@@ -3416,7 +3644,7 @@ function renderRow(f) {
       </div>
       <div class="leg-main">
         <div class="leg-head">
-          <span class="flt">${esc(f.flight_number)}</span>
+          <span class="flt">${flightNoHtml(f.flight_number)}</span>
           <span class="route" title="${esc(f.origin.icao)} → ${esc(f.dest.icao)}">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
           <span class="leg-op" title="Operating aircraft and airline">
             <span class="leg-reg mono">${esc(f.aircraft.reg)}</span>
@@ -5100,7 +5328,7 @@ function renderReleaseModal(f) {
     <header class="release-head">
       <div>
         <span class="page-eyebrow">SWISS Dispatch · ${isOfp ? 'SimBrief operational flight plan' : 'Operational flight plan'}</span>
-        <h2 id="release-title">${isOfp ? 'Operational flight plan' : 'Flight release'} <span class="release-flt">${esc(f.flight_number)}</span></h2>
+        <h2 id="release-title">${isOfp ? 'Operational flight plan' : 'Flight release'} <span class="release-flt">${flightNoHtml(f.flight_number)}</span></h2>
       </div>
       <button type="button" class="btn ghost icon-btn" data-close-release aria-label="${isOfp ? 'Close OFP' : 'Close flight release'}">✕</button>
     </header>
@@ -7208,7 +7436,7 @@ function renderRegistrationCard(f) {
       ? `<span class="leg-gate"><i>Gate</i> ${esc(x.gates?.departure || 'N/A')} <em>→</em> ${esc(x.gates?.arrival || 'N/A')}</span>` : '';
     return `
       <div class="reg-row ${esc(x.status)}" data-open-reg-flight="${x.id}" role="button" tabindex="0" title="Open ${esc(x.flight_number)} in Flight details">
-        <span class="mono reg-flt">${esc(x.flight_number)}</span>
+        <span class="mono reg-flt">${flightNoHtml(x.flight_number)}</span>
         <span class="mono reg-route">${esc(o)} → ${esc(d)}</span>
         <span class="mono reg-time">${esc(showTime(x.etd_utc, oTz))} → ${esc(showTime(x.eta_utc, dTz))}</span>
         <span class="chip ${esc(x.status)}">${STATUS_LABEL[x.status] || esc(x.status)}</span>
@@ -7808,7 +8036,7 @@ function renderMyFlightPage() {
       <header class="watch-head mf-ident">
         <div class="watch-title">
           <div class="watch-ident">
-            <span class="flt">${esc(f.flight_number)}</span>
+            <span class="flt">${flightNoHtml(f.flight_number)}</span>
             ${f.callsign ? `<span class="watch-callsign mono" title="Callsign imported from SimBrief">${esc(f.callsign)}</span>` : ''}
             <span class="route">${esc(orig)} <i>&rarr;</i> ${esc(destIata)}</span>
             <span class="chip ${liveStatus ? 'live gsx-phase-chip' : esc(f.status)}">${liveStatus ? esc(liveStatus) : (STATUS_LABEL[f.status] || esc(f.status))}</span>
@@ -8299,7 +8527,7 @@ function renderRecapPage() {
       <div>
         ${backBtn}
         <span class="page-eyebrow">SWISS · Flight recap</span>
-        <h1>${esc(f.flight_number)} <span class="recap-route">${esc(orig)} <i>→</i> ${esc(destIata)}</span></h1>
+        <h1>${flightNoHtml(f.flight_number)} <span class="recap-route">${esc(orig)} <i>→</i> ${esc(destIata)}</span></h1>
         <p class="page-sub recap-sub">${esc(dateLabel)} · ${esc(f.aircraft.type_name || f.aircraft.type_icao || '')} · <strong class="recap-pilot">Pilot · ${esc(pilot)}</strong></p>
       </div>
       <div class="mf-head-actions recap-badges">
@@ -8314,7 +8542,7 @@ function renderRecapPage() {
       <section class="recap-hero">
         <div class="recap-hero-route">
           <span class="recap-k">Flight</span>
-          <strong class="mono">${esc(f.flight_number)}</strong>
+          <strong class="mono">${flightNoHtml(f.flight_number)}</strong>
           <span class="recap-hero-pilot">Pilot · <b>${esc(pilot)}</b></span>
         </div>
         <div class="recap-times">
@@ -8445,7 +8673,7 @@ function renderMySchedulePage() {
         </div>
         <div class="ms-main">
           <div class="ms-head">
-            <span class="mono ms-flt">${esc(f.flight_number)}</span>
+            <span class="mono ms-flt">${flightNoHtml(f.flight_number)}</span>
             <span class="ms-route">${esc(orig)} <i>→</i> ${esc(dest)}</span>
             <span class="muted small">${esc(f.dest.city || f.dest.name || '')}</span>
           </div>
@@ -8563,7 +8791,7 @@ function renderWatchFlightCard(f) {
     <section class="fcard watch-live-card" data-card="watch-live">
       <div class="fr-top">
         <div class="fr-top-left">
-          <b class="fr-flight mono">${esc(f.flight_number || '')}</b>
+          <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
           ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
         </div>
         <div class="chip-row">${statusChip}</div>
@@ -8756,7 +8984,7 @@ function renderWatch() {
       <header class="watch-head">
         <div class="watch-title">
           <div class="watch-ident">
-            <span class="flt">${esc(f.flight_number)}</span>
+            <span class="flt">${flightNoHtml(f.flight_number)}</span>
             ${f.callsign ? `<span class="watch-callsign mono" title="Callsign imported from SimBrief">${esc(f.callsign)}</span>` : ''}
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
             ${f.status === 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-recap="${f.id}" title="Open the full Flight recap for this completed flight">FLIGHT RECAP ↗</button>` : ''}
@@ -9583,7 +9811,7 @@ function renderAircraftSchedule(ac) {
             </div>
             <div class="schedule-main">
               <div class="schedule-line">
-                <span class="flt mono">${esc(f.flight_number)}</span>
+                <span class="flt mono">${flightNoHtml(f.flight_number)}</span>
                 <span class="route">${esc(orig)} → ${esc(dest)}</span>
                 <span class="badge ${statusCls}">${statusLabel}</span>
                 ${timingChip(f)}
@@ -10770,6 +10998,55 @@ function bindEvents() {
       return;
     }
     if (ev.target.closest('#zrh-board-refresh')) loadZrhBoard(true);
+  });
+  $('#zrh-time-filter')?.addEventListener('change', (ev) => {
+    state.zrhBoardTimeFilter = ['all', 'now', 'time'].includes(ev.target.value) ? ev.target.value : 'all';
+    renderZrhBoard();
+  });
+  $('#zrh-time-input')?.addEventListener('input', (ev) => {
+    state.zrhBoardTimeValue = String(ev.target.value || '');
+    if (state.zrhBoardTimeFilter === 'time') renderZrhBoard();
+  });
+  $('#zrh-time-input')?.addEventListener('change', (ev) => {
+    state.zrhBoardTimeValue = String(ev.target.value || '');
+    if (state.zrhBoardTimeFilter === 'time') renderZrhBoard();
+  });
+  $('#news-page')?.addEventListener('click', (ev) => {
+    if (ev.target.closest('#news-refresh')) loadNews(true);
+  });
+  $('#f-airline')?.addEventListener('change', () => {
+    const fnEl = $('#f-flight-number');
+    if (fnEl) {
+      const raw = String(fnEl.value || '').trim().toUpperCase();
+      if (/^(?:SWR|EDW|OAW|LX|WK|2L)?\d+$/.test(raw)) fnEl.value = normalizeFlightNumberForAirline(raw);
+    }
+    refreshFleetSelects();
+    updateCallsignPlaceholder();
+    updateTypeField();
+    scheduleGateSuggestion();
+  });
+  $('#f-flight-number')?.addEventListener('input', scheduleGateSuggestion);
+  $('#f-flight-number')?.addEventListener('blur', () => {
+    const fnEl = $('#f-flight-number');
+    if (fnEl) {
+      const raw = String(fnEl.value || '').trim().toUpperCase();
+      if (raw) fnEl.value = normalizeFlightNumberForAirline(raw);
+    }
+    updateCallsignPlaceholder();
+    scheduleGateSuggestion();
+  });
+  $('#f-origin')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
+  $('#f-origin-search')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
+  $('#f-date')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
+  $('#gate-suggest-use')?.addEventListener('click', () => {
+    const data = state.gateSuggestion;
+    if (data && data.gate && $('#f-dep-gate')) $('#f-dep-gate').value = data.gate;
+    closeGateSuggestion();
+  });
+  $('#gate-suggest-ignore')?.addEventListener('click', closeGateSuggestion);
+  $('#gate-suggest-close')?.addEventListener('click', closeGateSuggestion);
+  $('#gate-suggest-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeGateSuggestion();
   });
   $('#home-schedule-board').addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
@@ -12879,7 +13156,7 @@ function renderLiveMapSelected() {
   const selectedHtml = `
     <div class="fr-top">
       <div class="fr-top-left">
-        <b class="fr-flight mono">${esc(f.flight_number || '')}</b>
+        <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
         ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
       </div>
       <div class="chip-row"><span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>${timingChip(f)}</div>

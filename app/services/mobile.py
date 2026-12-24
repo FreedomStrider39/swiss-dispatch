@@ -38,6 +38,7 @@ from ..db import row, rows, session, set_setting
 from . import cloud as cloud_service
 from . import flights as flights_service
 from . import metar as metar_service
+from . import news as news_service
 from .times import iso, now_utc, parse_iso
 from ..tracking import gsx as gsx_service
 from ..tracking.base import TrackerError
@@ -1318,10 +1319,11 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
             ][:12],
         },
         "weather": weather or [],
-        "news": _news,
-        "news_updated_at": _news_fetched or None,
-        "news_source": {"name": "Simple Flying", "url": NEWS_SOURCE_URL},
-        "news_error": _news_error,
+        "news": news_service.items(),
+        "news_updated_at": news_service.updated_at() or None,
+        "news_source": {"name": "SWISS Group Newsroom", "url": "https://newsroom.swiss.com/en/"},
+        "news_sources": news_service.source_list(),
+        "news_error": news_service.error(),
     })
 
 
@@ -2550,8 +2552,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                 conn.commit()
             except Exception:  # noqa: BLE001
                 pass
-        if not _news or time.monotonic() - _news_at > NEWS_REFRESH_SECONDS:
-            await _refresh_news(client)
+        await news_service.refresh(client)
         items = flights_service.list_flights(conn, now)
         weather_data = await _home_weather()
         snapshot = build_snapshot(conn, items, gsx_data, now, weather_data)

@@ -27,6 +27,7 @@ from .services import cloud as cloud_service
 from .services import discord_rpc as discord_rpc_service
 from .services import flights as flights_service
 from .services import metar as metar_service
+from .services import news as news_service
 from .services import mobile as mobile_service
 from .services import recap as recap_service
 from .services import settings as runtime_settings
@@ -450,10 +451,24 @@ def diagnostics_log(lines: int = 250) -> dict:
     return {"path": str(applog.log_path()), "lines": applog.tail(lines)}
 
 
+@app.get("/api/news")
+async def news_feed(refresh: bool = False) -> dict:
+    """Official SWISS / Edelweiss / Helvetic news feed."""
+    await news_service.refresh(force=refresh)
+    return news_service.api_payload()
+
+
 @app.get("/api/zurich-board")
 def zurich_board(date: str | None = None, refresh: bool = False) -> dict:
     """Live real-world Zurich Airport board (SWISS, Edelweiss, Helvetic only)."""
     return zurich_board_service.board_payload(date=date, force=refresh)
+
+
+@app.get("/api/zurich-gate-suggestion")
+def zurich_gate_suggestion(flight_number: str, date: str | None = None,
+                           refresh: bool = False) -> dict:
+    """Real-world LSZH departure gate suggestion for a filed flight number."""
+    return zurich_board_service.gate_suggestion(flight_number, date=date, force=refresh)
 
 
 @app.get("/api/update")

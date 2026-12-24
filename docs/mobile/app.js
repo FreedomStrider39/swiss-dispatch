@@ -145,6 +145,12 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  function flightNoHtml(value) {
+    const raw = String(value ?? '').trim();
+    const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
+    if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
+    return `<span class="flt-code">${esc(m[1].toUpperCase())}</span><span class="flt-num">${esc(m[2])}</span>`;
+  }
   const SPLASH_STARTED = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   function hideSplash(minMs = 1550) {
     const el = $('#splash');
@@ -1385,7 +1391,7 @@
     const block = today.reduce((sum, f) => sum + (Number(f.block_min) || 0), 0);
     const blockTxt = block > 0 ? `${Math.floor(block / 60)}h ${String(block % 60).padStart(2, '0')}m` : 'N/A';
     const rows = today.slice(0, 5).map((f) => `<button type="button" class="today-row" data-pick-flight="${esc(f.id)}">
-        <b>${esc(f.flight_number)}</b>
+        <b>${flightNoHtml(f.flight_number)}</b>
         <span class="mono">${esc(fmtZ(f.etd_utc))} · ${esc(iata(f.origin))} → ${esc(iata(f.dest))}</span>
         <span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span>
       </button>`).join('');
@@ -1730,7 +1736,7 @@
     const mins = Math.max(0, Math.round((Date.parse(n.etd_utc || '') - Date.now()) / 60000));
     return `<div class="card next-card">
       <div class="card-head"><h3>Next up</h3><span class="chip upcoming">Upcoming</span></div>
-      <div class="flt-no">${esc(n.flight_number)}</div>
+      <div class="flt-no">${flightNoHtml(n.flight_number)}</div>
       <div class="route-big">${esc(iata(n.origin))}<i>→</i>${esc(iata(n.dest))}</div>
       <div class="countdown-sub">Departs in ${esc(fmtDuration(mins * 60000, { short: true }))} · ETD ${esc(fmtZ(n.etd_utc))} · Gate ${esc((n.gates || {}).departure || 'N/A')}</div>
       <div class="actions-row"><button type="button" class="btn ghost small" data-pick-flight="${esc(n.id)}">Open flight</button></div>
@@ -1782,7 +1788,7 @@
               <i class="detail-route-arrow">→</i>
               <div class="detail-code right"><b>${esc(iata(dest))}</b><span>${esc(airportName(dest))}</span><em>Gate ${esc(arrGate)}</em></div>
             </div>
-            <div class="detail-flight-line"><b class="mono">${esc(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` · ${esc(ac.type_icao)}` : ''}</span></div>
+            <div class="detail-flight-line"><b class="mono">${flightNoHtml(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` · ${esc(ac.type_icao)}` : ''}</span></div>
           </div>
           <div class="detail-photo-box">
             ${photo ? `<img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="detail-photo-ph">No aircraft photo</span>'}
@@ -1852,7 +1858,7 @@
             ${heroRegHtml(f)}
           </div>
         </div>
-        <div class="flt-no">${esc(f.flight_number || 'Flight')}</div>
+        <div class="flt-no">${flightNoHtml(f.flight_number || 'Flight')}</div>
         <div class="route-big">${esc(iata(f.origin))}<i>→</i>${esc(iata(f.dest))}</div>
         <div class="route-names">${esc(airportName(f.origin))} → ${esc(airportName(f.dest))}</div>
         ${heroGatesHtml(f)}
@@ -1881,7 +1887,7 @@
       ? `<span class="delay-note">Expected delay ${delayMin} min</span>` : '';
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
-      <div class="fr-top"><b>${esc(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
+      <div class="fr-top"><b>${flightNoHtml(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
       <div class="fr-meta"><span class="mono">${esc(dep)}${etdChanged ? ` <s class="fr-old-etd">${esc(fmtZ(f.filed_etd_utc))}</s>` : ''} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
       <div class="fr-meta">${delayNote}${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
@@ -2000,7 +2006,8 @@
     return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   }
   function newsCardHtml(item, { feature = false } = {}) {
-    const title = esc(item.title || 'Simple Flying');
+    const source = esc(item.source || 'SWISS Group');
+    const title = esc(item.title || source);
     const link = safeHttpUrl(item.link);
     const summary = esc(_stripClient(item.summary || '', 210));
     const image = safeHttpUrl(item.image);
@@ -2009,10 +2016,10 @@
     const inner = `
       ${image ? `<img class="thumb" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
       <div class="news-body">
-        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>Simple Flying</span>${when ? `<span>· ${esc(when)}</span>` : ''}</div>
+        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${source}</span>${when ? `<span>· ${esc(when)}</span>` : ''}</div>
         <h3>${title}</h3>
         ${summary ? `<p>${summary}</p>` : ''}
-        <span class="read">Read on Simple Flying ↗</span>
+        <span class="read">Read on ${source} ↗</span>
       </div>`;
     return link
       ? `<a class="news-card${feature ? ' news-feature' : ''}" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
@@ -2025,14 +2032,21 @@
   }
   function renderNewsTab() {
     const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
-    const src = (state.snap && state.snap.news_source) || { name: 'Simple Flying', url: 'https://simpleflying.com/' };
-    const header = `<div class="page-head news-head"><div><h2>Simple <b>Flying</b></h2></div></div>`;
+    const sources = (state.snap && Array.isArray(state.snap.news_sources) && state.snap.news_sources.length)
+      ? state.snap.news_sources
+      : [
+        { name: 'SWISS', url: 'https://newsroom.swiss.com/en/' },
+        { name: 'Edelweiss', url: 'https://newsroom.flyedelweiss.com/en/' },
+        { name: 'Helvetic', url: 'https://www.helvetic.com/en/mediacentre/mediarelease' },
+      ];
+    const header = `<div class="page-head news-head"><div><span class="eyebrow">OFFICIAL AIRLINE NEWS</span><h2>SWISS <b>Group</b></h2></div></div>`;
     if (!items.length) {
       const err = state.snap && state.snap.news_error ? `<br><span class="small">Last feed error: ${esc(state.snap.news_error)}</span>` : '';
-      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the Simple Flying RSS feed and publishes it here automatically while it is running and online.</span>${err}</div>`;
+      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the official SWISS, Edelweiss and Helvetic newsrooms and publishes them here automatically while it is running and online.</span>${err}</div>`;
     }
+    const footer = sources.map((s) => `<a href="${esc(safeHttpUrl(s.url) || '#')}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a>`).join(' · ');
     return `${header}${items.map((item, idx) => newsCardHtml(item, { feature: idx === 0 })).join('')}
-      <div class="muted small" style="text-align:center;padding:4px 8px 8px">News by <a href="${esc(safeHttpUrl(src.url) || 'https://simpleflying.com/')}" target="_blank" rel="noopener noreferrer">Simple Flying</a> · refreshed automatically</div>`;
+      <div class="muted small" style="text-align:center;padding:4px 8px 8px">Official newsrooms: ${footer} · refreshed automatically</div>`;
   }
 
   // ---------- Alerts / settings tab ----------
@@ -2773,7 +2787,7 @@ function mapCardHtml(f) {
     const arrGate = String(gates.arrival || '').trim();
     return `<div class="fr-top">
         <div class="fr-top-left">
-          <b class="fr-flight mono">${esc(f.flight_number || '')}</b>
+          <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
           ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
         </div>
         <div class="chip-row"><span class="chip live">LIVE</span>${timingHtml}${following ? '<span class="chip following">FOLLOWING</span>' : ''}</div>
@@ -2817,7 +2831,7 @@ function mapCardHtml(f) {
     const chips = $('#map-flight-chips');
     if (chips) {
       chips.style.display = active.length ? 'flex' : 'none';
-      chips.innerHTML = active.map((f) => `<button type="button" class="map-chip${selected && String(f.id) === String(selected.id) ? ' active' : ''}" data-map-select="${esc(f.id)}"><b>${esc(f.flight_number)}</b>${esc(iata(f.origin))} → ${esc(iata(f.dest))}</button>`).join('');
+      chips.innerHTML = active.map((f) => `<button type="button" class="map-chip${selected && String(f.id) === String(selected.id) ? ' active' : ''}" data-map-select="${esc(f.id)}"><b>${flightNoHtml(f.flight_number)}</b>${esc(iata(f.origin))} → ${esc(iata(f.dest))}</button>`).join('');
     }
     $('#map-empty')?.classList.toggle('hidden', active.length > 0);
     state.mapRoutes.clearLayers();

@@ -262,3 +262,47 @@ def board_payload(date: str | None = None, now: datetime | None = None,
             "departures": [],
             "arrivals": [],
         }
+
+
+def gate_suggestion(flight_number: str, date: str | None = None,
+                    now: datetime | None = None, force: bool = False) -> dict:
+    """Suggested departure gate from today's real-world Zurich departures."""
+    wanted = re.sub(r"[^A-Z0-9]", "", str(flight_number or "").upper())
+    payload = board_payload(date=date, now=now, force=force)
+    base = {
+        "found": False,
+        "flight_number": wanted,
+        "gate": "",
+        "city": "",
+        "airport_iata": "",
+        "scheduled_local": "",
+        "actual_local": "",
+        "status": "",
+        "date": payload.get("date"),
+    }
+    if not wanted:
+        return base
+    matches = []
+    for row in payload.get("departures") or []:
+        row_no = re.sub(r"[^A-Z0-9]", "", str(row.get("flight_number") or "").upper())
+        if row_no != wanted or not row.get("gate"):
+            continue
+        departed = bool(row.get("actual_utc")) or "departed" in str(row.get("status") or "").lower()
+        if not departed:
+            continue
+        matches.append(row)
+    if not matches:
+        return base
+    matches.sort(key=lambda r: str(r.get("scheduled_utc") or ""), reverse=True)
+    row = matches[0]
+    return {
+        "found": True,
+        "flight_number": row.get("flight_number") or wanted,
+        "gate": row.get("gate") or "",
+        "city": row.get("city") or "",
+        "airport_iata": row.get("airport_iata") or "",
+        "scheduled_local": row.get("scheduled_local") or "",
+        "actual_local": row.get("actual_local") or "",
+        "status": row.get("status") or "",
+        "date": payload.get("date"),
+    }

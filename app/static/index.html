@@ -108,6 +108,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>
           Fleet
         </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-news" data-tab="news" aria-controls="tab-news" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+          News
+        </button>
       </div>
     </nav>
   </header>
@@ -214,7 +218,15 @@
                 <button type="button" class="zrh-board-tab active" data-zrh-view="departures" role="tab" aria-selected="true">Departures</button>
                 <button type="button" class="zrh-board-tab" data-zrh-view="arrivals" role="tab" aria-selected="false">Arrivals</button>
               </div>
-              <button type="button" class="zrh-board-refresh" id="zrh-board-refresh">Refresh</button>
+              <select id="zrh-time-filter" class="zrh-board-select" aria-label="Time filter">
+                <option value="all">All day</option>
+                <option value="now">From now</option>
+                <option value="time">From time</option>
+              </select>
+              <input type="time" id="zrh-time-input" class="zrh-board-time-input hidden" aria-label="Show flights from this time" />
+              <button type="button" class="zrh-board-refresh" id="zrh-board-refresh" title="Refresh board" aria-label="Refresh board">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>
+              </button>
             </div>
           </div>
           <div class="zrh-board-meta" id="zrh-board-meta">Loading Zurich live board&hellip;</div>
@@ -252,8 +264,14 @@
           </summary>
           <form id="flight-form" class="flight-form" autocomplete="off">
             <div class="form-grid manual-plan-grid">
+              <label class="field">Airline
+                <select name="airline" id="f-airline" aria-label="Airline"></select>
+              </label>
               <label class="field">Flight Number
                 <input name="flight_number" id="f-flight-number" type="text" placeholder="LX1022" maxlength="8" spellcheck="false" required />
+              </label>
+              <label class="field">Departure Gate <span class="unit">(optional)</span>
+                <input name="dep_gate" id="f-dep-gate" type="text" maxlength="12" placeholder="e.g. A48" spellcheck="false" />
               </label>
               <label class="field">Callsign
                 <input name="callsign" data-sb="callsign" id="f-callsign" type="text" maxlength="12" placeholder="SWR1022" spellcheck="false" />
@@ -432,6 +450,11 @@
       </div>
     </section>
 
+    <!-- ================================ NEWS ================================ -->
+    <section id="tab-news" class="tab-panel" role="tabpanel" aria-labelledby="nav-news">
+      <div class="page-wrap news-page-wrap" id="news-page"><div class="empty">Loading news…</div></div>
+    </section>
+
   </main>
 
   <footer class="footer">
@@ -446,6 +469,20 @@
       <span id="app-version" class="footer-version" title="SWISS Dispatch version"></span>
     </div>
   </footer>
+
+  <div id="gate-suggest-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gate-suggest-title">
+    <div class="modal-card gate-suggest-card">
+      <header class="modal-head">
+        <h2 id="gate-suggest-title">Real-world gate suggestion</h2>
+        <button type="button" class="modal-close" id="gate-suggest-close" aria-label="Close">&times;</button>
+      </header>
+      <div id="gate-suggest-body" class="gate-suggest-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="gate-suggest-ignore">No thanks</button>
+        <button type="button" class="btn primary" id="gate-suggest-use">Use gate</button>
+      </div>
+    </div>
+  </div>
 
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-card">

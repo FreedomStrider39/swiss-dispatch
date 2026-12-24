@@ -4,5 +4,5 @@ window.LX_MOBILE_CONFIG = {
   supabaseUrl: 'https://pzvdjaaayjvnwkmodrhf.supabase.co',
   supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB6dmRqYWFheWp2bndrbW9kcmhmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc3NTU4NzcsImV4cCI6MjExMzMzMTg3N30.kq6YA7Sepyp67qdqmHlTihLuqi39deVSvafCN6oZmN0',
   pwaUrl: 'https://freedomstrider39.github.io/swiss-dispatch/mobile/',
-  version: '0.15.55'
+  version: '0.15.56'
 };

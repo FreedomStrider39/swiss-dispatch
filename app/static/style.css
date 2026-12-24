@@ -7001,23 +7001,48 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   color: var(--muted);
   cursor: pointer;
 }
-.zrh-board-tab:hover, .zrh-board-tab:focus-visible { color: var(--red); outline: none; }
-.zrh-board-tab.active { color: var(--red); border-bottom-color: var(--red); }
+.zrh-board-tab:hover, .zrh-board-tab:focus-visible { color: #ffffff; outline: none; }
+.zrh-board-tab.active { color: #e60005; border-bottom-color: #e60005; }
+.zrh-board-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 5px 22px 5px 7px;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.zrh-board-select:focus { outline: none; border-color: #e60005; }
+.zrh-board-time-input {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 4px 6px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.zrh-board-time-input:focus { outline: none; border-color: #e60005; }
 .zrh-board-refresh {
   appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
   background: transparent;
   border: 0;
   border-radius: 0;
-  padding: 4px 0;
+  padding: 0;
   color: var(--muted);
-  font-family: var(--sans);
-  font-size: 11.5px;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 3px;
   cursor: pointer;
 }
-.zrh-board-refresh:hover { color: var(--red); }
+.zrh-board-refresh svg { display: block; width: 16px; height: 16px; }
+.zrh-board-refresh:hover { color: #e60005; }
 .zrh-board-meta { margin: 0 0 6px; font-size: 11.5px; color: var(--muted); }
 .zrh-board-list { border-top: 1px solid var(--line); }
 .zrh-board-row {
@@ -7056,3 +7081,57 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 @media (max-width: 700px) {
   .zrh-board-page { padding-left: 12px; padding-right: 12px; }
 }
+
+
+/* Desktop tracker progression: plain larger white plane icon, no red disc. */
+.lp-plane,
+.leg-progress.pre .lp-plane,
+.leg-progress.landed .lp-plane,
+.leg-progress.done .lp-plane {
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  margin-left: -14px;
+  padding: 1px;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #ffffff !important;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+
+/* ---------- Official SWISS Group news page (flat, no bubbles) ---------- */
+.news-page-wrap { max-width: 1180px; }
+.news-page-head { margin-bottom: 8px; }
+.news-page-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.news-source-link { color: var(--muted); font-size: 11.5px; font-weight: 700; text-decoration: none; border-bottom: 1px solid transparent; }
+.news-source-link:hover { color: #e60005; border-bottom-color: #e60005; }
+.news-refresh-btn { display: inline-grid; place-items: center; width: 26px; height: 26px; background: transparent; border: 0; padding: 0; color: var(--muted); cursor: pointer; }
+.news-refresh-btn svg { display: block; width: 16px; height: 16px; }
+.news-refresh-btn:hover { color: #e60005; }
+.news-page-meta { font-size: 11.5px; color: var(--muted); margin: 0 0 8px; }
+.news-list { border-top: 1px solid var(--line); }
+.news-item { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; padding: 14px 2px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; background: transparent; }
+.news-item:hover { background: var(--panel-2); }
+.news-item-thumb { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: var(--surface); border: 1px solid var(--line); }
+.news-item-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.news-item-body { min-width: 0; }
+.news-item-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 5px; font-size: 10px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.news-item-meta b { color: #e60005; }
+.news-item h3 { margin: 0 0 6px; font-size: 17px; line-height: 1.28; color: var(--ink); }
+.news-item p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.news-empty { padding: 26px 2px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+@media (max-width: 700px) {
+  .news-item { grid-template-columns: 1fr; gap: 8px; }
+  .news-item-thumb { max-width: 240px; }
+}
+
+
+/* ---------- filing gate suggestion modal + flight number prefix styling ---------- */
+.gate-suggest-card { max-width: 430px; }
+.gate-suggest-body { padding: 4px 0 8px; }
+.gate-suggest-body p { margin: 0 0 7px; font-size: 13px; line-height: 1.45; }
+.gate-suggest-value { font-size: 28px; font-weight: 800; color: #e60005; margin: 4px 0 8px; }
+.flt-code { color: #e60005; font-weight: inherit; }
+.flt-num { color: #ffffff; font-weight: inherit; }
+:root[data-theme="light"] .flt-num { color: var(--ink); }

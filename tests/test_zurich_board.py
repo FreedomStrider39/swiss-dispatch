@@ -115,3 +115,15 @@ def test_zurich_board_endpoint(monkeypatch):
     assert data["date"] == "2026-12-24"
     assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK52"]
     assert "departures" in data and "arrivals" in data
+
+
+def test_zurich_gate_suggestion_only_departed_today_from_zurich(monkeypatch):
+    zurich_board.clear_cache()
+    monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))
+    now = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+    hit = zurich_board.gate_suggestion("LX430", date="2026-12-24", now=now)
+    assert hit["found"] is True and hit["gate"] == "D38"
+    assert hit["flight_number"] == "LX430" and hit["city"] == "London"
+    # WK52 has not actually departed yet (only scheduled/boarding) -> no suggestion.
+    assert zurich_board.gate_suggestion("WK52", date="2026-12-24", now=now)["found"] is False
+    assert zurich_board.gate_suggestion("LH1234", date="2026-12-24", now=now)["found"] is False
