@@ -42,9 +42,9 @@ def test_desktop_flight_prefix_no_longer_forced_red():
     assert "flt-code { color: #e60005" not in mobile_css
 
 
-def test_desktop_watch_panel_and_refresh_buttons_removed():
+def test_desktop_watch_panel_restored_and_refresh_buttons_removed():
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "watch-panel" not in html
+    assert 'id="watch-body"' in html and 'watch-panel' in html
     assert 'id="refresh"' not in html
     assert 'id="zrh-board-refresh"' not in html
     assert 'id="settings-check-update"' in html
@@ -80,3 +80,78 @@ def test_update_check_button_has_long_timeout_and_visible_feedback():
     assert "Up to date (v${data.current" in js
     assert "toast(`SWISS Dispatch is up to date" in js
     assert "Checking..." in js
+
+
+def test_stale_tracker_flight_does_not_stay_live_forever():
+    from datetime import datetime, timedelta, timezone
+    from app.services import flights
+
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    stale = {
+        "etd_utc": "2026-12-23T10:00:00Z",
+        "eta_utc": "2026-12-23T12:00:00Z",
+        "actual_out_utc": "2026-12-23T10:05:00Z",
+        "actual_off_utc": "2026-12-23T10:15:00Z",
+        "actual_on_utc": None,
+        "actual_in_utc": None,
+        "track_status": "airborne",
+        "deboarding_required": 0,
+        "deboarding_done_utc": None,
+    }
+    assert flights._flight_status(now, stale) == "completed"
+    assert flights._is_live_flight(stale, now) is False
+    fresh = {
+        **stale,
+        "etd_utc": (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "eta_utc": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "actual_out_utc": (now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "actual_off_utc": (now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    assert flights._is_live_flight(fresh, now) is True
+    assert flights._flight_status(now, fresh) == "live"
+
+
+def test_tracker_pill_watch_panel_myflight_button_zrh_search_and_cancelled_view_only():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="tracker-pill"' in html
+    assert "tracker-alert-modal" not in html
+    assert 'id="watch-body"' in html and 'class="grid"' in html
+    assert 'id="nav-flightplan"' in html and 'class="nav-tab hidden"' in html
+    assert 'data-mf-new>File a flight plan' in js
+    assert 'id="zrh-flight-search"' in html
+    assert "zrhBoardQuery" in js and ".tracker-pill" in css and ".zrh-board-search" in css
+    assert "Cancelled flights cannot be modified, amended or restored." in Path("app/services/flights.py").read_text(encoding="utf-8")
+    assert "Restore flight" not in js and "data-cancel=\"0\"" not in js
+
+
+def test_myflight_amend_button_is_wired():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "#myflight-page [data-edit-watch]" in js
+    assert "data-mf-new>File a flight plan" in js
+
+
+def test_live_flight_can_be_amended_without_blocking_on_its_own_floor():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        payload = {
+            "aircraft": "HB-IJL", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "06:30", "block_min": 70,
+        }
+        created = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert created.status_code == 200, created.text
+        fid = created.json()["flight"]["id"]
+        # Mid-flight (past ETD, before ETA + 90min grace) the flight is live; changing its ETD
+        # must not be rejected by its own live-floor record.
+        r = client.patch(
+            f"/api/flights/{fid}?at=2027-06-15T05:00:00Z",
+            json={"date": "2027-06-15", "etd_local": "07:10", "block_min": 70, "notes": "Amended live"},
+        )
+        assert r.status_code == 200, r.text
+        f = r.json()["flight"]
+        assert f["notes"] == "Amended live"
+        assert f["filed_etd_local"] == "07:10"

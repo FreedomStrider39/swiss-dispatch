@@ -1640,6 +1640,10 @@ def _timing(
 
 
 DEBOARDING_GRACE_MIN = 30
+# A flight whose tracker stopped reporting can otherwise stay LIVE forever (e.g. an
+# actual off-block/landing time with no in-block recorded). After this long past its
+# scheduled arrival it is treated as completed so it never locks the aircraft again.
+STALE_LIVE_GRACE = timedelta(hours=6)
 
 
 def _sustained_vertical_trend(conn: sqlite3.Connection, flight_id, now: datetime | None = None) -> str:
@@ -1705,11 +1709,16 @@ def _flight_status(now: datetime, record: dict) -> str:
             return "live"
         return "completed" if now >= in_time else "live"
     if record.get("actual_on_utc") and now >= parse_iso(record["actual_on_utc"]) + timedelta(
-        minutes=30
+        minutes=DEBOARDING_GRACE_MIN
     ):
-        return "live" if awaiting_deboarding else "completed"
+        if awaiting_deboarding and now < parse_iso(record["actual_on_utc"]) + STALE_LIVE_GRACE:
+            return "live"
+        return "completed"
     # Movement from the tracker (off-blocks / take-off / taxi / airborne) makes the flight
-    # live immediately, even when it moves before its scheduled ETD.
+    # live immediately, even when it moves before its scheduled ETD. A flight left behind
+    # by a dead tracker long after its scheduled arrival is stale -> completed.
+    if now > eta + STALE_LIVE_GRACE:
+        return "completed"
     track_status = str(record.get("track_status") or "").strip().lower()
     if record.get("actual_out_utc") or record.get("actual_off_utc") or record.get("actual_on_utc"):
         return "live"
@@ -1808,9 +1817,23 @@ def _is_live_flight(record: dict, now: datetime) -> bool:
     if record.get("deboarding_required") and not record.get("deboarding_done_utc"):
         if actual_in and now >= parse_iso(actual_in) + timedelta(minutes=DEBOARDING_GRACE_MIN):
             return False
+        eta_raw = record.get("eta_utc")
+        if not (actual_in and now < parse_iso(actual_in) + timedelta(minutes=DEBOARDING_GRACE_MIN)):
+            try:
+                if eta_raw and now > parse_iso(eta_raw) + STALE_LIVE_GRACE:
+                    return False
+            except (TypeError, ValueError):
+                pass
         return True
     if actual_in and now >= parse_iso(actual_in):
         return False
+    eta_raw = record.get("eta_utc")
+    if eta_raw:
+        try:
+            if now > parse_iso(eta_raw) + STALE_LIVE_GRACE:
+                return False
+        except (TypeError, ValueError):
+            pass
     status = (record.get("track_status") or "").strip().lower()
     if status in LIVE_TRACK_STATUSES:
         return True
@@ -1832,7 +1855,7 @@ def live_floors(
     active_by_aircraft: dict[int, dict] = {}
     for record in rows(
         conn,
-        "SELECT id, aircraft_id, flight_number, callsign, etd_utc, track_status, "
+        "SELECT id, aircraft_id, flight_number, callsign, etd_utc, eta_utc, track_status, "
         "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json, "
         "deboarding_required, deboarding_done_utc "
         "FROM flight ORDER BY etd_utc, id",
@@ -1906,6 +1929,9 @@ def _enforce_live_floor(
     aircraft_id = fields["aircraft"]["id"]
     floor = live_floor(conn, now, aircraft_id)
     if not floor:
+        return
+    # A live flight must never block its own amendment (its live floor is itself).
+    if base is not None and int(floor.get("flight_id") or 0) == int(base.get("id") or 0):
         return
     filed = fields["filed_etd_utc"]
     # Allow non-time edits to an existing leg that was already filed before
@@ -2338,6 +2364,8 @@ def update_flight(
 ) -> dict:
     now = now or now_utc()
     base = _base_flight(conn, flight_id)
+    if opsmeta.is_cancelled(base.get("simbrief_params_json")):
+        raise ValueError("Cancelled flights cannot be modified, amended or restored.")
     # Past (completed) flights are read-only for amendments; only ops settings such as gates and
     # the ground-time after this flight remain editable (they never change the flown route).
     ops_only_patch = bool(patch) and all(
@@ -2591,7 +2619,7 @@ def sign_release(
             "Please draw or paste your signature first — the release cannot be signed without it."
         )
     if opsmeta.is_cancelled(base.get("simbrief_params_json")):
-        raise ValueError("This flight was cancelled — restore it first to sign a release.")
+        raise ValueError("Cancelled flights cannot be signed, modified or restored.")
     if _flight_status(now, base) == "completed":
         raise ValueError(
             "This flight is already completed - a flight release can no longer be signed."
@@ -2616,6 +2644,8 @@ def void_release(
     """Void a signed flight release (the PIC must review and sign again)."""
     now = now or now_utc()
     base = _base_flight(conn, flight_id)
+    if opsmeta.is_cancelled(base.get("simbrief_params_json")):
+        raise ValueError("Cancelled flights cannot be modified, amended or restored.")
     was_released = bool(base.get("released_at_utc"))
     conn.execute(
         "UPDATE flight SET released_at_utc = NULL, released_by = NULL, release_signature = NULL, "
@@ -2723,6 +2753,8 @@ async def import_simbrief(
 
     now = now or now_utc()
     base = _base_flight(conn, flight_id)
+    if opsmeta.is_cancelled(base.get("simbrief_params_json")):
+        raise ValueError("Cancelled flights cannot be modified, amended or restored.")
     if _flight_status(now, base) == "completed":
         raise ValueError("Completed flights cannot be amended.")
     pilot = runtime_settings.simbrief_user(conn)
@@ -2787,6 +2819,8 @@ async def refresh_ofp_plan(
         base = _base_flight(conn, flight_id)
     except LookupError:
         raise
+    if opsmeta.is_cancelled(base.get("simbrief_params_json")):
+        raise ValueError("Cancelled flights cannot be modified, amended or restored.")
     pilot = runtime_settings.simbrief_user(conn)
     if not pilot:
         raise ValueError("Set your SimBrief Pilot ID in Settings to load the OFP wind/TOD plan.")

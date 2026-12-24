@@ -58,9 +58,10 @@ const ZRH_PREF = (() => {
       view: raw.view === 'arrivals' ? 'arrivals' : 'departures',
       filter: ['all', 'now', 'time'].includes(raw.filter) ? raw.filter : 'all',
       time: typeof raw.time === 'string' ? raw.time : '',
+      query: typeof raw.query === 'string' ? raw.query : '',
     };
   } catch (e) {
-    return { view: 'departures', filter: 'all', time: '' };
+    return { view: 'departures', filter: 'all', time: '', query: '' };
   }
 })();
 function saveZrhPrefs() {
@@ -69,6 +70,7 @@ function saveZrhPrefs() {
       view: state.zrhBoardView,
       filter: state.zrhBoardTimeFilter,
       time: state.zrhBoardTimeValue || '',
+      query: state.zrhBoardQuery || '',
     }));
   } catch (e) { /* storage blocked */ }
 }
@@ -285,6 +287,7 @@ const state = {
   zrhBoardLastFetch: 0,
   zrhBoardTimeFilter: ZRH_PREF.filter,
   zrhBoardTimeValue: ZRH_PREF.time,
+  zrhBoardQuery: ZRH_PREF.query || '',
   newsFeed: null,
   newsLoading: false,
   newsError: '',
@@ -1636,7 +1639,11 @@ function applyAircraftOrigin({ force = false } = {}) {
   const hidden = $('#f-origin');
   if (!force && hidden && hidden.value === loc) { setLock(true, `${reg} is at ${loc} — departures start where the aircraft is`); return; }
   const info = airportByIcao(loc) || airportByCode(loc) || { icao: loc, name: '' };
-  setAirportPicker('origin', loc, info, { desiredRunway: '' });
+  // Changing aircraft must not wipe a departure runway the pilot already chose for the
+  // same origin airport (aircraft sits below the runway fields in the filing form).
+  const sameOrigin = Boolean(hidden && String(hidden.value || '').trim().toUpperCase() === loc);
+  const keepOriginRunway = sameOrigin ? String($('#f-origrwy')?.value || '').trim().toUpperCase() : '';
+  setAirportPicker('origin', loc, info, { desiredRunway: keepOriginRunway });
   setLock(true, `${reg} is at ${loc} — a flight departs from where the aircraft is`);
   updateEtdHint();
   // Outstation airports are not in the initial metadata: fetch the full record once so the
@@ -1647,7 +1654,8 @@ function applyAircraftOrigin({ force = false } = {}) {
       const ap = data?.airport || airportByIcao(loc);
       const els = pickerEls('origin');
       if (ap && els && String(els.hidden?.value || '').toUpperCase() === loc) {
-        setAirportPicker('origin', loc, ap, { desiredRunway: '' });
+        const keepRwy = String($('#f-origrwy')?.value || '').trim().toUpperCase();
+        setAirportPicker('origin', loc, ap, { desiredRunway: keepRwy });
         setLock(true, `${reg} is at ${loc} — a flight departs from where the aircraft is`);
         updateEtdHint();
       }
@@ -1970,6 +1978,10 @@ function fillManualFromImport(preview) {
 function startEdit(flight) {
   if (!isMyFlight(flight)) {
     toast('Only the pilot flying this flight can amend it - others see a read-only preview.');
+    return;
+  }
+  if (flight.status === 'cancelled') {
+    toast('Cancelled flights cannot be amended, opened or restored.');
     return;
   }
   if (flight.status === 'completed') {
@@ -2900,12 +2912,23 @@ function renderZrhBoard() {
       return t && t >= fromTime;
     });
   }
+  const searchEl = $('#zrh-flight-search');
+  if (searchEl && searchEl.value !== (state.zrhBoardQuery || '')) searchEl.value = state.zrhBoardQuery || '';
+  const query = String(state.zrhBoardQuery || '').trim().toLowerCase();
+  if (query) {
+    const tokens = query.split(/\s+/).filter(Boolean);
+    rows = rows.filter((row) => {
+      const hay = Object.values(row).map((v) => String(v ?? '')).join(' ').toLowerCase();
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  }
   const updated = data.updated_at ? fmtTime(data.updated_at, 'Europe/Zurich') : '';
   const staleTxt = data.stale ? ' · Cached — airport feed temporarily unreachable' : '';
   const filterTxt = fromTime ? ` · from ${fromTime} LT` : ' · all day';
-  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${staleTxt}`;
+  const searchTxt = query ? ` · search "${query}"` : '';
+  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${searchTxt}${staleTxt}`;
   if (!rows.length) {
-    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights for this filter.</div>`;
+    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights match this filter/search.</div>`;
     return;
   }
   listEl.innerHTML = rows.map((row) => zrhBoardRowHtml(row, view)).join('');
@@ -3254,7 +3277,8 @@ function pickDefaultFlight(flights) {
     .sort((a, b) => (own(a) ? 0 : 1) - (own(b) ? 0 : 1)
       || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
   if (upcoming.length) return upcoming[0].id;
-  if (flights.length) return flights[flights.length - 1].id;
+  const usable = flights.filter((f) => f.status !== 'cancelled');
+  if (usable.length) return usable[usable.length - 1].id;
   return null;
 }
 
@@ -3279,28 +3303,28 @@ function liveTrackerMissing() {
   return { name, error: tr.error || '', live };
 }
 
-function syncTrackerAlert() {
-  const modal = $('#tracker-alert-modal');
-  if (!modal) return;
-  const info = liveTrackerMissing();
-  if (!info) {
-    modal.classList.add('hidden');
-    state.trackerAlertDismissedKey = null;
+function renderTrackerPill() {
+  const pill = $('#tracker-pill');
+  if (!pill) return;
+  const tr = state.tracker || null;
+  if (!tr) {
+    pill.classList.add('hidden');
     return;
   }
-  const key = `${info.name}|${info.error}`;
-  if (state.trackerAlertDismissedKey === key) return;
-  const title = $('#tracker-alert-title');
-  const sub = $('#tracker-alert-sub');
-  const body = $('#tracker-alert-body');
-  if (title) title.textContent = 'Make sure the flight is active in ElevateX / Volanta!';
-  if (sub) sub.textContent = `${info.live[0].flight_number || 'Your flight'} cannot go until live tracking is detected.`;
-  if (body) {
-    body.innerHTML = `<p class="tracker-alert-main">Please start <b>ElevateX / Volanta</b> and make sure <b>this flight is active</b> in your tracker, connected to your simulator.</p>`
-      + `<p class="muted small">Dispatch needs ElevateX / Volanta live tracking to move the flight, follow your position and update progress. The flight stays on the ground until it is active and tracking is detected.</p>`
-      + (info.error ? `<p class="tracker-alert-error">${esc(info.error)}</p>` : '');
-  }
-  modal.classList.remove('hidden');
+  const name = trackerDisplayName();
+  const online = tr.detected !== false && !tr.error;
+  pill.classList.remove('hidden', 'online', 'offline');
+  pill.classList.add(online ? 'online' : 'offline');
+  pill.innerHTML = `<span class="tracker-pill-dot" aria-hidden="true"></span><span>${esc(name)} \u00b7 ${online ? 'Online' : 'Offline'}</span>`;
+  pill.title = online
+    ? `${name} tracking is online`
+    : (tr.error || `${name} is offline ? start ${name} and make sure the flight is active.`);
+}
+
+function syncTrackerAlert() {
+  const modal = $('#tracker-alert-modal');
+  if (modal) modal.classList.add('hidden');
+  renderTrackerPill();
 }
 
 async function loadFlights({ force = false } = {}) {
@@ -3311,16 +3335,18 @@ async function loadFlights({ force = false } = {}) {
     const data = await api(`/api/flights${params ? `?${params}` : ''}`);
     state.flights = data.flights || [];
     state.tracker = data.tracker || {};
+    renderTrackerPill();
     state.filingFloor = data.filing_floor || null;
     state.filingFloors = Array.isArray(data.filing_floors) ? data.filing_floors : (data.filing_floor ? [data.filing_floor] : []);
     refreshToday();
     loadGsxStatus();
     const err = state.tracker.error || null;
-    if (err && err !== state.lastTrackerError) toast(`Tracker: ${err}`);
+    // Tracker errors are shown discreetly in the top-bar pill, never as a popup/toast.
     state.lastTrackerError = err;
     syncTrackerAlert();
 
-    if (!state.flights.some((f) => f.id === state.selectedId)) {
+    const selectedNow = state.flights.find((f) => f.id === state.selectedId);
+    if (!selectedNow || selectedNow.status === 'cancelled') {
       state.selectedId = pickDefaultFlight(state.flights);
     }
     renderFormFloor();
@@ -3366,6 +3392,11 @@ async function loadFlights({ force = false } = {}) {
 }
 
 function selectFlight(id) {
+  const target = findFlight(id);
+  if (target && target.status === 'cancelled') {
+    toast('Cancelled flights cannot be opened.');
+    return;
+  }
   state.selectedId = Number(id);
   state.detailTab = '';
   state.watchTab = 'live';
@@ -8126,12 +8157,13 @@ function renderMyFlightPage() {
         <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
       </div>
       <div class="mf-head-actions">
+        <button type="button" class="btn small primary" data-mf-new>File a flight plan</button>
         ${canCompleteNow ? `<button type="button" class="btn small green" data-complete-now="${f.id}" title="Complete this flight now instead of waiting for GSX deboarding — only available after landing is detected">Complete now</button>` : ''}
       </div>
     </header>`;
   if (!f) {
     updateMyFlightRouteMap(null);
-    host.innerHTML = `${head}<div class="empty">No upcoming flights.<br><span class="muted">Completed flights leave My flight - file your next flight plan on the Flight Plan tab.</span></div>`;
+    host.innerHTML = `${head}<div class="empty">No upcoming flights.<br><span class="muted">Completed flights leave My flight - use File a flight plan to plan your next flight.</span></div>`;
     host.dataset.rendered = '1';
     return;
   }
@@ -8200,10 +8232,11 @@ function renderMyFlightPage() {
           </div>
         </div>
         <div class="watch-btns">
-          ${f.status !== 'completed' ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button>` : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>'}
-          ${f.cancelled
-            ? `<button type="button" class="btn small ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore flight</button>`
-            : (f.status !== 'completed' ? `<button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>` : '')}
+          ${f.status === 'cancelled'
+            ? '<span class="badge red" title="Cancelled flights are view-only">CANCELLED ? VIEW ONLY</span>'
+            : (f.status !== 'completed'
+              ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button><button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>`
+              : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>')}
         </div>
       </header>
       ${renderFullRouteStrip(f)}
@@ -8770,6 +8803,7 @@ async function cancelFlight(fid, cancel) {
   const f = findFlight(fid);
   if (!f) return;
   if (!isMyFlight(f)) { toast('Only the pilot flying this flight can change it.'); return; }
+  if (!cancel) { toast('Cancelled flights cannot be restored.'); return; }
   try {
     const data = await api(`/api/flights/${fid}`, {
       method: 'PATCH', body: JSON.stringify({ cancelled: Boolean(cancel) }),
@@ -8833,15 +8867,18 @@ function renderMySchedulePage() {
           </div>
         </div>
         <div class="ms-actions">
-          ${f.status === 'completed'
-            ? `<button type="button" class="btn tiny ghost" data-open-recap="${f.id}" title="Open the Flight recap for this completed flight">Open recap</button>`
-            : `<button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>`}
+          ${isCancelled
+            ? '<span class="badge red" title="Cancelled flights cannot be opened, amended or restored">CANCELLED ? VIEW ONLY</span>'
+            : (f.status === 'completed'
+              ? `<button type="button" class="btn tiny ghost" data-open-recap="${f.id}" title="Open the Flight recap for this completed flight">Open recap</button>`
+              : `<button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>`)}
           ${f.status !== 'completed' && !isCancelled ? `<button type="button" class="btn tiny ghost" data-import-simbrief="${f.id}" title="Import the latest SimBrief OFP route into this scheduled flight">Import OFP</button>` : ''}
           ${state.ofpImportNotice && Number(state.ofpImportNotice.fid) === Number(f.id) ? `<span class="ofp-import-status ${state.ofpImportNotice.ok ? 'ok' : 'error'}" role="status">${esc(state.ofpImportNotice.text)}</span>` : ''}
-          ${f.status !== 'completed' ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button>` : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>'}
           ${isCancelled
-            ? `<button type="button" class="btn tiny ghost" data-cancel-flight="${f.id}" data-cancel="0">Restore</button>`
-            : (f.status !== 'completed' ? `<button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel</button>` : '')}
+            ? ''
+            : (f.status !== 'completed'
+              ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button><button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel</button>`
+              : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>')}
         </div>
       </article>`;
   };
@@ -8858,7 +8895,7 @@ function renderMySchedulePage() {
       <div>
         <span class="page-eyebrow">SWISS · Crew agenda</span>
         <h1>My schedule</h1>
-        <p class="page-sub">Your flights in agenda order — amend times or route, cancel a flight (it stays on file in red and leaves the aircraft chain) or restore it. New flights are filed with “+ File a flight”.</p>
+        <p class="page-sub">Your flights in agenda order - amend times or route, or cancel a flight (it stays on file in red and leaves the aircraft chain, view-only). New flights are filed with "+ File a flight".</p>
       </div>
       <div class="mf-head-actions">
         <button type="button" class="btn small primary" data-ms-new>+ File a flight</button>
@@ -9058,16 +9095,20 @@ function renderWatch() {
   const banner = $('#watch-banner');
   const body = $('#watch-body');
   if (!body || !banner || !badge) return;
+  if (f && f.status === 'cancelled') {
+    badge.className = 'badge red';
+    badge.textContent = 'CANCELLED';
+    if (timingEl) timingEl.innerHTML = '';
+    banner.innerHTML = '';
+    body.innerHTML = '<div class="empty">Cancelled flights cannot be opened.<br><span class="muted">They stay on file in red and are view-only.</span></div>';
+    stopWatchCycle();
+    stopWeatherCycle();
+    stopFdUnitCycle();
+    return;
+  }
 
-  // Tracker warning: only on an active flying flight, and kept discreet.
-  const missingName = tracker.detected === false ? (String(trackerName).toLowerCase() === 'volanta' ? 'Volanta' : 'ElevateX') : '';
-  const trName = tracker.error ? trackerName : (missingName || trackerName);
-  const trackNow = (f && f.track) || {};
-  const flightActive = Boolean(f) && f.status === 'live' && !trackNow.on_utc && !trackNow.in_utc
-    && !['landed', 'in_block', 'cancelled', 'diverted'].includes(String(trackNow.status || '').toLowerCase());
-  banner.innerHTML = (flightActive && (tracker.error || missingName))
-    ? `<span class="badge dim tracker-hint-badge">tracker ? ${esc(trName)}</span><span class="tracker-error tracker-hint">${esc(tracker.error || 'Tracker not detected ? start ElevateX / Volanta and make sure the flight is active.')}</span>`
-    : '';
+  // Tracker status lives in the top-bar pill; the detail panel never shows a popup/warning banner.
+  banner.innerHTML = '';
 
   if (!f) {
     badge.className = 'badge dim';
@@ -11187,6 +11228,11 @@ function bindEvents() {
       renderZrhBoard();
     }
   });
+  $('#zrh-flight-search')?.addEventListener('input', (ev) => {
+    state.zrhBoardQuery = String(ev.target.value || '');
+    saveZrhPrefs();
+    renderZrhBoard();
+  });
   $('#zrh-time-filter')?.addEventListener('change', (ev) => {
     state.zrhBoardTimeFilter = ['all', 'now', 'time'].includes(ev.target.value) ? ev.target.value : 'all';
     saveZrhPrefs();
@@ -11492,6 +11538,11 @@ function bindEvents() {
 
   $('#flight-form').addEventListener('submit', submitFlight);
   $('#flight-form').addEventListener('reset', (ev) => ev.preventDefault());
+  ['#f-origrwy', '#f-destrwy'].forEach((sel) => {
+    $(sel)?.addEventListener('change', (ev) => {
+      ev.target.dataset.desired = String(ev.target.value || '').trim().toUpperCase();
+    });
+  });
   $('#f-aircraft').addEventListener('change', () => {
     updateTypeField();
     applyAircraftSimBriefInfo({ force: true });
@@ -11576,7 +11627,9 @@ function bindEvents() {
     if (row) {
       const fid = Number(row.dataset.flightId);
       const flight = findFlight(fid);
-      if (flight && flight.status === 'completed') openFlightRecap(fid, 'rotation');
+      if (flight && flight.status === 'cancelled') {
+        toast('Cancelled flights cannot be opened.');
+      } else if (flight && flight.status === 'completed') openFlightRecap(fid, 'rotation');
       else selectFlight(fid);
     }
   });
@@ -11673,6 +11726,12 @@ function bindEvents() {
     if (pick) {
       state.myFlightId = Number(pick.dataset.mfPick);
       renderMyFlightPage();
+      return;
+    }
+    const mfEdit = ev.target.closest('#myflight-page [data-edit-watch]');
+    if (mfEdit) {
+      const flight = findFlight(mfEdit.dataset.editWatch);
+      if (flight) startEdit(flight);
       return;
     }
     if (ev.target.closest('[data-mf-new]') || ev.target.closest('[data-ms-new]')) {

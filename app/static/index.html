@@ -69,6 +69,7 @@
         <button type="button" id="settings-open" class="btn ghost icon-btn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.65a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.47.5.83 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
         </button>
+        <span id="tracker-pill" class="tracker-pill hidden" role="status" aria-live="polite" title="Flight tracker status"></span>
       </div>
     </div>
 
@@ -94,7 +95,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M7 9h4M7 13h10M7 17h7"/><path d="M16 8h2"/></svg>
           ZRH Live Timetable
         </button>
-        <button type="button" class="nav-tab" role="tab" id="nav-flightplan" data-tab="flightplan" aria-controls="tab-flightplan" aria-selected="false">
+        <button type="button" class="nav-tab hidden" role="tab" id="nav-flightplan" data-tab="flightplan" aria-controls="tab-flightplan" aria-selected="false" tabindex="-1" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="M9 15h6"/></svg>
           Flight Plan
         </button>
@@ -225,6 +226,7 @@
                 <button type="button" class="zrh-board-tab active" data-zrh-view="departures" role="tab" aria-selected="true">Departures</button>
                 <button type="button" class="zrh-board-tab" data-zrh-view="arrivals" role="tab" aria-selected="false">Arrivals</button>
               </div>
+              <input type="search" id="zrh-flight-search" class="zrh-board-search" placeholder="Search flight, city, gate..." aria-label="Search Zurich flights" autocomplete="off" spellcheck="false" />
               <select id="zrh-time-filter" class="zrh-board-select" aria-label="Time filter">
                 <option value="all">All day</option>
                 <option value="now">From now</option>
@@ -352,7 +354,7 @@
 
     <!-- ============================== ROTATION ============================== -->
     <section id="tab-rotation" class="tab-panel" role="tabpanel" aria-labelledby="nav-rotation">
-      <div class="grid grid-single">
+      <div class="grid">
         <div class="col-main">
           <section class="panel chain-panel" aria-labelledby="chain-title">
             <div class="panel-head">
@@ -372,6 +374,17 @@
           </section>
         </div>
 
+        <aside class="panel watch-panel" aria-labelledby="watch-title">
+          <div class="panel-head">
+            <h2 id="watch-title">Flight details</h2>
+            <span id="watch-badge" class="badge dim">no flight</span>
+            <span id="watch-timing"></span>
+          </div>
+          <div id="watch-banner" class="watch-banner"></div>
+          <div id="watch-body">
+            <div class="empty">No flight plan on file.<br><span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -711,20 +724,6 @@
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-turn-choice="full_stop">No ? full stop</button>
         <button type="button" class="btn primary" data-turn-choice="turnaround">Yes ? turnaround &amp; return</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="tracker-alert-modal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="tracker-alert-title">
-    <div class="modal-card tracker-alert-card">
-      <header class="modal-head">
-        <h2 id="tracker-alert-title">Start your flight tracker</h2>
-        <p id="tracker-alert-sub" class="muted small"></p>
-      </header>
-      <div id="tracker-alert-body" class="tracker-alert-body"></div>
-      <div class="modal-actions">
-        <button type="button" class="btn ghost small" id="tracker-alert-settings">Open settings</button>
-        <button type="button" class="btn primary small" id="tracker-alert-close">OK</button>
       </div>
     </div>
   </div>

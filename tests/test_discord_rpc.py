@@ -153,3 +153,17 @@ def test_discord_worker_uses_tracker_name_and_clean_separators():
     act = discord_rpc.idle_activity(0, [])
     assert "?" not in act["details"]
     assert "\u00b7" in act["details"]
+
+
+def test_discord_presence_only_shows_signed_in_pilots_flights():
+    from app.services.discord_rpc import _own_flights_for_presence
+
+    mine = {**_live_flight(), "id": 1, "flight_number": "LX100", "pilot": {"id": "me-uuid", "name": "Me"}}
+    theirs = {**_live_flight(), "id": 2, "flight_number": "LX200", "pilot": {"id": "other-uuid", "name": "Other"}}
+    legacy = {**_live_flight(), "id": 3, "flight_number": "LX300", "pilot": {"id": None, "name": None}}
+    own = _own_flights_for_presence([theirs, mine, legacy], "me-uuid")
+    assert [f["id"] for f in own] == [1, 3]
+    act = build_activity(own, time.time() * 1000)
+    assert "LX100" in act["details"] and "LX200" not in act["details"]
+    # Signed out / local mode: another owner's cloud flight must still never appear.
+    assert [f["id"] for f in _own_flights_for_presence([theirs, legacy], "")] == [3]

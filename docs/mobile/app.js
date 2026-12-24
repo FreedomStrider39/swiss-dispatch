@@ -1751,6 +1751,11 @@
       || allFlights().find((f) => String(f.id) === String(id)) || null;
   }
   function openFlightDetail(id) {
+    const target = findFlightAny(id);
+    if (target && target.status === 'cancelled') {
+      toast('Cancelled flights cannot be opened.');
+      return;
+    }
     state.detailId = id;
     state.detailFrom = state.tab === 'detail' ? state.detailFrom : state.tab;
     state.tab = 'detail';
@@ -1891,7 +1896,7 @@
     const delayNote = etdChanged && delayMin > 0 && f.status !== 'completed' && !isCancelled
       ? `<span class="delay-note">Expected delay ${delayMin} min</span>` : '';
     const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
-    return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}" data-pick-flight="${esc(f.id)}">
+    return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}"${isCancelled ? ' disabled' : ` data-pick-flight="${esc(f.id)}"`}>
       <div class="fr-top"><b>${flightNoHtml(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
       <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
       <div class="fr-meta"><span class="mono">${esc(dep)}${etdChanged ? ` <s class="fr-old-etd">${esc(fmtZ(f.filed_etd_utc))}</s>` : ''} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>

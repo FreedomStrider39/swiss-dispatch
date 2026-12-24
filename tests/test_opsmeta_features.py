@@ -343,17 +343,16 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         assert blocked.status_code == 400
         assert "cancelled" in blocked.json()["detail"].lower()
 
-        # ...and restoring puts it back on file and back in the aircraft chain.
-        r = client.patch(f"/api/flights/{a['id']}?at={AT}", json={"cancelled": False})
-        assert r.status_code == 200, r.text
-        restored = r.json()["flight"]
-        assert restored["cancelled"] is False and restored["status"] != "cancelled"
-        assert restored["released"] is True
+        # Cancelled flights are permanently view-only: no restore and no amendments.
+        for patch in ({"cancelled": False}, {"etd_local": "07:00"}, {"dep_gate": "A48"}):
+            r = client.patch(f"/api/flights/{a['id']}?at={AT}", json=patch)
+            assert r.status_code == 400, (patch, r.text)
+            assert "cancelled" in r.json()["detail"].lower()
         flights = {f["flight_number"]: f for f in client.get(
             "/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
+        assert flights["LX1022"]["status"] == "cancelled"
         assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:40:00Z"
         assert flights["LX1023"]["recalc_note"]
-
 
 def test_aircraft_departure_rule_validates_origin_chain():
     with TestClient(app) as client:

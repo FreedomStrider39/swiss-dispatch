@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .. import config
-from ..db import session
+from ..db import session, setting
 from . import settings as runtime_settings
 from .times import iso, now_utc
 
@@ -826,6 +826,20 @@ def build_activity(flights: list[dict], now_ms: float | None = None,
 # ---------------------------------------------------------------------------
 
 
+def _own_flights_for_presence(flights: list[dict], user_id: str | None) -> list[dict]:
+    """Keep only flights belonging to the signed-in pilot (legacy ownerless flights count as own)."""
+    uid = str(user_id or "").strip()
+    own: list[dict] = []
+    for f in flights or []:
+        if not isinstance(f, dict):
+            continue
+        pilot = f.get("pilot") if isinstance(f.get("pilot"), dict) else {}
+        pilot_id = str(pilot.get("id") or "").strip()
+        if not pilot_id or (uid and pilot_id == uid):
+            own.append(f)
+    return own
+
+
 def _run() -> None:
     from . import flights as flights_service
 
@@ -840,7 +854,13 @@ def _run() -> None:
             tracker_name = "elevatex"
             with session() as conn:
                 enabled = runtime_settings.discord_rpc_enabled(conn)
-                flights = flights_service.list_flights(conn, now) if enabled else []
+                if enabled:
+                    cloud_uid = str(setting(conn, "cloud_user_id", "") or "").strip()
+                    flights = _own_flights_for_presence(
+                        flights_service.list_flights(conn, now), cloud_uid
+                    )
+                else:
+                    flights = []
                 if enabled:
                     tracker_name = runtime_settings.tracker_name(conn)
             if not enabled:

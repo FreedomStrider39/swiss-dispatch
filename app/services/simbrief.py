@@ -184,7 +184,12 @@ def build_prefill_url(
             value = extra_params.get(key)
             if value in (None, "") or key in _PREFILL_RESERVED:
                 continue
-            params.append((key, str(value)))
+            text_value = str(value).strip()
+            if key in ("origrwy", "destrwy"):
+                text_value = text_value.upper()
+            if not text_value:
+                continue
+            params.append((key, text_value))
     # Always request the detailed navlog and SimBrief Runway Analysis/TLR so the imported
     # OFP carries waypoints + exact takeoff/landing PERF data for the PERF tabs.
     sent_keys = {key for key, _ in params}
