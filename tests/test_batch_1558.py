@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1579" in html
+    assert "/static/style.css?v=1580" in html
     assert "var(--red)" not in seg
 
 
@@ -585,14 +585,11 @@ def test_landing_fpm_volanta_time_gates_auto_complete_and_alerts_split():
     assert "One Notifications menu and one Alarm menu" in mobile_js
 
 
-def test_qr_pairing_retries_until_desktop_ready():
-    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
-    desktop = Path("app/static/index.html").read_text(encoding="utf-8")
+def test_phone_auto_retries_after_login():
     js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
-    assert 'id="pair-scan-btn"' in html and "jsQR" in html and 'id="pair-code"' not in html
-    assert 'id="mobile-pair-qr"' in desktop and 'id="mobile-pair-code"' not in desktop
-    assert "for (let i = 0; i < 25; i += 1)" in js
+    assert "for (let i = 0; i < 6; i += 1)" in js
     assert "Connecting to your desktop" in js
+    assert "startPolling();" in js
 
 
 def test_empty_supabase_env_falls_back_to_project_defaults():
@@ -609,18 +606,19 @@ def test_automatic_account_relay_pairing():
     assert "auto_account" in py
     assert "Using your signed-in pilot account" in js
     assert "const uid = ownUid ? String(ownUid() || '').trim() : '';" in js
-    assert "automatic connect with your pilot account" in desktop_js
+    assert "phone connects automatically with your pilot account" in desktop_js
 
 
-def test_qr_only_pairing_restored_no_manual_entry():
+def test_automatic_connect_no_qr_or_manual_code():
     desktop = Path("app/static/index.html").read_text(encoding="utf-8")
     phone = Path("docs/mobile/index.html").read_text(encoding="utf-8")
     mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
-    assert 'id="mobile-pair-qr"' in desktop
+    assert 'id="mobile-pair-qr"' not in desktop
     assert 'id="mobile-pair-code"' not in desktop and 'id="mobile-pair-link"' not in desktop
-    assert 'id="pair-scan-btn"' in phone and 'id="pair-code"' not in phone
-    assert "vendor/jsQR.js" in phone
-    assert "pairWithCode(token, { fromScanner: true })" in mobile_js
+    assert 'id="pair-scan-btn"' not in phone and 'id="pair-code"' not in phone
+    assert "jsQR" not in phone
+    assert "waiting for the desktop swiss dispatch app" in mobile_js.lower()
+    assert "pair-retry-btn" in mobile_js
 
 
 def test_anonymous_supabase_mobile_relay_fallback_and_policies():

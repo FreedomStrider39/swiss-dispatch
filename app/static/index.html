@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1579" />
+  <link rel="stylesheet" href="/static/style.css?v=1580" />
 </head>
 <body>
   <header class="topbar">
@@ -585,14 +585,12 @@
           <legend>Mobile companion · App</legend>
           <small class="muted">Use the SWISS Dispatch phone app to monitor your flights and schedule, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. It uses your Supabase account and syncs through the relay while Dispatch is running.</small>
           <div class="mobile-qr-row">
-            <img id="mobile-pair-qr" class="mobile-qr" src="/api/mobile/qr" alt="SWISS Dispatch mobile pairing QR code" width="132" height="132" />
             <div class="mobile-qr-text">
-              <span class="label-text">Scan QR to connect</span>
-              <small class="muted">Open the SWISS Dispatch phone app &rarr; <b>Pair your phone</b> &rarr; <b>Open camera &amp; scan QR code</b>, then point it at this QR code. If the phone is signed into the same pilot account as this desktop it also connects automatically without scanning.</small>
+              <span class="label-text">Automatic connection</span>
+              <small class="muted">Sign into the SWISS Dispatch phone app with the same pilot account as this desktop. The phone connects automatically as soon as you log in — no QR code or pairing code needed.</small>
             </div>
           </div>
           <div class="mobile-actions">
-            <button type="button" id="mobile-reset-pair" class="btn tiny ghost">Refresh QR code</button>
             <button type="button" id="mobile-test-push" class="btn tiny ghost">Send test notification</button>
           </div>
           <small id="mobile-pair-status" class="muted">Loading mobile companion status…</small>
@@ -746,6 +744,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1579"></script>
+  <script src="/static/app.js?v=1580"></script>
 </body>
 </html>

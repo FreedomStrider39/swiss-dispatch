@@ -10717,13 +10717,9 @@ async function loadMobileInfo() {
   if (!statusEl) return;
   try {
     const info = await api('/api/mobile/info');
-    const qrEl = $('#mobile-pair-qr');
-    if (qrEl) qrEl.src = `/api/mobile/qr?t=${Date.now()}`;
     const parts = [];
     parts.push(info.configured
-      ? (info.auto_account
-        ? `Relay configured · automatic connect with your pilot account · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
-        : `Relay configured · scan the QR code with the phone app · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`)
+      ? `Relay configured · phone connects automatically with your pilot account · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
       : 'Relay not configured: add SUPABASE_URL and SUPABASE_ANON_KEY in .env');
     if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
     if (info.last_event) parts.push(info.last_event);

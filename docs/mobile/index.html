@@ -104,13 +104,14 @@
           <h1>Pair your phone</h1>
         </div>
       </div>
-      <p class="lede">Open <b>Settings &rarr; Mobile companion</b> in the desktop app, then scan the QR code shown there. If you are signed into the same pilot account on both devices, the app also connects automatically.</p>
-      <button type="button" id="pair-scan-btn" class="btn primary block">Open camera &amp; scan QR code</button>
-      <video id="pair-scan-video" class="pair-scan-video hidden" playsinline muted autoplay aria-label="QR code camera scanner"></video>
-      <p id="pair-scan-status" class="pair-scan-status" role="status"></p>
+      <p class="lede">Sign into the desktop SWISS Dispatch app with the same pilot account. This phone connects automatically as soon as both are logged in.</p>
+      <div class="panel" id="pair-wait-panel">
+        <p class="muted" style="margin:0" id="pair-wait-text">Waiting for the desktop app…</p>
+        <button type="button" id="pair-retry-btn" class="btn primary block">Retry now</button>
+      </div>
       <p id="pair-error" class="form-error" role="alert"></p>
-      <button type="button" id="pair-signout" class="link-btn">Use another pilot account</button>
-      <p class="fineprint">The pairing code only identifies which desktop's live feed to read; all data stays protected by your pilot login.</p>
+          <button type="button" id="pair-signout" class="link-btn">Use another pilot account</button>
+      <p class="fineprint">This phone finds your desktop automatically through your pilot account. No code or QR needed.</p>
     </div>
   </section>
 
@@ -208,7 +209,6 @@
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="vendor/jsQR.js"></script>
   <script src="config.js"></script>
   <script src="app.js"></script>
 </body>

@@ -3596,14 +3596,18 @@ function mapCardHtml(f) {
       }
     });
 
-    // QR camera scanner only (manual code entry removed).
-    $('#pair-scan-btn')?.addEventListener('click', () => {
-      const status = $('#pair-scan-status');
-      if (state.pairScanStream) {
-        stopPairScanner();
-        if (status) status.textContent = '';
-      } else {
-        startPairScanner();
+    // Automatic connection: retry button simply polls the account relay again.
+    $('#pair-retry-btn')?.addEventListener('click', async () => {
+      const wait = $('#pair-wait-text');
+      if (wait) wait.textContent = 'Checking for your desktop…';
+      const snap = await pollState().catch(() => null);
+      if (snap) {
+        try { if (state.pair) localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
+        syncNativeBridge();
+        startPolling();
+        render();
+      } else if (wait) {
+        wait.textContent = 'Still waiting for the desktop app. Make sure it is open and signed in with this same pilot account.';
       }
     });
     $('#pair-signout').addEventListener('click', signOut);
@@ -3737,25 +3741,22 @@ function mapCardHtml(f) {
     // Automatic pairing: both devices are signed into the same pilot account, so the
     // desktop state row is keyed by that account id. No QR / manual code needed.
     let snap = null;
-    if (!state.pair) {
-      for (let i = 0; i < 8; i += 1) {
-        snap = await pollState().catch(() => null);
-        if (snap) break;
-        await sleep(750);
-      }
-      if (!snap) {
-        showScreen('pair');
-        const err = $('#pair-error');
-        if (err) err.textContent = 'No live state found for your pilot account yet. Tap "Open camera & scan QR code" and scan the QR code in desktop Settings → Mobile companion.';
-        return;
-      }
-    } else {
-      await pollState();
+    for (let i = 0; i < 6; i += 1) {
+      snap = await pollState().catch(() => null);
+      if (snap) break;
+      await sleep(500);
+    }
+    if (!snap) {
+      showScreen('pair');
+      const wait = $('#pair-wait-text');
+      if (wait) wait.textContent = 'Waiting for the desktop SWISS Dispatch app to come online with your pilot account…';
+      const err = $('#pair-error');
+      if (err) err.textContent = '';
     }
     try { if (state.pair) localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
     syncNativeBridge();
     startPolling();
-    render();
+    if (snap) render();
   }
 
   boot();
