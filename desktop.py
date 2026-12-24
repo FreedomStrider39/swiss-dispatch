@@ -582,6 +582,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             width=1440,
             height=920,
             min_size=(1000, 660),
+            fullscreen=True,
             background_color="#f2f2f2",
             text_select=True,
             zoomable=True,

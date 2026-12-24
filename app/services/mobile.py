@@ -2529,6 +2529,26 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     global _subs, _subs_at
     now = now_utc()
     gsx_data = None
+    # Keep the shared fleet current even while the desktop window is minimised/suspended:
+    # the mobile snapshot is built from the local SQLite cache, so pull cloud flights here.
+    try:
+        from . import cloud as cloud_service
+
+        if cloud_service.configured():
+            mono = time.monotonic()
+            last_pull = float(_runtime.get("cloud_pull_at") or 0.0)
+            if mono - last_pull >= 10.0:
+                def _pull_shared() -> None:
+                    with session() as pull_conn:
+                        if cloud_service.authenticated(pull_conn):
+                            cloud_service.pull(pull_conn, include_flights=True)
+                            pull_conn.commit()
+
+                await asyncio.to_thread(_pull_shared)
+                _runtime["cloud_pull_at"] = time.monotonic()
+                _runtime["cloud_pull_error"] = ""
+    except Exception as exc:  # noqa: BLE001 - phone sync stays best effort
+        _runtime["cloud_pull_error"] = f"{type(exc).__name__}: {exc}"[:200]
     with session() as conn:
         token = get_pair_token(conn)
         private_pem, _ = ensure_vapid(conn)

@@ -7315,3 +7315,15 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 @media (max-width: 900px) {
   .zrh-board-search { width: 100%; }
 }
+
+
+/* ---------- v0.15.65: desktop live-map tooltip cycling values ---------- */
+.leaflet-tooltip.fmap-tip .tip-pair { display: inline-grid; vertical-align: bottom; }
+.leaflet-tooltip.fmap-tip .tip-pair > span { grid-area: 1 / 1; white-space: nowrap; }
+.leaflet-tooltip.fmap-tip .tip-pair.two > span { animation: fmapTipCycle 6s ease-in-out infinite; }
+.leaflet-tooltip.fmap-tip .tip-pair.two > span:nth-child(2) { animation-delay: -3s; }
+@keyframes fmapTipCycle {
+  0%, 38% { opacity: 1; transform: translateY(0); }
+  50%, 88% { opacity: 0; transform: translateY(5px); }
+  100% { opacity: 1; transform: translateY(0); }
+}

@@ -322,11 +322,11 @@
                 <small id="f-destrwy-note" class="muted">Optional ? pre-fills SimBrief with your arrival runway.</small>
               </label>
               <div class="field">
-                <span class="field-label">Time of Departure &mdash; 24-hour clock <span class="unit">(origin LT)</span></span>
+                <span class="field-label">Time of Departure &mdash; 24-hour clock <span class="unit">(Zulu / UTC)</span></span>
                 <div class="datetime-row">
-                  <input type="date" name="date" id="f-date" aria-label="Departure date" required />
-                  <input type="text" name="etd_local" id="f-etd" class="time-24" inputmode="numeric" maxlength="5" placeholder="HH:MM" autocomplete="off" aria-label="Departure time in 24-hour clock, origin local" required />
-                  <span class="tz-tag" id="f-origin-tz" title="Times are origin-local">origin LT</span>
+                  <input type="date" name="date" id="f-date" aria-label="Departure date (Zulu UTC)" required />
+                  <input type="text" name="etd_local" id="f-etd" class="time-24" inputmode="numeric" maxlength="5" placeholder="HH:MM" autocomplete="off" aria-label="Departure time in 24-hour clock, Zulu UTC" required />
+                  <span class="tz-tag" id="f-origin-tz" title="Filed time is Zulu/UTC">Zulu (UTC)</span>
                 </div>
               </div>
               <label class="field">Aircraft
@@ -345,7 +345,7 @@
             <div class="form-actions">
               <button type="submit" id="f-submit" class="btn primary">File flight plan</button>
               <button type="button" id="f-cancel" class="btn danger hidden">Cancel amendment</button>
-              <span id="form-hint" class="hint">Enter the origin-local departure time on the 24-hour clock. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.</span>
+              <span id="form-hint" class="hint">Enter the departure date and time in Zulu (UTC) on the 24-hour clock ? SimBrief reads Zulu time. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.</span>
             </div>
           </form>
         </details>
@@ -526,6 +526,10 @@
             </select>
             <small class="muted">Choose what happens when you click the app window's close button.</small>
           </label>
+          <div class="settings-update-row">
+            <button type="button" id="settings-save-close-behavior" class="btn ghost">Save close behavior</button>
+            <span id="settings-close-behavior-status" class="muted small">Saves whether closing minimizes to tray or exits.</span>
+          </div>
           <div class="settings-update-row">
             <button type="button" id="settings-check-update" class="btn ghost">Check for updates</button>
             <span id="settings-update-status" class="muted small">Checks GitHub for a newer SWISS Dispatch build.</span>

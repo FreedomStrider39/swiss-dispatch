@@ -10,6 +10,8 @@ The local FastAPI backend talks to Supabase over HTTPS:
 """
 from __future__ import annotations
 
+import json
+import math
 import re
 import sqlite3
 import uuid
@@ -693,6 +695,71 @@ def _apply_remote_aircraft(conn: sqlite3.Connection, items: list[dict]) -> None:
         conn.execute("DELETE FROM aircraft")
 
 
+def _record_remote_trail(conn: sqlite3.Connection, local_id: int, aircraft_id: int, item: dict) -> None:
+    """Accumulate a trail for another pilot's live flight from its cloud position updates."""
+    raw = _clean(item.get("position_json"))
+    if not raw or local_id is None or aircraft_id is None:
+        return
+    try:
+        pos = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return
+    if not isinstance(pos, dict):
+        return
+    try:
+        lat, lon = float(pos.get("lat")), float(pos.get("lon"))
+    except (TypeError, ValueError):
+        return
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return
+    observed = _norm_ts(item.get("track_updated_at")) or _norm_ts(item.get("updated_at")) or iso(now_utc())
+    alt = pos.get("alt_ft")
+    try:
+        alt = int(round(float(alt))) if alt not in (None, "") else None
+    except (TypeError, ValueError):
+        alt = None
+    last = row(
+        conn,
+        "SELECT observed_at, lat, lon, alt_ft FROM track_snapshot WHERE flight_id = ? ORDER BY id DESC LIMIT 1",
+        (local_id,),
+    )
+    if last:
+        try:
+            same_pos = abs(float(last.get("lat") or 0) - lat) < 0.00002 and abs(float(last.get("lon") or 0) - lon) < 0.00002
+        except (TypeError, ValueError):
+            same_pos = False
+        if same_pos and last.get("alt_ft") == alt:
+            return
+    def _num(key):
+        val = pos.get(key)
+        try:
+            num = float(val)
+            return num if math.isfinite(num) else None
+        except (TypeError, ValueError):
+            return None
+    on_ground = pos.get("on_ground")
+    if on_ground is not None:
+        try:
+            on_ground = int(bool(on_ground)) if isinstance(on_ground, bool) else int(on_ground)
+        except (TypeError, ValueError):
+            on_ground = None
+    conn.execute(
+        """INSERT INTO track_snapshot
+           (aircraft_id, flight_id, source, observed_at, status, out_utc, off_utc, on_utc, in_utc,
+            lat, lon, alt_ft, on_ground, delay_min, speed_kt, vs_fpm, heading_deg, wind_dir_deg,
+            wind_speed_kt, oat_c, raw_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
+        (
+            aircraft_id, local_id, _clean(item.get("track_source")) or "cloud", observed,
+            _clean(item.get("track_status")) or None,
+            _norm_ts(item.get("actual_out_utc")), _norm_ts(item.get("actual_off_utc")),
+            _norm_ts(item.get("actual_on_utc")), _norm_ts(item.get("actual_in_utc")),
+            lat, lon, alt, on_ground, None,
+            _num("gs_kt"), _num("vs_fpm"), _num("hdg"), _num("wind_dir"), _num("wind_kt"), _num("oat_c"),
+        ),
+    )
+
+
 def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
     aircraft_ids = {r["reg"]: r["id"] for r in rows(conn, "SELECT id, reg FROM aircraft")}
     airport_ids = {r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airport")}
@@ -743,7 +810,7 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
         )
         existing = row(
             conn,
-            "SELECT id, released_at_utc, released_by FROM flight WHERE cloud_id = ?",
+            "SELECT id, released_at_utc, released_by, position_json FROM flight WHERE cloud_id = ?",
             (cloud_id,),
         )
         if existing:
@@ -774,6 +841,7 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                     "UPDATE flight SET release_signature = NULL WHERE id = ?",
                     (existing["id"],),
                 )
+            _record_remote_trail(conn, int(existing["id"]), aircraft_id, item)
         else:
             conn.execute(
                 """INSERT INTO flight
@@ -788,6 +856,9 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (*values, cloud_id),
             )
+            inserted = row(conn, "SELECT id FROM flight WHERE cloud_id = ?", (cloud_id,))
+            if inserted:
+                _record_remote_trail(conn, int(inserted["id"]), aircraft_id, item)
         # Gates sync only when the remote table has the optional gate columns; local
         # gates are kept either way (pulling never wipes them if the columns are absent).
         if any(name in item for name in _GATE_COLUMNS):

@@ -178,7 +178,7 @@ function cycleStatusPills() {
 }
 setInterval(cycleStatusPills, 3600);
 
-const DEFAULT_FORM_HINT = 'Enter the origin-local departure time on the 24-hour clock. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
+const DEFAULT_FORM_HINT = 'Enter the departure date and time in Zulu (UTC) on the 24-hour clock ? SimBrief reads Zulu time. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
 
 const EVENT_LABEL = {
   filed: 'Filed',
@@ -479,6 +479,19 @@ function tzOffsetMinutes(date, tz) {
     Number(parts.year), Number(parts.month) - 1, Number(parts.day),
     hour, Number(parts.minute), Number(parts.second),
   ) - date.getTime();
+}
+
+/* Zulu/UTC date input + HH:MM -> UTC ISO string (Z). */
+function zuluInputToIso(date, time) {
+  if (!date || !time) return null;
+  const t = normalizeTime24(time) || String(time).trim();
+  const naive = Date.parse(`${date}T${t}:00Z`);
+  if (Number.isNaN(naive)) return null;
+  return new Date(naive).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function utcTodayIso() {
+  return new Date().toISOString().slice(0, 10);
 }
 
 /* Origin-local date + HH:MM (LT) -> UTC ISO string (Z). */
@@ -1212,7 +1225,7 @@ function applyMetaToChrome() {
   }
 }
 
-/* Show the UTC (Zulu) equivalent of the entered origin-local EOBT. */
+/* The filed time is entered in Zulu (UTC); show the equivalent origin-local time. */
 function updateEtdHint() {
   const form = $('#flight-form');
   if (!form) return;
@@ -1221,16 +1234,17 @@ function updateEtdHint() {
   const tag = $('#f-origin-tz');
   if (tag) {
     const tz = airport?.tz || 'UTC';
-    const normTime = normalizeTime24(f.etd_local.value);
-    const utcIso = airport && normTime ? localToUtcIso(f.date.value, normTime, tz) : null;
+    const utcIso = zuluInputToIso(f.date.value, f.etd_local.value);
     if (utcIso) {
-      tag.textContent = fmtZulu(utcIso);
+      const originLocal = fmtTime(utcIso, tz);
+      const code = airport?.iata || airport?.icao || 'origin';
+      tag.textContent = `${fmtZulu(utcIso)} ? ${originLocal} ${code} LT`;
       tag.classList.add('zulu');
-      tag.title = `Origin local (LT, ${tz}) converts to ${fmtZulu(utcIso)} UTC / Zulu`;
+      tag.title = `${fmtZulu(utcIso)} Zulu = ${originLocal} origin local (${tz})`;
     } else {
-      tag.textContent = airport ? (airport.tz || 'UTC').split('/').pop().replace(/_/g, ' ') : 'origin LT';
+      tag.textContent = 'Zulu (UTC)';
       tag.classList.remove('zulu');
-      tag.title = airport ? `Times are origin local (LT, ${tz})` : 'Times are origin local';
+      tag.title = 'Filed departure time is Zulu (UTC); SimBrief reads Zulu time.';
     }
   }
   updateAircraftAvailability();
@@ -1571,7 +1585,7 @@ function candidateFlightWindow() {
   const f = form.elements;
   const origin = airportByIcao(f.origin.value);
   if (!origin || !f.date.value || !f.etd_local.value) return null;
-  const startIso = localToUtcIso(f.date.value, f.etd_local.value, origin.tz || 'UTC');
+  const startIso = zuluInputToIso(f.date.value, f.etd_local.value);
   const startMs = startIso ? Date.parse(startIso) : NaN;
   if (!Number.isFinite(startMs)) return null;
   const block = readBlockTime();
@@ -1815,7 +1829,7 @@ function populateStatic() {
   refreshFleetSelects();
 
   setSbParams({});
-  $('#f-date').value = meta.today || '';
+  $('#f-date').value = utcTodayIso();
   setAirportPicker('origin', meta.home?.icao || 'LSZH', meta.home, { desiredRunway: '' });
   setAirportPicker('dest', '', null, { desiredRunway: '' });
   setAirportPicker('alternate', '', null);
@@ -1855,7 +1869,7 @@ function resetForm(prefill = null) {
   f.flight_number.value = '';
   if (f.dep_gate) f.dep_gate.value = '';
   if (f.callsign) { f.callsign.value = ''; f.callsign.dataset.autoCallsign = '1'; }
-  f.date.value = prefill?.date || state.meta?.today || '';
+  f.date.value = prefill?.date || utcTodayIso();
   f.etd_local.value = '';
   setBlockTime(null);
   f.flight_level.value = '';
@@ -1888,8 +1902,9 @@ function fillForm(flight) {
   setSelectValue(f.aircraft, flight.aircraft.reg);
   f.flight_number.value = flight.flight_number;
   if (f.dep_gate) f.dep_gate.value = flight.gates?.departure || '';
-  f.date.value = dateInTz(flight.filed_etd_utc, flight.origin.tz || 'UTC');
-  f.etd_local.value = flight.filed_etd_local;
+  const filedIso = flight.filed_etd_utc || flight.etd_utc;
+  f.date.value = filedIso ? String(filedIso).slice(0, 10) : utcTodayIso();
+  f.etd_local.value = filedIso ? String(filedIso).slice(11, 16) : '';
   setBlockTime(flight.block_min);
   f.flight_level.value = flight.flight_level || '';
   f.cost_index.value = flight.cost_index || '';
@@ -1941,8 +1956,9 @@ function fillManualFromImport(preview) {
   const originSearch = $('#f-origin-search');
   if (originSearch) { originSearch.readOnly = false; originSearch.classList.remove('is-locked'); originSearch.title = ''; }
   f.flight_number.value = preview.filing?.flight_number || preview.flight_number || '';
-  f.date.value = preview.date || state.meta?.today || '';
-  f.etd_local.value = preview.etd_local || '';
+  const previewIso = preview.etd_utc || preview.filing?.etd_utc || '';
+  f.date.value = previewIso ? String(previewIso).slice(0, 10) : (preview.date || utcTodayIso());
+  f.etd_local.value = previewIso ? String(previewIso).slice(11, 16) : (preview.etd_local || '');
   setBlockTime(preview.block_min);
   f.flight_level.value = preview.flight_level || '';
   f.cost_index.value = preview.cost_index || '';
@@ -2029,6 +2045,7 @@ function readForm() {
     alternate: textOrNull(fd.get('alternate')),
     date: String(fd.get('date') || ''),
     etd_local: normalizeTime24(fd.get('etd_local')) || String(fd.get('etd_local') || ''),
+    etd_is_zulu: true,
     block_min: blockMin,
     flight_level: textOrNull(fd.get('flight_level')),
     cost_index: textOrNull(fd.get('cost_index')),
@@ -2221,11 +2238,11 @@ async function submitFlight(ev) {
     rememberAirport(flight.origin);
     rememberAirport(flight.dest);
     resetForm(editingId
-      ? { aircraft: flight.aircraft.reg, origin: state.meta.home.icao, date: state.meta.today }
+      ? { aircraft: flight.aircraft.reg, origin: state.meta.home.icao, date: utcTodayIso() }
       : {
         aircraft: flight.aircraft.reg,
         origin: flight.dest.icao,
-        date: dateInTz(flight.eta_utc, flight.dest.tz || 'UTC'),
+        date: String(flight.eta_utc || '').slice(0, 10) || utcTodayIso(),
       });
     await loadFlights();
     state.selectedId = flight.id;
@@ -3164,7 +3181,8 @@ async function checkGateSuggestion() {
   if (gateInput && gateInput.value.trim()) return;
   const fn = normalizeFlightNumberForAirline($('#f-flight-number')?.value || '');
   if (!/^(LX|WK|2L)\d+$/i.test(fn)) return;
-  const day = String($('#f-date')?.value || '').trim();
+  const zuluIso = zuluInputToIso($('#f-date')?.value, $('#f-etd')?.value);
+  const day = zuluIso ? dateInTz(zuluIso, 'Europe/Zurich') : String($('#f-date')?.value || '').trim();
   const key = `${fn}|${day}`;
   if (state.gateSuggestionKey === key) return;
   state.gateSuggestionKey = key;
@@ -11893,6 +11911,32 @@ function bindEvents() {
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#update-pill')?.addEventListener('click', installUpdate);
+  $('#settings-save-close-behavior')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const select = $('#settings-close-behavior');
+    const statusEl = $('#settings-close-behavior-status');
+    const choice = select?.value === 'tray' ? 'tray' : 'exit';
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = 'Saving...';
+    if (statusEl) statusEl.textContent = 'Saving...';
+    try {
+      const data = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ app_close_behavior: choice }) });
+      const saved = data?.values?.app_close_behavior === 'tray' ? 'tray' : 'exit';
+      if (select) select.value = saved;
+      if (statusEl) statusEl.textContent = saved === 'tray'
+        ? 'Saved: closing Dispatch minimizes to the system tray.'
+        : 'Saved: closing Dispatch exits completely.';
+      toast(saved === 'tray' ? 'Close behavior saved: minimize to tray' : 'Close behavior saved: exit completely', 'ok');
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || 'Could not save close behavior.';
+      toast(e.message || 'Could not save close behavior', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldLabel || 'Save close behavior';
+    }
+  });
   $('#settings-check-update')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
     const statusEl = $('#settings-update-status');
@@ -12650,12 +12694,14 @@ function ensureFlightMap() {
   map.on('zoomend', () => {
     if (LIVE_MAP.selectedId) drawFlightMapSelection();
     else redrawFlightMapWaypoints();
+    redrawFlightMap();
   });
   map.on('click', () => {
     if (!LIVE_MAP.selectedId) return;
     LIVE_MAP.selectedId = null;
     renderLiveMapSide();
     drawFlightMapSelection();
+    redrawFlightMap();
   });
   updateFlightMapMinZoom();
   if ('ResizeObserver' in window) {
@@ -12749,14 +12795,31 @@ async function toggleFlightMapLayer(layer) {
   }
 }
 
+function mapTipPair(a, b) {
+  const first = String(a ?? '').trim();
+  const second = String(b ?? '').trim();
+  const swap = Boolean(second && second !== first);
+  return `<span class="tip-pair${swap ? ' two' : ''}"><span>${esc(first)}</span>${swap ? `<span>${esc(second)}</span>` : ''}</span>`;
+}
+
 function flightMapTipHtml(a) {
   const o = a.origin, d = a.dest;
   const orig = o?.iata || o?.icao || '';
   const dest = d?.iata || d?.icao || '';
   const time = showTime(a.ref.etd_utc, a.ref.origin?.tz || 'UTC');
-  return `<b>${esc(a.flight)}</b>${a.reg ? ` <span class="mono">${esc(a.reg)}</span>` : ''}`
+  const ac = a.ref?.aircraft || {};
+  const typeTxt = String(ac.type_icao || ac.type_name || '').trim().toUpperCase();
+  const statusLine = [STATUS_LABEL[a.status] || a.status, a.ref.timing?.label || ''].filter(Boolean).join(' ? ');
+  const altLine = [statusLine, a.alt_ft != null ? liveMapAltitudeText(a) : ''].filter(Boolean).join(' ? ');
+  const gs = Number(a.gs_kt), hdg = Number(a.heading), vs = Number(a.vertical_fpm);
+  const motion = [];
+  if (Number.isFinite(gs)) motion.push(`GS ${Math.round(gs)} kt`);
+  if (Number.isFinite(hdg)) motion.push(`HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}?`);
+  if (Number.isFinite(vs)) motion.push(`VS ${vs > 0 ? '+' : ''}${Math.round(vs)} fpm`);
+  const motionLine = [statusLine, ...motion].filter(Boolean).join(' ? ');
+  return `<b>${mapTipPair(a.flight, a.callsign)}</b>${a.reg ? ` <span class="mono">${mapTipPair(a.reg, typeTxt)}</span>` : ''}`
     + `<span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : 'N/A'}${time ? ` &middot; ${esc(time)}` : ''}</span>`
-    + `<small>${esc(STATUS_LABEL[a.status] || a.status)} &middot; ${esc(a.ref.timing?.label || '')}${a.alt_ft != null ? ` &middot; ${esc(liveMapAltitudeText(a))}` : ''}</small>`;
+    + `<small>${mapTipPair(altLine, motionLine)}</small>`;
 }
 
 // White airliner silhouette with a red stripe on the tail/rudder (no outline).
@@ -13080,17 +13143,17 @@ function drawFlightMapSelection() {
     });
   }
 
-  a._selectedMarker = L.marker([a.lat, a.lon], {
-    icon: flightMapPlaneIcon(a, { size: 32, selected: true }),
-    interactive: false,
-    zIndexOffset: 2000,
-  }).addTo(layer);
+  // The selected plane highlight is applied to the single cached marker in redrawFlightMap
+  // so there is never a second ghost plane drawn on top of the moving aircraft.
 }
 
 function redrawFlightMap() {
   const map = ensureFlightMap();
   if (!map) return;
   const flights = liveMapFiltered();
+  const selected = LIVE_MAP.selectedId
+    ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId)
+    : null;
   if (!LIVE_MAP.markerCache) LIVE_MAP.markerCache = new Map();
   const keep = new Set(flights.map((a) => String(a.id)));
   for (const [id, marker] of Array.from(LIVE_MAP.markerCache.entries())) {
@@ -13101,12 +13164,14 @@ function redrawFlightMap() {
   for (const a of flights) {
     const key = String(a.id);
     const live = a.status === 'live';
-    const size = live ? 27 : 23;
+    const isSel = Boolean(selected && selected.id === a.id);
+    const size = isSel ? 32 : (live ? 27 : 23);
+    const iconKey = `${size}:${live ? 1 : 0}:${isSel ? 1 : 0}`;
     let marker = LIVE_MAP.markerCache.get(key);
     if (!marker) {
       marker = L.marker([a.lat, a.lon], {
-        icon: flightMapPlaneIcon(a, { size }),
-        zIndexOffset: live ? 1000 : 500,
+        icon: flightMapPlaneIcon(a, { size, selected: isSel }),
+        zIndexOffset: isSel ? 2000 : (live ? 1000 : 500),
         riseOnHover: true,
         keyboard: false,
       });
@@ -13114,46 +13179,43 @@ function redrawFlightMap() {
         direction: 'top', offset: [0, -(size / 2 + 2)], opacity: 1, className: 'fmap-tip',
       });
       marker.on('click', () => liveMapPick(a.id, { center: false }));
+      marker.on('tooltipopen', () => {
+        if (marker._record) marker.setTooltipContent(flightMapTipHtml(marker._record));
+      });
+      marker.on('tooltipclose', () => {
+        if (marker._record) marker.setTooltipContent(flightMapTipHtml(marker._record));
+      });
       marker.addTo(LIVE_MAP.markersLayer);
-      marker._mapSize = size;
+      marker._iconKey = iconKey;
       LIVE_MAP.markerCache.set(key, marker);
     } else {
-      // Update the existing marker in place - never clear/re-create every poll (prevents
-      // the whole map/page from blinking).
+      // Update the same marker in place: never clear/recreate every poll, so the plane
+      // glides to the new position instead of vanishing and reappearing.
       marker.setLatLng([a.lat, a.lon]);
-      if (marker._mapSize !== size) {
-        marker.setIcon(flightMapPlaneIcon(a, { size }));
-        marker._mapSize = size;
+      marker.setZIndexOffset(isSel ? 2000 : (live ? 1000 : 500));
+      if (marker._iconKey !== iconKey) {
+        marker.setIcon(flightMapPlaneIcon(a, { size, selected: isSel }));
+        marker._iconKey = iconKey;
       } else {
         const svg = marker.getElement()?.querySelector('svg');
         if (svg) svg.style.transform = `rotate(${Number(a.heading) || 0}deg)`;
       }
-      marker.setTooltipContent(flightMapTipHtml(a));
+      // Do not rebuild the tooltip while it is open: its value pairs cross-fade on hover.
+      if (!(typeof marker.isTooltipOpen === 'function' && marker.isTooltipOpen())) {
+        marker.setTooltipContent(flightMapTipHtml(a));
+      }
     }
+    marker._record = a;
     a._marker = marker;
   }
-  const selected = LIVE_MAP.selectedId
-    ? LIVE_MAP.flights.find((x) => x.id === LIVE_MAP.selectedId)
-    : null;
+  LIVE_MAP.selectedMarker = null;
+  LIVE_MAP.selectedMarkerFlight = selected ? selected.id : null;
   const selKey = selected
     ? `${selected.id}:${selected.routeHasOfp}:${selected.curve?.length || 0}`
     : '';
   if (selKey !== LIVE_MAP.selKey) {
     LIVE_MAP.selKey = selKey;
     drawFlightMapSelection();
-    LIVE_MAP.selectedMarker = selected?._selectedMarker || null;
-    LIVE_MAP.selectedMarkerFlight = selected ? selected.id : null;
-  } else if (selected) {
-    if (LIVE_MAP.selectedMarker && LIVE_MAP.selectedMarkerFlight === selected.id) {
-      selected._selectedMarker = LIVE_MAP.selectedMarker;
-      LIVE_MAP.selectedMarker.setLatLng([selected.lat, selected.lon]);
-      const svg = LIVE_MAP.selectedMarker.getElement()?.querySelector('svg');
-      if (svg) svg.style.transform = `rotate(${Number(selected.heading) || 0}deg)`;
-    } else {
-      drawFlightMapSelection();
-      LIVE_MAP.selectedMarker = selected._selectedMarker || null;
-      LIVE_MAP.selectedMarkerFlight = selected.id;
-    }
   }
   if (selected) ensureFlightMapTrail(selected.flightId);
   if (!LIVE_MAP.fitted && LIVE_MAP.flights.length) {

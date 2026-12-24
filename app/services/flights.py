@@ -6,7 +6,7 @@ import json
 import math
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .. import config
@@ -1376,39 +1376,59 @@ def _resolve_filing(
         raise ValueError("Origin and destination must be different airports")
 
     tz = origin["tz"] or "UTC"
+    zulu_mode = bool(data.get("etd_is_zulu"))
     existing_local = (
         parse_iso(base["filed_etd_utc"]).astimezone(ZoneInfo(tz))
         if base is not None
         else None
     )
+    existing_utc = (
+        parse_iso(base["filed_etd_utc"]).astimezone(timezone.utc)
+        if base is not None
+        else None
+    )
 
     raw_date = data.get("date")
+    raw_etd = data.get("etd_local")
     if raw_date in (None, ""):
-        if existing_local is None:
-            raise ValueError("Date is required (YYYY-MM-DD, origin local)")
-        day = existing_local.date()
+        if zulu_mode:
+            if existing_utc is None:
+                raise ValueError("Date is required (YYYY-MM-DD, Zulu/UTC)")
+            day = existing_utc.date()
+        else:
+            if existing_local is None:
+                raise ValueError("Date is required (YYYY-MM-DD, origin local)")
+            day = existing_local.date()
     else:
         try:
             day = date.fromisoformat(str(raw_date))
         except ValueError as exc:
             raise ValueError("Date must be YYYY-MM-DD") from exc
 
-    raw_etd = data.get("etd_local")
     if raw_etd in (None, ""):
-        if existing_local is None:
-            raise ValueError("Filed ETD is required (HH:MM, origin local)")
-        etd_local = existing_local.strftime("%H:%M")
+        if zulu_mode:
+            if existing_utc is None:
+                raise ValueError("Filed ETD is required (HH:MM, Zulu/UTC)")
+            etd_local = existing_utc.strftime("%H:%M")
+        else:
+            if existing_local is None:
+                raise ValueError("Filed ETD is required (HH:MM, origin local)")
+            etd_local = existing_local.strftime("%H:%M")
     else:
         etd_local = str(raw_etd).strip()
         match = re.match(r"^(\d{1,2}):(\d{2})$", etd_local)
         if not match:
-            raise ValueError("Filed ETD must be HH:MM (origin local time)")
+            raise ValueError("Filed ETD must be HH:MM (Zulu/UTC)" if zulu_mode else "Filed ETD must be HH:MM (origin local time)")
         hour, minute = int(match.group(1)), int(match.group(2))
         if hour > 23 or minute > 59:
             raise ValueError("Filed ETD must be a valid HH:MM time")
         etd_local = f"{hour:02d}:{minute:02d}"
 
-    filed_etd_utc = iso(local_to_utc(day, etd_local, tz))
+    if zulu_mode:
+        hh, mm = (int(x) for x in etd_local.split(":"))
+        filed_etd_utc = iso(datetime(day.year, day.month, day.day, hh, mm, tzinfo=timezone.utc))
+    else:
+        filed_etd_utc = iso(local_to_utc(day, etd_local, tz))
 
     raw_block = data.get("block_min")
     if raw_block in (None, ""):

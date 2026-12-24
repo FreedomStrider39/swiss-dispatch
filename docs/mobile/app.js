@@ -125,6 +125,7 @@
     map: null,
     mapRoutes: null,
     mapMarkers: null,
+    mapMarkerCache: new Map(),
     mapSelId: null,
     mapFitKey: '',
     mapPos: {},
@@ -2596,6 +2597,7 @@
     state.map = map;
     state.mapRoutes = L.layerGroup().addTo(map);
     state.mapMarkers = L.layerGroup().addTo(map);
+    state.mapMarkerCache = new Map();
     state.mapFitKey = '';
     $('#map-flight-chips')?.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-map-select]');
@@ -2654,6 +2656,7 @@
     state.map = null;
     state.mapRoutes = null;
     state.mapMarkers = null;
+    state.mapMarkerCache = new Map();
     state.mapFitKey = '';
   }
   function fitMobileMap() {
@@ -2915,11 +2918,18 @@ function mapCardHtml(f) {
     }
     $('#map-empty')?.classList.toggle('hidden', active.length > 0);
     state.mapRoutes.clearLayers();
-    state.mapMarkers.clearLayers();
     if (!state.mapPos) state.mapPos = {};
+    if (!state.mapMarkerCache) state.mapMarkerCache = new Map();
     const alive = new Set(active.map((f) => String(f.id)));
     for (const k of Object.keys(state.mapPos)) {
       if (!alive.has(k)) delete state.mapPos[k];
+    }
+    // Reuse the existing plane marker for each flight so each poll moves the same icon
+    // instead of clearing the marker layer (which made the plane vanish/reappear).
+    for (const [id, marker] of Array.from(state.mapMarkerCache.entries())) {
+      if (alive.has(id)) continue;
+      try { state.mapMarkers.removeLayer(marker); } catch { /* ignore */ }
+      state.mapMarkerCache.delete(id);
     }
     for (const f of active) {
       const curve = mapCurveFor(f);
@@ -2939,7 +2949,7 @@ function mapCardHtml(f) {
       // Altitude-coloured actual flown path (same ramp as the desktop map).
       const trailPts = (Array.isArray(f.trail) ? f.trail : [])
         .filter((p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
-      if (trailPts.length > 1 && (!selected || isSel)) {
+      if (trailPts.length > 1) {
         const maxPts = 420;
         const step = Math.max(1, Math.ceil(trailPts.length / maxPts));
         const sampled = [];
@@ -2993,17 +3003,35 @@ function mapCardHtml(f) {
       }
       if (!pos) continue;
       const size = isSel ? 30 : 23;
-      const icon = L.divIcon({
+      const makeIcon = (hdg) => L.divIcon({
         className: 'lx-map-icon',
-        html: `<div class="lx-plane${isSel ? ' selected' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${heading.toFixed(1)}deg)"><path class="lx-body" d="${PLANE_PATH}"/><path class="lx-tail" d="M8.85 20.05 12 18.9l3.15 1.15 1.35 1.75-4.5-.75-4.5.75z"/></svg></div>`,
+        html: `<div class="lx-plane${isSel ? ' selected' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${Number(hdg).toFixed(1)}deg)"><path class="lx-body" d="${PLANE_PATH}"/><path class="lx-tail" d="M8.85 20.05 12 18.9l3.15 1.15 1.35 1.75-4.5-.75-4.5.75z"/></svg></div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
       });
-      const marker = L.marker(pos, { icon, zIndexOffset: isSel ? 1000 : 500, keyboard: false }).addTo(state.mapMarkers);
-      marker.on('click', () => {
-        state.mapSelId = f.id;
-        updateMobileMap();
-      });
+      const iconKey = `${size}:${isSel ? 1 : 0}`;
+      let marker = state.mapMarkerCache.get(fKey);
+      if (!marker) {
+        marker = L.marker(pos, { icon: makeIcon(heading), zIndexOffset: isSel ? 1000 : 500, keyboard: false }).addTo(state.mapMarkers);
+        marker._iconKey = iconKey;
+        marker._flightId = f.id;
+        marker.on('click', () => {
+          state.mapSelId = marker._flightId;
+          updateMobileMap();
+        });
+        state.mapMarkerCache.set(fKey, marker);
+      } else {
+        marker._flightId = f.id;
+        marker.setLatLng(pos);
+        marker.setZIndexOffset(isSel ? 1000 : 500);
+        if (marker._iconKey !== iconKey) {
+          marker.setIcon(makeIcon(heading));
+          marker._iconKey = iconKey;
+        } else {
+          const svg = marker.getElement()?.querySelector('.lx-plane svg');
+          if (svg) svg.style.transform = `rotate(${Number(heading).toFixed(1)}deg)`;
+        }
+      }
     }
     const fitKey = active.map((f) => f.id).join(',');
     if (forceFit || fitKey !== state.mapFitKey) {

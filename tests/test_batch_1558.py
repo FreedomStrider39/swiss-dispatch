@@ -155,3 +155,55 @@ def test_live_flight_can_be_amended_without_blocking_on_its_own_floor():
         f = r.json()["flight"]
         assert f["notes"] == "Amended live"
         assert f["filed_etd_local"] == "07:10"
+
+
+def test_mobile_map_reuses_plane_markers_between_polls():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "state.mapMarkers.clearLayers();" not in js
+    assert "mapMarkerCache" in js and "marker.setLatLng(pos)" in js
+
+
+def test_close_behavior_has_its_own_save_button():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert 'id="settings-save-close-behavior"' in html
+    assert "Close behavior saved: minimize to tray" in js
+
+
+def test_simbrief_filing_time_can_be_entered_as_zulu():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        payload = {
+            "aircraft": "HB-JBF",
+            "flight_number": "LX1317",
+            "origin": "LSZH",
+            "dest": "EETN",
+            "date": "2026-12-24",
+            "etd_local": "14:47",
+            "etd_is_zulu": True,
+            "block_min": 150,
+        }
+        res = client.post("/api/flights?at=2026-12-24T10:00:00Z", json=payload)
+        assert res.status_code == 200, res.text
+        flight = res.json()["flight"]
+        assert flight["filed_etd_utc"] == "2026-12-24T14:47:00Z"
+        assert flight["etd_utc"] == "2026-12-24T14:47:00Z"
+        assert flight["etd_local"] == "15:47"  # Zurich local in December (UTC+1)
+        from urllib.parse import parse_qs, urlparse
+        q = parse_qs(urlparse(flight["simbrief_url"]).query)
+        assert q["deph"] == ["14"] and q["depm"] == ["47"]
+
+
+def test_phone_snapshot_pulls_cloud_flights_and_shows_other_pilots_trails():
+    mobile = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    app_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    desktop_js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert "cloud_service.pull(pull_conn, include_flights=True)" in mobile
+    assert "_record_remote_trail" in cloud and "INSERT INTO track_snapshot" in cloud
+    assert "if (trailPts.length > 1) {" in app_js
+    assert "mapTipPair" in desktop_js and "fmapTipCycle" in css
+    assert "etd_is_zulu: true" in desktop_js

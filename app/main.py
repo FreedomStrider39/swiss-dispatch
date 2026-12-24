@@ -112,6 +112,7 @@ class FlightIn(BaseModel):
     dest: str
     date: str
     etd_local: str
+    etd_is_zulu: bool | None = None
     block_min: int | None = None
     notes: str | None = None
     alternate: str | None = None
@@ -132,6 +133,7 @@ class FlightPatch(BaseModel):
     dest: str | None = None
     date: str | None = None
     etd_local: str | None = None
+    etd_is_zulu: bool | None = None
     block_min: int | None = None
     notes: str | None = None
     alternate: str | None = None
