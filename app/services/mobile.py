@@ -2668,19 +2668,19 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     if config.SUPABASE_SERVICE_ROLE_KEY:
         _set_relay_auth(config.SUPABASE_ANON_KEY, config.SUPABASE_SERVICE_ROLE_KEY)
     else:
-        relay_token = ""
+        pilot_token = ""
         try:
             with session() as auth_conn:
                 if cloud_service.authenticated(auth_conn):
                     try:
-                        relay_token = cloud_service._ensure_token(auth_conn)
+                        pilot_token = cloud_service._ensure_token(auth_conn)
                         auth_conn.commit()
                     except Exception:  # noqa: BLE001 - expired login can still use anon relay
-                        relay_token = ""
+                        pilot_token = ""
         except Exception:  # noqa: BLE001
-            relay_token = ""
-        if relay_token:
-            _set_relay_auth(config.SUPABASE_ANON_KEY, relay_token)
+            pilot_token = ""
+        if pilot_token:
+            _set_relay_auth(config.SUPABASE_ANON_KEY, pilot_token)
         else:
             # Anonymous mobile relay fallback: works without desktop sign-in when the
             # mobile relay RLS policies from supabase/schema.sql are installed.
@@ -2912,7 +2912,7 @@ async def send_test_push() -> dict:
         return {"ok": False, "detail": "Supabase service_role key is not configured in .env."}
     async with httpx.AsyncClient(timeout=20.0) as client:
         with session() as conn:
-            token = get_pair_token(conn)
+            token = relay_token(conn)
             private_pem, _ = ensure_vapid(conn)
         try:
             subs = await _fetch_subscriptions(client, token)

@@ -471,7 +471,7 @@ def test_mobile_relay_works_with_signed_in_pilot_without_service_key(monkeypatch
     assert mobile.relay_configured(conn=None) is True
     py = Path("app/services/mobile.py").read_text(encoding="utf-8")
     assert "cloud_service._ensure_token(auth_conn)" in py
-    assert "_set_relay_auth(config.SUPABASE_ANON_KEY, relay_token)" in py
+    assert "_set_relay_auth(config.SUPABASE_ANON_KEY, pilot_token)" in py
 
 
 def test_welcome_map_has_no_all_active_filter():
@@ -628,3 +628,12 @@ def test_anonymous_supabase_mobile_relay_fallback_and_policies():
     assert "grant select, insert, update, delete on public.flight_events to anon;" in sql
     assert "Anonymous mobile relay fallback" in py
     assert "_set_relay_auth(config.SUPABASE_ANON_KEY, config.SUPABASE_ANON_KEY)" in py
+
+
+def test_cycle_does_not_shadow_relay_token_helper():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    cycle = py.split("async def _cycle")[1].split("async def _worker_loop")[0]
+    assert "relay_token = " not in cycle
+    assert "pilot_token" in cycle
+    assert "token = relay_token(conn)" in cycle
+    assert "token = relay_token(conn)" in py.split("async def send_test_push")[1]
