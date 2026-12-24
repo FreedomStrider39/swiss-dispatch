@@ -62,6 +62,8 @@ TEXT_SETTING_KEYS = (
     "elevatex_api_key",
     "volanta_username",
     "volanta_api_token",
+    "app_close_behavior",
+    "welcome_bg",
 )
 
 
@@ -163,6 +165,8 @@ class SettingsPatch(BaseModel):
     volanta_username: str | None = None
     volanta_api_token: str | None = None
     discord_rpc: bool | None = None
+    app_close_behavior: Literal["exit", "tray"] | None = None
+    welcome_bg: str | None = None
 
 
 class AircraftCreate(BaseModel):
@@ -456,6 +460,12 @@ async def news_feed(refresh: bool = False) -> dict:
     """Official SWISS / Edelweiss / Helvetic news feed."""
     await news_service.refresh(force=refresh)
     return news_service.api_payload()
+
+
+@app.get("/api/news/article")
+async def news_article(url: str) -> dict:
+    """Read an official SWISS Group newsroom article inside the app."""
+    return await news_service.fetch_article(url)
 
 
 @app.get("/api/zurich-board")
@@ -1248,6 +1258,10 @@ def patch_settings(payload: SettingsPatch) -> dict:
             if key == "discord_rpc":
                 set_setting(conn, key, "1" if value else "0")
                 continue
+            if key == "app_close_behavior":
+                choice = "tray" if str(value).strip().lower() == "tray" else "exit"
+                set_setting(conn, key, choice)
+                continue
             if key in MILESTONE_KEYS:
                 number = int(value)
                 if number < -480 or number > 120:
@@ -1270,6 +1284,20 @@ def patch_settings(payload: SettingsPatch) -> dict:
                     status_code=400,
                     detail="ElevateX feed URL must start with http:// or https://",
                 )
+            if key == "welcome_bg":
+                if text and not (
+                    text.startswith("data:image/png;base64,")
+                    or text.startswith("data:image/jpeg;base64,")
+                    or text.startswith("data:image/webp;base64,")
+                ):
+                    raise HTTPException(status_code=400, detail="Welcome background must be a PNG, JPEG or WebP image.")
+                if len(text) > 4_500_000:
+                    raise HTTPException(status_code=400, detail="Welcome background image is too large (max ~3 MB).")
+                if not text:
+                    conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+                else:
+                    set_setting(conn, key, text)
+                continue
             if key == "volanta_username":
                 text = text.lstrip("@").strip()
                 if text and not VOLANTA_USERNAME_RE.fullmatch(text):

@@ -1,6 +1,6 @@
 {
-  "name": "LX Dispatch Mobile",
-  "short_name": "LX Dispatch",
+  "name": "SWISS Dispatch Mobile",
+  "short_name": "SWISS Dispatch",
   "description": "Mobile companion for SWISS Dispatch: live flight monitoring, schedules and push alerts.",
   "start_url": "./",
   "scope": "./",

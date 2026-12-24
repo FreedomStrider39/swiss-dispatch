@@ -43,3 +43,28 @@ def test_helvetic_news_parser():
     assert items[0]["link"] == "https://www.helvetic.com/en/mediacentre/mediarelease/288"
     assert items[0]["published"] == "2025-11-17T00:00:00Z"
     assert items[0]["source"] == "Helvetic"
+
+
+def test_news_article_text_extraction_strips_chrome_and_short_blocks():
+    html = """
+    <html><head><script>var x = 1;</script><style>.x{}</style></head>
+    <body>
+      <nav><p>Navigation paragraph that should not appear in the article text.</p></nav>
+      <p>Short</p>
+      <p>The first real paragraph of the press release with enough characters to keep.</p>
+      <p>The first real paragraph of the press release with enough characters to keep.</p>
+      <p>Second paragraph explaining the new route and schedule in detail for readers.</p>
+    </body></html>
+    """
+    paragraphs = news._article_text(html)
+    assert len(paragraphs) == 2
+    assert paragraphs[0].startswith("The first real paragraph")
+    assert paragraphs[1].startswith("Second paragraph")
+
+
+def test_news_article_endpoint_rejects_external_hosts():
+    import asyncio
+
+    result = asyncio.run(news.fetch_article("https://evil.example/story"))
+    assert result["ok"] is False
+    assert result["paragraphs"] == []

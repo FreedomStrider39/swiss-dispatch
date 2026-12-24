@@ -106,6 +106,8 @@
     weatherIndex: 0,
     weatherTimer: null,
     flightFilter: 'all',
+    newsAirline: 'swiss',
+    newsArticleUrl: null,
     installPrompt: null,
     profileDetail: null,
     profileHash: '',
@@ -149,7 +151,7 @@
     const raw = String(value ?? '').trim();
     const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
     if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
-    return `<span class="flt-code">${esc(m[1].toUpperCase())}</span><span class="flt-num">${esc(m[2])}</span>`;
+    return `<span class="flt-num">${esc(m[1].toUpperCase())}${esc(m[2])}</span>`;
   }
   const SPLASH_STARTED = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   function hideSplash(minMs = 1550) {
@@ -2005,48 +2007,78 @@
     if (d < 7) return `${d}d ago`;
     return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   }
-  function newsCardHtml(item, { feature = false } = {}) {
+  function newsCardHtml(item, idx, { feature = false } = {}) {
     const source = esc(item.source || 'SWISS Group');
     const title = esc(item.title || source);
-    const link = safeHttpUrl(item.link);
     const summary = esc(_stripClient(item.summary || '', 210));
     const image = safeHttpUrl(item.image);
     const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean).slice(0, 2) : [];
     const when = timeAgo(item.published);
-    const inner = `
+    return `<button type="button" class="news-card${feature ? ' news-feature' : ''}" data-open-news="${idx}">
       ${image ? `<img class="thumb" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
-      <div class="news-body">
-        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${source}</span>${when ? `<span>· ${esc(when)}</span>` : ''}</div>
-        <h3>${title}</h3>
-        ${summary ? `<p>${summary}</p>` : ''}
-        <span class="read">Read on ${source} ↗</span>
-      </div>`;
-    return link
-      ? `<a class="news-card${feature ? ' news-feature' : ''}" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
-      : `<div class="news-card${feature ? ' news-feature' : ''}">${inner}</div>`;
+      <span class="news-body">
+        <span class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${source}</span>${when ? `<span>? ${esc(when)}</span>` : ''}</span>
+        <span class="news-title">${title}</span>
+        ${summary ? `<span class="news-summary">${summary}</span>` : ''}
+        <span class="read">Read in app \u2192</span>
+      </span>
+    </button>`;
+  }
+  const NEWS_AIRLINES = [
+    { key: 'swiss', name: 'SWISS', source: 'SWISS' },
+    { key: 'edelweiss', name: 'Edelweiss', source: 'Edelweiss' },
+    { key: 'helvetic', name: 'Helvetic', source: 'Helvetic' },
+  ];
+  function newsMatchesAirline(item, key) {
+    const cfg = NEWS_AIRLINES.find((a) => a.key === key) || NEWS_AIRLINES[0];
+    const source = String(item && item.source || '').trim().toLowerCase();
+    const link = String(item && item.link || '').toLowerCase();
+    if (source === cfg.source.toLowerCase()) return true;
+    if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic';
+    if (key === 'edelweiss') return /flyedelweiss\.com/.test(link);
+    if (key === 'helvetic') return /helvetic\.com/.test(link);
+    return false;
   }
   function _stripClient(value, limit) {
     let text = String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (text.length > limit) text = `${text.slice(0, limit - 1).trimEnd()}…`;
+    if (text.length > limit) text = `${text.slice(0, limit - 1).trimEnd()}?`;
     return text;
+  }
+  function renderNewsArticle(items) {
+    const item = items.find((x) => safeHttpUrl(x.link) === state.newsArticleUrl) || null;
+    const back = `<button type="button" class="news-back" data-news-back>\u2190 All news</button>`;
+    if (!item) {
+      return `${back}<div class="card empty-card"><b>Article unavailable</b><br><span class="small">This story is no longer in the current news feed.</span></div>`;
+    }
+    const img = safeHttpUrl(item.image);
+    const link = safeHttpUrl(item.link);
+    const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean).slice(0, 2) : [];
+    const when = timeAgo(item.published);
+    return `${back}
+      <article class="news-article">
+        ${img ? `<img class="news-article-img" src="${esc(img)}" alt="" referrerpolicy="no-referrer" />` : ''}
+        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${esc(item.source || 'SWISS Group')}</span>${when ? `<span>? ${esc(when)}</span>` : ''}</div>
+        <h2 class="news-article-title">${esc(item.title || '')}</h2>
+        ${item.summary ? `<p class="news-article-lead">${esc(item.summary)}</p>` : ''}
+        <p class="news-article-note small muted">The full story is published on the official ${esc(item.source || 'SWISS Group')} newsroom. Open it below to read the complete release.</p>
+        ${link ? `<a class="btn primary block" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open full story on ${esc(item.source || 'newsroom')} \u2197</a>` : ''}
+      </article>`;
   }
   function renderNewsTab() {
     const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
-    const sources = (state.snap && Array.isArray(state.snap.news_sources) && state.snap.news_sources.length)
-      ? state.snap.news_sources
-      : [
-        { name: 'SWISS', url: 'https://newsroom.swiss.com/en/' },
-        { name: 'Edelweiss', url: 'https://newsroom.flyedelweiss.com/en/' },
-        { name: 'Helvetic', url: 'https://www.helvetic.com/en/mediacentre/mediarelease' },
-      ];
+    if (state.newsArticleUrl) return `<div class="news-page">${renderNewsArticle(items)}</div>`;
+    const key = NEWS_AIRLINES.some((a) => a.key === state.newsAirline) ? state.newsAirline : 'swiss';
     const header = `<div class="page-head news-head"><div><span class="eyebrow">OFFICIAL AIRLINE NEWS</span><h2>SWISS <b>Group</b></h2></div></div>`;
+    const tabs = `<div class="news-tabs" role="tablist" aria-label="News by airline">${NEWS_AIRLINES.map((a) => `<button type="button" role="tab" aria-selected="${a.key === key ? 'true' : 'false'}" class="news-tab${a.key === key ? ' active' : ''}" data-news-airline="${a.key}">${esc(a.name)}</button>`).join('')}</div>`;
     if (!items.length) {
       const err = state.snap && state.snap.news_error ? `<br><span class="small">Last feed error: ${esc(state.snap.news_error)}</span>` : '';
-      return `${header}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the official SWISS, Edelweiss and Helvetic newsrooms and publishes them here automatically while it is running and online.</span>${err}</div>`;
+      return `${header}${tabs}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the official SWISS, Edelweiss and Helvetic newsrooms and publishes them here automatically while it is running and online.</span>${err}</div>`;
     }
-    const footer = sources.map((s) => `<a href="${esc(safeHttpUrl(s.url) || '#')}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a>`).join(' · ');
-    return `${header}${items.map((item, idx) => newsCardHtml(item, { feature: idx === 0 })).join('')}
-      <div class="muted small" style="text-align:center;padding:4px 8px 8px">Official newsrooms: ${footer} · refreshed automatically</div>`;
+    const indexed = items.map((item, idx) => ({ item, idx })).filter(({ item }) => newsMatchesAirline(item, key));
+    if (!indexed.length) {
+      return `${header}${tabs}<div class="card empty-card"><b>No stories right now</b><br><span class="small">This airline's newsroom has no current stories in the feed.</span></div>`;
+    }
+    return `${header}${tabs}${indexed.map(({ item, idx }, pos) => newsCardHtml(item, idx, { feature: pos === 0 })).join('')}`;
   }
 
   // ---------- Alerts / settings tab ----------
@@ -2110,7 +2142,7 @@
         <div class="card-head"><h3>${alarm ? 'Alarm permissions' : 'Push notifications'}</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
         <p class="muted small pref-card-desc">${alarm
           ? 'Allow notifications and alarms so the TOD wake-up can ring even with the screen locked. The phone also needs the background service running.'
-          : (nativeApp ? 'LX Dispatch Android polls your paired desktop relay in the background and fires native notifications even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.')}</p>
+          : (nativeApp ? 'SWISS Dispatch Android polls your paired desktop relay in the background and fires native notifications even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.')}</p>
         ${pushNotice}
         <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" style="margin-top:9px" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
         <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
@@ -2208,9 +2240,9 @@
     const installCard = !standalone ? `<div class="card install-card">
         <div class="card-head"><h3>Install on your phone</h3><span class="chip upcoming">Home screen</span></div>
         <p class="muted small" style="margin:0 0 9px">${isIOS
-          ? `In Safari tap <b>Share → Add to Home Screen</b>. Open the installed LX Dispatch app, then enable notifications. (iOS 16.4+ required for Web Push).`
-          : 'Add LX Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
-        ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install LX Dispatch app</button>' : ''}
+          ? `In Safari tap <b>Share → Add to Home Screen</b>. Open the installed SWISS Dispatch app, then enable notifications. (iOS 16.4+ required for Web Push).`
+          : 'Add SWISS Dispatch to your home screen for a full-screen app experience and reliable notifications.'}</p>
+        ${!isIOS && state.installPrompt ? '<button type="button" id="install-app" class="btn primary block">Install SWISS Dispatch app</button>' : ''}
         ${!isIOS && !state.installPrompt ? `<div class="notice">Open this page in Chrome, then use the browser menu <b>${String.fromCharCode(0x22EE)} → Install app / Add to Home screen</b>.</div>` : ''}
       </div>` : '';
     const batteryCard = `<div class="card">
@@ -2246,7 +2278,7 @@
           <button type="button" id="signout-btn" class="btn danger small">Sign out</button>
         </div>
       </div>
-      <div class="muted small" style="text-align:center;padding:4px 8px">LX Dispatch ${esc(CFG.version || '')} · SWISS Virtual Operations</div>`;
+      <div class="muted small" style="text-align:center;padding:4px 8px">SWISS Dispatch ${esc(CFG.version || '')} · SWISS Virtual Operations</div>`;
   }
 
   // ---------- Web Push subscription ----------
@@ -2999,6 +3031,29 @@ function mapCardHtml(f) {
 
   // ---------- Events ----------
   function bindViewEvents(view) {
+    $$('[data-news-airline]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.newsAirline = btn.dataset.newsAirline;
+        state.newsArticleUrl = null;
+        render();
+      });
+    });
+    $$('[data-open-news]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
+        const item = items[Number(btn.dataset.openNews)];
+        state.newsArticleUrl = item ? safeHttpUrl(item.link) : null;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    $$('[data-news-back]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.newsArticleUrl = null;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
     $$('[data-pick-flight]', view).forEach((btn) => {
       btn.addEventListener('click', () => openFlightDetail(btn.dataset.pickFlight));
     });
@@ -3078,7 +3133,7 @@ function mapCardHtml(f) {
       if (isNativeApp()) {
         try {
           const ok = window.AndroidAlarm.testNotification?.();
-          state.cmdStatus = ok ? 'Android test notification sent' : 'Android did not post the notification ? allow notifications for LX Dispatch in Android settings';
+          state.cmdStatus = ok ? 'Android test notification sent' : 'Android did not post the notification ? allow notifications for SWISS Dispatch in Android settings';
           toast(state.cmdStatus, ok ? 'ok' : 'error');
         } catch { state.cmdStatus = 'Could not send test notification'; }
         render();
@@ -3240,7 +3295,7 @@ function mapCardHtml(f) {
       if (btn) btn.disabled = false;
       stopPairScanner();
       const msg = e && e.name === 'NotAllowedError'
-        ? 'Camera permission was denied. Allow camera access for LX Dispatch, or enter the pairing code manually.'
+        ? 'Camera permission was denied. Allow camera access for SWISS Dispatch, or enter the pairing code manually.'
         : `Could not open the camera: ${(e && e.message) || 'unknown error'}. You can still enter the pairing code manually.`;
       setStatus(msg);
     }
@@ -3437,7 +3492,7 @@ function mapCardHtml(f) {
     });
     window.addEventListener('appinstalled', () => {
       state.installPrompt = null;
-      toast('LX Dispatch installed', 'ok');
+      toast('SWISS Dispatch installed', 'ok');
       render();
     });
 

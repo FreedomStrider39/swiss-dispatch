@@ -1,5 +1,5 @@
 /* SWISS Dispatch mobile PWA service worker - Web Push notifications. */
-const APP_VERSION = 'lx-mobile-v0.15.57';
+const APP_VERSION = 'lx-mobile-v0.15.58';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -17,9 +17,9 @@ self.addEventListener('push', (event) => {
   try {
     payload = event.data ? event.data.json() : {};
   } catch {
-    payload = { title: 'LX Dispatch', body: event.data ? event.data.text() : 'New flight notification' };
+    payload = { title: 'SWISS Dispatch', body: event.data ? event.data.text() : 'New flight notification' };
   }
-  const title = payload.title || 'LX Dispatch';
+  const title = payload.title || 'SWISS Dispatch';
   const scope = self.registration.scope;
   const icon = new URL('../assets/logo.png', scope).href;
   const isAlarm = payload.kind === 'tod';

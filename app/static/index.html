@@ -66,14 +66,8 @@
           <svg class="theme-ico theme-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
           <svg class="theme-ico theme-ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
         </button>
-        <button type="button" id="minimize-btn" class="btn ghost icon-btn hidden" title="Minimize to system tray" aria-label="Minimize to system tray">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
-        </button>
         <button type="button" id="settings-open" class="btn ghost icon-btn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.65a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.47.5.83 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
-        </button>
-        <button type="button" id="refresh" class="btn ghost icon-btn" title="Refresh" aria-label="Refresh">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>
         </button>
       </div>
     </div>
@@ -158,6 +152,19 @@
           <div id="home-schedule-board" class="today-list"><div class="empty">Loading…</div></div>
         </section>
 
+        <section class="home-news" aria-labelledby="home-news-title">
+          <div class="today-head">
+            <div>
+              <span class="today-eyebrow">Official airline newsrooms</span>
+              <h2 id="home-news-title">Latest news</h2>
+            </div>
+            <div class="today-actions">
+              <button type="button" class="btn ghost" data-goto="news">All news</button>
+            </div>
+          </div>
+          <div id="home-news-slider" class="home-news-slider"><div class="news-empty">Loading latest news…</div></div>
+        </section>
+
         <section class="home-map" id="home-live-map" aria-labelledby="live-map-title">
           <div class="today-head map-head">
             <div>
@@ -224,9 +231,6 @@
                 <option value="time">From time</option>
               </select>
               <input type="time" id="zrh-time-input" class="zrh-board-time-input hidden" aria-label="Show flights from this time" />
-              <button type="button" class="zrh-board-refresh" id="zrh-board-refresh" title="Refresh board" aria-label="Refresh board">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>
-              </button>
             </div>
           </div>
           <div class="zrh-board-meta" id="zrh-board-meta">Loading Zurich live board&hellip;</div>
@@ -348,7 +352,7 @@
 
     <!-- ============================== ROTATION ============================== -->
     <section id="tab-rotation" class="tab-panel" role="tabpanel" aria-labelledby="nav-rotation">
-      <div class="grid">
+      <div class="grid grid-single">
         <div class="col-main">
           <section class="panel chain-panel" aria-labelledby="chain-title">
             <div class="panel-head">
@@ -368,17 +372,6 @@
           </section>
         </div>
 
-        <aside class="panel watch-panel" aria-labelledby="watch-title">
-          <div class="panel-head">
-            <h2 id="watch-title">Flight details</h2>
-            <span id="watch-badge" class="badge dim">no flight</span>
-            <span id="watch-timing"></span>
-          </div>
-          <div id="watch-banner" class="watch-banner"></div>
-          <div id="watch-body">
-            <div class="empty">No flight plan on file.<br><span class="muted">File a flight plan or select a flight on the left to see its details here.</span></div>
-          </div>
-        </aside>
       </div>
     </section>
 
@@ -484,54 +477,77 @@
     </div>
   </div>
 
+  <div id="news-article-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="news-article-title">
+    <div class="modal-card news-article-card">
+      <header class="modal-head">
+        <div>
+          <span class="today-eyebrow" id="news-article-meta">News</span>
+          <h2 id="news-article-title">Article</h2>
+        </div>
+        <button type="button" id="news-article-close" class="btn ghost icon-btn" aria-label="Close article">&times;</button>
+      </header>
+      <div id="news-article-body" class="news-article-body"></div>
+      <footer class="modal-actions news-article-actions">
+        <a id="news-article-original" class="btn ghost" href="#" target="_blank" rel="noopener noreferrer">Open original</a>
+        <button type="button" id="news-article-done" class="btn primary">Close</button>
+      </footer>
+    </div>
+  </div>
+
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-card">
       <header class="modal-head">
         <div>
           <h2 id="settings-title">Settings</h2>
-          <p class="muted small">Your name, date of birth, photo and SimBrief Pilot ID are in your Pilot profile (click your name in the top bar). Tracker IDs, keys and app options stay here and are stored locally in <code>dispatch.db</code>.</p>
+          <p class="muted small">Your name, date of birth, photo and SimBrief Pilot ID are in your Pilot profile (click your name in the top bar). Tracker usernames and app options stay here and are stored locally in <code>dispatch.db</code>.</p>
         </div>
         <button type="button" id="settings-close" class="btn ghost icon-btn" aria-label="Close settings">✕</button>
       </header>
       <form id="settings-form" class="settings-form" autocomplete="off">
         <fieldset>
+          <legend>Application</legend>
+          <label>Close button behavior
+            <select name="app_close_behavior" id="settings-close-behavior">
+              <option value="exit">Close Dispatch completely</option>
+              <option value="tray">Minimize to system tray</option>
+            </select>
+            <small class="muted">Choose what happens when you click the app window's close button.</small>
+          </label>
+          <div class="settings-update-row">
+            <button type="button" id="settings-check-update" class="btn ghost">Check for updates</button>
+            <span id="settings-update-status" class="muted small">Checks GitHub for a newer SWISS Dispatch build.</span>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Welcome page background</legend>
+          <small class="muted">Choose the picture behind the Welcome hero on the Home page.</small>
+          <div class="welcome-bg-row">
+            <img id="settings-welcome-bg-preview" class="welcome-bg-preview" alt="Welcome background preview" />
+            <div class="welcome-bg-controls">
+              <input type="file" id="settings-welcome-bg" accept="image/png,image/jpeg,image/webp" />
+              <button type="button" id="settings-welcome-bg-clear" class="btn tiny ghost">Use default image</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset>
           <legend>Flight tracking · Volanta &amp; ElevateX</legend>
           <small class="muted">Choose which tracker follows your own sim flight. It reports actual times (AOBT, ATOT, ALDT, AIBT), position and status; an actual in-block revises the next flight's ETD automatically.</small>
           <label>Tracker
             <select name="tracker" id="settings-tracker">
-              <option value="elevatex">ElevateX · public live feed</option>
-              <option value="volanta">Volanta · logbook + live feed</option>
+              <option value="elevatex">ElevateX</option>
+              <option value="volanta">Volanta</option>
             </select>
           </label>
           <div id="tracker-elevatex" class="tracker-fields">
-            <div class="field-row">
-              <label>ElevateX user ID or username
-                <input name="elevatex_user_id" type="text" spellcheck="false" placeholder="your ElevateX user ID / username" />
-              </label>
-              <label>Feed URL
-                <input name="elevatex_url" type="url" spellcheck="false" placeholder="https://api.elevatex.app/live/elvtx-traffic.json" />
-              </label>
-            </div>
-            <label><span class="label-text">Feed API key <span class="muted">(optional)</span></span>
-              <span class="key-row">
-                <input name="elevatex_api_key" type="password" autocomplete="new-password" placeholder="not set" />
-                <button type="button" class="btn tiny ghost hidden" data-clear-secret="elevatex_api_key">Clear saved</button>
-              </span>
-              <small class="muted">The public live feed needs no key; only set one if you point the feed URL at a protected endpoint.</small>
+            <label>ElevateX username
+              <input name="elevatex_user_id" type="text" spellcheck="false" placeholder="your ElevateX username" />
             </label>
           </div>
           <div id="tracker-volanta" class="tracker-fields hidden">
-            <div class="field-row">
-              <label>Volanta username
-                <input name="volanta_username" type="text" spellcheck="false" autocomplete="off" placeholder="your Volanta username" />
-              </label>
-            </div>
-            <label><span class="label-text">Volanta API token <span class="muted">(optional — only for private profiles)</span></span>
-              <span class="key-row">
-                <input name="volanta_api_token" type="password" autocomplete="new-password" placeholder="not set" />
-                <button type="button" class="btn tiny ghost hidden" data-clear-secret="volanta_api_token">Clear saved</button>
-              </span>
-              <small class="muted">Uses Volanta's public profile, recent-flight logbook and live feed — no password needed. Your Volanta logbook supplies exact block times when a flight completes; the live feed supplies position and flight phase while you fly. If your Volanta flight history is private, paste a bearer token from a Volanta web request.</small>
+            <label>Volanta username
+              <input name="volanta_username" type="text" spellcheck="false" autocomplete="off" placeholder="your Volanta username" />
             </label>
           </div>
         </fieldset>
@@ -542,18 +558,18 @@
             <input type="checkbox" name="discord_rpc" id="settings-discord-rpc" />
             <span>Show my SWISS Dispatch flight on Discord</span>
           </label>
-          <small id="discord-rpc-status" class="muted">Checking Discord status?</small>
+          <small id="discord-rpc-status" class="muted">Checking Discord status...</small>
           <small class="muted">Requires the Discord desktop app to be running on this PC. Shows your live flight with phase, timing, gate and ETA plus a Volanta / ElevateX tracker badge; when idle it shows your next flight or rotating fun status lines.</small>
         </fieldset>
 
         <fieldset id="mobile-fieldset">
-          <legend>Mobile companion · installable PWA</legend>
-          <small class="muted">Monitor your flights and schedule on your phone, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. The phone app uses your Supabase account and syncs through the relay while Dispatch is running.</small>
+          <legend>Mobile companion · App</legend>
+          <small class="muted">Use the SWISS Dispatch phone app to monitor your flights and schedule, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. It uses your Supabase account and syncs through the relay while Dispatch is running.</small>
           <div class="mobile-qr-row">
-            <img id="mobile-pair-qr" class="mobile-qr" src="/api/mobile/qr" alt="LX Dispatch Mobile pairing QR code" width="132" height="132" />
+            <img id="mobile-pair-qr" class="mobile-qr" src="/api/mobile/qr" alt="SWISS Dispatch mobile pairing QR code" width="132" height="132" />
             <div class="mobile-qr-text">
               <span class="label-text">Scan to connect</span>
-              <small class="muted">Open LX Dispatch Mobile ? <b>Pair your phone</b> ? <b>Open camera &amp; scan QR code</b> and point the phone at this QR code to pair automatically inside the app. You can also enter the code manually below.</small>
+              <small class="muted">Open the SWISS Dispatch app &rarr; <b>Pair your phone</b> &rarr; <b>Open camera &amp; scan QR code</b> and point the phone at this QR code to pair automatically inside the app. You can also enter the code manually below.</small>
             </div>
           </div>
           <div class="mobile-pair-grid">

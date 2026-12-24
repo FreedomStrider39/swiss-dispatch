@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+from urllib.parse import urlparse
 
 SOURCES = (
     {"key": "swiss", "name": "SWISS", "url": "https://newsroom.swiss.com/en/"},
@@ -203,6 +204,55 @@ async def refresh(client: httpx.AsyncClient | None = None, force: bool = False) 
     finally:
         if own_client:
             await client.aclose()
+
+
+
+
+_ALLOWED_ARTICLE_HOSTS = {
+    "newsroom.swiss.com",
+    "newsroom.flyedelweiss.com",
+    "www.helvetic.com",
+    "helvetic.com",
+}
+
+
+def _article_text(html_text: str) -> list[str]:
+    """Extract readable paragraphs from an official newsroom article page."""
+    text = re.sub(r"(?is)<(script|style|noscript|svg|nav|header|footer|form)[^>]*>.*?</\1>", " ", html_text)
+    out: list[str] = []
+    seen: set[str] = set()
+    for block in re.findall(r"(?is)<p[^>]*>(.*?)</p>", text):
+        para = _strip(block, 2000)
+        if len(para) < 30:
+            continue
+        key = para[:120]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(para)
+        if len(out) >= 28:
+            break
+    return out
+
+
+async def fetch_article(url: str) -> dict:
+    """Fetch an official newsroom article and return its paragraphs for in-app reading."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in _ALLOWED_ARTICLE_HOSTS:
+        return {"ok": False, "error": "Only official SWISS, Edelweiss and Helvetic article links are supported.", "paragraphs": []}
+    try:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            res = await client.get(
+                url,
+                headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml"},
+                timeout=12.0,
+            )
+            res.raise_for_status()
+        paragraphs = _article_text(res.text)
+        return {"ok": bool(paragraphs), "url": url, "paragraphs": paragraphs,
+                "error": "" if paragraphs else "Could not read the article body."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "url": url, "paragraphs": [], "error": f"{type(exc).__name__}: {exc}"[:160]}
 
 
 def api_payload() -> dict:

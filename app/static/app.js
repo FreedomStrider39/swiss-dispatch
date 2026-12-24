@@ -50,6 +50,29 @@ function renderAll() {
   try { renderFleet(); } catch (e) {}
 }
 
+const ZRH_PREF_KEY = 'dispatch_zrh_board';
+const ZRH_PREF = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ZRH_PREF_KEY) || '{}') || {};
+    return {
+      view: raw.view === 'arrivals' ? 'arrivals' : 'departures',
+      filter: ['all', 'now', 'time'].includes(raw.filter) ? raw.filter : 'all',
+      time: typeof raw.time === 'string' ? raw.time : '',
+    };
+  } catch (e) {
+    return { view: 'departures', filter: 'all', time: '' };
+  }
+})();
+function saveZrhPrefs() {
+  try {
+    localStorage.setItem(ZRH_PREF_KEY, JSON.stringify({
+      view: state.zrhBoardView,
+      filter: state.zrhBoardTimeFilter,
+      time: state.zrhBoardTimeValue || '',
+    }));
+  } catch (e) { /* storage blocked */ }
+}
+
 const TRACK_STATUS_LABEL = {
   scheduled: 'scheduled',
   boarding: 'boarding',
@@ -256,16 +279,22 @@ const state = {
   homeRevealInit: false,
   scheduleReg: null,
   zrhBoard: null,
-  zrhBoardView: 'departures',
+  zrhBoardView: ZRH_PREF.view,
   zrhBoardLoading: false,
   zrhBoardError: '',
   zrhBoardLastFetch: 0,
-  zrhBoardTimeFilter: 'all',
-  zrhBoardTimeValue: '',
+  zrhBoardTimeFilter: ZRH_PREF.filter,
+  zrhBoardTimeValue: ZRH_PREF.time,
   newsFeed: null,
   newsLoading: false,
   newsError: '',
   newsLastFetch: 0,
+  newsAirline: 'swiss',
+  newsArticleUrl: '',
+  homeNewsIndex: 0,
+  welcomeBgDraft: '',
+  welcomeBgOriginal: '',
+  heroStatsSig: '',
   gateSuggestion: null,
   gateSuggestionKey: '',
   gateSuggestionTimer: null,
@@ -584,7 +613,11 @@ function setTab(tab, { push = true } = {}) {
   if (tab !== 'home') destroyHomeFlightMap();
   if (tab !== 'myflight') destroyMyFlightRouteMap();
   if (tab !== 'fleet') destroyFleetMap();
-  if (tab === 'home') { renderHome(); refreshLiveMapAfterFlights(); }
+  if (tab === 'home') {
+    renderHome();
+    refreshLiveMapAfterFlights();
+    if (!state.newsLoading && Date.now() - (state.newsLastFetch || 0) > 60000) loadNews();
+  }
   if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
   if (tab === 'rotation') { renderChain(); renderWatch(); }
   if (tab === 'myflight') renderMyFlightPage();
@@ -1335,7 +1368,7 @@ function flightNoHtml(value) {
   const raw = String(value ?? '').trim();
   const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
   if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
-  return `<span class="flt-code">${esc(m[1].toUpperCase())}</span><span class="flt-num">${esc(m[2])}</span>`;
+  return `<span class="flt-num">${esc(m[1].toUpperCase())}${esc(m[2])}</span>`;
 }
 
 function computedCallsign() {
@@ -2234,6 +2267,7 @@ async function refreshSettingsCache() {
   } catch {
     state.settings = null;
   }
+  applyWelcomeBg();
   const input = $('#sb-pilot');
   if (input && state.settings) {
     input.value = state.settings.values?.simbrief_user || '';
@@ -2765,7 +2799,11 @@ function renderHeroStats(flights) {
       if (idx < defs.length - 1) slides.push(welcomeHtml);
     });
     const active = ((state.heroCycleIndex % slides.length) + slides.length) % slides.length;
-    host.innerHTML = slides.map((html, i) => `<div class="hero-cycle-slide${i === active ? ' active' : ''}">${html}</div>`).join('');
+    const sig = slides.join('\u0001');
+    if (host.dataset.sig !== sig) {
+      host.dataset.sig = sig;
+      host.innerHTML = slides.map((html, i) => `<div class="hero-cycle-slide${i === active ? ' active' : ''}">${html}</div>`).join('');
+    }
   }
   if (!state.heroCycleTimer) {
     state.heroCycleTimer = setInterval(cycleDesktopHero, 4200);
@@ -2899,54 +2937,166 @@ function newsDateText(iso) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+const NEWS_AIRLINES = [
+  { key: 'swiss', name: 'SWISS', source: 'SWISS' },
+  { key: 'edelweiss', name: 'Edelweiss', source: 'Edelweiss' },
+  { key: 'helvetic', name: 'Helvetic', source: 'Helvetic' },
+];
+
+function newsItems() {
+  return Array.isArray(state.newsFeed?.items) ? state.newsFeed.items : [];
+}
+
+function newsAirlineKey() {
+  return NEWS_AIRLINES.some((a) => a.key === state.newsAirline) ? state.newsAirline : 'swiss';
+}
+
+function newsItemMatchesAirline(item, key) {
+  const cfg = NEWS_AIRLINES.find((a) => a.key === key) || NEWS_AIRLINES[0];
+  const source = String(item?.source || '').trim().toLowerCase();
+  const link = String(item?.link || '').toLowerCase();
+  if (source === cfg.source.toLowerCase()) return true;
+  if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic';
+  if (key === 'edelweiss') return /flyedelweiss\.com/.test(link);
+  if (key === 'helvetic') return /helvetic\.com/.test(link);
+  return false;
+}
+
+function newsCardHtml(item, idx, { feature = false } = {}) {
+  const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
+  const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean) : [];
+  return `<button type="button" class="news-item${feature ? ' news-feature' : ''}" data-news-index="${idx}">
+      ${img ? `<span class="news-item-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></span>` : ''}
+      <span class="news-item-body">
+        <span class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>? ${esc(newsDateText(item.published))}</span>` : ''}${cats.length ? `<span>? ${esc(cats[0])}</span>` : ''}</span>
+        <span class="news-item-title">${esc(item.title || '')}</span>
+        ${item.summary ? `<span class="news-item-summary">${esc(item.summary)}</span>` : ''}
+        <span class="news-item-read">Read in app \u2192</span>
+      </span>
+    </button>`;
+}
+
 function renderNewsPage() {
   const host = $('#news-page');
   if (!host) return;
   const feed = state.newsFeed;
+  const activeKey = newsAirlineKey();
+  const tabs = NEWS_AIRLINES.map((a) => `<button type="button" class="news-tab${a.key === activeKey ? ' active' : ''}" data-news-airline="${a.key}" role="tab" aria-selected="${a.key === activeKey ? 'true' : 'false'}">${esc(a.name)}</button>`).join('');
   const head = `<div class="today-head news-page-head">
       <div>
         <span class="today-eyebrow">Official airline newsrooms</span>
         <h2>SWISS Group News</h2>
       </div>
-      <div class="news-page-tools">
-        <a class="news-source-link" href="https://newsroom.swiss.com/en/" target="_blank" rel="noopener noreferrer">SWISS</a>
-        <a class="news-source-link" href="https://newsroom.flyedelweiss.com/en/" target="_blank" rel="noopener noreferrer">Edelweiss</a>
-        <a class="news-source-link" href="https://www.helvetic.com/en/mediacentre/mediarelease" target="_blank" rel="noopener noreferrer">Helvetic</a>
-        <button type="button" class="news-refresh-btn" id="news-refresh" title="Refresh news" aria-label="Refresh news">${'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2"/><path d="M3 12a9 9 0 0 1 15.5-6.2"/><path d="M18.5 2.5v4h-4"/><path d="M5.5 21.5v-4h4"/></svg>'}</button>
-      </div>
-    </div>`;
+    </div>
+    <div class="news-tabs" role="tablist" aria-label="News by airline">${tabs}</div>`;
   if (!feed) {
-    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news…';
+    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news?';
     host.innerHTML = `${head}<div class="news-empty">${msg}</div>`;
     return;
   }
-  const items = Array.isArray(feed.items) ? feed.items : [];
+  const all = newsItems();
+  const indexed = all.map((item, idx) => ({ item, idx })).filter(({ item }) => newsItemMatchesAirline(item, activeKey));
   const updated = feed.updated_at ? fmtTime(feed.updated_at, 'Europe/Zurich') : '';
-  const meta = `<div class="news-page-meta">${updated ? `Updated ${esc(updated)} LT · ` : ''}${items.length} stories${feed.error ? ` · ${esc(feed.error)}` : ''}</div>`;
-  if (!items.length) {
-    host.innerHTML = `${head}${meta}<div class="news-empty">No stories returned by the official newsrooms right now.</div>`;
+  const meta = `<div class="news-page-meta">${updated ? `Updated ${esc(updated)} LT ? ` : ''}${indexed.length} ${esc((NEWS_AIRLINES.find((a) => a.key === activeKey) || {}).name || '')} stories${feed.error ? ` ? ${esc(feed.error)}` : ''}</div>`;
+  if (!indexed.length) {
+    host.innerHTML = `${head}${meta}<div class="news-empty">No stories returned by this official newsroom right now.</div>`;
     return;
   }
-  const rows = items.map((item) => {
-    const link = /^https?:\/\//i.test(String(item.link || '')) ? item.link : '';
-    const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
-    const inner = `${img ? `<div class="news-item-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></div>` : ''}
-      <div class="news-item-body">
-        <div class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>· ${esc(newsDateText(item.published))}</span>` : ''}${item.categories && item.categories.length ? `<span>· ${esc(item.categories[0])}</span>` : ''}</div>
-        <h3>${esc(item.title || '')}</h3>
-        ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
-      </div>`;
-    return link
-      ? `<a class="news-item" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
-      : `<div class="news-item">${inner}</div>`;
-  }).join('');
+  const rows = indexed.map(({ item, idx }, pos) => newsCardHtml(item, idx, { feature: pos === 0 })).join('');
   host.innerHTML = `${head}${meta}<div class="news-list">${rows}</div>`;
+}
+
+function closeNewsArticle() {
+  $('#news-article-modal')?.classList.add('hidden');
+  state.newsArticleUrl = '';
+}
+
+async function openNewsArticle(item) {
+  if (!item) return;
+  const modal = $('#news-article-modal');
+  if (!modal) return;
+  const link = /^https?:\/\//i.test(String(item.link || '')) ? item.link : '';
+  const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
+  const meta = $('#news-article-meta');
+  const title = $('#news-article-title');
+  const body = $('#news-article-body');
+  const original = $('#news-article-original');
+  if (meta) meta.textContent = `${item.source || 'SWISS Group'}${newsDateText(item.published) ? ` ? ${newsDateText(item.published)}` : ''}`;
+  if (title) title.textContent = item.title || 'Article';
+  if (original) {
+    original.href = link || '#';
+    original.classList.toggle('hidden', !link);
+  }
+  if (body) {
+    body.innerHTML = `${img ? `<img class="news-article-hero" src="${esc(img)}" alt="" referrerpolicy="no-referrer" />` : ''}
+      ${item.summary ? `<p class="news-article-lead">${esc(item.summary)}</p>` : ''}
+      <div class="news-article-text" id="news-article-text"><p class="muted">Loading article\u2026</p></div>`;
+  }
+  state.newsArticleUrl = link;
+  modal.classList.remove('hidden');
+  if (!link) return;
+  try {
+    const data = await api(`/api/news/article?url=${encodeURIComponent(link)}`, { timeout: 20000 });
+    if (state.newsArticleUrl !== link) return;
+    const textEl = $('#news-article-text');
+    if (!textEl) return;
+    const paras = Array.isArray(data?.paragraphs) ? data.paragraphs : [];
+    if (paras.length) {
+      textEl.innerHTML = paras.map((p) => `<p>${esc(p)}</p>`).join('');
+    } else {
+      textEl.innerHTML = `<p class="muted">${esc(data?.error || 'The article body could not be loaded here. Use "Open original" to read it on the official newsroom.')}</p>`;
+    }
+  } catch (e) {
+    if (state.newsArticleUrl !== link) return;
+    const textEl = $('#news-article-text');
+    if (textEl) textEl.innerHTML = `<p class="muted">${esc(e.message || 'The article body could not be loaded here.')}</p>`;
+  }
+}
+
+function renderHomeNews() {
+  const host = $('#home-news-slider');
+  if (!host) return;
+  const all = newsItems();
+  if (!all.length) {
+    host.innerHTML = `<div class="news-empty">${state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading latest news?'}</div>`;
+    return;
+  }
+  const slides = all.slice(0, 8);
+  const active = ((state.homeNewsIndex % slides.length) + slides.length) % slides.length;
+  host.innerHTML = `
+    <div class="home-news-track">
+      ${slides.map((item, i) => {
+        const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
+        return `<button type="button" class="home-news-slide${i === active ? ' active' : ''}" data-home-news="${i}" data-news-index="${i}" aria-label="${esc(item.title || 'News story')}">
+          ${img ? `<span class="home-news-bg" style="background-image:url('${esc(img)}')"></span>` : '<span class="home-news-bg"></span>'}
+          <span class="home-news-shade"></span>
+          <span class="home-news-content">
+            <span class="home-news-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? ` ? ${esc(newsDateText(item.published))}` : ''}</span>
+            <span class="home-news-title">${esc(item.title || '')}</span>
+            ${item.summary ? `<span class="home-news-summary">${esc(item.summary)}</span>` : ''}
+            <span class="home-news-read">Read in News \u2192</span>
+          </span>
+        </button>`;
+      }).join('')}
+    </div>
+    <div class="home-news-dots" aria-hidden="true">${slides.map((_, i) => `<span${i === active ? ' class="active"' : ''}></span>`).join('')}</div>`;
+}
+
+function cycleHomeNews() {
+  if (document.hidden || state.activeTab !== 'home') return;
+  const slides = $$('#home-news-slider .home-news-slide');
+  if (slides.length < 2) return;
+  const cur = Math.max(0, slides.findIndex((s) => s.classList.contains('active')));
+  const nextIdx = (cur + 1) % slides.length;
+  state.homeNewsIndex = nextIdx;
+  slides.forEach((el, i) => el.classList.toggle('active', i === nextIdx));
+  $$('#home-news-slider .home-news-dots span').forEach((dot, i) => dot.classList.toggle('active', i === nextIdx));
 }
 
 async function loadNews(force = false) {
   if (state.newsLoading) return;
   state.newsLoading = true;
-  if (!state.newsFeed) renderNewsPage();
+  if (!state.newsFeed) { renderNewsPage(); renderHomeNews(); }
   try {
     const data = await api(`/api/news${force ? '?refresh=1' : ''}`, { timeout: 25000 });
     state.newsFeed = data;
@@ -2957,6 +3107,7 @@ async function loadNews(force = false) {
     state.newsLoading = false;
     state.newsLastFetch = Date.now();
     renderNewsPage();
+    renderHomeNews();
   }
 }
 
@@ -3022,6 +3173,7 @@ function renderHome() {
 
   const flights = (state.flights || []).map(withEffectiveStatus);
   renderHeroStats(flights);
+  renderHomeNews();
   const loc = locationSummary(flights);
   const heroLoc = $('#hero-location');
   if (heroLoc) heroLoc.textContent = loc.title;
@@ -10365,50 +10517,64 @@ async function openSettings() {
     return;
   }
   const values = data.values || {};
-  const effective = data.effective || {};
   const env = data.env_defaults || {};
-  const configured = data.configured || {};
-  const stored = data.stored_secrets || {};
   const f = form.elements;
 
   f.elevatex_user_id.value = values.elevatex_user_id || '';
-  f.elevatex_url.value = values.elevatex_url || '';
-  f.elevatex_api_key.value = '';
   f.tracker.value = (data.tracker || state.meta?.tracker) === 'volanta' ? 'volanta' : 'elevatex';
   f.volanta_username.value = values.volanta_username || '';
-  f.volanta_api_token.value = '';
+  if (f.app_close_behavior) f.app_close_behavior.value = values.app_close_behavior === 'tray' ? 'tray' : 'exit';
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
   const drs = $('#discord-rpc-status');
   if (drs) {
     const st = data.discord_rpc_status || {};
     if (data.discord_rpc === false) drs.textContent = 'Discord Rich Presence is off.';
-    else if (st.connected) drs.textContent = `Connected to Discord${st.details ? ` ? ${st.details}${st.state ? ` ? ${st.state}` : ''}` : ''}`;
+    else if (st.connected) drs.textContent = `Connected to Discord${st.details ? ` - ${st.details}${st.state ? ` - ${st.state}` : ''}` : ''}`;
     else drs.textContent = `Waiting for the Discord desktop app${st.last_error ? ` (${st.last_error})` : ''}.`;
   }
 
+  state.welcomeBgOriginal = values.welcome_bg || '';
+  state.welcomeBgDraft = state.welcomeBgOriginal;
+  refreshWelcomeBgPreview();
+
   f.elevatex_user_id.placeholder = env.elevatex_user_id
-    ? `env: ${env.elevatex_user_id}` : 'your ElevateX user ID / username';
-  f.elevatex_url.placeholder = env.elevatex_url || 'https://api.elevatex.app/live/elvtx-traffic.json';
-  f.elevatex_api_key.placeholder = configured.elevatex_api_key
-    ? (stored.elevatex_api_key ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
-    : 'not set (optional)';
+    ? `env: ${env.elevatex_user_id}` : 'your ElevateX username';
   f.volanta_username.placeholder = env.volanta_username
     ? `env: ${env.volanta_username}` : 'your Volanta username';
-  f.volanta_api_token.placeholder = configured.volanta_api_token
-    ? (stored.volanta_api_token ? 'saved in Settings — type to replace' : 'set via .env — type to replace')
-    : 'not set (optional)';
   form.dataset.envVolanta = env.volanta_username ? '1' : '';
   toggleTrackerSettings();
   loadMobileInfo();
-  $$('[data-clear-secret]', form).forEach((btn) => {
-    btn.classList.toggle('hidden', !stored[btn.dataset.clearSecret]);
-  });
+  $$('[data-clear-secret]', form).forEach((btn) => btn.classList.add('hidden'));
 
+  const updateStatus = $('#settings-update-status');
+  if (updateStatus) updateStatus.textContent = 'Checks GitHub for a newer SWISS Dispatch build.';
   status.textContent = '';
   status.classList.remove('error');
   modal.classList.remove('hidden');
+  refreshUpdateStatus().then((u) => {
+    if (!updateStatus || !u || $('#settings-modal').classList.contains('hidden')) return;
+    if (u.ready) updateStatus.textContent = `Update v${u.version || u.latest || ''} is ready - use the update button in the top bar.`;
+    else if (u.available) updateStatus.textContent = `Update v${u.latest || u.version || ''} available - downloading in the background.`;
+    else if (u.error) updateStatus.textContent = `Update check failed: ${u.error}`;
+    else updateStatus.textContent = `Up to date (v${u.current || state.meta?.version || ''}).`;
+  }).catch(() => {});
   if (f.tracker.value === 'volanta') f.volanta_username.focus();
   else f.elevatex_user_id.focus();
+}
+
+function refreshWelcomeBgPreview() {
+  const img = $('#settings-welcome-bg-preview');
+  const clearBtn = $('#settings-welcome-bg-clear');
+  const draft = state.welcomeBgDraft || '';
+  if (img) img.src = draft || '/static/welcome-hero.jpg';
+  if (clearBtn) clearBtn.disabled = !draft;
+}
+
+function applyWelcomeBg() {
+  const bg = state.settings?.values?.welcome_bg || '';
+  const root = document.documentElement;
+  if (bg) root.style.setProperty('--welcome-bg', `url("${bg}")`);
+  else root.style.removeProperty('--welcome-bg');
 }
 
 function toggleTrackerSettings() {
@@ -10438,16 +10604,15 @@ async function saveSettings(ev) {
   const payload = {
     tracker,
     elevatex_user_id: f.elevatex_user_id.value.trim(),
-    elevatex_url: f.elevatex_url.value.trim(),
     volanta_username: volantaUsername,
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
+    app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
   };
-  const key = f.elevatex_api_key.value.trim();
-  if (key) payload.elevatex_api_key = key;
-  const volantaToken = f.volanta_api_token.value.trim();
-  if (volantaToken) payload.volanta_api_token = volantaToken;
+  if ((state.welcomeBgDraft || '') !== (state.welcomeBgOriginal || '')) {
+    payload.welcome_bg = state.welcomeBgDraft || '';
+  }
 
-  status.textContent = 'Saving…';
+  status.textContent = 'Saving...';
   status.classList.remove('error');
   try {
     await api('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) });
@@ -10460,6 +10625,7 @@ async function saveSettings(ev) {
   try {
     await refreshMeta();
     await refreshSettingsCache();
+    applyWelcomeBg();
   } catch (e) {
     toast(e.message);
   }
@@ -11007,26 +11173,52 @@ function bindEvents() {
     const tab = ev.target.closest('[data-zrh-view]');
     if (tab) {
       state.zrhBoardView = tab.dataset.zrhView === 'arrivals' ? 'arrivals' : 'departures';
+      saveZrhPrefs();
       renderZrhBoard();
-      return;
     }
-    if (ev.target.closest('#zrh-board-refresh')) loadZrhBoard(true);
   });
   $('#zrh-time-filter')?.addEventListener('change', (ev) => {
     state.zrhBoardTimeFilter = ['all', 'now', 'time'].includes(ev.target.value) ? ev.target.value : 'all';
+    saveZrhPrefs();
     renderZrhBoard();
   });
-  $('#zrh-time-input')?.addEventListener('input', (ev) => {
+  const onZrhTime = (ev) => {
     state.zrhBoardTimeValue = String(ev.target.value || '');
+    saveZrhPrefs();
     if (state.zrhBoardTimeFilter === 'time') renderZrhBoard();
-  });
-  $('#zrh-time-input')?.addEventListener('change', (ev) => {
-    state.zrhBoardTimeValue = String(ev.target.value || '');
-    if (state.zrhBoardTimeFilter === 'time') renderZrhBoard();
-  });
+  };
+  $('#zrh-time-input')?.addEventListener('input', onZrhTime);
+  $('#zrh-time-input')?.addEventListener('change', onZrhTime);
   $('#news-page')?.addEventListener('click', (ev) => {
-    if (ev.target.closest('#news-refresh')) loadNews(true);
+    const tab = ev.target.closest('[data-news-airline]');
+    if (tab) {
+      state.newsAirline = NEWS_AIRLINES.some((a) => a.key === tab.dataset.newsAirline) ? tab.dataset.newsAirline : 'swiss';
+      renderNewsPage();
+      return;
+    }
+    const card = ev.target.closest('[data-news-index]');
+    if (card) {
+      const item = newsItems()[Number(card.dataset.newsIndex)];
+      if (item) openNewsArticle(item);
+    }
   });
+  $('#home-news-slider')?.addEventListener('click', (ev) => {
+    const slide = ev.target.closest('[data-home-news]');
+    if (!slide) return;
+    const idx = Number(slide.dataset.newsIndex);
+    const item = newsItems()[idx];
+    setTab('news');
+    state.newsAirline = item ? (item.source || '').toLowerCase() : state.newsAirline;
+    if (!NEWS_AIRLINES.some((a) => a.key === state.newsAirline)) state.newsAirline = 'swiss';
+    renderNewsPage();
+    if (item) openNewsArticle(item);
+  });
+  $('#news-article-close')?.addEventListener('click', closeNewsArticle);
+  $('#news-article-done')?.addEventListener('click', closeNewsArticle);
+  $('#news-article-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeNewsArticle();
+  });
+
   $('#f-airline')?.addEventListener('change', () => {
     const fnEl = $('#f-flight-number');
     if (fnEl) {
@@ -11379,7 +11571,7 @@ function bindEvents() {
     }
   });
 
-  $('#watch-body').addEventListener('click', (ev) => {
+  $('#watch-body')?.addEventListener('click', (ev) => {
     const watchTab = ev.target.closest('[data-watch-tab]');
     if (watchTab) {
       setWatchTab(watchTab.dataset.watchTab, { manual: true, fade: true });
@@ -11629,30 +11821,19 @@ function bindEvents() {
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && !$('#simbrief-tools-modal')?.classList.contains('hidden')) closeSimbriefTools();
   });
-  const minBtn = $('#minimize-btn');
-  const showMinBtn = () => {
-    try { if (window.pywebview?.api?.minimize) minBtn?.classList.remove('hidden'); } catch (e) { /* ignore */ }
-  };
-  showMinBtn();
-  window.addEventListener('pywebviewready', showMinBtn);
-  minBtn?.addEventListener('click', () => {
-    try { window.pywebview?.api?.minimize?.(); } catch (e) { /* ignore */ }
-  });
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#update-pill')?.addEventListener('click', installUpdate);
-  $('#refresh').addEventListener('click', async () => {
-    try {
-      await refreshMeta();
-      refreshFleetSelects();
-    } catch (e) {
-      toast(e.message);
-    }
-    await Promise.all([loadFlights({ force: true }), loadMetar({ force: true })]);
-    if (state.profileReg && !$('#airframe-modal').classList.contains('hidden')) {
-      const ac = findFleetAircraft(state.profileReg);
-      if (ac) renderAirframeProfile(ac);
-    }
+  $('#settings-check-update')?.addEventListener('click', async () => {
+    const statusEl = $('#settings-update-status');
+    if (statusEl) statusEl.textContent = 'Checking for updates…';
+    const data = await refreshUpdateStatus(true);
+    if (!statusEl) return;
+    if (!data) statusEl.textContent = 'Could not check for updates right now.';
+    else if (data.error) statusEl.textContent = `Update check failed: ${data.error}`;
+    else if (data.ready) statusEl.textContent = `Update v${data.version || data.latest || ''} is ready — use the update button in the top bar to install.`;
+    else if (data.available) statusEl.textContent = `Update v${data.latest || data.version || ''} available — downloading in the background.`;
+    else statusEl.textContent = `Up to date (v${data.current || state.meta?.version || ''}).`;
   });
 
   $$('.auth-tab').forEach((btn) => {
@@ -11770,6 +11951,32 @@ function bindEvents() {
   });
   $('#settings-close').addEventListener('click', closeSettings);
   $('#settings-cancel').addEventListener('click', closeSettings);
+  $('#settings-welcome-bg')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3_000_000) {
+      toast('Choose an image under 3 MB', 'error');
+      ev.target.value = '';
+      return;
+    }
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read that image'));
+        reader.readAsDataURL(file);
+      });
+      state.welcomeBgDraft = data;
+      refreshWelcomeBgPreview();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    ev.target.value = '';
+  });
+  $('#settings-welcome-bg-clear')?.addEventListener('click', () => {
+    state.welcomeBgDraft = '';
+    refreshWelcomeBgPreview();
+  });
   $('#settings-form').addEventListener('submit', saveSettings);
   $('#settings-tracker')?.addEventListener('change', toggleTrackerSettings);
   $('#settings-form').addEventListener('click', (ev) => {
@@ -11889,6 +12096,10 @@ function bindEvents() {
     }
     if (!$('#profile-modal').classList.contains('hidden')) {
       closeProfile();
+      return;
+    }
+    if (!$('#news-article-modal').classList.contains('hidden')) {
+      closeNewsArticle();
       return;
     }
     if (!$('#settings-modal').classList.contains('hidden')) {
@@ -13461,6 +13672,7 @@ async function init() {
   updateClocks();
   setInterval(updateClocks, 1000);
   setInterval(tickCountdowns, 1000);
+  setInterval(cycleHomeNews, 5500);
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
   setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
   setInterval(() => {

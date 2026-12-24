@@ -483,6 +483,7 @@ class _DispatchApi:
         self._icon = None
         self._tray: _TrayIcon | None = None
         self._state_cb = None
+        self._force_close = False
 
     def _set_state(self, minimized: bool) -> None:
         try:
@@ -502,6 +503,7 @@ class _DispatchApi:
             self._set_state(False)
 
     def _quit_from_tray(self) -> None:
+        self._force_close = True
         try:
             if self._window is not None:
                 self._window.destroy()
@@ -542,6 +544,24 @@ class _DispatchApi:
             return True
         except Exception:  # noqa: BLE001
             return False
+
+
+def _close_to_tray_setting() -> bool:
+    """Read the user's app-close preference from the Dispatch settings table."""
+    try:
+        import sqlite3
+        from app import config
+
+        conn = sqlite3.connect(config.DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'app_close_behavior'"
+            ).fetchone()
+        finally:
+            conn.close()
+        return bool(row and str(row[0] or "").strip().lower() == "tray")
+    except Exception:  # noqa: BLE001 - default to closing the app normally
+        return False
 
 
 def _open_native_window(url: str, icon: str | None = None) -> bool:
@@ -590,6 +610,24 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             window.events.minimized += lambda: push_window_state(True)
             window.events.restored += lambda: push_window_state(False)
             window.events.maximized += lambda: push_window_state(False)
+
+            def on_closing():
+                """Close completely, or hide to the tray, based on the app setting."""
+                if not api._force_close and _close_to_tray_setting():
+                    tray = api._ensure_tray()
+                    if tray is not None:
+                        try:
+                            window.hide()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        api._set_state(True)
+                        return False
+                return True
+
+            try:
+                window.events.closing += on_closing
+            except Exception:  # noqa: BLE001
+                pass
         storage = _storage_dir("webview")
         try:
             webview.start(

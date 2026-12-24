@@ -47,6 +47,8 @@ _RUNTIME_OVERRIDE_KEYS = (
     "cloud_email",
     "cloud_display_name",
     "cloud_token_expires_at",
+    "app_close_behavior",
+    "welcome_bg",
 )
 _SEEDED_SETTINGS = {
     "ofp_offset_min": "-60",

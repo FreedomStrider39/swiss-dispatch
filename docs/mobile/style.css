@@ -922,7 +922,27 @@ html[data-theme="light"] .detail-top-card, html[data-theme="light"] .hero-flight
 .wx-mobile-raw code { background: transparent; border: 0; border-radius: 0; padding: 6px 0 0; }
 
 
-/* Flight number: IATA prefix SWISS red, number white. */
-.flt-code { color: #e60005; font-weight: inherit; }
-.flt-num { color: #ffffff; font-weight: inherit; }
-html[data-theme="light"] .flt-num { color: var(--ink); }
+/* Flight number: neutral single-colour flight number. */
+.flt-code, .flt-num { color: inherit; font-weight: inherit; }
+
+
+/* ---------- v0.15.58: neutral flight numbers, airline news tabs + in-app article, smoother hero ---------- */
+.flt-code, .flt-num { color: inherit; font-weight: inherit; }
+.hero-slide { transition: opacity .8s ease, transform .9s cubic-bezier(.22, .8, .3, 1); }
+.news-tabs { display: flex; align-items: center; gap: 20px; margin: 2px 0 12px; border-bottom: 1px solid var(--line); }
+.news-tab { appearance: none; background: transparent; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 8px 0 9px; font-family: var(--sans); font-size: 11.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); cursor: pointer; }
+.news-tab.active { color: #e60005; border-bottom-color: #e60005; }
+button.news-card { width: 100%; font: inherit; text-align: left; cursor: pointer; }
+.news-card .news-body { display: flex; flex-direction: column; gap: 5px; }
+.news-card .news-title { display: block; font-family: var(--head); font-size: 16px; font-weight: 800; line-height: 1.28; letter-spacing: -0.01em; color: var(--ink); }
+.news-feature .news-title { font-size: 19px; }
+.news-card .news-summary { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.news-back { appearance: none; background: transparent; border: 0; padding: 4px 0 10px; font-family: var(--sans); font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--red); cursor: pointer; }
+.news-article { background: var(--surface); border: 1px solid var(--line); border-radius: 15px; overflow: hidden; padding-bottom: 14px; }
+.news-article-img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--surface-2); margin-bottom: 12px; }
+.news-article .news-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 14px; margin-bottom: 7px; font-size: 10px; color: var(--muted); }
+.news-article .news-meta .cat { color: var(--red); font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.news-article-title { margin: 0 14px 9px; font-family: var(--head); font-size: 21px; line-height: 1.2; letter-spacing: -0.01em; color: var(--ink); }
+.news-article-lead { margin: 0 14px 10px; font-size: 13.5px; line-height: 1.55; color: var(--ink); }
+.news-article-note { margin: 0 14px 12px; line-height: 1.5; }
+.news-article .btn.block { margin: 0 14px; width: calc(100% - 28px); justify-content: center; text-decoration: none; }
