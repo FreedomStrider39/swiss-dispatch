@@ -6946,3 +6946,24 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .leg-progress .lp-fill,
 .leg-progress.done .lp-fill,
 .leg-progress.landed .lp-fill { background: var(--red) !important; }
+
+
+/* Desktop progression bars: SWISS red line with a white aircraft icon. */
+.leg-progress .lp-fill,
+.leg-progress.done .lp-fill,
+.leg-progress.landed .lp-fill { background: #e60005 !important; }
+.leg-progress .lp-start,
+.leg-progress.done .lp-start { background: #e60005 !important; }
+.leg-progress .lp-end,
+.leg-progress.done .lp-end { border-color: #e60005 !important; }
+.lp-plane,
+.leg-progress.pre .lp-plane,
+.leg-progress.landed .lp-plane,
+.leg-progress.done .lp-plane {
+  background: #e60005 !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.map-progress-bar span { background: #e60005 !important; }
+.fr-progress-track > span { background: #e60005 !important; }
+.fr-progress-track > i { color: #ffffff !important; }
