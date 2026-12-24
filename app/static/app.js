@@ -3524,7 +3524,7 @@ function fmtOffsetMin(min) {
   return `${m > 0 ? '+' : ''}${m} min`;
 }
 
-const TIMING_COLORS = { ok: '#477c00', early: '#477c00', delayed: '#c97e00', late: '#cc0000' };
+const TIMING_COLORS = { ok: '#29CE1F', early: '#29CE1F', delayed: '#ff7400', late: '#E60005' };
 function timingBand(delayMin) {
   if (delayMin >= 45) return 'late';
   if (delayMin >= 15) return 'delayed';
@@ -5361,7 +5361,7 @@ function renderReleaseModal(f) {
           <span class="label">Write</span>
           <button type="button" class="pdf-tool" data-pdf-tool="pen" aria-pressed="false">Pen</button>
           <button type="button" class="pdf-tool" data-pdf-tool="eraser" aria-pressed="false">Erase</button>
-          <button type="button" class="pdf-swatch active" data-pdf-color="#cc0000" style="--sw:#cc0000" title="Red pen" aria-label="Red pen"></button>
+          <button type="button" class="pdf-swatch active" data-pdf-color="#E60005" style="--sw:#E60005" title="Red pen" aria-label="Red pen"></button>
           <button type="button" class="pdf-swatch" data-pdf-color="#1d4ed8" style="--sw:#1d4ed8" title="Blue pen" aria-label="Blue pen"></button>
           <button type="button" class="pdf-swatch" data-pdf-color="#111827" style="--sw:#111827" title="Black pen" aria-label="Black pen"></button>
           <button type="button" class="btn tiny ghost" data-pdf-undo>Undo</button>
@@ -5435,7 +5435,7 @@ async function loadReleaseBriefing(f) {
     page: 0,
     total: 0,
     tool: 'turn',
-    color: '#cc0000',
+    color: '#E60005',
     loading: true,
     error: null,
     activeStroke: null,
@@ -5767,7 +5767,7 @@ function drawReleaseStroke(ctx, stroke, overlay) {
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = stroke.color || '#cc0000';
+  ctx.strokeStyle = stroke.color || '#E60005';
   const dprScale = overlay.width / Math.max(1, overlay.clientWidth || 1);
   ctx.lineWidth = Math.max(1.2, (stroke.width || 2.6) * dprScale);
   ctx.beginPath();
@@ -5857,7 +5857,7 @@ function attachReleaseDrawHandlers() {
     const ctx = overlay.getContext('2d');
     const dprScale = overlay.width / Math.max(1, overlay.clientWidth || 1);
     ctx.save();
-    ctx.strokeStyle = stroke.color || '#cc0000';
+    ctx.strokeStyle = stroke.color || '#E60005';
     ctx.lineWidth = Math.max(1.2, (stroke.width || 2.6) * dprScale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -8732,7 +8732,7 @@ function renderWatchFlightCard(f) {
   const timing = f.timing || {};
   const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const timeColor = (typeof LIVE_MAP_TIMING_COLORS !== 'undefined' && LIVE_MAP_TIMING_COLORS[timingCode])
-    || '#6fb43c';
+    || '#29CE1F';
   const acReg = f.aircraft?.reg || '';
   const ac = { ...(f.aircraft || {}), ...(findFleetAircraft(acReg) || {}) };
   const orig = f.origin || {};
@@ -8758,11 +8758,20 @@ function renderWatchFlightCard(f) {
   const depIso = f.filed_etd_utc || f.etd_utc || '';
   const schedArrIso = mapScheduledArrivalIso(f);
   const actualDepIso = t.off_utc || t.out_utc || '';
+  const inBlockIso = t.in_utc || '';
+  const hasActualArrival = Boolean(inBlockIso);
   const estIso = Number.isFinite(Number(fc.etaMs)) ? new Date(Number(fc.etaMs)).toISOString() : (f.eta_utc || '');
   const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
     ? `${fmtFlightMinutes(Math.max(0, (now - Date.parse(actualDepIso)) / 60000))} ago` : '';
-  const actualDep = mapHm(actualDepIso, oTz);
-  const estArr = mapHm(estIso, dTz);
+  const frTime = (iso, tz) => {
+    if (!iso) return '--';
+    return isZuluMode() ? fmtZulu(iso) : mapHm(iso, tz);
+  };
+  const frZone = (code) => (isZuluMode() ? 'UTC' : `${code} LT`);
+  const actualDep = frTime(actualDepIso, oTz);
+  const arrTimeIso = hasActualArrival ? inBlockIso : estIso;
+  const arrTime = frTime(arrTimeIso, dTz);
+  const arrLabel = hasActualArrival ? 'Actual' : 'Estimated';
   const gates = f.gates || {};
   const depGate = String(gates.departure || '').trim();
   const arrGate = String(gates.arrival || '').trim();
@@ -8773,6 +8782,10 @@ function renderWatchFlightCard(f) {
   const gsNum = pos.gs_kt != null && pos.gs_kt !== '' ? Number(pos.gs_kt) : NaN;
   const altTxt = Number.isFinite(altNum) ? `${Math.round(altNum).toLocaleString('en-US')} ft` : 'N/A';
   const gsTxt = Number.isFinite(gsNum) ? `${Math.round(gsNum)} kt` : 'N/A';
+  const hdgNum = pos.hdg != null && pos.hdg !== '' ? Number(pos.hdg) : NaN;
+  const hdgTxt = Number.isFinite(hdgNum) ? `${String(((Math.round(hdgNum) % 360) + 360) % 360).padStart(3, '0')}°` : 'N/A';
+  const vsNum = pos.vs_fpm != null && pos.vs_fpm !== '' ? Number(pos.vs_fpm) : NaN;
+  const vsTxt = Number.isFinite(vsNum) ? `${vsNum > 0 ? '+' : ''}${Math.round(vsNum)} fpm` : 'N/A';
   const squawk = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
   const trailPoints = (LIVE_MAP.trailCache[String(f.id)] || {}).points || [];
   if (f.id && (f.status === 'live' || f.status === 'completed' || t.off_utc || t.on_utc || t.in_utc)) {
@@ -8784,9 +8797,7 @@ function renderWatchFlightCard(f) {
     : null;
   const open = state.watchDropOpen || {};
   const statusLabel = STATUS_LABEL[f.status] || String(f.status || '');
-  const statusChip = f.status === 'cancelled'
-    ? '<span class="badge red">CANCELLED</span>'
-    : `<span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>${timingChip(f)}`;
+  const statusChip = statusTimingPill(f);
   return `
     <section class="fcard watch-live-card" data-card="watch-live">
       <div class="fr-top">
@@ -8809,12 +8820,6 @@ function renderWatchFlightCard(f) {
           <span>${esc(destCity)}</span><small>${esc(mapTzOffset(dTz, schedArrIso))}</small>
         </div>
       </div>
-      <div class="fr-times">
-        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, oTz))}</b><small>${esc(origC)} LT</small></div>
-        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dTz))}</b><small>${esc(destC)} LT</small></div>
-        <div><span>Actual</span><b style="color:${timeColor}">${esc(actualDep)}</b><small>${esc(origC)} LT</small></div>
-        <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(destC)} LT</small></div>
-      </div>
       <div class="fr-progress-wrap">
         <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
         <div class="fr-progress-meta">
@@ -8822,9 +8827,17 @@ function renderWatchFlightCard(f) {
           <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` · in ${esc(fmtFlightMinutes(remMin))}` : ''}</span>
         </div>
       </div>
+      <div class="fr-times">
+        <div><span>Scheduled</span><b>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
+        <div class="right"><span>Scheduled</span><b>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
+        <div><span>Actual</span><b>${esc(actualDep)}</b><small>${esc(frZone(origC))}</small></div>
+        <div class="right"><span>${esc(arrLabel)}</span><b>${esc(arrTime)}</b><small>${esc(frZone(destC))}</small></div>
+      </div>
       ${frDropHtml('data', 'Flight data', `<div class="fr-stats">
         <div><span>ALT</span><b>${esc(altTxt)}</b></div>
         <div><span>GS</span><b>${esc(gsTxt)}</b></div>
+        <div><span>HDG</span><b>${esc(hdgTxt)}</b></div>
+        <div><span>V/S</span><b>${esc(vsTxt)}</b></div>
         <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
       </div>`, open.data !== false)}
       ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), open.graph === true)}
@@ -10580,7 +10593,7 @@ function profileCardHtml() {
       <div class="id-card-inner">
         <div class="id-face id-front">
           <svg class="idf-deco" viewBox="0 0 520 330" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M226 -8 L548 -8 L548 204 C 432 170, 322 96, 226 -8 Z" fill="#cc0000"/>
+            <path d="M226 -8 L548 -8 L548 204 C 432 170, 322 96, 226 -8 Z" fill="#E60005"/>
             <path d="M312 -8 L548 -8 L548 128 C 472 102, 386 56, 312 -8 Z" fill="#990000" opacity="0.5"/>
           </svg>
           <header class="idf-head">
@@ -11817,7 +11830,7 @@ function bindEvents() {
     }
     const swatch = ev.target.closest('[data-pdf-color]');
     if (swatch && pdf) {
-      pdf.color = swatch.dataset.pdfColor || '#cc0000';
+      pdf.color = swatch.dataset.pdfColor || '#E60005';
       $$('[data-pdf-color]', ev.currentTarget).forEach((b) => b.classList.toggle('active', b === swatch));
       // Choosing a colour always returns to the pen.
       if (pdf.tool !== 'pen') setPdfTool('pen');
@@ -11926,7 +11939,7 @@ const LIVE_MAP = {
 // Same vector tile source and black flavour as the ElevateX public map (map.elevatex.app).
 const FLIGHT_MAP_TILE_URL = 'https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=c912aee6cdb088e7';
 const FLIGHT_MAP_ATTRIBUTION = '&copy; <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
-const LIVE_MAP_TIMING_COLORS = { on_time: '#6fb43c', early: '#4fb0ff', delayed: '#e39a1f', late: '#e60005' };
+const LIVE_MAP_TIMING_COLORS = { on_time: '#29CE1F', early: '#4fb0ff', delayed: '#ff7400', late: '#e60005' };
 const FLIGHT_MAP_ALT_STOPS = [
   [0, '#e60005'], [5000, '#f5a623'], [10000, '#f7e26b'], [18000, '#6fe08a'],
   [26000, '#4fb0ff'], [34000, '#7c6cff'], [42000, '#c26bff'],
@@ -13128,11 +13141,17 @@ function renderLiveMapSelected() {
   const depIso = f.filed_etd_utc || f.etd_utc || '';
   const schedArrIso = mapScheduledArrivalIso(f);
   const actualDepIso = track.off_utc || track.out_utc || '';
+  const inBlockIso = track.in_utc || '';
+  const hasActualArrival = Boolean(inBlockIso);
   const estIso = Number.isFinite(Number(fc.etaMs)) ? new Date(Number(fc.etaMs)).toISOString() : (f.eta_utc || '');
   const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
     ? `${fmtFlightMinutes(Math.max(0, (Date.now() - Date.parse(actualDepIso)) / 60000))} ago` : '';
-  const actualDep = mapHm(actualDepIso, oTz);
-  const estArr = mapHm(estIso, dTz);
+  const frTime = (iso, tz) => (!iso ? '--' : (isZuluMode() ? fmtZulu(iso) : mapHm(iso, tz)));
+  const frZone = (code) => (isZuluMode() ? 'UTC' : `${code} LT`);
+  const actualDep = frTime(actualDepIso, oTz);
+  const arrTimeIso = hasActualArrival ? inBlockIso : estIso;
+  const arrTime = frTime(arrTimeIso, dTz);
+  const arrLabel = hasActualArrival ? 'Actual' : 'Estimated';
   const gates = f.gates || {};
   const depGate = String(gates.departure || '').trim();
   const arrGate = String(gates.arrival || '').trim();
@@ -13144,6 +13163,10 @@ function renderLiveMapSelected() {
   const gsNum = gsRaw != null && gsRaw !== '' ? Number(gsRaw) : NaN;
   const gs = Number.isFinite(gsNum) ? gsNum : NaN;
   const gsTxt = Number.isFinite(gs) && gs >= 0 ? `${Math.round(gs)} kt` : 'N/A';
+  const hdgNum = pos.hdg != null && pos.hdg !== '' ? Number(pos.hdg) : NaN;
+  const hdgTxt = Number.isFinite(hdgNum) ? `${String(((Math.round(hdgNum) % 360) + 360) % 360).padStart(3, '0')}°` : 'N/A';
+  const vsNum = pos.vs_fpm != null && pos.vs_fpm !== '' ? Number(pos.vs_fpm) : NaN;
+  const vsTxt = Number.isFinite(vsNum) ? `${vsNum > 0 ? '+' : ''}${Math.round(vsNum)} fpm` : 'N/A';
   const squawk = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
   const origCity = String(o?.city || o?.name || '').toUpperCase();
   const destCity = String(d?.city || d?.name || '').toUpperCase();
@@ -13159,7 +13182,7 @@ function renderLiveMapSelected() {
         <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
         ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
       </div>
-      <div class="chip-row"><span class="chip ${esc(f.status)}">${esc(statusLabel)}</span>${timingChip(f)}</div>
+      <div class="chip-row">${statusTimingPill(f)}</div>
     </div>
     <div class="fr-sub"><span>${esc(flightAirlineLabel(f))}</span></div>
     ${mapPhotoHtml(ac)}
@@ -13174,12 +13197,6 @@ function renderLiveMapSelected() {
         <span>${esc(destCity)}</span><small>${esc(mapTzOffset(dTz, schedArrIso))}</small>
       </div>
     </div>
-    <div class="fr-times">
-      <div><span>Scheduled</span><b>${esc(mapHm(depIso, oTz))}</b><small>${esc(origC)} LT</small></div>
-      <div class="right"><span>Scheduled</span><b>${esc(mapHm(schedArrIso, dTz))}</b><small>${esc(destC)} LT</small></div>
-      <div><span>Actual</span><b class="${actualDep !== '--' ? 'ok' : ''}">${esc(actualDep)}</b><small>${esc(origC)} LT</small></div>
-      <div class="right"><span>Estimated</span><b class="ok">${esc(estArr)}</b><small>${esc(destC)} LT</small></div>
-    </div>
     <div class="fr-progress-wrap">
       <div class="fr-progress-track"><span style="width:${progress.toFixed(1)}%"></span><i style="left:${progress.toFixed(1)}%">${frPlaneSvg()}</i></div>
       <div class="fr-progress-meta">
@@ -13187,9 +13204,17 @@ function renderLiveMapSelected() {
         <span>${Number.isFinite(remainingNm) ? `${Math.round(remainingNm).toLocaleString('en-US')} NM remaining` : ''}${Number.isFinite(remMin) ? ` \u00b7 in ${esc(fmtFlightMinutes(remMin))}` : ''}</span>
       </div>
     </div>
+    <div class="fr-times">
+      <div><span>Scheduled</span><b>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
+      <div class="right"><span>Scheduled</span><b>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
+      <div><span>Actual</span><b>${esc(actualDep)}</b><small>${esc(frZone(origC))}</small></div>
+      <div class="right"><span>${esc(arrLabel)}</span><b>${esc(arrTime)}</b><small>${esc(frZone(destC))}</small></div>
+    </div>
     ${frDropHtml('data', 'Flight data', `<div class="fr-stats">
       <div><span>ALT</span><b>${esc(altTxt)}</b></div>
       <div><span>GS</span><b>${esc(gsTxt)}</b></div>
+      <div><span>HDG</span><b>${esc(hdgTxt)}</b></div>
+      <div><span>V/S</span><b>${esc(vsTxt)}</b></div>
       <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
     </div>`, LIVE_MAP.dropOpen?.data !== false)}
     ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), LIVE_MAP.dropOpen?.graph === true)}

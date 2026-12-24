@@ -63,12 +63,12 @@
   --blue-soft: #e8f5fc;
   --blue-line: #bed9e8;
   --focus: #0968f6;
-  --green: #477c00;
-  --green-ink: #3a6500;
+  --green: #29CE1F;
+  --green-ink: #29CE1F;
   --green-soft: #f2f5ee;
   --green-line: #cbd9b3;
-  --amber: #a35c00;
-  --amber-ink: #7a4700;
+  --amber: #ff7400;
+  --amber-ink: #ff7400;
   --amber-soft: #fef3d8;
   --amber-line: #ecd08c;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", "JetBrains Mono", Consolas, monospace;
@@ -107,12 +107,12 @@
   --blue-soft: #14242f;
   --blue-line: #2b485c;
   --focus: #4c94ff;
-  --green: #7cc242;
-  --green-ink: #96d466;
+  --green: #29CE1F;
+  --green-ink: #29CE1F;
   --green-soft: #18240f;
   --green-line: #36501f;
-  --amber: #dfa135;
-  --amber-ink: #efbc5c;
+  --amber: #ff7400;
+  --amber-ink: #ff7400;
   --amber-soft: #2e2411;
   --amber-line: #5a4219;
   --surface: #1b1c1f;
@@ -959,13 +959,13 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
 }
 .leg.timing-on-time {
-  --tone: #4f8500;
+  --tone: #29CE1F;
   --tone-line: #c9d9ad;
   --tone-soft: rgba(71, 124, 0, 0.06);
   --tone-ring: rgba(71, 124, 0, 0.18);
 }
 .leg.timing-delayed {
-  --tone: #b36a00;
+  --tone: #ff7400;
   --tone-line: #e8c17a;
   --tone-soft: rgba(179, 106, 0, 0.07);
   --tone-ring: rgba(179, 106, 0, 0.2);
@@ -1365,7 +1365,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .cd-hero.has-photo .watch-cd { padding-bottom: 21px; }
 .watch-cd {
   /* Timing colour is the border only (green on time, orange delayed, red late). */
-  --cd-color: #6fb43c;
+  --cd-color: #29CE1F;
   --cd-accent: #e4efd2;
   position: relative;
   z-index: 2;
@@ -1380,12 +1380,12 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
   color: #fff;
   box-shadow: none;
 }
-.watch-cd.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; }
-.watch-cd.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; }
+.watch-cd.timing-on-time { --cd-color: #29CE1F; --cd-accent: #e4efd2; }
+.watch-cd.timing-delayed { --cd-color: #ff7400; --cd-accent: #ffe9bf; }
 .watch-cd.timing-late { --cd-color: #e60005; --cd-accent: #f7d2cc; }
-.cd-hero.timing-on-time { --cd-color: #6fb43c; --cd-accent: #e4efd2; --cd-end: #345c00; }
+.cd-hero.timing-on-time { --cd-color: #29CE1F; --cd-accent: #e4efd2; --cd-end: #345c00; }
 .cd-hero.timing-early { --cd-color: #4fb0ff; --cd-accent: #d7ecff; --cd-end: #1b4f82; }
-.cd-hero.timing-delayed { --cd-color: #e39a1f; --cd-accent: #ffe9bf; --cd-end: var(--amber-ink); }
+.cd-hero.timing-delayed { --cd-color: #ff7400; --cd-accent: #ffe9bf; --cd-end: var(--amber-ink); }
 .cd-hero.timing-late { --cd-color: #e60005; --cd-accent: #f7d2cc; --cd-end: #800000; }
 /* No aircraft photo: dark card with the timing colour as the outline only. */
 .cd-hero:not(.has-photo) .watch-cd { background: #0b0e14; }
@@ -1400,7 +1400,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 .cd-hero.cd-wide.has-photo {
   display: block;
   min-height: 196px;
-  border: 3px solid var(--cd-color, #6fb43c);
+  border: 3px solid var(--cd-color, #29CE1F);
   background: #0b0e14;
 }
 .cd-hero.cd-wide.has-photo .cd-hero-bg {
@@ -1850,9 +1850,9 @@ details[open] > summary .drop-chev {
   font-weight: 700;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  color: var(--amber, #e39a1f);
+  color: var(--amber, #ff7400);
 }
-.svc-gsx.done { border-color: rgba(111, 180, 60, 0.5); color: var(--green, #6fb43c); }
+.svc-gsx.done { border-color: rgba(111, 180, 60, 0.5); color: var(--green, #29CE1F); }
 .ops-facts.single { grid-template-columns: minmax(0, 1fr); }
 .ops-facts {
   display: grid;
@@ -5763,8 +5763,8 @@ body { padding-bottom: 50px; }
 @media (max-width: 680px) { .map-stage { height: 360px; } .map-controls { justify-content: flex-start; } .map-legend { display: none; } }
 
 /* ================= v0.5.1: flight map tweaks (our flights only) ================= */
-.map-dot.src-ok { background: #6fb43c; }
-.map-dot.src-delayed { background: #e39a1f; }
+.map-dot.src-ok { background: #29CE1F; }
+.map-dot.src-delayed { background: #ff7400; }
 .map-dot.src-late { background: #e60005; }
 .map-progress-bar span { background: var(--map-progress, var(--red)); }
 .map-sel-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
@@ -5789,7 +5789,7 @@ body { padding-bottom: 50px; }
 .fmap-icon { background: transparent; border: 0; }
 .fmap-plane { display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9)); }
 .fmap-plane svg { display: block; overflow: visible; }
-.fmap-plane path { fill: var(--fm-color, #6fb43c); stroke: rgba(4, 9, 14, 0.9); stroke-width: 1.5; stroke-linejoin: round; }
+.fmap-plane path { fill: var(--fm-color, #29CE1F); stroke: rgba(4, 9, 14, 0.9); stroke-width: 1.5; stroke-linejoin: round; }
 .fmap-plane.is-selected path { stroke: #ffffff; stroke-width: 1.7; }
 .fmap-plane.fmap-completed { opacity: 0.78; }
 .fmap-plane.fmap-live path { stroke: rgba(4, 9, 14, 0.98); stroke-width: 1.7; }
@@ -6034,7 +6034,7 @@ body { padding-bottom: 50px; }
   font-weight: 700;
   line-height: 1.3;
 }
-.ofp-import-status.ok { border-color: rgba(111, 180, 60, 0.55); color: var(--green, #6fb43c); background: var(--green-soft, var(--panel-2)); }
+.ofp-import-status.ok { border-color: rgba(111, 180, 60, 0.55); color: var(--green, #29CE1F); background: var(--green-soft, var(--panel-2)); }
 .ofp-import-status.error { border-color: var(--red-line, rgba(204, 0, 0, 0.55)); color: var(--red-dark); background: var(--red-tint, var(--panel-2)); }
 .gate-carry-note { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); }
 .mf-route-card .fcard-head { flex-wrap: wrap; }
@@ -6059,14 +6059,14 @@ body { padding-bottom: 50px; }
   stroke-width: 0.9;
 }
 /* Left bar on My schedule / Today's flight rows follows the timing colour coding. */
-.ms-row.timing-on-time, .today-row.timing-on-time { border-left-color: #6fb43c; }
+.ms-row.timing-on-time, .today-row.timing-on-time { border-left-color: #29CE1F; }
 .ms-row.timing-early, .today-row.timing-early { border-left-color: #4fb0ff; }
-.ms-row.timing-delayed, .today-row.timing-delayed { border-left-color: #e39a1f; }
+.ms-row.timing-delayed, .today-row.timing-delayed { border-left-color: #ff7400; }
 .ms-row.timing-late, .today-row.timing-late { border-left-color: #e60005; }
 .ms-row.cancelled { border-left-color: var(--red); }
-.ms-row.live.timing-on-time { border-left-color: #6fb43c; }
+.ms-row.live.timing-on-time { border-left-color: #29CE1F; }
 .ms-row.live.timing-early { border-left-color: #4fb0ff; }
-.ms-row.live.timing-delayed { border-left-color: #e39a1f; }
+.ms-row.live.timing-delayed { border-left-color: #ff7400; }
 .ms-row.live.timing-late { border-left-color: #e60005; }
 /* Manual flight planning panel is a collapsible dropdown. */
 .file-panel > summary.panel-head {
@@ -6150,7 +6150,7 @@ body { padding-bottom: 50px; }
 }
 .mobile-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 6px 0 8px; }
 #mobile-pair-status.ok { color: var(--green, #2e8b3d); }
-#mobile-pair-status.error { color: var(--red, #cc0000); }
+#mobile-pair-status.error { color: var(--red, #E60005); }
 
 /* Turnaround / full stop prompt + full-stop turnaround card */
 .turn-choice-card { width: min(520px, 100%); }
@@ -6375,7 +6375,7 @@ body { padding-bottom: 50px; }
 .fleet-map-marker svg { width: 14px; height: 14px; display: block; }
 .fleet-map-marker.live { border-color: rgba(229,72,77,.8); }
 .fleet-map-marker.live svg { fill: #e60005; }
-.fleet-map-marker.ground svg { fill: #6fb43c; }
+.fleet-map-marker.ground svg { fill: #29CE1F; }
 .fleet-map-marker.scheduled svg { fill: #4fb0ff; }
 .fleet-map-side { display: flex; flex-direction: column; gap: 7px; max-height: 560px; overflow-y: auto; padding-right: 2px; }
 .fleet-map-side-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 2px 4px; }
@@ -6480,14 +6480,14 @@ body { padding-bottom: 50px; }
 .rc-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 2px 0 4px; font-size: 10.5px; color: var(--ink-2); }
 .rc-dot { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; }
 .rc-dot-alt { background: #4fb0ff; }
-.rc-dot-gs { background: #7cc242; }
+.rc-dot-gs { background: #29CE1F; }
 .recap-chart { display: block; width: 100%; height: auto; max-height: 380px; overflow: visible; }
 .rc-grid { stroke: var(--line); stroke-width: 1; }
 .rc-axis-text { font-family: var(--mono); font-size: 9px; fill: var(--muted); }
 .rc-axis-title { font-family: var(--sans); font-size: 9px; font-weight: 800; letter-spacing: 0.08em; fill: var(--muted-2); }
 .rc-alt-area { fill: rgba(79, 176, 255, 0.12); stroke: none; }
 .rc-alt-line { fill: none; stroke: #4fb0ff; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.rc-gs-line { fill: none; stroke: #7cc242; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.rc-gs-line { fill: none; stroke: #29CE1F; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 @media (max-width: 860px) {
   .recap-sections { grid-template-columns: minmax(0, 1fr); }
   .recap-times { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
@@ -6620,7 +6620,7 @@ body { padding-bottom: 50px; }
 .fr-more-ico svg { display: block; width: 11px; height: 11px; fill: #06121c; }
 .fr-ap span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 700; letter-spacing: .06em; color: var(--muted); }
 .fr-ap small { font-size: 9px; color: var(--muted); opacity: .8; }
-.fr-ap-plane { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-2, var(--panel-2, rgba(255,255,255,.06))); color: #e39a1f; font-size: 17px; line-height: 1; }
+.fr-ap-plane { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-2, var(--panel-2, rgba(255,255,255,.06))); color: #ff7400; font-size: 17px; line-height: 1; }
 .fr-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 6px 0 10px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .fr-times > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 7px 8px; border-bottom: 1px solid var(--line); }
 .fr-times > div:nth-child(odd) { padding-left: 0; }
@@ -6629,7 +6629,7 @@ body { padding-bottom: 50px; }
 .fr-times > div:nth-child(n+3) { border-bottom: 0; }
 .fr-times span { font-size: 8.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .fr-times b { font-family: var(--mono, Consolas, monospace); font-size: 16px; font-weight: 800; color: var(--ink); }
-.fr-times b.ok { color: var(--green-ink, var(--green, #6fb43c)); }
+.fr-times b.ok { color: var(--green-ink, var(--green, #29CE1F)); }
 .fr-times small { font-size: 8.5px; color: var(--muted); opacity: .78; }
 .fr-progress-wrap { margin: 2px 0 10px; }
 .fr-progress-track { position: relative; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .12); }
@@ -6671,7 +6671,7 @@ body { padding-bottom: 50px; }
   --surface: #10151d;
   --surface-2: #161d28;
   --panel-2: #161d28;
-  --green: #6fb43c;
+  --green: #29CE1F;
   --green-ink: #9bd46a;
   --red: #e60005;
   color: var(--ink);
@@ -6702,13 +6702,13 @@ body { padding-bottom: 50px; }
 .fr-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .fg-dot { display: inline-block; width: 12px; height: 2px; border-radius: 1px; }
 .fg-dot-alt { background: #4fb0ff; }
-.fg-dot-gs { background: #6fb43c; }
+.fg-dot-gs { background: #29CE1F; }
 .fr-graph-svg { display: block; width: 100%; height: auto; overflow: visible; }
 .fg-grid { stroke: var(--line); stroke-width: 1; }
 .fg-text { font-family: var(--mono, Consolas, monospace); font-size: 8px; fill: var(--muted); }
 .fg-area { fill: rgba(79, 176, 255, .12); stroke: none; }
 .fg-alt-line { fill: none; stroke: #4fb0ff; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
-.fg-gs-line { fill: none; stroke: #6fb43c; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.fg-gs-line { fill: none; stroke: #29CE1F; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 .fr-graph-empty { padding: 10px 0 4px; font-size: 11px; color: var(--muted); }
 
 
@@ -7135,3 +7135,75 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .flt-code { color: #e60005; font-weight: inherit; }
 .flt-num { color: #ffffff; font-weight: inherit; }
 :root[data-theme="light"] .flt-num { color: var(--ink); }
+
+
+/* ---------- v0.15.57: flight card times/gates, pill status, flat weather, strip borders & dots ---------- */
+:root, :root[data-theme="dark"], :root[data-theme="light"] {
+  --green: #29CE1F;
+  --green-ink: #29CE1F;
+  --amber: #ff7400;
+  --amber-ink: #ff7400;
+  --red: #E60005;
+}
+/* Flight card: times stay white/ink, larger; gates larger white; route closer to centre */
+.fr-route { max-width: 560px; width: 100%; margin: 10px auto 8px; }
+.fr-gate {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+:root[data-theme="light"] .fr-gate { color: var(--ink); }
+.fr-times { margin: 6px 0 12px; }
+.fr-times > div { padding: 9px 10px; }
+.fr-times span { font-size: 9px; }
+.fr-times b, .fr-times b.ok { color: var(--ink) !important; font-size: 21px; font-weight: 800; }
+.fr-times small { font-size: 9px; opacity: .82; }
+.fr-ap-plane { color: #ff7400; }
+/* Status + timing pill stays oval and cycles together */
+.st-pill { border-radius: 999px !important; padding: 5px 12px; }
+/* Weather details: no bubbles / boxes */
+.wx-detail {
+  padding: 6px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.wx-raw {
+  padding: 4px 0;
+  border-left: 0;
+  border-radius: 0;
+  background: transparent;
+}
+/* Flight data strip: 5 cells */
+.fr-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 720px) { .fr-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* Flight strips: timing colour only on the left border, flat background, white/black endpoint dots */
+.leg {
+  background: var(--surface) !important;
+  border-color: var(--line) !important;
+  border-left: 4px solid var(--tone) !important;
+  transition: box-shadow 0.12s ease, background 0.12s ease;
+}
+.leg:hover, .leg.selected {
+  border-color: var(--line) !important;
+  border-left-color: var(--tone) !important;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.leg.timing-on-time { --tone: #29CE1F; }
+.leg.timing-delayed { --tone: #ff7400; }
+.leg.timing-late { --tone: #E60005; }
+:root { --lp-dot-color: #ffffff; }
+:root[data-theme="light"] { --lp-dot-color: #000000; }
+.leg-progress .lp-dot,
+.leg-progress .lp-start,
+.leg-progress .lp-end,
+.leg-progress.done .lp-start,
+.leg-progress.done .lp-end {
+  background: var(--lp-dot-color) !important;
+  border-color: var(--lp-dot-color) !important;
+}

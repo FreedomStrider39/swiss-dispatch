@@ -1068,7 +1068,7 @@
     }
   }
   // ---------- timing-coloured, smoothly animated progress bars ----------
-  const TIMING_COLORS = { on_time: '#6fb43c', early: '#4fb0ff', delayed: '#e39a1f', late: '#e60005' };
+  const TIMING_COLORS = { on_time: '#29CE1F', early: '#4fb0ff', delayed: '#ff7400', late: '#e60005' };
   function timingColor(code) { return TIMING_COLORS[String(code || 'on_time')] || TIMING_COLORS.on_time; }
   function timingColorStops(f, pct) {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
