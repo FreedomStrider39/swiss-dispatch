@@ -359,16 +359,18 @@ def _assets(tracker: str = "elevatex") -> dict:
 
 
 IDLE_LINES = (
-    "Having a coffee in the Business Class lounge",
-    "Flight planning the next sector",
-    "Searching for my passport",
-    "Reviewing the OFP one more time",
-    "Waiting for the next dispatch release",
-    "Briefing the crew at the gate",
-    "Chasing the perfect departure",
-    "Keeping the SWISS fleet on schedule",
-    "Checking the weather at LSZH",
-    "Polishing the pilot wings",
+    "Walking around the terminal",
+    "Having a coffee by the window",
+    "Enjoying a hot chocolate",
+    "Watching planes take off",
+    "Plane spotting from the lounge",
+    "Browsing the duty free",
+    "Finding a quiet seat in departures",
+    "Admiring the aircraft on stand",
+    "People-watching in the terminal",
+    "Stretching my legs before the next gate",
+    "Checking out the view from the observation deck",
+    "Taking a slow stroll past the gates",
 )
 
 
@@ -447,7 +449,7 @@ def idle_activity(now_ms: float | None = None, flights: list[dict] | None = None
     # Between flights: put something lively on BOTH lines instead of repeating the app name.
     idx = int(now_ms // 45000) % len(IDLE_LINES)
     local_hm = datetime.now().strftime("%H:%M")
-    details = f"Between flights ? {config.HOME_AIRPORT} ? {local_hm} LT"
+    details = f"At the terminal ? {config.HOME_AIRPORT} ? {local_hm} LT"
     return {
         "details": _clip(details),
         "state": _clip(IDLE_LINES[idx]),

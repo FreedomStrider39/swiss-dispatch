@@ -79,7 +79,7 @@ def test_discord_live_activity_elevatex_style():
 def test_discord_idle_lines_rotate_when_no_live_flight():
     a = idle_activity(0)
     b = idle_activity(45000)
-    assert a["details"].startswith("Between flights ? LSZH ?")
+    assert a["details"].startswith("At the terminal ? LSZH ?")
     assert a["state"] == IDLE_LINES[0]
     assert b["state"] == IDLE_LINES[1]
     upcoming = {**_live_flight(), "status": "upcoming", "track": {"status": "scheduled", "source": "volanta"}}
