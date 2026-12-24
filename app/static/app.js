@@ -10713,21 +10713,21 @@ async function refreshMeta() {
 }
 
 async function loadMobileInfo() {
-  const codeEl = $('#mobile-pair-code');
-  const linkEl = $('#mobile-pair-link');
   const statusEl = $('#mobile-pair-status');
-  if (!codeEl || !statusEl) return;
+  if (!statusEl) return;
   try {
     const info = await api('/api/mobile/info');
-    codeEl.textContent = info.token || 'N/A';
-    if (linkEl) linkEl.href = info.pwa_url || '#';
+    const qrEl = $('#mobile-pair-qr');
+    if (qrEl) qrEl.src = `/api/mobile/qr?t=${Date.now()}`;
     const parts = [];
     parts.push(info.configured
-      ? `Relay configured · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
-      : 'Relay not configured: sign in to your pilot profile (or add SUPABASE_SERVICE_ROLE_KEY to .env)');
+      ? (info.auto_account
+        ? `Relay configured · automatic connect with your pilot account · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
+        : `Relay configured · scan the QR code with the phone app · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`)
+      : 'Relay not configured: add SUPABASE_URL and SUPABASE_ANON_KEY in .env');
     if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
     if (info.last_event) parts.push(info.last_event);
-    if (info.last_error) parts.push(`error: ${info.last_error}`);
+    if (info.last_error) parts.push(`error: ${info.last_error}${String(info.last_error).includes("403") || String(info.last_error).includes("permission") ? " (run supabase/schema.sql for the mobile relay policies)" : ""}`);
     statusEl.textContent = parts.join(' · ');
     statusEl.classList.toggle('error', !info.configured || Boolean(info.last_error));
   } catch (e) {
@@ -12326,15 +12326,6 @@ function bindEvents() {
   });
 
   $('#settings-open').addEventListener('click', openSettings);
-  $('#mobile-copy-link')?.addEventListener('click', async () => {
-    const code = ($('#mobile-pair-code')?.textContent || '').trim();
-    try {
-      await navigator.clipboard.writeText(code);
-      toast('Pairing code copied', 'ok');
-    } catch {
-      toast('Could not copy the code - select it manually', 'error');
-    }
-  });
   $('#mobile-test-push')?.addEventListener('click', async () => {
     const statusEl = $('#mobile-pair-status');
     try {

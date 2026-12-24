@@ -141,4 +141,15 @@ grant select, insert, update, delete on public.profiles to authenticated;
 grant select, insert, update, delete on public.aircraft to authenticated;
 grant select, insert, update, delete on public.flights to authenticated;
 grant select, insert, update, delete on public.flight_events to authenticated;
+
+-- Mobile companion relay: the desktop can publish its live snapshot and the phone can
+-- read it using the public anon key even if the desktop is not signed in. Only the
+-- mobile_* mailbox rows are exposed; flight event history stays authenticated-only.
+drop policy if exists "mobile relay anon read" on public.flight_events;
+create policy "mobile relay anon read" on public.flight_events
+  for select to anon using (kind like 'mobile_%');
+drop policy if exists "mobile relay anon write" on public.flight_events;
+create policy "mobile relay anon write" on public.flight_events
+  for all to anon using (kind like 'mobile_%') with check (kind like 'mobile_%');
+grant select, insert, update, delete on public.flight_events to anon;
 grant usage, select on all sequences in schema public to authenticated;

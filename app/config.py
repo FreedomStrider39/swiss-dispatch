@@ -32,6 +32,10 @@ def _load_dotenv(path: Path) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
+        # Empty lines from a copied .env.example must not override built-in defaults
+        # (e.g. SUPABASE_URL / SUPABASE_ANON_KEY) or disable the cloud/mobile relay.
+        if not value:
+            continue
         os.environ.setdefault(key, value)
 
 

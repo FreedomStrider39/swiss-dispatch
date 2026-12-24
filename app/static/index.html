@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1577" />
+  <link rel="stylesheet" href="/static/style.css?v=1579" />
 </head>
 <body>
   <header class="topbar">
@@ -585,25 +585,15 @@
           <legend>Mobile companion · App</legend>
           <small class="muted">Use the SWISS Dispatch phone app to monitor your flights and schedule, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. It uses your Supabase account and syncs through the relay while Dispatch is running.</small>
           <div class="mobile-qr-row">
+            <img id="mobile-pair-qr" class="mobile-qr" src="/api/mobile/qr" alt="SWISS Dispatch mobile pairing QR code" width="132" height="132" />
             <div class="mobile-qr-text">
-              <span class="label-text">Connect manually</span>
-              <small class="muted">Open the SWISS Dispatch phone app &rarr; <b>Pair your phone</b> and type the pairing code below. All letters are uppercase; spaces and dashes are ignored.</small>
-            </div>
-          </div>
-          <div class="mobile-pair-grid">
-            <div>
-              <span class="label-text">Pairing code</span>
-              <code id="mobile-pair-code" class="mobile-pair-code">…</code>
-            </div>
-            <div>
-              <span class="label-text">Mobile app link</span>
-              <a id="mobile-pair-link" class="mobile-pair-link" href="#" target="_blank" rel="noopener">Open mobile companion ↗</a>
+              <span class="label-text">Scan QR to connect</span>
+              <small class="muted">Open the SWISS Dispatch phone app &rarr; <b>Pair your phone</b> &rarr; <b>Open camera &amp; scan QR code</b>, then point it at this QR code. If the phone is signed into the same pilot account as this desktop it also connects automatically without scanning.</small>
             </div>
           </div>
           <div class="mobile-actions">
-            <button type="button" id="mobile-copy-link" class="btn tiny ghost">Copy pairing code</button>
+            <button type="button" id="mobile-reset-pair" class="btn tiny ghost">Refresh QR code</button>
             <button type="button" id="mobile-test-push" class="btn tiny ghost">Send test notification</button>
-            <button type="button" id="mobile-reset-pair" class="btn tiny ghost danger">New pairing code</button>
           </div>
           <small id="mobile-pair-status" class="muted">Loading mobile companion status…</small>
         </fieldset>
@@ -756,6 +746,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1577"></script>
+  <script src="/static/app.js?v=1579"></script>
 </body>
 </html>

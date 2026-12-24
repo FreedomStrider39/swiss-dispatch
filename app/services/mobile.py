@@ -93,9 +93,9 @@ def _set_relay_auth(apikey: str, bearer: str) -> None:
 def relay_configured(conn=None) -> bool:
     """True when the phone relay can authenticate.
 
-    Uses the service_role key when present (from .env) or falls back to the signed-in
-    pilot's Supabase access token, so the companion works on any pilot's install without
-    needing a secret service key in a local .env file.
+    Priority: service_role key (if configured), then the signed-in pilot's Supabase
+    access token, then the public anon relay key (requires the mobile_* RLS policies
+    from supabase/schema.sql).
     """
     if not (config.SUPABASE_URL and config.SUPABASE_ANON_KEY):
         return False
@@ -103,10 +103,11 @@ def relay_configured(conn=None) -> bool:
         return True
     if conn is not None:
         try:
-            return cloud_service.authenticated(conn)
+            if cloud_service.authenticated(conn):
+                return True
         except Exception:  # noqa: BLE001
-            return False
-    return False
+            pass
+    return True
 
 
 def enabled() -> bool:
@@ -196,12 +197,31 @@ def ensure_vapid(conn) -> tuple[str, str]:
     return private_pem, public_b64
 
 
+def relay_token(conn) -> str:
+    """Relay key shared with the phone.
+
+    When the desktop is signed in, the pilot's Supabase user id is used: the phone is
+    signed into the same account, so it finds this desktop automatically without any
+    QR code or manual code. Otherwise the manual pairing code is used.
+    """
+    try:
+        user = cloud_service.current_user(conn) or {}
+        uid = str(user.get("id") or "").strip()
+        if uid:
+            return uid
+    except Exception:  # noqa: BLE001
+        pass
+    return get_pair_token(conn)
+
+
 def pairing_info(conn) -> dict:
-    token = get_pair_token(conn)
+    token = relay_token(conn)
+    auto_account = bool(str((cloud_service.current_user(conn) or {}).get("id") or "").strip())
     _, public_b64 = ensure_vapid(conn)
     return {
         "configured": relay_configured(conn),
         "token": token,
+        "auto_account": auto_account,
         "pwa_url": f"{PWA_URL}#pair={token}",
         "vapid_public_key": public_b64,
         "devices": int(_runtime.get("devices") or 0),
@@ -2648,17 +2668,23 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     if config.SUPABASE_SERVICE_ROLE_KEY:
         _set_relay_auth(config.SUPABASE_ANON_KEY, config.SUPABASE_SERVICE_ROLE_KEY)
     else:
+        relay_token = ""
         try:
             with session() as auth_conn:
-                if not cloud_service.authenticated(auth_conn):
-                    _runtime["last_error"] = "Sign in to your pilot profile to enable the phone relay."
-                    return
-                relay_token = cloud_service._ensure_token(auth_conn)
-                auth_conn.commit()
+                if cloud_service.authenticated(auth_conn):
+                    try:
+                        relay_token = cloud_service._ensure_token(auth_conn)
+                        auth_conn.commit()
+                    except Exception:  # noqa: BLE001 - expired login can still use anon relay
+                        relay_token = ""
+        except Exception:  # noqa: BLE001
+            relay_token = ""
+        if relay_token:
             _set_relay_auth(config.SUPABASE_ANON_KEY, relay_token)
-        except Exception as exc:  # noqa: BLE001
-            _runtime["last_error"] = f"Relay sign-in expired: {exc}"[:240]
-            return
+        else:
+            # Anonymous mobile relay fallback: works without desktop sign-in when the
+            # mobile relay RLS policies from supabase/schema.sql are installed.
+            _set_relay_auth(config.SUPABASE_ANON_KEY, config.SUPABASE_ANON_KEY)
     gsx_data = None
     # Keep the shared fleet current even while the desktop window is minimised/suspended:
     # the mobile snapshot is built from the local SQLite cache, so pull cloud flights here.
@@ -2681,7 +2707,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     except Exception as exc:  # noqa: BLE001 - phone sync stays best effort
         _runtime["cloud_pull_error"] = f"{type(exc).__name__}: {exc}"[:200]
     with session() as conn:
-        token = get_pair_token(conn)
+        token = relay_token(conn)
         private_pem, _ = ensure_vapid(conn)
         tracker_events: list[dict] = []
         try:

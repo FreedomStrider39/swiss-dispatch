@@ -647,10 +647,15 @@
   }
   function pairCodeCandidates() {
     const raw = String(state.pair || '').trim();
-    if (!raw) return [];
-    const upper = raw.toUpperCase();
-    const clean = upper.replace(/[^A-Z0-9]/g, '');
-    return [...new Set([raw, upper, clean].filter(Boolean))];
+    const list = [];
+    const uid = ownUid ? String(ownUid() || '').trim() : '';
+    if (uid) list.push(uid, uid.toLowerCase());
+    if (raw) {
+      const upper = raw.toUpperCase();
+      const clean = upper.replace(/[^A-Z0-9]/g, '');
+      list.push(raw, upper, clean);
+    }
+    return [...new Set(list.filter(Boolean))];
   }
   async function fetchSnapshot() {
     for (const token of pairCodeCandidates()) {
@@ -676,7 +681,7 @@
     } catch { return String(Date.now()); }
   }
   async function pollState({ quiet = false } = {}) {
-    if (!state.session || !state.pair) return null;
+    if (!state.session || (!state.pair && !ownUid())) return null;
     if (state.polling) return null;
     state.polling = true;
     try {
@@ -3591,7 +3596,7 @@ function mapCardHtml(f) {
       }
     });
 
-    // Pair form (manual uppercase pairing code). QR camera scanner removed.
+    // QR camera scanner only (manual code entry removed).
     $('#pair-scan-btn')?.addEventListener('click', () => {
       const status = $('#pair-scan-status');
       if (state.pairScanStream) {
@@ -3600,10 +3605,6 @@ function mapCardHtml(f) {
       } else {
         startPairScanner();
       }
-    });
-    $('#pair-form').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      await pairWithCode($('#pair-code').value);
     });
     $('#pair-signout').addEventListener('click', signOut);
 
@@ -3731,18 +3732,28 @@ function mapCardHtml(f) {
 
   async function startAfterAuth() {
     if (!state.session) { showScreen('auth'); return; }
-    if (sessionStorage.getItem('lx_just_signed_in') !== '1') {
-      // On a fresh page load with an existing session, still check pairing.
-    }
-    if (!state.pair) {
-      showScreen('pair');
-      $('#pair-code').value = '';
-      return;
-    }
     showScreen('app');
-    $('#view').innerHTML = '<div class="card empty-card">Connecting to SWISS Dispatch…</div>';
-    await pollState();
-    // Keep retrying even if the desktop has not published its first state yet.
+    $('#view').innerHTML = '<div class="card empty-card"><b>Connecting to your desktop…</b><br><span class="small">Using your signed-in pilot account</span></div>';
+    // Automatic pairing: both devices are signed into the same pilot account, so the
+    // desktop state row is keyed by that account id. No QR / manual code needed.
+    let snap = null;
+    if (!state.pair) {
+      for (let i = 0; i < 8; i += 1) {
+        snap = await pollState().catch(() => null);
+        if (snap) break;
+        await sleep(750);
+      }
+      if (!snap) {
+        showScreen('pair');
+        const err = $('#pair-error');
+        if (err) err.textContent = 'No live state found for your pilot account yet. Tap "Open camera & scan QR code" and scan the QR code in desktop Settings → Mobile companion.';
+        return;
+      }
+    } else {
+      await pollState();
+    }
+    try { if (state.pair) localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
+    syncNativeBridge();
     startPolling();
     render();
   }

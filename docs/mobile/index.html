@@ -104,14 +104,11 @@
           <h1>Pair your phone</h1>
         </div>
       </div>
-      <p class="lede">Open <b>Settings &rarr; Mobile companion</b> in the desktop app, then type the 8-character pairing code shown there.</p>
-      <form id="pair-form" class="panel" autocomplete="off">
-        <label>Pairing code
-          <input id="pair-code" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" maxlength="12" spellcheck="false" required placeholder="e.g. K7M2PQ9X" style="text-transform:uppercase;letter-spacing:.12em" />
-        </label>
-        <button type="submit" class="btn ghost block">Pair with code</button>
-        <p id="pair-error" class="form-error" role="alert"></p>
-      </form>
+      <p class="lede">Open <b>Settings &rarr; Mobile companion</b> in the desktop app, then scan the QR code shown there. If you are signed into the same pilot account on both devices, the app also connects automatically.</p>
+      <button type="button" id="pair-scan-btn" class="btn primary block">Open camera &amp; scan QR code</button>
+      <video id="pair-scan-video" class="pair-scan-video hidden" playsinline muted autoplay aria-label="QR code camera scanner"></video>
+      <p id="pair-scan-status" class="pair-scan-status" role="status"></p>
+      <p id="pair-error" class="form-error" role="alert"></p>
       <button type="button" id="pair-signout" class="link-btn">Use another pilot account</button>
       <p class="fineprint">The pairing code only identifies which desktop's live feed to read; all data stays protected by your pilot login.</p>
     </div>
@@ -211,6 +208,7 @@
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/jsQR.js"></script>
   <script src="config.js"></script>
   <script src="app.js"></script>
 </body>
