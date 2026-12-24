@@ -71,3 +71,12 @@ def test_discord_bridge_helper_requires_port_and_token():
     client = DiscordIPC("123")
     assert client.allow_bridge is True
     assert DiscordIPC("123", allow_bridge=False).allow_bridge is False
+
+
+def test_update_check_button_has_long_timeout_and_visible_feedback():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "timeout: 240000" in js
+    assert "waitForUpdateIdle" in js
+    assert "Up to date (v${data.current" in js
+    assert "toast(`SWISS Dispatch is up to date" in js
+    assert "Checking..." in js

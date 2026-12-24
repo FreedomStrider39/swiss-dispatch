@@ -10396,17 +10396,30 @@ function renderUpdatePill() {
   }
 }
 
-async function refreshUpdateStatus(force = false) {
+async function refreshUpdateStatus(force = false, options = {}) {
   try {
+    const timeout = Number(options.timeout) > 0 ? Number(options.timeout) : 30000;
     const data = force
-      ? await api('/api/update/check', { method: 'POST' })
-      : await api('/api/update');
+      ? await api('/api/update/check', { method: 'POST', timeout })
+      : await api('/api/update', { timeout: Math.min(timeout, 15000) });
     state.update = data;
     renderUpdatePill();
     return data;
   } catch (e) {
     return null;   // updates are best-effort; never disturb the app
   }
+}
+
+async function waitForUpdateIdle(maxMs = 240000) {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    const cur = state.update;
+    if (cur && !cur.checking && !cur.downloading) return cur;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const next = await refreshUpdateStatus(false);
+    if (!next) return null;
+  }
+  return state.update || null;
 }
 
 async function installUpdate() {
@@ -10548,7 +10561,8 @@ async function openSettings() {
   status.classList.remove('error');
   modal.classList.remove('hidden');
   refreshUpdateStatus().then((u) => {
-    if (!updateStatus || !u || $('#settings-modal').classList.contains('hidden')) return;
+    const manualBtn = $('#settings-check-update');
+    if (!updateStatus || !u || $('#settings-modal').classList.contains('hidden') || manualBtn?.disabled) return;
     if (u.ready) updateStatus.textContent = `Update v${u.version || u.latest || ''} is ready - use the update button in the top bar.`;
     else if (u.available) updateStatus.textContent = `Update v${u.latest || u.version || ''} available - downloading in the background.`;
     else if (u.error) updateStatus.textContent = `Update check failed: ${u.error}`;
@@ -11820,18 +11834,65 @@ function bindEvents() {
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#update-pill')?.addEventListener('click', installUpdate);
-  $('#settings-check-update')?.addEventListener('click', async () => {
+  $('#settings-check-update')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
     const statusEl = $('#settings-update-status');
-    if (statusEl) statusEl.textContent = 'Checking for updates…';
-    const data = await refreshUpdateStatus(true);
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = 'Checking...';
+    if (statusEl) statusEl.textContent = 'Checking GitHub for a newer SWISS Dispatch build...';
+    let data = null;
+    let poll = null;
+    try {
+      poll = setInterval(async () => {
+        try {
+          const live = await api('/api/update', { timeout: 8000 });
+          state.update = live;
+          renderUpdatePill();
+          if (!statusEl) return;
+          if (live.downloading) statusEl.textContent = `Downloading update v${live.version || live.latest || ''}...`;
+          else if (live.checking) statusEl.textContent = 'Checking GitHub for a newer SWISS Dispatch build...';
+        } catch { /* keep the main request result */ }
+      }, 1200);
+      data = await refreshUpdateStatus(true, { timeout: 240000 });
+      if (data && (data.checking || data.downloading)) {
+        data = await waitForUpdateIdle(240000);
+      }
+    } finally {
+      if (poll) clearInterval(poll);
+      btn.disabled = false;
+      btn.textContent = oldLabel || 'Check for updates';
+    }
     if (!statusEl) return;
-    if (!data) statusEl.textContent = 'Could not check for updates right now.';
-    else if (data.error) statusEl.textContent = `Update check failed: ${data.error}`;
-    else if (data.ready) statusEl.textContent = `Update v${data.version || data.latest || ''} is ready — use the update button in the top bar to install.`;
-    else if (data.available) statusEl.textContent = `Update v${data.latest || data.version || ''} available — downloading in the background.`;
-    else statusEl.textContent = `Up to date (v${data.current || state.meta?.version || ''}).`;
+    if (!data) {
+      statusEl.textContent = 'Could not check for updates right now.';
+      toast('Could not check for updates right now', 'error');
+      return;
+    }
+    if (data.error) {
+      statusEl.textContent = `Update check failed: ${data.error}`;
+      toast(`Update check failed: ${data.error}`, 'error');
+      return;
+    }
+    if (data.configured === false) {
+      statusEl.textContent = 'This build has no update feed configured.';
+      toast('This build has no update feed configured', 'error');
+      return;
+    }
+    if (data.ready) {
+      statusEl.textContent = `Update v${data.version || data.latest || ''} is ready - click the update button in the top bar to install.`;
+      toast(`Update v${data.version || data.latest || ''} is ready - click the update button in the top bar`, 'ok');
+      return;
+    }
+    if (data.available) {
+      statusEl.textContent = `Update v${data.latest || data.version || ''} available - downloading in the background.`;
+      toast(`Update v${data.latest || data.version || ''} available - downloading in the background`, 'ok');
+      return;
+    }
+    statusEl.textContent = `Up to date (v${data.current || state.meta?.version || ''}).`;
+    toast(`SWISS Dispatch is up to date (v${data.current || state.meta?.version || ''})`, 'ok');
   });
-
   $$('.auth-tab').forEach((btn) => {
     btn.addEventListener('click', () => setAuthMode(btn.dataset.authMode));
   });
