@@ -301,6 +301,7 @@ const state = {
   gateSuggestion: null,
   gateSuggestionKey: '',
   gateSuggestionTimer: null,
+  offBlockSeen: {},
 };
 
 /* ---------- helpers ---------- */
@@ -1936,12 +1937,20 @@ function fillForm(flight) {
   updateFormMode();
 }
 
+function preferredPreviewAirframe(preview, fleet = allFleetAircraft()) {
+  const exact = String(preview?.aircraft?.fleet_reg || '').trim();
+  if (exact && fleet.some((ac) => ac.reg === exact)) return exact;
+  const type = String(preview?.aircraft?.type_icao || '').trim().toUpperCase();
+  const typeMatch = type ? fleet.find((ac) => String(ac.type_icao || '').toUpperCase() === type) : null;
+  return typeMatch?.reg || fleet[0]?.reg || '';
+}
+
 function fillManualFromImport(preview) {
   const panel = $('#file-panel');
   if (panel) panel.open = true;
   const f = $('#flight-form').elements;
   const fleet = allFleetAircraft();
-  const reg = preview.aircraft?.fleet_reg || fleet[0]?.reg || '';
+  const reg = preferredPreviewAirframe(preview, fleet);
   const sb = preview.simbrief_params || preview.filing?.simbrief_params || {};
   state.editingId = null;
   if (f.airline) {
@@ -2168,6 +2177,17 @@ function generateSimbriefOfp(fid) {
   toast(`SimBrief opened for ${flight.flight_number} - generate the OFP there; Dispatch will import it automatically`, 'ok');
 }
 
+function showFilingOverlay(text = 'Filing your flight plan...') {
+  const overlay = $('#filing-overlay');
+  const sub = $('#filing-overlay-sub');
+  if (sub) sub.textContent = text;
+  overlay?.classList.remove('hidden');
+}
+
+function hideFilingOverlay() {
+  $('#filing-overlay')?.classList.add('hidden');
+}
+
 async function submitFlight(ev) {
   ev.preventDefault();
   if (state.filingBusy) return;
@@ -2176,6 +2196,7 @@ async function submitFlight(ev) {
   state.filingBusy = true;
   btn.disabled = true;
   btn.textContent = editingId ? 'Saving amendment...' : 'Filing flight plan...';
+  showFilingOverlay(editingId ? 'Saving your amendment...' : 'Filing your flight plan...');
   toast(editingId ? 'Saving amendment...' : 'Filing flight plan...');
   try {
     const originIcao = await resolvePickedAirport('origin');
@@ -2246,8 +2267,11 @@ async function submitFlight(ev) {
       });
     await loadFlights();
     state.selectedId = flight.id;
-    setTab('myschedule');
-    renderMySchedulePage();
+    state.myFlightId = flight.id;
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    setTab('myflight');
+    renderMyFlightPage();
     startSimbriefAutoImport(flight.id);
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
@@ -2256,6 +2280,7 @@ async function submitFlight(ev) {
     state.filingBusy = false;
     btn.disabled = false;
     updateFormMode();
+    hideFilingOverlay();
   }
 }
 
@@ -2373,7 +2398,7 @@ function renderSimbriefPreview() {
   }
   const fleet = allFleetAircraft();
   const matched = preview.aircraft?.fleet_reg;
-  const selectedReg = matched || fleet[0]?.reg || '';
+  const selectedReg = preferredPreviewAirframe(preview, fleet);
   const options = fleet.map((ac) =>
     `<option value="${esc(ac.reg)}"${ac.reg === selectedReg ? ' selected' : ''}>${esc(ac.reg)} · ${esc(ac.type_icao)} · ${esc(ac.airline_iata || ac.airline_icao || '')}</option>`).join('');
   const orig = preview.origin || {};
@@ -2403,14 +2428,14 @@ function renderSimbriefPreview() {
       <div class="sb-cell"><span>EOBT (origin LT)</span><strong class="mono">${esc(preview.etd_local || 'N/A')}</strong><small>${fmtZ(preview.etd_utc)} UTC${preview.std_local && preview.std_local !== preview.etd_local ? ` · STD ${esc(preview.std_local)}` : ''}</small></div>
       <div class="sb-cell"><span>Block Time (block)</span><strong class="mono">${preview.block_min != null ? `${esc(preview.block_min)}'` : 'auto'}</strong><small>minutes</small></div>
       <div class="sb-cell"><span>ETA (est_in)</span><strong class="mono">${esc(preview.eta_local || 'N/A')}</strong><small>${fmtZ(preview.eta_utc)} UTC · dest LT</small></div>
-      <div class="sb-cell"><span>SimBrief Aircraft</span><strong class="mono">${esc(preview.aircraft?.reg || 'N/A')}</strong><small>${esc(preview.aircraft?.type_icao || '')}${preview.aircraft?.type_name ? ` · ${esc(preview.aircraft.type_name)}` : ''}</small></div>
+      <div class="sb-cell"><span>SimBrief Aircraft (reg ignored)</span><strong class="mono">${esc(preview.aircraft?.type_icao || 'N/A')}</strong><small>${esc(preview.aircraft?.type_name || '')}${preview.aircraft?.reg ? ` \u00b7 SimBrief reg ${esc(preview.aircraft.reg)} ignored` : ''}</small></div>
       <div class="sb-cell"><span>Initial Altitude (fl)</span><strong class="mono">${esc(preview.flight_level || 'N/A')}</strong><small>FL / ft</small></div>
       <div class="sb-cell"><span>Cost Index (civalue)</span><strong class="mono">${esc(preview.cost_index || 'N/A')}</strong><small>CI</small></div>
       <div class="sb-cell"><span>Passengers (pax)</span><strong class="mono">${preview.pax != null ? esc(preview.pax) : 'N/A'}</strong><small>PAX</small></div>
       <div class="sb-cell sb-route"><span>Route (route)</span><strong class="mono">${esc(preview.route || 'N/A')}</strong></div>
       <label class="sb-cell sb-aircraft-select"><span>File with Dispatch airframe (reg)</span>
         <select id="sb-aircraft">${options}</select>
-        <small>${matched ? `Matched SimBrief registration ${esc(matched)}.` : 'Choose which of your airframes flies this plan.'}</small>
+        <small>Dispatch fleet airframe only ? its registration and aircraft type are sent to SimBrief.</small>
       </label>
     </div>
     ${issues.length ? `<div class="sb-issues">${issues.map((i) => `<div class="sb-warn">✕ ${esc(i)}</div>`).join('')}</div>` : ''}
@@ -2433,6 +2458,7 @@ async function fileImportedPlan() {
   }
   const btn = $('#sb-file-btn');
   if (btn) btn.disabled = true;
+  showFilingOverlay('Filing your imported flight plan...');
   try {
     const res = await api('/api/flights', {
       method: 'POST',
@@ -2459,14 +2485,18 @@ async function fileImportedPlan() {
     box.innerHTML = '';
     setImportStatus(`Filed ${flight.flight_number} — ${flight.origin.icao} → ${flight.dest.icao}.`);
     state.selectedId = flight.id;
+    state.myFlightId = flight.id;
     await loadFlights();
-    setTab('myschedule');
-    renderMySchedulePage();
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    setTab('myflight');
+    renderMyFlightPage();
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
     toast(e.message);
   } finally {
     if (btn) btn.disabled = false;
+    hideFilingOverlay();
   }
 }
 
@@ -7212,11 +7242,21 @@ function countdownTimeChanges(f, nowMs = Date.now()) {
   const offBaseMs = Date.parse((f && f.etd_utc) || '');
   const fc = flightForecast(f, nowMs);
   let offMs = NaN;
-  if (t.out_utc) offMs = Date.parse(t.out_utc);
-  else if (['taxi', 'airborne', 'landed', 'in_block'].includes(String(t.status || '').toLowerCase())) {
-    // Tracker already shows movement (pushback/taxi) but no AOBT yet: use the first
-    // known movement timestamp so the estimate is struck out and the actual is shown.
-    offMs = Date.parse(t.updated_at || '') || nowMs;
+  const fidKey = String((f && f.id) || '');
+  if (t.out_utc) {
+    offMs = Date.parse(t.out_utc);
+    if (fidKey && state.offBlockSeen) delete state.offBlockSeen[fidKey];
+  } else if (['taxi', 'airborne', 'landed', 'in_block'].includes(String(t.status || '').toLowerCase())) {
+    // Tracker already shows movement (pushback/taxi) but no AOBT yet: pin the first
+    // observed movement timestamp once. Never use the live-updating tracker timestamp
+    // here, otherwise the off-blocks time changes every poll/sec and flickers.
+    if (!state.offBlockSeen) state.offBlockSeen = {};
+    let movedAt = Number(state.offBlockSeen[fidKey]);
+    if (!Number.isFinite(movedAt) || movedAt <= 0) {
+      movedAt = Date.parse(t.updated_at || '') || nowMs;
+      if (fidKey) state.offBlockSeen[fidKey] = movedAt;
+    }
+    offMs = movedAt;
   } else if (Number.isFinite(filedOffMs) && Number.isFinite(offBaseMs) && Math.abs(offBaseMs - filedOffMs) >= 60000) {
     // Coordinated departure (next flight after a delayed turnaround): strike the original
     // filed off-blocks and show the new estimated departure time.
@@ -8220,7 +8260,10 @@ function renderMyFlightPage() {
   if (host.dataset.rendered === '1' && myFlightFormBusy()) return;
   const mine = myFlightsList();
   const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
-  const pickedFlight = pickMyFlight();
+  const selectedMine = state.myFlightId
+    ? mine.find((x) => String(x.id) === String(state.myFlightId))
+    : null;
+  const pickedFlight = selectedMine || pickMyFlight();
   const f = pickedFlight ? withEffectiveStatus(pickedFlight) : null;
   const canCompleteNow = Boolean(f && f.status === 'live' && flightHasLanded(f));
   const head = `

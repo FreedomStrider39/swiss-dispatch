@@ -1758,7 +1758,7 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             assert flight["cost_index"] == "25"
             assert flight["pax"] == 148
             assert flight["simbrief_params"]["callsign"] == "SWR1022"
-            assert flight["simbrief_params"]["fin"] == "205"
+            assert flight["simbrief_params"]["fin"] == flight["aircraft"]["reg"].split("-")[-1]
             assert flight["simbrief_params"]["destrwy"] == "25R"
             # Prefill to SimBrief now carries the plan + SimBrief form fields.
             sb_query = parse_qs(urlparse(flight["simbrief_url"]).query)
@@ -1767,8 +1767,8 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
             assert sb_query["route"] == ["DEGES1S DEGES Z2 GVA"]
             assert sb_query["pax"] == ["148"]
             assert sb_query["callsign"] == ["SWR1022"]
-            assert sb_query["fin"] == ["205"]
-            assert sb_query["selcal"] == ["ABCD"]
+            assert sb_query["fin"] == [flight["aircraft"]["reg"].split("-")[-1]]
+            assert "selcal" not in sb_query
             assert sb_query["origrwy"] == ["28"]
             assert sb_query["destrwy"] == ["25R"]
             assert sb_query["deph"] == ["4"] and sb_query["depm"] == ["30"]

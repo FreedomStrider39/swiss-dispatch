@@ -343,3 +343,23 @@ def test_stale_cloud_pull_cannot_undo_a_local_cancellation():
             assert "_cancelled" in (after["simbrief_params_json"] or "")
     cloud_src = Path("app/services/cloud.py").read_text(encoding="utf-8")
     assert "WHERE f.owner_id IS NULL OR f.owner_id = ?" in cloud_src
+
+
+def test_filing_overlay_redirect_and_simbrief_reg_ignored():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    sb = Path("app/services/simbrief.py").read_text(encoding="utf-8")
+    assert 'id="filing-overlay"' in html and "filingPlaneSpin" in css
+    assert "showFilingOverlay" in js and "hideFilingOverlay" in js
+    # Both manual filing and imported filing redirect to My flight.
+    assert "state.myFlightId = flight.id;\n    const host = $('#myflight-page');" in js
+    assert "setTab('myschedule');" not in js.split("async function submitFlight")[1].split("async function removeFlight")[0]
+    assert "preferredPreviewAirframe" in js
+    assert 'put_extra("fin"' not in sb and 'put_extra("hexcode"' not in sb
+
+
+def test_off_blocks_movement_timestamp_is_pinned_and_not_repainted_every_second():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "offBlockSeen" in js
+    assert "Never use the live-updating tracker timestamp" in js

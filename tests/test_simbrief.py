@@ -188,11 +188,10 @@ def test_parse_latest_ofp_maps_simbrief_fields_to_filing():
     sb = preview["simbrief_params"]
     assert preview["filing"]["simbrief_params"] == sb
     assert sb["callsign"] == "SWR1022"
-    assert sb["fin"] == "205"
-    assert sb["selcal"] == "ABCD"
-    assert sb["hexcode"] == "4B1234"
-    assert sb["equipment"] == "SDE3FGHIRWY"
-    assert sb["transponder"] == "LB1"
+    # SimBrief's aircraft registration and its fin / SELCAL / hex / equipment are ignored:
+    # Dispatch fills those from the selected fleet airframe instead.
+    for ignored in ("fin", "selcal", "hexcode", "equipment", "transponder"):
+        assert ignored not in sb
     assert sb["origrwy"] == "28" and sb["destrwy"] == "25R"
     assert sb["flightrules"] == "i" and sb["flighttype"] == "s"
     assert sb["taxiout"] == "20" and sb["taxiin"] == "8"
@@ -481,3 +480,12 @@ def test_extract_ofp_plan_collects_origin_and_destination_notams():
     assert "LSGG" not in plan["notams"]
     assert plan["briefing"]["origin"]["notams"] == ["A1234/26 LSZH TWY A CLSD"]
     assert plan["briefing"]["dest"]["notams"] == ["B5678/26 EDDB RWY 25R WIP"]
+
+
+def test_simbrief_block_time_floors_seconds_like_the_ofp_display():
+    payload = _sample_simbrief_payload()
+    est_block = 2 * 3600 + 46 * 60 + 40  # 02:46:40 -> SimBrief shows 02:46
+    payload["times"]["est_block"] = str(est_block)
+    preview = parse_latest_ofp(payload, fleet=_FLEET, airports=_AIRPORTS)
+    assert preview["block_min"] == 166
+    assert preview["filing"]["block_min"] == 166

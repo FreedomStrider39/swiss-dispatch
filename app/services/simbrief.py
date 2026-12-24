@@ -999,7 +999,9 @@ def parse_latest_ofp(
             + (_as_int(times.get("taxi_out")) or 0)
             + (_as_int(times.get("taxi_in")) or 0)
         )
-    block_min = max(10, int(round(est_block / 60))) if est_block else None
+    # SimBrief displays block time as whole minutes (HH:MM); floor the seconds so
+    # Dispatch's block time and ETA match the SimBrief OFP instead of rounding up 1 min.
+    block_min = max(10, int(est_block // 60)) if est_block else None
 
     etd_dt = datetime.fromtimestamp(est_out, UTC)
     std_dt = datetime.fromtimestamp(sched_out, UTC) if sched_out else None
@@ -1048,11 +1050,8 @@ def parse_latest_ofp(
             extras[key] = text
 
     put_extra("callsign", atc.get("callsign"))
-    put_extra("fin", aircraft_raw.get("fin"))
-    put_extra("selcal", aircraft_raw.get("selcal"))
-    put_extra("hexcode", aircraft_raw.get("hexcode") or aircraft_raw.get("mode_s"))
-    put_extra("equipment", aircraft_raw.get("equip_navigation"))
-    put_extra("transponder", aircraft_raw.get("equip_transponder"))
+    # Ignore SimBrief's aircraft registration, fin, hex, SELCAL and equipment: Dispatch
+    # always uses one of its own fleet airframes and derives those values from it.
     put_extra("climb", general.get("climb_profile"))
     put_extra("descent", general.get("descent_profile"))
     put_extra("origrwy", origin_raw.get("plan_rwy"))
@@ -1106,8 +1105,8 @@ def parse_latest_ofp(
         label = reg or type_icao or "aircraft"
         suffix = f" ({type_name})" if type_name and type_name != label else ""
         warnings.append(
-            f"SimBrief aircraft {label}{suffix} is not in your Dispatch fleet — "
-            "choose one of your airframes below."
+            f"SimBrief aircraft {label}{suffix} is not in your Dispatch fleet \u2014 "
+            "its registration is ignored; Dispatch uses one of your airframes below."
         )
 
     return {
