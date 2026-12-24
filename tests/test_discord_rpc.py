@@ -79,12 +79,12 @@ def test_discord_live_activity_elevatex_style():
 def test_discord_idle_lines_rotate_when_no_live_flight():
     a = idle_activity(0)
     b = idle_activity(45000)
-    assert a["details"].startswith("At the terminal ? LSZH ?")
+    assert a["details"].startswith("At the terminal \u00b7 LSZH \u00b7")
     assert a["state"] == IDLE_LINES[0]
     assert b["state"] == IDLE_LINES[1]
     upcoming = {**_live_flight(), "status": "upcoming", "track": {"status": "scheduled", "source": "volanta"}}
     no_live = build_activity([upcoming], 0)
-    assert no_live["details"].startswith("Next: LX1165 ? STR-ZRH")
+    assert no_live["details"].startswith("Next: LX1165 \u00b7 STR-ZRH")
     assert no_live["state"]  # useful next-flight line instead of the app name
     assert "tracker-volanta.png" in no_live["assets"]["small_image"]
     assert "Volanta" in no_live["assets"]["small_text"]
@@ -141,3 +141,15 @@ def test_discord_rpc_settings_toggle():
         on = client.patch("/api/settings", json={"discord_rpc": True})
         assert on.status_code == 200
         assert on.json()["discord_rpc"] is True
+
+
+def test_discord_worker_uses_tracker_name_and_clean_separators():
+    from pathlib import Path
+    from app.services import discord_rpc
+
+    src = Path("app/services/discord_rpc.py").read_text(encoding="utf-8")
+    assert "runtime_settings.tracker_name(conn)" in src
+    assert "runtime_settings.tracker(conn)" not in src
+    act = discord_rpc.idle_activity(0, [])
+    assert "?" not in act["details"]
+    assert "\u00b7" in act["details"]

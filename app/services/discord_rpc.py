@@ -631,20 +631,20 @@ def idle_activity(now_ms: float | None = None, flights: list[dict] | None = None
         ac_type = str(ac.get("type_icao") or ac.get("type") or "").strip()
         reg = str(ac.get("reg") or "").strip()
         aircraft_txt = f"{ac_type} ({reg})" if ac_type and reg else (reg or ac_type)
-        details = f"Next: {flight_no} ? {origin}-{dest}"
+        details = f"Next: {flight_no} \u00b7 {origin}-{dest}"
         if aircraft_txt:
-            details = f"{details} ? {aircraft_txt}"
+            details = f"{details} \u00b7 {aircraft_txt}"
         gate = _gate_text(f)
         mins = max(0.0, (etd_ms - now_ms) / 60000.0)
         when = f"Departs in {_duration_text(mins)}" if mins >= 1 else "Departure due now"
         states = []
-        states.append(f"{when} ? {gate}" if gate else when)
+        states.append(f"{when} \u00b7 {gate}" if gate else when)
         sched = f"Scheduled {_hm_utc(etd_ms)}"
         if aircraft_txt:
-            sched = f"{sched} ? {aircraft_txt}"
+            sched = f"{sched} \u00b7 {aircraft_txt}"
         states.append(sched)
         timing = _timing_label(f)
-        states.append(f"{timing} ? {origin} to {dest}")
+        states.append(f"{timing} \u00b7 {origin} to {dest}")
         track = f.get("track") if isinstance(f.get("track"), dict) else {}
         tracker = _tracker_key(track.get("source") or tracker_name)
         state = states[int(now_ms // 10000) % len(states)]
@@ -657,7 +657,7 @@ def idle_activity(now_ms: float | None = None, flights: list[dict] | None = None
     # Between flights: put something lively on BOTH lines instead of repeating the app name.
     idx = int(now_ms // 45000) % len(IDLE_LINES)
     local_hm = datetime.now().strftime("%H:%M")
-    details = f"At the terminal ? {config.HOME_AIRPORT} ? {local_hm} LT"
+    details = f"At the terminal \u00b7 {config.HOME_AIRPORT} \u00b7 {local_hm} LT"
     return {
         "details": _clip(details),
         "state": _clip(IDLE_LINES[idx]),
@@ -835,7 +835,7 @@ def _run() -> None:
                 enabled = runtime_settings.discord_rpc_enabled(conn)
                 flights = flights_service.list_flights(conn, now) if enabled else []
                 if enabled:
-                    tracker_name = runtime_settings.tracker(conn)
+                    tracker_name = runtime_settings.tracker_name(conn)
             if not enabled:
                 if client.connected and not disabled_sent:
                     try:
