@@ -50,3 +50,24 @@ def test_desktop_watch_panel_and_refresh_buttons_removed():
     assert 'id="settings-check-update"' in html
     assert 'id="news-article-modal"' in html
     assert 'id="home-news-slider"' in html
+
+
+def test_news_cards_without_images_use_full_width_and_no_literal_question_separators():
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    app_js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert ".news-item.no-thumb" in css
+    assert "no-thumb" in app_js
+    assert "<span>? ${esc(newsDateText" not in app_js
+    assert "<span>? ${esc(when)}" not in mobile_js
+    assert "homeNewsSliderHtml" in mobile_js
+    assert "data-open-news-tab" in mobile_js
+
+
+def test_discord_bridge_helper_requires_port_and_token():
+    from app.services.discord_rpc import DiscordIPC, run_bridge
+
+    assert run_bridge(0, "") == 2
+    client = DiscordIPC("123")
+    assert client.allow_bridge is True
+    assert DiscordIPC("123", allow_bridge=False).allow_bridge is False

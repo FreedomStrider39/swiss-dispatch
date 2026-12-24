@@ -1011,7 +1011,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-splash", action="store_true", help="skip the loading screen")
     parser.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--discord-bridge", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-port", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-token", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--parent-pid", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if args.discord_bridge:
+        from app.services.discord_rpc import run_bridge
+
+        return run_bridge(args.bridge_port, args.bridge_token, args.parent_pid)
 
     # Imported after arguments: config resolves the frozen data folder on import.
     from app import config

@@ -13,7 +13,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import socket
 import struct
+import sys
 import threading
 import time
 import uuid
@@ -48,6 +50,9 @@ _STATUS: dict[str, Any] = {
 _LOCK = threading.Lock()
 _THREAD: threading.Thread | None = None
 _STOP = threading.Event()
+_BRIDGE_LOCK = threading.Lock()
+_BRIDGE_LAST_LAUNCH = 0.0
+_BRIDGE_LAST_ERROR = ""
 
 
 def _set_status(**updates: Any) -> None:
@@ -65,21 +70,59 @@ def status() -> dict:
 # ---------------------------------------------------------------------------
 
 
-class DiscordIPC:
-    """Minimal Discord local RPC client (handshake + SET_ACTIVITY)."""
+def _pid_alive(pid: int) -> bool:
+    """Best-effort check that a parent process is still running."""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return True
+    if pid <= 0:
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
 
-    def __init__(self, client_id: str) -> None:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                return bool(ok and code.value == 259)  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class DiscordIPC:
+    """Minimal Discord local RPC client (handshake + SET_ACTIVITY).
+
+    When Discord runs elevated (as administrator) and Dispatch does not, Windows
+    denies direct access to the Discord IPC pipe. In that case a tiny elevated
+    bridge process is started via the normal Windows UAC prompt and the IPC
+    bytes are relayed over a token-protected 127.0.0.1 socket.
+    """
+
+    def __init__(self, client_id: str, *, allow_bridge: bool = True) -> None:
         self.client_id = str(client_id).strip()
         self._fh: Any = None
         self._sock: Any = None
         self._open_error: Exception | None = None
+        self.allow_bridge = allow_bridge
         self.pipe = ""
 
     @property
     def connected(self) -> bool:
         return self._fh is not None or self._sock is not None
 
-    def _open_pipe(self) -> bool:
+    def _open_pipe_direct(self) -> bool:
         self._open_error = None
         if os.name == "nt":
             import _winapi  # type: ignore[import-not-found]
@@ -114,8 +157,6 @@ class DiscordIPC:
             return False
 
         # Unix fallback (useful for local development on macOS/Linux).
-        import socket
-
         base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
         for i in range(10):
             path = os.path.join(base, f"discord-ipc-{i}")
@@ -130,6 +171,83 @@ class DiscordIPC:
             except OSError as exc:
                 self._open_error = exc
                 sock.close()
+        return False
+
+    def _open_bridge(self) -> bool:
+        """Launch an elevated relay for a Discord client running as admin."""
+        global _BRIDGE_LAST_LAUNCH, _BRIDGE_LAST_ERROR
+        if os.name != "nt":
+            return False
+        now = time.monotonic()
+        with _BRIDGE_LOCK:
+            if now - _BRIDGE_LAST_LAUNCH < 45.0:
+                return False
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", 0))
+                port = int(probe.getsockname()[1])
+            finally:
+                probe.close()
+            token = uuid.uuid4().hex
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+            if getattr(sys, "frozen", False):
+                exe = sys.executable
+                params = f"--discord-bridge --bridge-port {port} --bridge-token {token} --parent-pid {os.getpid()}"
+            else:
+                script = os.path.join(repo_root, "desktop.py")
+                exe = sys.executable
+                params = f'"{script}" --discord-bridge --bridge-port {port} --bridge-token {token} --parent-pid {os.getpid()}'
+            _BRIDGE_LAST_LAUNCH = time.monotonic()
+            _BRIDGE_LAST_ERROR = ""
+            _set_status(
+                connected=False,
+                last_error="Discord is running as administrator - approve the Windows prompt to connect.",
+            )
+            try:
+                import ctypes
+
+                result = ctypes.windll.shell32.ShellExecuteW(
+                    None, "runas", exe, params, repo_root, 0
+                )
+            except Exception as exc:  # noqa: BLE001
+                _BRIDGE_LAST_ERROR = f"Windows administrator prompt failed: {exc}"
+                _set_status(connected=False, last_error=_BRIDGE_LAST_ERROR)
+                return False
+            if int(result or 0) <= 32:
+                _BRIDGE_LAST_ERROR = "Discord is running as administrator - the Windows administrator prompt was cancelled."
+                _set_status(connected=False, last_error=_BRIDGE_LAST_ERROR)
+                return False
+
+        deadline = time.monotonic() + 30.0
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=0.6)
+                sock.sendall((token + "\n").encode("ascii"))
+                sock.settimeout(None)
+                self._sock = sock
+                self.pipe = "elevated-admin-bridge"
+                self._open_error = None
+                return True
+            except OSError as exc:
+                last_err = exc
+                time.sleep(0.25)
+        _BRIDGE_LAST_ERROR = (
+            "Discord is running as administrator - approve the Windows administrator prompt, "
+            "or restart Discord without administrator rights."
+        )
+        if last_err is not None:
+            _BRIDGE_LAST_ERROR = f"{_BRIDGE_LAST_ERROR}"
+        _set_status(connected=False, last_error=_BRIDGE_LAST_ERROR)
+        return False
+
+    def _open_pipe(self) -> bool:
+        if self._open_pipe_direct():
+            return True
+        if os.name == "nt" and self.allow_bridge and self._open_error is not None:
+            denied = isinstance(self._open_error, PermissionError) or getattr(self._open_error, "winerror", None) == 5
+            if denied:
+                return self._open_bridge()
         return False
 
     def _write_all(self, data: bytes) -> None:
@@ -190,9 +308,11 @@ class DiscordIPC:
         if not self.client_id:
             raise ConnectionError("Discord client ID is not configured")
         if not self._open_pipe():
-            if isinstance(self._open_error, PermissionError):
+            denied = isinstance(self._open_error, PermissionError) or getattr(self._open_error, "winerror", None) == 5
+            if denied:
                 raise ConnectionError(
-                    "Discord IPC access denied - restart Discord without administrator rights"
+                    _BRIDGE_LAST_ERROR
+                    or "Discord is running as administrator - approve the Windows administrator prompt or restart Discord without administrator rights"
                 )
             raise ConnectionError("Discord is not running")
         try:
@@ -239,6 +359,94 @@ class DiscordIPC:
                 pass
             self._sock = None
         self.pipe = ""
+
+
+def run_bridge(port: int, token: str, parent_pid: int = 0) -> int:
+    """Elevated helper: relay Discord IPC to the non-elevated Dispatch process."""
+    if not port or not token:
+        return 2
+    ipc = DiscordIPC("", allow_bridge=False)
+    if not ipc._open_pipe_direct():
+        return 1
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind(("127.0.0.1", int(port)))
+        server.listen(1)
+        server.settimeout(40.0)
+        try:
+            conn, _addr = server.accept()
+        except OSError:
+            ipc.close()
+            return 3
+        conn.settimeout(5.0)
+        data = b""
+        try:
+            while b"\n" not in data and len(data) < 512:
+                chunk = conn.recv(256)
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            pass
+        if data.split(b"\n", 1)[0].decode("ascii", "ignore") != token:
+            conn.close()
+            ipc.close()
+            return 4
+        conn.settimeout(None)
+        alive = threading.Event()
+        alive.set()
+
+        def pipe_to_tcp() -> None:
+            try:
+                while alive.is_set() and ipc._fh is not None:
+                    chunk = ipc._fh.read(4096)
+                    if not chunk:
+                        break
+                    conn.sendall(chunk)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                alive.clear()
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=pipe_to_tcp, name="discord-bridge-pipe", daemon=True).start()
+        try:
+            while alive.is_set():
+                if parent_pid and not _pid_alive(parent_pid):
+                    break
+                conn.settimeout(1.0)
+                try:
+                    chunk = conn.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                if ipc._fh is None:
+                    break
+                ipc._fh.write(chunk)
+                try:
+                    ipc._fh.flush()
+                except Exception:  # noqa: BLE001
+                    pass
+        except OSError:
+            pass
+        finally:
+            alive.clear()
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            ipc.close()
+        return 0
+    finally:
+        try:
+            server.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------

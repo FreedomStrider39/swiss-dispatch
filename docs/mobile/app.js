@@ -108,6 +108,7 @@
     flightFilter: 'all',
     newsAirline: 'swiss',
     newsArticleUrl: null,
+    homeNewsIndex: 0,
     installPrompt: null,
     profileDetail: null,
     profileHash: '',
@@ -1838,7 +1839,8 @@
     if (!f) {
       return `${welcome}
         <div class="card empty-card"><b>No live or upcoming flight</b><br><span class="small">File or import a flight on the desktop Flight Plan tab. Live and upcoming flights appear here automatically.</span></div>
-        ${weatherWidgetHtml()}`;
+        ${weatherWidgetHtml()}
+        ${homeNewsSliderHtml()}`;
     }
     const t = f.track || {};
     const fc = f.forecast || {};
@@ -1870,7 +1872,8 @@
         <div style="margin-top:12px">${flightStats(f)}</div>
       </article>
       ${nextUpCardHtml(f)}
-      ${weatherWidgetHtml()}`;
+      ${weatherWidgetHtml()}
+      ${homeNewsSliderHtml()}`;
   }
   // ---------- Schedule tab ----------
   function flightRowHtml(f, { activeNow = false } = {}) {
@@ -2017,7 +2020,7 @@
     return `<button type="button" class="news-card${feature ? ' news-feature' : ''}" data-open-news="${idx}">
       ${image ? `<img class="thumb" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
       <span class="news-body">
-        <span class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${source}</span>${when ? `<span>? ${esc(when)}</span>` : ''}</span>
+        <span class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${source}</span>${when ? `<span>\u00b7 ${esc(when)}</span>` : ''}</span>
         <span class="news-title">${title}</span>
         ${summary ? `<span class="news-summary">${summary}</span>` : ''}
         <span class="read">Read in app \u2192</span>
@@ -2041,7 +2044,7 @@
   }
   function _stripClient(value, limit) {
     let text = String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (text.length > limit) text = `${text.slice(0, limit - 1).trimEnd()}?`;
+    if (text.length > limit) text = `${text.slice(0, limit - 1).trimEnd()}\u2026`;
     return text;
   }
   function renderNewsArticle(items) {
@@ -2057,7 +2060,7 @@
     return `${back}
       <article class="news-article">
         ${img ? `<img class="news-article-img" src="${esc(img)}" alt="" referrerpolicy="no-referrer" />` : ''}
-        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${esc(item.source || 'SWISS Group')}</span>${when ? `<span>? ${esc(when)}</span>` : ''}</div>
+        <div class="news-meta">${cats.length ? `<span class="cat">${esc(cats[0])}</span>` : ''}<span>${esc(item.source || 'SWISS Group')}</span>${when ? `<span>\u00b7 ${esc(when)}</span>` : ''}</div>
         <h2 class="news-article-title">${esc(item.title || '')}</h2>
         ${item.summary ? `<p class="news-article-lead">${esc(item.summary)}</p>` : ''}
         <p class="news-article-note small muted">The full story is published on the official ${esc(item.source || 'SWISS Group')} newsroom. Open it below to read the complete release.</p>
@@ -2079,6 +2082,46 @@
       return `${header}${tabs}<div class="card empty-card"><b>No stories right now</b><br><span class="small">This airline's newsroom has no current stories in the feed.</span></div>`;
     }
     return `${header}${tabs}${indexed.map(({ item, idx }, pos) => newsCardHtml(item, idx, { feature: pos === 0 })).join('')}`;
+  }
+
+  function homeNewsSliderHtml() {
+    const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
+    if (!items.length) return '';
+    const slides = items.slice(0, 8);
+    const active = ((state.homeNewsIndex % slides.length) + slides.length) % slides.length;
+    return `<section class="home-news" aria-label="Latest news">
+      <div class="home-news-head">
+        <div><span class="eyebrow">OFFICIAL AIRLINE NEWS</span><h3>Latest news</h3></div>
+        <button type="button" class="home-news-all" data-open-news-tab>All news \u2192</button>
+      </div>
+      <div class="home-news-track">
+        ${slides.map((item, i) => {
+          const img = safeHttpUrl(item.image);
+          const when = timeAgo(item.published);
+          return `<button type="button" class="home-news-slide${i === active ? ' active' : ''}" data-home-news="${i}" aria-label="${esc(item.title || 'News story')}">
+            ${img ? `<span class="home-news-bg" style="background-image:url('${esc(img)}')"></span>` : '<span class="home-news-bg"></span>'}
+            <span class="home-news-shade"></span>
+            <span class="home-news-content">
+              <span class="home-news-meta"><b>${esc(item.source || 'SWISS Group')}</b>${when ? ` \u00b7 ${esc(when)}` : ''}</span>
+              <span class="home-news-title">${esc(item.title || '')}</span>
+              ${item.summary ? `<span class="home-news-summary">${esc(_stripClient(item.summary, 170))}</span>` : ''}
+              <span class="home-news-read">Read in app \u2192</span>
+            </span>
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="home-news-dots" aria-hidden="true">${slides.map((_, i) => `<span${i === active ? ' class="active"' : ''}></span>`).join('')}</div>
+    </section>`;
+  }
+  function cycleHomeNews() {
+    if (document.hidden || state.tab !== 'home') return;
+    const slides = $$('#view .home-news-slide');
+    if (slides.length < 2) return;
+    const cur = Math.max(0, slides.findIndex((s) => s.classList.contains('active')));
+    const nextIdx = (cur + 1) % slides.length;
+    state.homeNewsIndex = nextIdx;
+    slides.forEach((el, i) => el.classList.toggle('active', i === nextIdx));
+    $$('#view .home-news-dots span').forEach((dot, i) => dot.classList.toggle('active', i === nextIdx));
   }
 
   // ---------- Alerts / settings tab ----------
@@ -3031,6 +3074,24 @@ function mapCardHtml(f) {
 
   // ---------- Events ----------
   function bindViewEvents(view) {
+    $$('[data-open-news-tab]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = 'news';
+        state.newsArticleUrl = null;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    $$('[data-home-news]', view).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const items = (state.snap && Array.isArray(state.snap.news)) ? state.snap.news : [];
+        const item = items[Number(btn.dataset.homeNews)];
+        state.tab = 'news';
+        state.newsArticleUrl = item ? safeHttpUrl(item.link) : null;
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
     $$('[data-news-airline]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
         state.newsAirline = btn.dataset.newsAirline;
@@ -3328,6 +3389,7 @@ function mapCardHtml(f) {
   async function boot() {
     applyTheme();
     setInterval(cycleWelcomeHero, 4200);
+    setInterval(cycleHomeNews, 5500);
     if (!SB_URL || !SB_ANON) {
       document.body.innerHTML = '<div class="screen"><div class="screen-inner"><div class="panel"><b>Mobile configuration missing.</b><p class="muted small">config.js has no Supabase URL/key.</p></div></div></div>';
       hideSplash(300);

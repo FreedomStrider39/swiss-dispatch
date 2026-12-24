@@ -2965,10 +2965,10 @@ function newsItemMatchesAirline(item, key) {
 function newsCardHtml(item, idx, { feature = false } = {}) {
   const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
   const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean) : [];
-  return `<button type="button" class="news-item${feature ? ' news-feature' : ''}" data-news-index="${idx}">
+  return `<button type="button" class="news-item${feature ? ' news-feature' : ''}${img ? '' : ' no-thumb'}" data-news-index="${idx}">
       ${img ? `<span class="news-item-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></span>` : ''}
       <span class="news-item-body">
-        <span class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>? ${esc(newsDateText(item.published))}</span>` : ''}${cats.length ? `<span>? ${esc(cats[0])}</span>` : ''}</span>
+        <span class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>\u00b7 ${esc(newsDateText(item.published))}</span>` : ''}${cats.length ? `<span>\u00b7 ${esc(cats[0])}</span>` : ''}</span>
         <span class="news-item-title">${esc(item.title || '')}</span>
         ${item.summary ? `<span class="news-item-summary">${esc(item.summary)}</span>` : ''}
         <span class="news-item-read">Read in app \u2192</span>
@@ -2990,14 +2990,14 @@ function renderNewsPage() {
     </div>
     <div class="news-tabs" role="tablist" aria-label="News by airline">${tabs}</div>`;
   if (!feed) {
-    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news?';
+    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news\u2026';
     host.innerHTML = `${head}<div class="news-empty">${msg}</div>`;
     return;
   }
   const all = newsItems();
   const indexed = all.map((item, idx) => ({ item, idx })).filter(({ item }) => newsItemMatchesAirline(item, activeKey));
   const updated = feed.updated_at ? fmtTime(feed.updated_at, 'Europe/Zurich') : '';
-  const meta = `<div class="news-page-meta">${updated ? `Updated ${esc(updated)} LT ? ` : ''}${indexed.length} ${esc((NEWS_AIRLINES.find((a) => a.key === activeKey) || {}).name || '')} stories${feed.error ? ` ? ${esc(feed.error)}` : ''}</div>`;
+  const meta = `<div class="news-page-meta">${updated ? `Updated ${esc(updated)} LT \u00b7 ` : ''}${indexed.length} ${esc((NEWS_AIRLINES.find((a) => a.key === activeKey) || {}).name || '')} stories${feed.error ? ` \u00b7 ${esc(feed.error)}` : ''}</div>`;
   if (!indexed.length) {
     host.innerHTML = `${head}${meta}<div class="news-empty">No stories returned by this official newsroom right now.</div>`;
     return;
@@ -3021,7 +3021,7 @@ async function openNewsArticle(item) {
   const title = $('#news-article-title');
   const body = $('#news-article-body');
   const original = $('#news-article-original');
-  if (meta) meta.textContent = `${item.source || 'SWISS Group'}${newsDateText(item.published) ? ` ? ${newsDateText(item.published)}` : ''}`;
+  if (meta) meta.textContent = `${item.source || 'SWISS Group'}${newsDateText(item.published) ? ` \u00b7 ${newsDateText(item.published)}` : ''}`;
   if (title) title.textContent = item.title || 'Article';
   if (original) {
     original.href = link || '#';
@@ -3058,7 +3058,7 @@ function renderHomeNews() {
   if (!host) return;
   const all = newsItems();
   if (!all.length) {
-    host.innerHTML = `<div class="news-empty">${state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading latest news?'}</div>`;
+    host.innerHTML = `<div class="news-empty">${state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading latest news\u2026'}</div>`;
     return;
   }
   const slides = all.slice(0, 8);
@@ -3071,7 +3071,7 @@ function renderHomeNews() {
           ${img ? `<span class="home-news-bg" style="background-image:url('${esc(img)}')"></span>` : '<span class="home-news-bg"></span>'}
           <span class="home-news-shade"></span>
           <span class="home-news-content">
-            <span class="home-news-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? ` ? ${esc(newsDateText(item.published))}` : ''}</span>
+            <span class="home-news-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? ` \u00b7 ${esc(newsDateText(item.published))}` : ''}</span>
             <span class="home-news-title">${esc(item.title || '')}</span>
             ${item.summary ? `<span class="home-news-summary">${esc(item.summary)}</span>` : ''}
             <span class="home-news-read">Read in News \u2192</span>
@@ -3445,10 +3445,9 @@ function renderChain() {
     ? all.filter((f) => f.aircraft.reg === state.chainFilter)
     : all;
   const statusFilter = CHAIN_STATUS_FILTERS.includes(state.chainStatus) ? state.chainStatus : 'all';
-  const counts = { live: 0, upcoming: 0, completed: 0, coordinated: 0 };
+  const counts = { live: 0, upcoming: 0, completed: 0 };
   regFiltered.forEach((f) => {
     if (counts[f.status] !== undefined) counts[f.status] += 1;
-    if (f.coordinated) counts.coordinated += 1;
   });
   // The summary chips are also the status filters: All | Active | Scheduled | Completed.
   const chip = (key, label, count, cls = '') =>
@@ -3459,9 +3458,6 @@ function renderChain() {
     chip('upcoming', 'scheduled', counts.upcoming),
     chip('completed', 'completed', counts.completed),
   ];
-  if (counts.coordinated) {
-    sums.push(`<span class="sum warn"><b>${counts.coordinated}</b> ETD coordinated</span>`);
-  }
   summary.innerHTML = sums.join('');
 
   const visible = regFiltered.filter((f) =>

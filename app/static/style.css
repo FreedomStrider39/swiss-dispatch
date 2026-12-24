@@ -7230,6 +7230,7 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .news-tab:hover, .news-tab:focus-visible { color: var(--ink); outline: none; }
 .news-tab.active { color: #e60005; border-bottom-color: #e60005; }
 button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer; border-left: 0; border-right: 0; border-top: 0; }
+.news-item.no-thumb { grid-template-columns: minmax(0, 1fr); }
 .news-item-body { display: flex; flex-direction: column; gap: 5px; }
 .news-item-thumb { display: block; }
 .news-item-title { display: block; font-size: 17px; font-weight: 700; line-height: 1.28; color: var(--ink); }
