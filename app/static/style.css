@@ -2764,11 +2764,11 @@ body { padding-bottom: 50px; }
 }
 .hero-welcome span { color: #fff; }
 .hero-rule {
-  width: 280px;
-  max-width: 70vw;
-  height: 2px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.58);
+  width: 300px;
+  max-width: 72vw;
+  height: 1.5px;
+  border-radius: 1px;
+  background: rgba(225, 229, 235, 0.42);
   margin: 20px 0 18px;
 }
 .hero-loc-label {

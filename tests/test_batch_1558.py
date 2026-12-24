@@ -492,6 +492,9 @@ def test_follow_live_notification_keeps_updating_with_progress_and_altitude():
 def test_welcome_hero_rule_is_grey_white_and_longer():
     css = Path("app/static/style.css").read_text(encoding="utf-8")
     seg = css.split(".hero-rule {")[1].split("}")[0]
-    assert "width: 280px" in seg
-    assert "rgba(255, 255, 255, 0.58)" in seg
+    assert "width: 300px" in seg
+    assert "rgba(225, 229, 235, 0.42)" in seg
+    assert "height: 1.5px" in seg
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    assert "/static/style.css?v=1571" in html
     assert "var(--red)" not in seg
