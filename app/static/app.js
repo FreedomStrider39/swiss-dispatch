@@ -3,7 +3,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'flightplan', 'fleet'];
+const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet'];
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
@@ -588,6 +588,10 @@ function setTab(tab, { push = true } = {}) {
     renderRecapPage();
   }
   if (tab === 'myschedule') renderMySchedulePage();
+  if (tab === 'zrhboard') {
+    renderZrhBoard();
+    if (!state.zrhBoardLoading && Date.now() - (state.zrhBoardLastFetch || 0) > 60000) loadZrhBoard();
+  }
   if (tab === 'fleet') renderFleet();
   if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
 }
@@ -2795,11 +2799,6 @@ function renderHome() {
   if (heroLoc) heroLoc.textContent = loc.title;
   const heroSub = $('#hero-location-sub');
   if (heroSub) heroSub.textContent = loc.sub;
-
-  renderZrhBoard();
-  if (!state.zrhBoardLoading && Date.now() - (state.zrhBoardLastFetch || 0) > 60000) {
-    loadZrhBoard();
-  }
 
   const todays = flights
     .filter(isHomeFlight)
@@ -13163,7 +13162,7 @@ async function init() {
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
   setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
   setInterval(() => {
-    if (!uiSuspended() && state.activeTab === 'home') loadZrhBoard().catch(() => {});
+    if (!uiSuspended() && state.activeTab === 'zrhboard') loadZrhBoard().catch(() => {});
   }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
   setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 3000);

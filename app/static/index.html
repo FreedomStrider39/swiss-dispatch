@@ -96,6 +96,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01"/></svg>
           My schedule
         </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-zrhboard" data-tab="zrhboard" aria-controls="tab-zrhboard" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M7 9h4M7 13h10M7 17h7"/><path d="M16 8h2"/></svg>
+          ZRH Live Timetable
+        </button>
         <button type="button" class="nav-tab" role="tab" id="nav-flightplan" data-tab="flightplan" aria-controls="tab-flightplan" aria-selected="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="M9 15h6"/></svg>
           Flight Plan
@@ -150,25 +154,6 @@
           <div id="home-schedule-board" class="today-list"><div class="empty">Loading…</div></div>
         </section>
 
-        <section class="home-board" id="zrh-live-board" aria-labelledby="zrh-board-title">
-          <div class="today-head board-head">
-            <div>
-              <span class="today-eyebrow">Zurich Airport &middot; Real-world live board</span>
-              <h2 id="zrh-board-title">Departures &amp; arrivals</h2>
-            </div>
-            <div class="zrh-board-tools">
-              <div class="zrh-board-tabs" role="tablist" aria-label="Zurich board view">
-                <button type="button" class="zrh-board-tab active" data-zrh-view="departures" role="tab" aria-selected="true">Departures</button>
-                <button type="button" class="zrh-board-tab" data-zrh-view="arrivals" role="tab" aria-selected="false">Arrivals</button>
-              </div>
-              <button type="button" class="zrh-board-refresh" id="zrh-board-refresh">Refresh</button>
-            </div>
-          </div>
-          <div class="zrh-board-meta" id="zrh-board-meta">Loading Zurich live board&hellip;</div>
-          <div class="zrh-board-list" id="zrh-board-list"><div class="zrh-board-empty">Loading&hellip;</div></div>
-          <div class="zrh-board-foot">Real-world SWISS (LX), Edelweiss (WK) and Helvetic (2L) flights &middot; source: Zurich Airport &middot; times local (Europe/Zurich)</div>
-        </section>
-
         <section class="home-map" id="home-live-map" aria-labelledby="live-map-title">
           <div class="today-head map-head">
             <div>
@@ -211,6 +196,30 @@
             </div>
           </div>
           <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layer: RainViewer radar</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ======================= ZRH LIVE TIMETABLE ======================== -->
+    <section id="tab-zrhboard" class="tab-panel" role="tabpanel" aria-labelledby="nav-zrhboard">
+      <div class="zrh-board-page">
+        <section class="home-board" id="zrh-live-board" aria-labelledby="zrh-board-title">
+          <div class="today-head board-head">
+            <div>
+              <span class="today-eyebrow">Zurich Airport &middot; Real-world live board</span>
+              <h2 id="zrh-board-title">Departures &amp; arrivals</h2>
+            </div>
+            <div class="zrh-board-tools">
+              <div class="zrh-board-tabs" role="tablist" aria-label="Zurich board view">
+                <button type="button" class="zrh-board-tab active" data-zrh-view="departures" role="tab" aria-selected="true">Departures</button>
+                <button type="button" class="zrh-board-tab" data-zrh-view="arrivals" role="tab" aria-selected="false">Arrivals</button>
+              </div>
+              <button type="button" class="zrh-board-refresh" id="zrh-board-refresh">Refresh</button>
+            </div>
+          </div>
+          <div class="zrh-board-meta" id="zrh-board-meta">Loading Zurich live board&hellip;</div>
+          <div class="zrh-board-list" id="zrh-board-list"><div class="zrh-board-empty">Loading&hellip;</div></div>
+          <div class="zrh-board-foot">Real-world SWISS (LX), Edelweiss (WK) and Helvetic (2L) flights &middot; source: Zurich Airport &middot; times local (Europe/Zurich)</div>
         </section>
       </div>
     </section>

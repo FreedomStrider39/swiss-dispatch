@@ -6970,11 +6970,17 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 
 
 /* ---------- Live real-world Zurich Airport board (flat, no bubbles) ---------- */
+.zrh-board-page {
+  max-width: 1520px;
+  margin: 0 auto;
+  padding: 22px 24px 64px;
+  box-sizing: border-box;
+}
 .home-board {
-  margin-left: 24px;
-  margin-right: 24px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  margin-left: 0;
+  margin-right: 0;
+  padding-top: 0;
+  border-top: 0;
   min-width: 0;
 }
 .home-board .board-head { margin-bottom: 8px; }
@@ -7048,5 +7054,5 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   .zrh-time { grid-row: 1 / span 3; }
 }
 @media (max-width: 700px) {
-  .home-board { margin-left: 12px; margin-right: 12px; }
+  .zrh-board-page { padding-left: 12px; padding-right: 12px; }
 }
