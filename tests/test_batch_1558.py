@@ -496,5 +496,19 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1571" in html
+    assert "/static/style.css?v=1572" in html
     assert "var(--red)" not in seg
+
+
+def test_question_mark_mojibake_and_faster_desktop_polling():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    assert "24-hour clock ? SimBrief" not in js and "24-hour clock ? SimBrief" not in html
+    assert "CANCELLED ? VIEW ONLY" not in js
+    assert "join(' ? ')" not in js and "join(' ? ')" not in mobile_js
+    assert "HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}\u00b0" in js
+    assert ".join(' \u00b7 ')" in js
+    assert "livePollingActive() ? 500 : 60000" in js
+    assert "Only poll the tracker for aircraft with a relevant live/near flight" in main_py

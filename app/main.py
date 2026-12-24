@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -858,10 +858,29 @@ async def get_flights(
                 raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
             targets = [aircraft]
         else:
+            # Only poll the tracker for aircraft with a relevant live/near flight of
+            # this pilot. Polling every aircraft that ever had a flight made each
+            # /api/flights call fetch the whole tracker feed several times in series,
+            # which made desktop flight details update several seconds late.
+            win_start = iso(clock - timedelta(hours=2))
+            win_end = iso(clock + timedelta(hours=6))
+            owner_sql = ""
+            params: tuple = (win_start, win_end)
+            if cloud_active:
+                uid = str((cloud_service.current_user(conn) or {}).get("id") or "")
+                if uid:
+                    owner_sql = "AND (f.owner_id IS NULL OR f.owner_id = '' OR f.owner_id = ?)"
+                    params = (win_start, win_end, uid)
             targets = rows(
                 conn,
                 "SELECT DISTINCT ac.* FROM aircraft ac "
-                "JOIN flight f ON f.aircraft_id = ac.id ORDER BY ac.reg",
+                "JOIN flight f ON f.aircraft_id = ac.id "
+                "WHERE f.actual_in_utc IS NULL "
+                "AND LOWER(COALESCE(f.track_status, '')) NOT IN ('cancelled', 'in_block') "
+                "AND (LOWER(COALESCE(f.track_status, '')) IN ('airborne', 'taxi', 'landed', 'boarding') "
+                "     OR (f.etd_utc >= ? AND f.etd_utc <= ?)) "
+                f"{owner_sql} ORDER BY ac.reg",
+                params,
             )
 
         if track:

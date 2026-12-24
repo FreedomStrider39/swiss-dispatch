@@ -178,7 +178,7 @@ function cycleStatusPills() {
 }
 setInterval(cycleStatusPills, 3600);
 
-const DEFAULT_FORM_HINT = 'Enter the departure date and time in Zulu (UTC) on the 24-hour clock ? SimBrief reads Zulu time. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
+const DEFAULT_FORM_HINT = 'Enter the departure date and time in Zulu (UTC) on the 24-hour clock — SimBrief reads Zulu time. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
 
 const EVENT_LABEL = {
   filed: 'Filed',
@@ -1244,7 +1244,7 @@ function updateEtdHint() {
     if (utcIso) {
       const originLocal = fmtTime(utcIso, tz);
       const code = airport?.iata || airport?.icao || 'origin';
-      tag.textContent = `${fmtZulu(utcIso)} ? ${originLocal} ${code} LT`;
+      tag.textContent = `${fmtZulu(utcIso)} · ${originLocal} ${code} LT`;
       tag.classList.add('zulu');
       tag.title = `${fmtZulu(utcIso)} Zulu = ${originLocal} origin local (${tz})`;
     } else {
@@ -2440,7 +2440,7 @@ function renderSimbriefPreview() {
       <div class="sb-cell sb-route"><span>Route (route)</span><strong class="mono">${esc(preview.route || 'N/A')}</strong></div>
       <label class="sb-cell sb-aircraft-select"><span>File with Dispatch airframe (reg)</span>
         <select id="sb-aircraft">${options}</select>
-        <small>Dispatch fleet airframe only ? its registration and aircraft type are sent to SimBrief.</small>
+        <small>Dispatch fleet airframe only — its registration and aircraft type are sent to SimBrief.</small>
       </label>
     </div>
     ${issues.length ? `<div class="sb-issues">${issues.map((i) => `<div class="sb-warn">✕ ${esc(i)}</div>`).join('')}</div>` : ''}
@@ -3371,7 +3371,7 @@ function renderTrackerPill() {
   pill.innerHTML = `<span class="tracker-pill-dot" aria-hidden="true"></span><span>${esc(name)} \u00b7 ${online ? 'Online' : 'Offline'}</span>`;
   pill.title = online
     ? `${name} tracking is online`
-    : (tr.error || `${name} is offline ? start ${name} and make sure the flight is active.`);
+    : (tr.error || `${name} is offline — start ${name} and make sure the flight is active.`);
 }
 
 function syncTrackerAlert() {
@@ -4280,8 +4280,8 @@ function renderTurnaroundDropdown(f) {
     <details class="fcard mf-turnaround-card fdrop" data-card="turnaround-main" data-sec="turnaround-main"${detailOpenAttr('turnaround-main', true)}>
       <summary class="mf-turnaround-summary">
         <span class="mf-turnaround-title">Turnaround</span>
-        <span class="mf-turnaround-route mono">${esc(orig)} ? ${esc(dest)}</span>
-        <span class="mf-turnaround-meta muted small">${isFullStop ? 'FULL STOP ? no turnaround planned' : 'NO RETURN FLIGHT FILED ? turnaround not planned'}</span>
+        <span class="mf-turnaround-route mono">${esc(orig)} → ${esc(dest)}</span>
+        <span class="mf-turnaround-meta muted small">${isFullStop ? 'FULL STOP · no turnaround planned' : 'NO RETURN FLIGHT FILED · turnaround not planned'}</span>
         ${dropChev()}
       </summary>
       <div class="mf-turnaround-body">
@@ -7059,7 +7059,7 @@ function renderGroundTimeCard(f) {
         <span class="label">${basis.estimated ? 'Turnaround planning' : 'Next sector'}</span>
         ${basis.estimated
           ? `<strong>${esc(basis.label)}</strong>`
-          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || '?')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
+          : `<div class="ops-next-text"><strong><span class="mono">${esc(basis.next_flight_number || 'Next')}</span> ${esc(basis.from_icao)} → ${esc(basis.to_iata || basis.to_icao || 'N/A')}</strong><span class="muted small">${esc(basis.sector)} block · departs ${esc(basis.departure_local)} LT · ${esc(basis.time_of_day_label)}</span></div>`}
       </div>` : '';
   const badgeLabel = hasOwn ? 'CUSTOM' : (autoReturn > 0 ? 'AUTO' : 'RULE');
   const badgeCls = hasOwn || autoReturn > 0 ? 'blue' : 'dim';
@@ -7875,13 +7875,13 @@ function maybePromptTurnaround(f) {
   if (!modal) return;
   const sub = $('#turn-choice-sub');
   const body = $('#turn-choice-body');
-  if (sub) sub.textContent = `${f.flight_number} ${f.origin.iata || f.origin.icao} ? ${f.dest.iata || f.dest.icao} on ${f.aircraft?.reg || 'your aircraft'} has no return/next flight filed.`;
+  if (sub) sub.textContent = `${f.flight_number} ${f.origin.iata || f.origin.icao} → ${f.dest.iata || f.dest.icao} on ${f.aircraft?.reg || 'your aircraft'} has no return/next flight filed.`;
   if (body) {
     body.innerHTML = `
       <div class="tf-row"><span>Flight</span><b>${esc(f.flight_number)}</b></div>
       <div class="tf-row"><span>Aircraft</span><b>${esc(f.aircraft?.reg || 'N/A')}</b></div>
-      <div class="tf-row"><span>Arrival</span><b>${esc(f.dest?.name || f.dest?.icao || '')} ? ${esc(fmtZ(f.eta_utc))}</b></div>
-      <div style="margin-top:4px" class="muted small">Planning a turnaround? Dispatch needs the actual return/next flight on <b>${esc(f.aircraft?.reg || 'this aircraft')}</b>. Choose <b>File return / next flight</b> to pre-fill and file it, or <b>No ? full stop</b>. Dispatch will not anticipate a turnaround without a filed flight.</div>`;
+      <div class="tf-row"><span>Arrival</span><b>${esc(f.dest?.name || f.dest?.icao || '')} · ${esc(fmtZ(f.eta_utc))}</b></div>
+      <div style="margin-top:4px" class="muted small">Planning a turnaround? Dispatch needs the actual return/next flight on <b>${esc(f.aircraft?.reg || 'this aircraft')}</b>. Choose <b>File return / next flight</b> to pre-fill and file it, or <b>No — full stop</b>. Dispatch will not anticipate a turnaround without a filed flight.</div>`;
   }
   modal.dataset.flightId = String(f.id);
   modal.classList.remove('hidden');
@@ -7935,7 +7935,7 @@ async function startReturnFlight(flight) {
     $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     $('#f-flight-number')?.focus({ preventScroll: true });
   });
-  toast(`${current.dest.iata || current.dest.icao} ? ${current.origin.iata || current.origin.icao} return form ready on ${current.aircraft?.reg || 'the same aircraft'} ? file it to plan the turnaround`, 'ok');
+  toast(`${current.dest.iata || current.dest.icao} → ${current.origin.iata || current.origin.icao} return form ready on ${current.aircraft?.reg || 'the same aircraft'} · file it to plan the turnaround`, 'ok');
 }
 
 async function answerTurnChoice(choice) {
@@ -8389,7 +8389,7 @@ function renderMyFlightPage() {
         </div>
         <div class="watch-btns">
           ${f.status === 'cancelled'
-            ? '<span class="badge red" title="Cancelled flights are view-only">CANCELLED ? VIEW ONLY</span>'
+            ? '<span class="badge red" title="Cancelled flights are view-only">CANCELLED · VIEW ONLY</span>'
             : (f.status !== 'completed'
               ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button><button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>`
               : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>')}
@@ -9022,7 +9022,7 @@ function renderMySchedulePage() {
         </div>
         <div class="ms-actions">
           ${isCancelled
-            ? '<span class="badge red" title="Cancelled flights cannot be opened, amended or restored">CANCELLED ? VIEW ONLY</span>'
+            ? '<span class="badge red" title="Cancelled flights cannot be opened, amended or restored">CANCELLED · VIEW ONLY</span>'
             : (f.status === 'completed'
               ? `<button type="button" class="btn tiny ghost" data-open-recap="${f.id}" title="Open the Flight recap for this completed flight">Open recap</button>`
               : `<button type="button" class="btn tiny ghost" data-ms-open="${f.id}" title="Open the full My flight briefing">Open</button>`)}
@@ -9576,7 +9576,7 @@ function renderFleet() {
   const countEl = $('#fleet-count');
 
   if (!fleet.length) {
-    if (countEl) countEl.textContent = '0 aircraft ? register your first airframe to get started';
+    if (countEl) countEl.textContent = '0 aircraft — register your first airframe to get started';
     if (summaryEl) summaryEl.innerHTML = '';
     if (airlineFiltersEl) airlineFiltersEl.innerHTML = '';
     setFleetViewState();
@@ -10658,7 +10658,7 @@ function livePollingActive() {
 }
 function schedulePoll(delay = null) {
   if (pollTimer) clearTimeout(pollTimer);
-  const wait = delay != null ? delay : (livePollingActive() ? 1000 : 60000);
+  const wait = delay != null ? delay : (livePollingActive() ? 500 : 60000);
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     await poll();
@@ -12993,14 +12993,14 @@ function flightMapTipHtml(a) {
   const time = showTime(a.ref.etd_utc, a.ref.origin?.tz || 'UTC');
   const ac = a.ref?.aircraft || {};
   const typeTxt = String(ac.type_icao || ac.type_name || '').trim().toUpperCase();
-  const statusLine = [STATUS_LABEL[a.status] || a.status, a.ref.timing?.label || ''].filter(Boolean).join(' ? ');
-  const altLine = [statusLine, a.alt_ft != null ? liveMapAltitudeText(a) : ''].filter(Boolean).join(' ? ');
+  const statusLine = [STATUS_LABEL[a.status] || a.status, a.ref.timing?.label || ''].filter(Boolean).join(' · ');
+  const altLine = [statusLine, a.alt_ft != null ? liveMapAltitudeText(a) : ''].filter(Boolean).join(' · ');
   const gs = Number(a.gs_kt), hdg = Number(a.heading), vs = Number(a.vertical_fpm);
   const motion = [];
   if (Number.isFinite(gs)) motion.push(`GS ${Math.round(gs)} kt`);
-  if (Number.isFinite(hdg)) motion.push(`HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}?`);
+  if (Number.isFinite(hdg)) motion.push(`HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}°`);
   if (Number.isFinite(vs)) motion.push(`VS ${vs > 0 ? '+' : ''}${Math.round(vs)} fpm`);
-  const motionLine = [statusLine, ...motion].filter(Boolean).join(' ? ');
+  const motionLine = [statusLine, ...motion].filter(Boolean).join(' · ');
   return `<b>${mapTipPair(a.flight, a.callsign)}</b>${a.reg ? ` <span class="mono">${mapTipPair(a.reg, typeTxt)}</span>` : ''}`
     + `<span>${orig && dest ? `${esc(orig)} &rarr; ${esc(dest)}` : 'N/A'}${time ? ` &middot; ${esc(time)}` : ''}</span>`
     + `<small>${mapTipPair(altLine, motionLine)}</small>`;

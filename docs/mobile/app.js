@@ -1396,7 +1396,7 @@
         return countdownRemainingHtml(f, now, schedMs, { primary: true });
       }
       const sub = 'Scheduled departure';
-      return `<div class="countdown-label">${late ? 'ETD passed by' : 'Departure in'}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} ? ETD ${esc(fmtZ(f.etd_utc))} ? ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
+      return `<div class="countdown-label">${late ? 'ETD passed by' : 'Departure in'}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
     }
     const schedMs = Date.parse(f.eta_utc || '');
     const fallbackMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : schedMs;
@@ -2204,12 +2204,12 @@
       `Last relay poll: ${esc(pollAge)}${nativeSt.lastStateFlights ? ` (${esc(String(nativeSt.lastStateFlights))} flights)` : ''}`,
       nativeSt.lastPollError ? `Poll error: ${esc(nativeSt.lastPollError)}` : '',
       nativeSt.lastAlertError ? `Alert error: ${esc(nativeSt.lastAlertError)}` : '',
-    ].filter(Boolean).join(' ? ') : '';
+    ].filter(Boolean).join(' · ') : '';
     const pushNotice = nativeApp
-      ? `<div class="notice ${pushOk && nativeSt.serviceRunning !== false ? 'ok' : 'warn'}">${pushOk ? 'Android native notifications and alarms are allowed.' : 'Android notifications are NOT allowed yet ? tap the button below and allow notifications.'} ${nativeSt.serviceRunning === false ? 'The background service is not running; reopen the app or tap below.' : 'Exact TOD alarms, full-screen alarm, looping sound, vibration and background relay polling are handled by the Android service.'}</div>
+      ? `<div class="notice ${pushOk && nativeSt.serviceRunning !== false ? 'ok' : 'warn'}">${pushOk ? 'Android native notifications and alarms are allowed.' : 'Android notifications are NOT allowed yet — tap the button below and allow notifications.'} ${nativeSt.serviceRunning === false ? 'The background service is not running; reopen the app or tap below.' : 'Exact TOD alarms, full-screen alarm, looping sound, vibration and background relay polling are handled by the Android service.'}</div>
          <div class="muted small" style="margin:6px 0 0">${nativeDetails}</div>`
       : (!supported
-        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share ? Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
+        ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
     const pushCard = (alarm) => `<div class="card">
         <div class="card-head"><h3>${alarm ? 'Alarm permissions' : 'Push notifications'}</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
@@ -2233,13 +2233,13 @@
       ${pushCard(true)}
       <div class="card tod-section">
         <div class="card-head"><h3>TOD wake-up alarm</h3><span class="chip ${todEnabled ? 'live' : 'completed'}">${todEnabled ? 'ON' : 'OFF'}</span></div>
-        <p class="muted small pref-card-desc">Wake-up call when top of descent is reached ? full-screen alert, looping sound and vibration.</p>
+        <p class="muted small pref-card-desc">Wake-up call when top of descent is reached — full-screen alert, looping sound and vibration.</p>
         <div class="toggle-row">
           <div><b>TOD wake-up alarm</b><small>Ring and show the full-screen alarm at top of descent</small></div>
           <label class="switch"><input type="checkbox" data-pref="tod" ${todEnabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
-          <div><b>TOD heads-up</b><small>Send a heads-up before top of descent ? choose how far before</small>${prefOptionHtml('tod10')}</div>
+          <div><b>TOD heads-up</b><small>Send a heads-up before top of descent — choose how far before</small>${prefOptionHtml('tod10')}</div>
           <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
@@ -2252,7 +2252,7 @@
             <button type="button" class="pref-choice${state.prefs.puzzle_kind !== 'math' ? ' active' : ''}" data-puzzle-kind="word">Type the word</button>
             <button type="button" class="pref-choice${state.prefs.puzzle_kind === 'math' ? ' active' : ''}" data-puzzle-kind="math">Maths puzzle</button>
           </div>
-        </div>` : '<div class="notice" style="margin-top:8px">Puzzle is OFF ? the alarm rings with a normal <b>slide-to-stop</b> switch.</div>'}
+        </div>` : '<div class="notice" style="margin-top:8px">Puzzle is OFF — the alarm rings with a normal <b>slide-to-stop</b> switch.</div>'}
         ${nativeApp ? '<button type="button" id="native-notify-settings" class="btn ghost block" style="margin-top:10px">Customize TOD alarm, snooze, puzzle &amp; ringtone</button>' : '<div class="notice" style="margin-top:8px">In-app alarm: full-screen overlay, looping sound, vibration, slide-to-stop and word/maths puzzles.</div>'}
         <div class="notice" style="margin-top:10px">${nextAlarmSummary()}</div>
       </div>`;
@@ -2268,7 +2268,7 @@
 
     const notificationsPage = `
       ${pushCard(false)}
-      <div class="notice alerts-overview"><b>${otherOn}/${otherCount}</b> notification types enabled. Turn each one on or off and tune its timing below ? changes save instantly.</div>
+      <div class="notice alerts-overview"><b>${otherOn}/${otherCount}</b> notification types enabled. Turn each one on or off and tune its timing below — changes save instantly.</div>
       ${soundCard}
       ${otherGroups.map(([group, gdesc, items]) => {
         const onCount = items.filter(([k]) => state.prefs[k] !== false).length;
@@ -2571,7 +2571,7 @@
     state.pendingUnfollowId = null;
     state.snapFollowId = String(f.id);
     postRelayCommand('follow', f.id);
-    toast(`Following ${f.callsign || f.flight_number} ? live notifications on`, 'ok');
+    toast(`Following ${f.callsign || f.flight_number} · live notifications on`, 'ok');
     if (state.tab === 'map') updateMobileMap(); else render();
   }
   function clearFollowFlight({ silent = false } = {}) {
@@ -2603,7 +2603,7 @@
         state.desktopFollow = true;
         state.snapFollowId = deskFollow;
         if (activateFollowLocal(f, { fromDesktop: true })) {
-          toast(`Following ${f.callsign || f.flight_number} from desktop ? live notifications on`, 'ok');
+          toast(`Following ${f.callsign || f.flight_number} from desktop · live notifications on`, 'ok');
         }
       } else {
         state.desktopFollow = true;
@@ -3321,7 +3321,7 @@ function mapCardHtml(f) {
       if (isNativeApp()) {
         try {
           const ok = window.AndroidAlarm.testNotification?.();
-          state.cmdStatus = ok ? 'Android test notification sent' : 'Android did not post the notification ? allow notifications for SWISS Dispatch in Android settings';
+          state.cmdStatus = ok ? 'Android test notification sent' : 'Android did not post the notification — allow notifications for SWISS Dispatch in Android settings';
           toast(state.cmdStatus, ok ? 'ok' : 'error');
         } catch { state.cmdStatus = 'Could not send test notification'; }
         render();
