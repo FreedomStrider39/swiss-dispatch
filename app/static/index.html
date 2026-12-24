@@ -57,10 +57,6 @@
 
       <div class="top-actions">
         <span id="pilot-chip" class="pilot-chip hidden" role="status" title="Signed-in pilot"></span>
-        <button type="button" id="update-pill" class="update-pill hidden" title="Software update" aria-live="polite">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="m7.5 9.5 4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/></svg>
-          <span id="update-pill-text">Update</span>
-        </button>
         <button type="button" id="tz-toggle" class="btn ghost tz-toggle" title="Times are shown in airport local time — click to switch every time to Zulu (UTC)" aria-label="Toggle local time or Zulu time">LT</button>
         <button type="button" id="theme-toggle" class="btn ghost icon-btn" title="Dark mode" aria-label="Switch to dark mode" aria-pressed="false">
           <svg class="theme-ico theme-ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
@@ -530,8 +526,20 @@
             <button type="button" id="settings-save-close-behavior" class="btn ghost">Save close behavior</button>
             <span id="settings-close-behavior-status" class="muted small">Saves whether closing minimizes to tray or exits.</span>
           </div>
+          <label>Window mode
+            <select name="window_mode" id="settings-window-mode">
+              <option value="fullscreen">Fullscreen</option>
+              <option value="windowed">Windowed</option>
+            </select>
+            <small class="muted">Fullscreen maximizes the desktop window while keeping the Windows taskbar visible; Windowed opens a normal resizable window.</small>
+          </label>
+          <div class="settings-update-row">
+            <button type="button" id="settings-save-window-mode" class="btn ghost">Save window mode</button>
+            <span id="settings-window-mode-status" class="muted small">Saves Fullscreen or Windowed for the desktop window.</span>
+          </div>
           <div class="settings-update-row">
             <button type="button" id="settings-check-update" class="btn ghost">Check for updates</button>
+            <button type="button" id="settings-install-update" class="btn primary hidden">Install update</button>
             <span id="settings-update-status" class="muted small">Checks GitHub for a newer SWISS Dispatch build.</span>
           </div>
         </fieldset>
@@ -726,8 +734,8 @@
       </div>
       <div id="turn-choice-body" class="turn-choice-body"></div>
       <div class="modal-actions">
-        <button type="button" class="btn ghost" data-turn-choice="full_stop">No ? full stop</button>
-        <button type="button" class="btn primary" data-turn-choice="turnaround">Yes ? turnaround &amp; return</button>
+        <button type="button" class="btn ghost" data-turn-choice="full_stop">No &mdash; full stop</button>
+        <button type="button" class="btn primary" data-turn-choice="file_return">File return / next flight</button>
       </div>
     </div>
   </div>

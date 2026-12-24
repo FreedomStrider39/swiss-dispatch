@@ -4216,20 +4216,24 @@ function renderServicesDropdown(f) {
 function renderTurnaroundDropdown(f) {
   const orig = f.origin.iata || f.origin.icao;
   const dest = f.dest.iata || f.dest.icao;
-  if (f.full_stop) {
+  const nextLeg = nextAircraftLeg(f);
+  if (f.full_stop || !nextLeg) {
+    const isFullStop = Boolean(f.full_stop);
     return `
     <details class="fcard mf-turnaround-card fdrop" data-card="turnaround-main" data-sec="turnaround-main"${detailOpenAttr('turnaround-main', true)}>
       <summary class="mf-turnaround-summary">
         <span class="mf-turnaround-title">Turnaround</span>
-        <span class="mf-turnaround-route mono">${esc(orig)} → ${esc(dest)}</span>
-        <span class="mf-turnaround-meta muted small">FULL STOP · no turnaround planned</span>
+        <span class="mf-turnaround-route mono">${esc(orig)} ? ${esc(dest)}</span>
+        <span class="mf-turnaround-meta muted small">${isFullStop ? 'FULL STOP ? no turnaround planned' : 'NO RETURN FLIGHT FILED ? turnaround not planned'}</span>
         ${dropChev()}
       </summary>
       <div class="mf-turnaround-body">
         <div class="full-stop-card">
-          <b>Full stop at ${esc(dest)}</b>
-          <small>No turnaround or return flight is planned for ${esc(f.aircraft?.reg || 'this aircraft')} at ${esc(dest)}. Turnaround ground time, next-sector planning and turnaround services are not planned for this flight.</small>
-          <button type="button" class="btn small ghost" data-turn-change="turnaround" data-flight-id="${f.id}">Planning a return? Plan turnaround</button>
+          <b>${isFullStop ? `Full stop at ${esc(dest)}` : `No return / next flight filed for ${esc(f.aircraft?.reg || 'this aircraft')}`}</b>
+          <small>${isFullStop
+            ? `No turnaround or return flight is planned for ${esc(f.aircraft?.reg || 'this aircraft')} at ${esc(dest)}. Turnaround ground time, next-sector planning and turnaround services are not planned for this flight.`
+            : `Dispatch does not anticipate a turnaround without a filed return/next flight. File the return or next flight on ${esc(f.aircraft?.reg || 'this aircraft')} to plan the turnaround at ${esc(dest)}.`}</small>
+          <button type="button" class="btn small ghost" data-turn-change="turnaround" data-flight-id="${f.id}">${isFullStop ? 'File return flight' : 'File return / next flight'}</button>
         </div>
       </div>
     </details>`;
@@ -7784,7 +7788,7 @@ function closeTurnChoice() {
 function maybePromptTurnaround(f) {
   if (!f || state.editingId || !isMyFlight(f)) return;
   if (!['upcoming', 'live'].includes(f.status)) return;
-  if (f.full_stop || f.turnaround_planned) return;
+  if (f.full_stop) return;
   if (nextAircraftLeg(f)) return;
   if (state.turnPromptFlight === f.id) return;
   state.turnPromptFlight = f.id;
@@ -7792,16 +7796,67 @@ function maybePromptTurnaround(f) {
   if (!modal) return;
   const sub = $('#turn-choice-sub');
   const body = $('#turn-choice-body');
-  if (sub) sub.textContent = `${f.flight_number} ${f.origin.iata || f.origin.icao} → ${f.dest.iata || f.dest.icao} on ${f.aircraft?.reg || 'your aircraft'} has no return/next flight filed.`;
+  if (sub) sub.textContent = `${f.flight_number} ${f.origin.iata || f.origin.icao} ? ${f.dest.iata || f.dest.icao} on ${f.aircraft?.reg || 'your aircraft'} has no return/next flight filed.`;
   if (body) {
     body.innerHTML = `
       <div class="tf-row"><span>Flight</span><b>${esc(f.flight_number)}</b></div>
       <div class="tf-row"><span>Aircraft</span><b>${esc(f.aircraft?.reg || 'N/A')}</b></div>
-      <div class="tf-row"><span>Arrival</span><b>${esc(f.dest?.name || f.dest?.icao || '')} · ${esc(fmtZ(f.eta_utc))}</b></div>
-      <div style="margin-top:4px" class="muted small">Will you do a turnaround and fly a return/next flight with this aircraft? Choose <b>No — full stop</b> to stop planning a turnaround after arrival.</div>`;
+      <div class="tf-row"><span>Arrival</span><b>${esc(f.dest?.name || f.dest?.icao || '')} ? ${esc(fmtZ(f.eta_utc))}</b></div>
+      <div style="margin-top:4px" class="muted small">Planning a turnaround? Dispatch needs the actual return/next flight on <b>${esc(f.aircraft?.reg || 'this aircraft')}</b>. Choose <b>File return / next flight</b> to pre-fill and file it, or <b>No ? full stop</b>. Dispatch will not anticipate a turnaround without a filed flight.</div>`;
   }
   modal.dataset.flightId = String(f.id);
   modal.classList.remove('hidden');
+}
+
+async function startReturnFlight(flight) {
+  if (!flight) return;
+  if (flight.status === 'cancelled') return;
+  // If this flight was marked full stop, clear that so the newly filed return leg is planned.
+  if (flight.full_stop) {
+    try {
+      await api(`/api/flights/${flight.id}`, { method: 'PATCH', body: JSON.stringify({ full_stop: false }) });
+      await loadFlights();
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+  }
+  const current = findFlight(flight.id) || flight;
+  const f = $('#flight-form').elements;
+  const panel = $('#file-panel');
+  if (panel) panel.open = true;
+  const blockMin = Number(current.block_min) || 60;
+  const turnMin = Number(current.turn?.min_turn)
+    || Number(current.arrival_briefing?.turnaround?.min_turn)
+    || Number(current.aircraft?.min_turn) || 45;
+  const etaMs = Date.parse(current.eta_utc || current.filed_eta_utc || '');
+  let depMs = Number.isFinite(etaMs) ? etaMs + turnMin * 60000 : Date.now() + 60 * 60000;
+  depMs = Math.ceil(depMs / 300000) * 300000;
+  const depIso = new Date(depMs).toISOString();
+  resetForm({ aircraft: current.aircraft?.reg || '', origin: current.dest.icao, date: depIso.slice(0, 10) });
+  const airlineCode = String(current.airline?.icao || '').toUpperCase();
+  if (airlineCode && f.airline) setSelectValue(f.airline, airlineCode);
+  refreshFleetSelects();
+  if (current.aircraft?.reg) setSelectValue(f.aircraft, current.aircraft.reg);
+  f.flight_number.value = '';
+  if (f.dep_gate) f.dep_gate.value = '';
+  if (f.callsign) { f.callsign.value = ''; f.callsign.dataset.autoCallsign = '1'; }
+  f.date.value = depIso.slice(0, 10);
+  f.etd_local.value = depIso.slice(11, 16);
+  setBlockTime(blockMin);
+  setAirportPicker('origin', current.dest.icao, current.dest, { desiredRunway: '' });
+  setAirportPicker('dest', current.origin.icao, current.origin, { desiredRunway: '' });
+  setAirportPicker('alternate', '', null);
+  updateCallsignPlaceholder();
+  updateTypeField();
+  updateEtdHint();
+  updateFormMode();
+  setTab('flightplan');
+  requestAnimationFrame(() => {
+    $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#f-flight-number')?.focus({ preventScroll: true });
+  });
+  toast(`${current.dest.iata || current.dest.icao} ? ${current.origin.iata || current.origin.icao} return form ready on ${current.aircraft?.reg || 'the same aircraft'} ? file it to plan the turnaround`, 'ok');
 }
 
 async function answerTurnChoice(choice) {
@@ -7810,17 +7865,18 @@ async function answerTurnChoice(choice) {
   if (!fid) return;
   const flight = findFlight(fid);
   closeTurnChoice();
+  if (choice === 'file_return') {
+    await startReturnFlight(flight);
+    return;
+  }
   try {
-    const body = choice === 'full_stop' ? { full_stop: true } : { turnaround: true };
-    const data = await api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify(body) });
+    const data = await api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify({ full_stop: true }) });
     if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
     await loadFlights();
     const host = $('#myflight-page');
     if (host) host.dataset.rendered = '0';
     renderMyFlightPage();
-    toast(choice === 'full_stop'
-      ? `${flight?.flight_number || 'Flight'} set as FULL STOP ? no turnaround planned`
-      : `${flight?.flight_number || 'Flight'} ? turnaround & return flight planned`, 'ok');
+    toast(`${flight?.flight_number || 'Flight'} set as FULL STOP - no turnaround planned`, 'ok');
   } catch (e) {
     toast(e.message);
   }
@@ -10431,27 +10487,17 @@ async function submitAirframeRegistration(payload, btn) {
 
 function renderUpdatePill() {
   const u = state.update;
-  const pill = $('#update-pill');
-  const text = $('#update-pill-text');
-  if (!pill || !text) return;
-  if (!u || !u.configured) {
-    pill.classList.add('hidden');
-    return;
-  }
-  if (u.ready) {
-    pill.classList.remove('hidden');
-    pill.classList.add('ready');
-    pill.disabled = false;
+  const btn = $('#settings-install-update');
+  if (!btn) return;
+  if (u && u.ready) {
+    btn.classList.remove('hidden');
+    btn.disabled = false;
     const notes = u.notes ? `\n${u.notes}` : '';
-    pill.title = `SWISS Dispatch ${u.version} has been downloaded and will be installed when Dispatch restarts.${notes}`;
-    text.textContent = `Restart to update v${u.version}`;
-  } else if (u.available || u.downloading || u.checking) {
-    pill.classList.remove('hidden', 'ready');
-    pill.disabled = true;
-    text.textContent = u.version ? `Downloading update v${u.version}...` : 'Checking for updates...';
-    pill.title = 'SWISS Dispatch downloads updates in the background.';
+    btn.title = `SWISS Dispatch ${u.version} has been downloaded and will be installed when Dispatch restarts.${notes}`;
+    btn.textContent = `Install update v${u.version || u.latest || ''} & restart`;
   } else {
-    pill.classList.add('hidden');
+    btn.classList.add('hidden');
+    btn.disabled = true;
   }
 }
 
@@ -10484,10 +10530,8 @@ async function waitForUpdateIdle(maxMs = 240000) {
 async function installUpdate() {
   const u = state.update;
   if (!u || !u.ready) return;
-  const pill = $('#update-pill');
-  const text = $('#update-pill-text');
-  if (pill) pill.disabled = true;
-  if (text) text.textContent = 'Restarting...';
+  const btn = $('#settings-install-update');
+  if (btn) { btn.disabled = true; btn.textContent = 'Restarting...'; }
   toast(`Restarting SWISS Dispatch ${u.version}...`);
   try {
     await api('/api/update/apply', { method: 'POST' });
@@ -10592,6 +10636,7 @@ async function openSettings() {
   f.tracker.value = (data.tracker || state.meta?.tracker) === 'volanta' ? 'volanta' : 'elevatex';
   f.volanta_username.value = values.volanta_username || '';
   if (f.app_close_behavior) f.app_close_behavior.value = values.app_close_behavior === 'tray' ? 'tray' : 'exit';
+  if (f.window_mode) f.window_mode.value = values.window_mode === 'windowed' ? 'windowed' : 'fullscreen';
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
   const drs = $('#discord-rpc-status');
   if (drs) {
@@ -10622,7 +10667,7 @@ async function openSettings() {
   refreshUpdateStatus().then((u) => {
     const manualBtn = $('#settings-check-update');
     if (!updateStatus || !u || $('#settings-modal').classList.contains('hidden') || manualBtn?.disabled) return;
-    if (u.ready) updateStatus.textContent = `Update v${u.version || u.latest || ''} is ready - use the update button in the top bar.`;
+    if (u.ready) updateStatus.textContent = `Update v${u.version || u.latest || ''} is ready - click Install update below.`;
     else if (u.available) updateStatus.textContent = `Update v${u.latest || u.version || ''} available - downloading in the background.`;
     else if (u.error) updateStatus.textContent = `Update check failed: ${u.error}`;
     else updateStatus.textContent = `Up to date (v${u.current || state.meta?.version || ''}).`;
@@ -10653,6 +10698,17 @@ function toggleTrackerSettings() {
   $('#tracker-volanta')?.classList.toggle('hidden', value !== 'volanta');
 }
 
+async function applyWindowModeLive(mode) {
+  try {
+    const apiBridge = window.pywebview && window.pywebview.api;
+    if (apiBridge && typeof apiBridge.set_fullscreen === 'function') {
+      await apiBridge.set_fullscreen(mode !== 'windowed');
+      return true;
+    }
+  } catch (e) { /* setting still applies next launch */ }
+  return false;
+}
+
 function closeSettings() {
   $('#settings-modal').classList.add('hidden');
 }
@@ -10676,6 +10732,7 @@ async function saveSettings(ev) {
     volanta_username: volantaUsername,
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
     app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
+    window_mode: f.window_mode ? f.window_mode.value : 'fullscreen',
   };
   if ((state.welcomeBgDraft || '') !== (state.welcomeBgOriginal || '')) {
     payload.welcome_bg = state.welcomeBgDraft || '';
@@ -10695,6 +10752,7 @@ async function saveSettings(ev) {
     await refreshMeta();
     await refreshSettingsCache();
     applyWelcomeBg();
+    await applyWindowModeLive(payload.window_mode === 'windowed' ? 'windowed' : 'fullscreen');
   } catch (e) {
     toast(e.message);
   }
@@ -11850,9 +11908,8 @@ function bindEvents() {
     if (turnChange) {
       const fid = Number(turnChange.dataset.flightId || 0);
       if (fid) {
-        api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify({ turnaround: true }) })
-          .then(async () => { await loadFlights(); const host = $('#myflight-page'); if (host) host.dataset.rendered = '0'; renderMyFlightPage(); toast('Turnaround & return planning enabled', 'ok'); })
-          .catch((e) => toast(e.message));
+        const flight = findFlight(fid);
+        if (flight) startReturnFlight(flight);
       }
       return;
     }
@@ -11910,7 +11967,7 @@ function bindEvents() {
   });
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
-  $('#update-pill')?.addEventListener('click', installUpdate);
+  $('#settings-install-update')?.addEventListener('click', installUpdate);
   $('#settings-save-close-behavior')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
     const select = $('#settings-close-behavior');
@@ -11935,6 +11992,32 @@ function bindEvents() {
     } finally {
       btn.disabled = false;
       btn.textContent = oldLabel || 'Save close behavior';
+    }
+  });
+  $('#settings-save-window-mode')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const select = $('#settings-window-mode');
+    const statusEl = $('#settings-window-mode-status');
+    const mode = select?.value === 'windowed' ? 'windowed' : 'fullscreen';
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = 'Saving...';
+    if (statusEl) statusEl.textContent = 'Saving...';
+    try {
+      const data = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ window_mode: mode }) });
+      const saved = data?.values?.window_mode === 'windowed' ? 'windowed' : 'fullscreen';
+      if (select) select.value = saved;
+      const live = await applyWindowModeLive(saved);
+      const label = saved === 'windowed' ? 'Windowed' : 'Fullscreen';
+      if (statusEl) statusEl.textContent = live ? `Saved: ${label} (applied now).` : `Saved: ${label}. Reopen Dispatch if it did not change now.`;
+      toast(`Window mode saved: ${label}`, 'ok');
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || 'Could not save window mode.';
+      toast(e.message || 'Could not save window mode', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldLabel || 'Save window mode';
     }
   });
   $('#settings-check-update')?.addEventListener('click', async (ev) => {
@@ -11984,8 +12067,8 @@ function bindEvents() {
       return;
     }
     if (data.ready) {
-      statusEl.textContent = `Update v${data.version || data.latest || ''} is ready - click the update button in the top bar to install.`;
-      toast(`Update v${data.version || data.latest || ''} is ready - click the update button in the top bar`, 'ok');
+      statusEl.textContent = `Update v${data.version || data.latest || ''} is ready - click Install update.`;
+      toast(`Update v${data.version || data.latest || ''} is ready - click Install update`, 'ok');
       return;
     }
     if (data.available) {

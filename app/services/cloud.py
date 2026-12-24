@@ -810,10 +810,19 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
         )
         existing = row(
             conn,
-            "SELECT id, released_at_utc, released_by, position_json FROM flight WHERE cloud_id = ?",
+            "SELECT id, released_at_utc, released_by, position_json, updated_at FROM flight WHERE cloud_id = ?",
             (cloud_id,),
         )
         if existing:
+            # Never let a stale cloud copy overwrite a newer local edit (e.g. a cancellation
+            # made while another poll pulled the old remote state at the same time).
+            try:
+                local_ts = parse_iso(existing.get("updated_at")) if existing.get("updated_at") else None
+                remote_ts = parse_iso(_norm_ts(item.get("updated_at"))) if item.get("updated_at") else None
+                if local_ts is not None and remote_ts is not None and local_ts > remote_ts:
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
             conn.execute(
                 """UPDATE flight SET
                      aircraft_id = ?, owner_id = ?, owner_name = ?, flight_number = ?,
@@ -945,6 +954,7 @@ def push_flights(conn: sqlite3.Connection, deleted_ids: list[str] | None = None)
     if not authenticated(conn):
         return
     user = current_user(conn) or {}
+    uid = str(user.get("id") or "")
     local = rows(
         conn,
         """SELECT f.*, ac.reg AS aircraft_reg, o.icao AS origin_icao,
@@ -953,7 +963,9 @@ def push_flights(conn: sqlite3.Connection, deleted_ids: list[str] | None = None)
            JOIN aircraft ac ON ac.id = f.aircraft_id
            JOIN airport o ON o.id = f.origin_id
            JOIN airport d ON d.id = f.dest_id
+           WHERE f.owner_id IS NULL OR f.owner_id = ? OR f.owner_id = ''
            ORDER BY f.created_at, f.id""",
+        (uid,),
     )
     payload: list[dict] = []
     for f in local:

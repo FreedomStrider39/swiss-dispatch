@@ -48,6 +48,7 @@ _RUNTIME_OVERRIDE_KEYS = (
     "cloud_display_name",
     "cloud_token_expires_at",
     "app_close_behavior",
+    "window_mode",
     "welcome_bg",
 )
 _SEEDED_SETTINGS = {

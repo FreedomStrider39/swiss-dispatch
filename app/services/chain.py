@@ -25,6 +25,10 @@ from ..db import row, rows
 from .times import iso, minutes_between, now_utc, parse_iso
 
 LIVE_PROPAGATION_MARGIN_MIN = 5
+# A scheduled return-leg ground gap only counts as an "automatic return turnaround" for a
+# real short turnaround. Overnight / next-day gaps must not carry a previous day's delay
+# into a completely separate flight.
+AUTO_RETURN_MAX_GAP_MIN = 240
 PROJECTED_BASES = frozenset({"projected_live", "projected_on", "projected_off", "projected_out"})
 
 BASIS_LABELS = {
@@ -391,7 +395,7 @@ def coordinate_chain(
             min_turn = int(turn["min_turn"])
             override = turn_override_min(previous)
             auto_return_gap = None if override else return_turn_gap_min(previous, flight)
-            auto_return_turn = bool(auto_return_gap and auto_return_gap >= min_turn)
+            auto_return_turn = bool(auto_return_gap and min_turn <= auto_return_gap <= AUTO_RETURN_MAX_GAP_MIN)
             if override:
                 min_turn = override
             elif auto_return_turn:
@@ -489,7 +493,7 @@ def turn_for(
     turn = turnaround_for(conn, aircraft, flight["origin_id"])
     override = turn_override_min(previous)
     auto_return_gap = None if override else return_turn_gap_min(previous, flight)
-    auto_return_turn = bool(auto_return_gap and auto_return_gap >= int(turn["min_turn"]))
+    auto_return_turn = bool(auto_return_gap and int(turn["min_turn"]) <= auto_return_gap <= AUTO_RETURN_MAX_GAP_MIN)
     if override:
         min_turn = override
     elif auto_return_turn:

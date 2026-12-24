@@ -63,6 +63,7 @@ TEXT_SETTING_KEYS = (
     "volanta_username",
     "volanta_api_token",
     "app_close_behavior",
+    "window_mode",
     "welcome_bg",
 )
 
@@ -168,6 +169,7 @@ class SettingsPatch(BaseModel):
     volanta_api_token: str | None = None
     discord_rpc: bool | None = None
     app_close_behavior: Literal["exit", "tray"] | None = None
+    window_mode: Literal["fullscreen", "windowed"] | None = None
     welcome_bg: str | None = None
 
 
@@ -1262,6 +1264,10 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 continue
             if key == "app_close_behavior":
                 choice = "tray" if str(value).strip().lower() == "tray" else "exit"
+                set_setting(conn, key, choice)
+                continue
+            if key == "window_mode":
+                choice = "windowed" if str(value).strip().lower() == "windowed" else "fullscreen"
                 set_setting(conn, key, choice)
                 continue
             if key in MILESTONE_KEYS:

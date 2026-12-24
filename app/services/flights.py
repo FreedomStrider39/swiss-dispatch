@@ -2037,7 +2037,7 @@ def flight_payload(
             if is_return and pf.get("eta_utc") and next_row.get("filed_etd_utc"):
                 gap = minutes_between(parse_iso(pf["eta_utc"]), parse_iso(next_row["filed_etd_utc"]))
                 rule_min = int(dest_turn.get("min_turn") or 0)
-                if gap > 0 and gap >= rule_min:
+                if gap > 0 and rule_min <= gap <= chain.AUTO_RETURN_MAX_GAP_MIN:
                     auto_return_turn_min = gap
                     dest_turn = {
                         **dest_turn,
@@ -2375,6 +2375,23 @@ def create_flight(
 
     cloud_service.prepare_local_flight(conn, flight_id)
     aircraft = chain.aircraft_record(conn, fields["aircraft"]["id"])
+    # Filing the return/next leg on the same aircraft turns a previous "full stop" back into
+    # a planned turnaround automatically.
+    try:
+        legs = chain.chain_flights(conn, aircraft["id"])
+        idx = next((i for i, item in enumerate(legs) if int(item["id"]) == int(flight_id)), None)
+        if idx is not None and idx > 0:
+            prev = legs[idx - 1]
+            if int(prev.get("dest_id") or 0) == int(fields["origin_id"]):
+                prev_params = opsmeta.parse_params(prev.get("simbrief_params_json"))
+                if opsmeta.is_full_stop(prev_params):
+                    cleared = opsmeta.params_with_turnaround_choice(prev_params, full_stop=False)
+                    conn.execute(
+                        "UPDATE flight SET simbrief_params_json = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(cleared, sort_keys=True), iso(now), prev["id"]),
+                    )
+    except Exception:  # noqa: BLE001 - best-effort cleanup of the previous leg flag
+        pass
     shifts = chain.coordinate_chain(conn, aircraft, now)
     return {"flight": flight_payload(conn, flight_id, now), "shifts": shifts}
 

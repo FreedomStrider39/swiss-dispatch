@@ -484,6 +484,7 @@ class _DispatchApi:
         self._tray: _TrayIcon | None = None
         self._state_cb = None
         self._force_close = False
+        self._maximized = True
 
     def _set_state(self, minimized: bool) -> None:
         try:
@@ -529,6 +530,22 @@ class _DispatchApi:
                 pass
             self._tray = None
 
+    def set_fullscreen(self, enabled: bool = True) -> bool:
+        """Switch the native window between maximized (keeps the taskbar) and windowed mode."""
+        try:
+            if self._window is None:
+                return False
+            want = bool(enabled)
+            if want != bool(self._maximized):
+                if want:
+                    self._window.maximize()
+                else:
+                    self._window.restore()
+                self._maximized = want
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def minimize(self) -> bool:
         """Minimize to the Windows notification area (like Steam's tray icon)."""
         try:
@@ -564,6 +581,25 @@ def _close_to_tray_setting() -> bool:
         return False
 
 
+def _window_mode_setting() -> str:
+    """Read the desktop window preference: ``fullscreen`` (default) or ``windowed``."""
+    try:
+        import sqlite3
+        from app import config
+
+        conn = sqlite3.connect(config.DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'window_mode'"
+            ).fetchone()
+        finally:
+            conn.close()
+        value = str(row[0] or "").strip().lower() if row else ""
+        return "windowed" if value == "windowed" else "fullscreen"
+    except Exception:  # noqa: BLE001
+        return "fullscreen"
+
+
 def _open_native_window(url: str, icon: str | None = None) -> bool:
     """Show Dispatch in its own native window (WebView2 / EdgeChromium via pywebview).
 
@@ -576,13 +612,17 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
         return False
     try:
         api = _DispatchApi()
+        window_mode = _window_mode_setting()
+        maximized = window_mode != "windowed"
+        api._maximized = maximized
         window = webview.create_window(
             "SWISS Dispatch",
             url,
             width=1440,
             height=920,
             min_size=(1000, 660),
-            fullscreen=True,
+            fullscreen=False,
+            maximized=maximized,
             background_color="#f2f2f2",
             text_select=True,
             zoomable=True,

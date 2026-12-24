@@ -207,3 +207,139 @@ def test_phone_snapshot_pulls_cloud_flights_and_shows_other_pilots_trails():
     assert "if (trailPts.length > 1) {" in app_js
     assert "mapTipPair" in desktop_js and "fmapTipCycle" in css
     assert "etd_is_zulu: true" in desktop_js
+
+
+def test_window_mode_setting_and_desktop_uses_it():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        saved = client.patch("/api/settings", json={"window_mode": "windowed"})
+        assert saved.status_code == 200
+        assert saved.json()["values"]["window_mode"] == "windowed"
+        saved = client.patch("/api/settings", json={"window_mode": "fullscreen"})
+        assert saved.status_code == 200
+        assert saved.json()["values"]["window_mode"] == "fullscreen"
+        assert client.patch("/api/settings", json={"window_mode": "bogus"}).status_code == 422
+    desktop = Path("desktop.py").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "_window_mode_setting" in desktop and "maximized=maximized" in desktop and "fullscreen=False" in desktop
+    assert 'id="settings-window-mode"' in html and 'id="settings-save-window-mode"' in html
+    assert "applyWindowModeLive" in js
+
+
+def test_overnight_return_flight_does_not_inherit_previous_day_delay():
+    from fastapi.testclient import TestClient
+    from app.db import session
+    from app.main import app
+
+    with TestClient(app) as client:
+        outbound = {
+            "aircraft": "HB-JBA", "flight_number": "LX2100", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "06:30", "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=outbound)
+        assert r.status_code == 200, r.text
+        out_id = r.json()["flight"]["id"]
+        back = {
+            "aircraft": "HB-JBA", "flight_number": "LX2101", "origin": "EDDB", "dest": "LSZH",
+            "date": "2027-06-16", "etd_local": "08:45", "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=back)
+        assert r.status_code == 200, r.text
+        back_id = r.json()["flight"]["id"]
+        assert r.json()["flight"]["filed_etd_utc"] == "2027-06-16T06:45:00Z"
+        # Previous day's outbound lands 45 minutes late -> must NOT delay tomorrow's return.
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?, "
+                "actual_in_utc = ?, track_status = 'in_block' WHERE id = ?",
+                ("2027-06-15T04:35:00Z", "2027-06-15T04:45:00Z",
+                 "2027-06-15T06:15:00Z", "2027-06-15T06:25:00Z", out_id),
+            )
+            conn.commit()
+        r = client.patch(f"/api/flights/{back_id}?at=2027-06-15T03:00:00Z", json={"notes": "overnight check"})
+        assert r.status_code == 200, r.text
+        f = r.json()["flight"]
+        assert f["filed_etd_utc"] == "2027-06-16T06:45:00Z"
+        assert f["etd_utc"] == "2027-06-16T06:45:00Z"
+        assert f["recalc_note"] is None
+        assert f["turn"]["auto_return_turn"] is False
+
+
+def test_no_turnaround_anticipation_without_return_and_prompt_files_return():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        out = {
+            "aircraft": "HB-JBA", "flight_number": "LX2100", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "04:30", "etd_is_zulu": True, "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=out)
+        assert r.status_code == 200, r.text
+        outbound = r.json()["flight"]
+        assert outbound["full_stop"] is False
+        # Mark full stop, then file the real return leg on the same aircraft: it clears full stop.
+        r = client.patch(f"/api/flights/{outbound['id']}?at=2027-06-15T03:00:00Z", json={"full_stop": True})
+        assert r.status_code == 200 and r.json()["flight"]["full_stop"] is True
+        back = {
+            "aircraft": "HB-JBA", "flight_number": "LX2101", "origin": "EDDB", "dest": "LSZH",
+            "date": "2027-06-15", "etd_local": "06:45", "etd_is_zulu": True, "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=back)
+        assert r.status_code == 200, r.text
+        after = client.get(f"/api/flights/{outbound['id']}?at=2027-06-15T03:00:00Z").json()
+        assert after["full_stop"] is False
+        assert after["arrival_briefing"]["turnaround_plan"]["basis"]["next_flight_number"] == "LX2101"
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert 'data-turn-choice="file_return"' in html
+    assert "No return / next flight filed" in js and "function startReturnFlight" in js
+    assert "Will you do a turnaround and fly a return/next flight" not in js
+
+
+def test_install_update_button_is_in_settings_not_topbar():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert 'id="settings-install-update"' in html
+    assert 'id="update-pill"' not in html
+    assert "$('#settings-install-update')?.addEventListener('click', installUpdate)" in js
+
+
+def test_stale_cloud_pull_cannot_undo_a_local_cancellation():
+    from fastapi.testclient import TestClient
+    from app.db import row, session
+    from app.main import app
+    from app.services import cloud
+
+    with TestClient(app) as client:
+        payload = {
+            "aircraft": "HB-JBA", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "04:30", "etd_is_zulu": True, "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert r.status_code == 200, r.text
+        fid = r.json()["flight"]["id"]
+        with session() as conn:
+            cloud_id = row(conn, "SELECT cloud_id FROM flight WHERE id = ?", (fid,))["cloud_id"]
+            conn.execute(
+                "UPDATE flight SET simbrief_params_json = ?, updated_at = ? WHERE id = ?",
+                ('{"_cancelled": "1"}', "2027-06-15T05:00:00Z", fid),
+            )
+            conn.commit()
+            stale_remote = [{
+                "id": cloud_id, "aircraft_reg": "HB-JBA", "owner_id": None, "owner_name": None,
+                "flight_number": "LX1022", "callsign": "SWR1022",
+                "origin_icao": "LSZH", "dest_icao": "EDDB", "block_min": 70,
+                "filed_etd_utc": "2027-06-15T04:30:00Z", "etd_utc": "2027-06-15T04:30:00Z",
+                "eta_utc": "2027-06-15T05:40:00Z", "simbrief_params_json": "{}",
+                "created_at": "2027-06-15T03:00:00Z", "updated_at": "2027-06-15T04:00:00Z",
+            }]
+            cloud._apply_remote_flights(conn, stale_remote)
+            conn.commit()
+            after = row(conn, "SELECT simbrief_params_json, updated_at FROM flight WHERE id = ?", (fid,))
+            assert "_cancelled" in (after["simbrief_params_json"] or "")
+    cloud_src = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    assert "WHERE f.owner_id IS NULL OR f.owner_id = ?" in cloud_src
