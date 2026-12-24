@@ -6691,7 +6691,11 @@ body { padding-bottom: 50px; }
 }
 .map-info-card.hidden { display: none; }
 .map-info-card .chip-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.map-info-card .map-sel-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
+.map-info-card .map-sel-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
+.map-info-card .st-pill.show-status,
+.map-info-card .st-pill.show-status.st-status-live,
+.map-info-card .st-pill.show-status.st-status-upcoming,
+.map-info-card .st-pill.show-status.st-status-completed { --st-bg: rgba(255, 255, 255, .10); --st-border: rgba(255, 255, 255, .32); --st-color: #ffffff; }
 
 .fr-photo { position: relative; margin: 8px 0 2px; border: 1px solid var(--line); border-radius: 2px; overflow: hidden; background: #0b0e14; }
 .fr-photo img { display: block; width: 100%; height: 150px; object-fit: cover; }

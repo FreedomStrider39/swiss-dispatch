@@ -178,13 +178,6 @@
               </button>
               <div class="map-menu" id="map-menu" hidden>
                 <div class="map-menu-section">
-                  <span class="map-menu-label">Flights</span>
-                  <div class="map-menu-row" role="group" aria-label="Flight status">
-                    <button type="button" class="map-btn active" data-map-source="all">All</button>
-                    <button type="button" class="map-btn" data-map-source="live">Active</button>
-                  </div>
-                </div>
-                <div class="map-menu-section">
                   <span class="map-menu-label">Layers</span>
                   <div class="map-menu-row" role="group" aria-label="Map layers">
                     <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
@@ -529,13 +522,14 @@
           <label>Window mode
             <select name="window_mode" id="settings-window-mode">
               <option value="fullscreen">Fullscreen</option>
+              <option value="fullscreen_nobar">Fullscreen no bar</option>
               <option value="windowed">Windowed</option>
             </select>
-            <small class="muted">Fullscreen maximizes the desktop window while keeping the Windows taskbar visible; Windowed opens a normal resizable window.</small>
+            <small class="muted">Fullscreen maximizes the desktop window while keeping the Windows taskbar visible; Fullscreen no bar fills the whole screen with no title bar or taskbar; Windowed opens a normal resizable window.</small>
           </label>
           <div class="settings-update-row">
             <button type="button" id="settings-save-window-mode" class="btn ghost">Save window mode</button>
-            <span id="settings-window-mode-status" class="muted small">Saves Fullscreen or Windowed for the desktop window.</span>
+            <span id="settings-window-mode-status" class="muted small">Saves Fullscreen, Fullscreen no bar or Windowed for the desktop window.</span>
           </div>
           <div class="settings-update-row">
             <button type="button" id="settings-check-update" class="btn ghost">Check for updates</button>

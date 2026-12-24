@@ -220,11 +220,16 @@ def test_window_mode_setting_and_desktop_uses_it():
         saved = client.patch("/api/settings", json={"window_mode": "fullscreen"})
         assert saved.status_code == 200
         assert saved.json()["values"]["window_mode"] == "fullscreen"
+        saved = client.patch("/api/settings", json={"window_mode": "fullscreen_nobar"})
+        assert saved.status_code == 200
+        assert saved.json()["values"]["window_mode"] == "fullscreen_nobar"
+        saved = client.patch("/api/settings", json={"window_mode": "fullscreen"})
+        assert saved.status_code == 200
         assert client.patch("/api/settings", json={"window_mode": "bogus"}).status_code == 422
     desktop = Path("desktop.py").read_text(encoding="utf-8")
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     js = Path("app/static/app.js").read_text(encoding="utf-8")
-    assert "_window_mode_setting" in desktop and "maximized=maximized" in desktop and "fullscreen=False" in desktop
+    assert "_window_mode_setting" in desktop and "maximized=maximized" in desktop and "fullscreen=fullscreen" in desktop
     assert 'id="settings-window-mode"' in html and 'id="settings-save-window-mode"' in html
     assert "applyWindowModeLive" in js
 
@@ -399,3 +404,78 @@ def test_local_tracker_only_matches_own_flights():
     svc = Path("app/tracking/service.py").read_text(encoding="utf-8")
     assert "Friends' flights arrive through cloud sync, not our local tracker." in svc
     assert "SELECT * FROM flight WHERE aircraft_id = ? {owner_sql}" in svc
+
+
+def test_completed_flights_sorted_newest_first_across_all_pilots():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "function compareRecentPast" in js and "function compareRecentPast" in mobile_js
+    assert "t.in_utc, t.on_utc, f?.eta_utc" in js
+    assert "t.in_utc, t.on_utc, f && f.eta_utc" in mobile_js
+    # Past flights ignore the own-flight priority and sort purely by recency.
+    assert "if (ra >= 2) return compareRecentPast(a, b);" in js
+
+
+def test_fullscreen_no_bar_window_mode():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    desktop = Path("desktop.py").read_text(encoding="utf-8")
+    assert 'value="fullscreen_nobar">Fullscreen no bar</option>' in html
+    assert "normalizeWindowMode" in js and "set_window_mode" in js
+    assert "def set_window_mode" in desktop and "toggle_fullscreen" in desktop
+    assert 'fullscreen=fullscreen' in desktop
+
+
+def test_desktop_follow_button_map_lock_and_phone_follow_sync():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    assert 'data-map-follow=' in js and 'toggleFollowFlight' in js
+    assert 'Follow' in js and 'LOCK' not in js.split('function toggleFollowFlight')[1][:400].upper() or 'Following' in js
+    assert 'lock the selection and keep the camera centred' in js
+    assert 'follow_flight_id' in mobile_py and 'follow_flight_id' in main_py
+    assert 'followed_id' in mobile_py and 'Followed flights' in mobile_py
+    assert 'syncDesktopFollow' in mobile_js and 'snap.follow_flight_id' in mobile_js
+
+
+def test_descent_requires_stable_trend_and_map_status_pill_cycles():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "const sustainedDescent = trend === 'descent';" in js
+    assert "const sustainedDescent = trend === 'descent';" in mobile_js
+    assert "vs < -400" not in js and "vs < -400" not in mobile_js
+    assert "TOD passed" in js and "descent in progress" not in js
+    # Phone map card uses the same cycling ON TIME <-> white phase/status pill.
+    seg = mobile_js.split("function mapCardHtml")[1].split("function updateMobileMap")[0]
+    assert "statusTimingPill(f)" in seg
+    assert '<span class="chip live">LIVE</span>' not in seg
+
+
+def test_latest_news_push_notification_rule():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "def _collect_new_news" in py
+    assert '"kind": "news"' in py and '"title": f"{source} news"' in py
+    assert "fresh_news" in py and "news_service.refresh(client)" in py
+
+
+def test_mobile_relay_works_with_signed_in_pilot_without_service_key(monkeypatch):
+    from app import config
+    from app.services import mobile
+
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(config, "SUPABASE_ANON_KEY", "anon-key")
+    monkeypatch.setattr(config, "SUPABASE_SERVICE_ROLE_KEY", "")
+    assert mobile.enabled() is True
+    assert mobile.relay_configured(conn=None) is False
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "cloud_service._ensure_token(auth_conn)" in py
+    assert "_set_relay_auth(config.SUPABASE_ANON_KEY, relay_token)" in py
+
+
+def test_welcome_map_has_no_all_active_filter():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    assert 'data-map-source="all"' not in html
+    assert 'data-map-source="live"' not in html
+    assert 'aria-label="Flight status"' not in html

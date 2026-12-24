@@ -53,6 +53,7 @@ PROFILE_ROW_KEY = "mobile_profile_row_id"
 PROFILE_HASH_KEY = "mobile_profile_hash"
 TIMING_MARKS_KEY = "mobile_timing_marks"
 NOTIFIED_KEY = "mobile_notified"
+NEWS_SEEN_KEY = "mobile_news_seen"
 WORKER_SECONDS = 1.5
 SUBS_REFRESH_SECONDS = 15.0
 TRACKER_INTERVAL = 1.0
@@ -81,12 +82,37 @@ _news_fetched: str = ""
 _news_error: str = ""
 
 
-def relay_configured() -> bool:
-    return bool(config.SUPABASE_URL and config.SUPABASE_SERVICE_ROLE_KEY)
+_relay_auth = {"apikey": "", "bearer": ""}
+
+
+def _set_relay_auth(apikey: str, bearer: str) -> None:
+    _relay_auth["apikey"] = str(apikey or "")
+    _relay_auth["bearer"] = str(bearer or "")
+
+
+def relay_configured(conn=None) -> bool:
+    """True when the phone relay can authenticate.
+
+    Uses the service_role key when present (from .env) or falls back to the signed-in
+    pilot's Supabase access token, so the companion works on any pilot's install without
+    needing a secret service key in a local .env file.
+    """
+    if not (config.SUPABASE_URL and config.SUPABASE_ANON_KEY):
+        return False
+    if config.SUPABASE_SERVICE_ROLE_KEY:
+        return True
+    if conn is not None:
+        try:
+            return cloud_service.authenticated(conn)
+        except Exception:  # noqa: BLE001
+            return False
+    return False
 
 
 def enabled() -> bool:
-    return relay_configured()
+    # Worker starts whenever Supabase is configured; _cycle waits for the pilot sign-in
+    # (or service key) before publishing.
+    return bool(config.SUPABASE_URL and (config.SUPABASE_SERVICE_ROLE_KEY or config.SUPABASE_ANON_KEY))
 
 
 def _setting(conn, key: str) -> str:
@@ -155,7 +181,7 @@ def pairing_info(conn) -> dict:
     token = get_pair_token(conn)
     _, public_b64 = ensure_vapid(conn)
     return {
-        "configured": relay_configured(),
+        "configured": relay_configured(conn),
         "token": token,
         "pwa_url": f"{PWA_URL}#pair={token}",
         "vapid_public_key": public_b64,
@@ -929,6 +955,33 @@ def parse_simple_flying_feed(xml_text: str) -> list[dict]:
     return out
 
 
+def _collect_new_news(conn) -> list[dict]:
+    """Return newly published official news items since the last worker cycle.
+
+    The first run only seeds the seen list so old headlines are never pushed as a
+    backlog when the phone/worker starts up.
+    """
+    current = [it for it in news_service.items() if isinstance(it, dict)]
+    seen = _setting_json(conn, NEWS_SEEN_KEY, None)
+    if not isinstance(seen, list):
+        links = [str(it.get("link") or "").strip() for it in current if it.get("link")]
+        _save_json(conn, NEWS_SEEN_KEY, links[-200:])
+        conn.commit()
+        return []
+    seen_set = {str(x) for x in seen if x}
+    fresh: list[dict] = []
+    for item in current:
+        link = str(item.get("link") or "").strip()
+        if link and link not in seen_set:
+            fresh.append(item)
+            seen_set.add(link)
+            seen.append(link)
+    if fresh:
+        _save_json(conn, NEWS_SEEN_KEY, seen[-200:])
+        conn.commit()
+    return fresh
+
+
 async def _refresh_news(client: httpx.AsyncClient) -> None:
     global _news, _news_at, _news_fetched, _news_error
     try:
@@ -955,6 +1008,16 @@ async def _refresh_news(client: httpx.AsyncClient) -> None:
 
 def _own_uid(conn) -> str | None:
     return _setting(conn, "cloud_user_id") or None
+
+
+def followed_flight_id(conn) -> int | None:
+    """Flight the desktop pilot is following (locked on the map + phone alerts)."""
+    raw = str(_setting(conn, "follow_flight_id") or "").strip()
+    try:
+        fid = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return fid if fid > 0 else None
 
 
 def _pilot_name(conn) -> str:
@@ -1296,7 +1359,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
     return _clean({
         "v": 1,
         "updated_at": iso(now),
-        "relay_configured": relay_configured(),
+        "relay_configured": relay_configured(conn),
         "pair_token_hint": token[:4],
         "desktop_user_id": desktop_uid,
         "pilot_name": _pilot_name(conn),
@@ -1304,6 +1367,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "profile_hash": profile_hash,
         "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
+        "follow_flight_id": followed_flight_id(conn),
         "flights": flight_snaps,
         "tracker": (
             (lambda th: (
@@ -1350,10 +1414,11 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
 # ---------------------------------------------------------------------------
 
 def _headers() -> dict:
-    key = config.SUPABASE_SERVICE_ROLE_KEY
+    key = _relay_auth.get("apikey") or config.SUPABASE_SERVICE_ROLE_KEY or config.SUPABASE_ANON_KEY
+    bearer = _relay_auth.get("bearer") or config.SUPABASE_SERVICE_ROLE_KEY or key
     return {
         "apikey": key,
-        "Authorization": f"Bearer {key}",
+        "Authorization": f"Bearer {bearer}",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
@@ -2440,9 +2505,15 @@ def due_notifications(
         idle = _idle_event(snapshot_flights, desktop_user_id, now_ms, notified)
         if idle:
             due.append(idle)
+    followed_id = str(followed_flight_id(conn) or "")
     for f in snapshot_flights:
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
-        if desktop_user_id and pilot and pilot != desktop_user_id:
+        # Followed flights (e.g. a friend's flight locked on the map) get the same
+        # notifications as the pilot's own flights on the phone.
+        if (
+            desktop_user_id and pilot and pilot != desktop_user_id
+            and str(f.get("id")) != followed_id
+        ):
             continue
         rotation = _rotation_previous(snapshot_flights, f)
         event = _event_for_flight(f, now_ms, notified, gsx, rotation=rotation, options=opts)
@@ -2546,6 +2617,22 @@ async def _home_weather() -> list[dict]:
 async def _cycle(client: httpx.AsyncClient) -> None:
     global _subs, _subs_at
     now = now_utc()
+    # Relay credentials: service_role key if configured, otherwise the signed-in
+    # pilot's access token (works on any install without a local .env secret).
+    if config.SUPABASE_SERVICE_ROLE_KEY:
+        _set_relay_auth(config.SUPABASE_ANON_KEY, config.SUPABASE_SERVICE_ROLE_KEY)
+    else:
+        try:
+            with session() as auth_conn:
+                if not cloud_service.authenticated(auth_conn):
+                    _runtime["last_error"] = "Sign in to your pilot profile to enable the phone relay."
+                    return
+                relay_token = cloud_service._ensure_token(auth_conn)
+                auth_conn.commit()
+            _set_relay_auth(config.SUPABASE_ANON_KEY, relay_token)
+        except Exception as exc:  # noqa: BLE001
+            _runtime["last_error"] = f"Relay sign-in expired: {exc}"[:240]
+            return
     gsx_data = None
     # Keep the shared fleet current even while the desktop window is minimised/suspended:
     # the mobile snapshot is built from the local SQLite cache, so pull cloud flights here.
@@ -2591,6 +2678,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             except Exception:  # noqa: BLE001
                 pass
         await news_service.refresh(client)
+        fresh_news = _collect_new_news(conn)
         items = flights_service.list_flights(conn, now)
         weather_data = await _home_weather()
         snapshot = build_snapshot(conn, items, gsx_data, now, weather_data)
@@ -2615,6 +2703,25 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         except Exception:  # noqa: BLE001
             pass
 
+    # Latest-news alerts: push newly published SWISS Group newsroom stories.
+    for item in fresh_news[:3]:
+        link = str(item.get("link") or "").strip()
+        source = str(item.get("source") or "SWISS Group").strip() or "SWISS Group"
+        title_text = str(item.get("title") or "").strip() or "New announcement"
+        summary = str(item.get("summary") or "").strip()
+        tag_seed = hashlib.sha1(link.encode("utf-8")).hexdigest()[:12] if link else secrets.token_hex(6)
+        payload = {
+            "kind": "news",
+            "title": f"{source} news",
+            "body": title_text + (f" \u2014 {summary}" if summary and summary != title_text else ""),
+            "tag": f"lx-news-{tag_seed}",
+            "url": link or "./",
+            "news_url": link,
+        }
+        sent = await _broadcast(client, _subs, payload, private_pem)
+        if sent > 0:
+            _runtime["last_event"] = f"News: {title_text[:60]} -> {sent} device(s)"
+
     # Phone -> desktop commands.
     try:
         commands = await _fetch_commands(client, token)
@@ -2631,6 +2738,23 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         ok, message = False, "Unknown command"
         if action in ("pause", "resume"):
             ok, message = await asyncio.to_thread(set_sim_pause, action == "pause")
+        elif action in ("follow", "unfollow"):
+            with session() as cmd_conn:
+                if action == "unfollow":
+                    cmd_conn.execute("DELETE FROM settings WHERE key = 'follow_flight_id'")
+                    ok, message = True, "Stopped following"
+                else:
+                    raw_fid = detail.get("flight_id")
+                    try:
+                        fid = int(raw_fid)
+                    except (TypeError, ValueError):
+                        fid = 0
+                    if fid > 0 and row(cmd_conn, "SELECT id FROM flight WHERE id = ?", (fid,)):
+                        set_setting(cmd_conn, "follow_flight_id", str(fid))
+                        ok, message = True, "Following flight"
+                    else:
+                        message = "Flight not found"
+                cmd_conn.commit()
         elif action == "test_push":
             payload = {
                 "kind": "test",
@@ -2667,6 +2791,21 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     if notified_changed or notified != notified_before:
         with session() as conn:
             _save_json(conn, NOTIFIED_KEY, notified)
+    # Stop following a flight once it has completed/cancelled (after its landing alert
+    # has had this cycle to go out), so the phone follow banner clears cleanly.
+    try:
+        with session() as conn:
+            follow_raw = _setting(conn, "follow_flight_id")
+            if follow_raw:
+                followed = next(
+                    (x for x in (snapshot.get("flights") or []) if str(x.get("id")) == str(follow_raw)),
+                    None,
+                )
+                if followed is None or followed.get("status") in ("completed", "cancelled"):
+                    conn.execute("DELETE FROM settings WHERE key = 'follow_flight_id'")
+                    conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _worker_loop() -> None:

@@ -50,6 +50,8 @@ _RUNTIME_OVERRIDE_KEYS = (
     "app_close_behavior",
     "window_mode",
     "welcome_bg",
+    "follow_flight_id",
+    "mobile_news_seen",
 )
 _SEEDED_SETTINGS = {
     "ofp_offset_min": "-60",

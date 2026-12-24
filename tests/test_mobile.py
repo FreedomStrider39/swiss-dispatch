@@ -1,3 +1,4 @@
+from pathlib import Path
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
@@ -53,7 +54,7 @@ def _ts(text):
 def test_mobile_pairing_info_endpoint():
     with TestClient(app) as client:
         info = client.get("/api/mobile/info").json()
-        assert info["configured"] is False  # tests have no Supabase service key
+        assert info["configured"] is False  # tests have no Supabase URL / service key
         assert len(info["token"]) >= 8
         assert info["token"] in info["pwa_url"]
         assert info["vapid_public_key"]
@@ -939,3 +940,55 @@ def test_mobile_forecast_takeoff_climb_does_not_balloon_eta():
     # Raw distance/GS at 170 kt would be hours; the planned navlog profile wins during climb.
     assert fc["etaMs"] < now + 90 * 60 * 1000
     assert abs(fc["etaMs"] - _ts("2026-12-21T10:45:00Z")) <= 6 * 60 * 1000
+
+
+def test_followed_friend_flight_gets_phone_notifications():
+    from app.db import session, set_setting
+
+    now = _ts("2026-12-21T10:45:00Z")
+    f = _flight(status="completed")
+    f["pilot"] = {"id": "other-pilot", "name": "Friend"}
+    f["track"] = {
+        "status": "in_block",
+        "out_utc": "2026-12-21T10:00:00Z",
+        "off_utc": "2026-12-21T10:10:00Z",
+        "on_utc": "2026-12-21T10:38:00Z",
+        "in_utc": "2026-12-21T10:42:00Z",
+        "position": {},
+    }
+    f["gates"] = {"departure": "A48", "arrival": "B12"}
+    snap = mobile.mobile_flight(f, now)
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = 'follow_flight_id'")
+        conn.commit()
+        due, _ = mobile.due_notifications(conn, [snap], now, "my-uid", options={})
+        assert not any(p.get("kind") == "landing" for _, p in due)
+        set_setting(conn, "follow_flight_id", str(f["id"]))
+        assert mobile.followed_flight_id(conn) == f["id"]
+        conn.commit()
+        due_followed, _ = mobile.due_notifications(conn, [snap], now, "my-uid", options={})
+        assert any(p.get("kind") == "landing" for _, p in due_followed)
+
+
+def test_new_news_items_trigger_phone_notification_once(monkeypatch):
+    from app.db import row, session
+    from app.services import mobile, news
+
+    items = [{"link": "https://newsroom.swiss.com/en/old/", "title": "Old story", "source": "SWISS"}]
+    monkeypatch.setattr(news, "items", lambda: list(items))
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = 'mobile_news_seen'")
+        conn.commit()
+        # First run seeds the seen list without pushing a backlog.
+        assert mobile._collect_new_news(conn) == []
+        # A newly published story is detected and only once.
+        items.append({"link": "https://newsroom.swiss.com/en/new/", "title": "New story", "source": "SWISS"})
+        fresh = mobile._collect_new_news(conn)
+        assert [f["title"] for f in fresh] == ["New story"]
+        assert mobile._collect_new_news(conn) == []
+
+
+def test_news_notification_pref_default_and_group():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "news: true" in js
+    assert "['news', 'Latest news'" in js

@@ -2604,3 +2604,19 @@ def test_turnaround_or_full_stop_choice_persists_without_voiding_release():
         assert body["full_stop"] is False
         assert body["turnaround_planned"] is True
         assert body["released"] is True
+
+
+def test_follow_flight_endpoint_and_meta():
+    with TestClient(app) as client:
+        f = file_flight(client, flight_number="LX555")
+        saved = client.post("/api/follow", json={"flight_id": f["id"]})
+        assert saved.status_code == 200
+        assert saved.json()["flight_id"] == f["id"]
+        assert client.get("/api/follow").json()["flight_id"] == f["id"]
+        assert client.get("/api/meta").json()["follow_flight_id"] == f["id"]
+
+        cleared = client.post("/api/follow", json={"flight_id": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["flight_id"] is None
+        assert client.get("/api/meta").json()["follow_flight_id"] is None
+        assert client.post("/api/follow", json={"flight_id": 999999}).status_code == 404

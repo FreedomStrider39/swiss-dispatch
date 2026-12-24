@@ -169,7 +169,7 @@ class SettingsPatch(BaseModel):
     volanta_api_token: str | None = None
     discord_rpc: bool | None = None
     app_close_behavior: Literal["exit", "tray"] | None = None
-    window_mode: Literal["fullscreen", "windowed"] | None = None
+    window_mode: Literal["fullscreen", "fullscreen_nobar", "windowed"] | None = None
     welcome_bg: str | None = None
 
 
@@ -539,6 +539,11 @@ def meta() -> dict:
             airlines[0] if airlines else None,
         )
         raw_settings = {r["key"]: r["value"] for r in rows(conn, "SELECT * FROM settings")}
+        follow_raw = str(raw_settings.get("follow_flight_id") or "").strip()
+        try:
+            follow_flight_id = int(follow_raw) if int(follow_raw) > 0 else None
+        except (TypeError, ValueError):
+            follow_flight_id = None
         milestone_settings = {
             k: raw_settings[k] for k in MILESTONE_KEYS if k in raw_settings
         }
@@ -578,6 +583,7 @@ def meta() -> dict:
         "auth": auth,
         "profile": profile,
         "version": app_version(),
+        "follow_flight_id": follow_flight_id,
     }
 
 
@@ -1241,6 +1247,32 @@ async def get_briefing_pdf(flight_id: int) -> Response:
     )
 
 
+class FollowIn(BaseModel):
+    flight_id: int | None = None
+
+
+@app.get("/api/follow")
+def get_follow() -> dict:
+    with session() as conn:
+        return {"flight_id": mobile_service.followed_flight_id(conn)}
+
+
+@app.post("/api/follow")
+def set_follow(payload: FollowIn) -> dict:
+    """Lock the computer map on a flight and turn on phone notifications for it."""
+    with session() as conn:
+        if payload.flight_id is None:
+            conn.execute("DELETE FROM settings WHERE key = 'follow_flight_id'")
+            conn.commit()
+            return {"flight_id": None}
+        found = row(conn, "SELECT id FROM flight WHERE id = ?", (payload.flight_id,))
+        if not found:
+            raise HTTPException(status_code=404, detail="Flight not found")
+        set_setting(conn, "follow_flight_id", str(int(payload.flight_id)))
+        conn.commit()
+        return {"flight_id": int(payload.flight_id)}
+
+
 @app.get("/api/settings")
 def get_settings() -> dict:
     with session() as conn:
@@ -1267,7 +1299,12 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 set_setting(conn, key, choice)
                 continue
             if key == "window_mode":
-                choice = "windowed" if str(value).strip().lower() == "windowed" else "fullscreen"
+                raw = str(value).strip().lower()
+                choice = (
+                    "windowed" if raw == "windowed"
+                    else "fullscreen_nobar" if raw in ("fullscreen_nobar", "fullscreen-no-bar")
+                    else "fullscreen"
+                )
                 set_setting(conn, key, choice)
                 continue
             if key in MILESTONE_KEYS:

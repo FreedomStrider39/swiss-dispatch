@@ -235,6 +235,7 @@ const state = {
   weatherSide: 'arrival', // Flights Weather tab: arrival | departure (auto-fades between the two)
   fdUnits: 0,           // Live Flight data units face: 0 = ft / km/h, 1 = m / mph (auto-fades)
   myFlightId: null,     // selected flight on the My flight page
+  followFlightId: null, // desktop-followed live flight (locks map + phone alerts)
   metarData: {},        // icao -> full /api/metar?station= payload
   metarPending: {},     // icao -> true while the station weather is being fetched
   releaseId: null,
@@ -1189,6 +1190,10 @@ function bindAirportPicker(which) {
 /* ---------- static chrome ---------- */
 
 function applyMetaToChrome() {
+  if (state.meta && Object.prototype.hasOwnProperty.call(state.meta, 'follow_flight_id')) {
+    const fid = state.meta.follow_flight_id;
+    state.followFlightId = fid != null && fid !== '' ? String(fid) : null;
+  }
   const meta = state.meta;
   if (!meta) return;
   state.homeTz = meta.home?.tz || state.homeTz || 'UTC';
@@ -3486,12 +3491,33 @@ function renderFormFloor() {
 
 const CHAIN_STATUS_FILTERS = ['all', 'live', 'upcoming', 'completed'];
 
-// Flights list order: active flights first (the oldest live flight on top — the one that has
-// been running longest), then scheduled departures (soonest first) and completed flights
-// pushed to the bottom (most recent first).
+// When a completed flight actually ended: actual in-block, then actual landing, then
+// scheduled/coordinated arrival. Cancelled flights have no actuals and fall back to ETD.
+function flightRecencyMs(f) {
+  const t = f?.track || {};
+  const candidates = f?.status === 'cancelled'
+    ? [f?.etd_utc, f?.filed_etd_utc, f?.eta_utc]
+    : [t.in_utc, t.on_utc, f?.eta_utc, f?.etd_utc, f?.filed_etd_utc];
+  for (const value of candidates) {
+    const ms = Date.parse(value || '');
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
+// Most recent completed/past flight first, across ALL pilots (no own-flight boost).
+function compareRecentPast(a, b) {
+  const diff = flightRecencyMs(b) - flightRecencyMs(a);
+  if (diff) return diff;
+  return Number(b?.id || 0) - Number(a?.id || 0);
+}
+
+// Flights list order: active flights first (the oldest live flight on top ? the one that has
+// been running longest), then scheduled departures (soonest first, own flight first), then
+// completed/past flights newest-first across all pilots.
 function sortChainFlights(list) {
   const own = (f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true);
-  const rankOf = (f) => ({ live: 0, upcoming: 1, completed: 2, cancelled: 3 }[f.status] ?? 1);
+  const rankOf = (f) => ({ live: 0, upcoming: 1, completed: 2, cancelled: 2 }[f.status] ?? 1);
   const etdOf = (f) => {
     const ms = Date.parse(f.filed_etd_utc || f.etd_utc || '');
     return Number.isFinite(ms) ? ms : 0;
@@ -3499,11 +3525,12 @@ function sortChainFlights(list) {
   return [...list].sort((a, b) => {
     const ra = rankOf(a), rb = rankOf(b);
     if (ra !== rb) return ra - rb;
+    if (ra >= 2) return compareRecentPast(a, b);
     // My own live/upcoming flight always comes before another pilot's flight.
     const oa = own(a) ? 0 : 1, ob = own(b) ? 0 : 1;
     if (oa !== ob) return oa - ob;
     const ta = etdOf(a), tb = etdOf(b);
-    if (ta !== tb) return ra >= 2 ? tb - ta : ta - tb;
+    if (ta !== tb) return ta - tb;
     return Number(a.id) - Number(b.id);
   });
 }
@@ -5111,7 +5138,7 @@ function renderForecastCard(f) {
   const aheadNm = fc.hasPlan && !fc.todPassed && Number.isFinite(fc.todDistNm) && Number.isFinite(fc.flownNm)
     ? Math.max(0, Math.round(fc.todDistNm - fc.flownNm)) : NaN;
   const todBlock = fc.todPassed
-    ? `<strong class="mono fc-passed">PASSED</strong><small>descent in progress — landing ETA on the left</small>`
+    ? `<strong class="mono fc-passed">PASSED</strong><small>TOD passed — landing ETA on the left</small>`
     : (todOk
       ? `<strong class="mono" data-fc-tod-time>${esc(todTimeZ)}</strong>
          <small><span data-fc-tod-in>${esc(_forecastRel(fc.todMs, now))}</span> · ${esc(todAlt)}${Number.isFinite(aheadNm) ? ` · ${aheadNm} nm ahead` : ''}</small>`
@@ -6863,13 +6890,12 @@ function flightPhase({ status, trackStatus, outMs, offMs, onMs, inMs, nowMs, gsx
       return 'landing';
     }
     // Phase changes only follow a sustained altitude trend (backend track_snapshot
-    // window over ~45 s), never a single instantaneous V/S sample. When no trend is
-    // available yet, require a clear instantaneous rate instead.
+    // window over ~45 s), never a single instantaneous V/S sample. A stable cruise
+    // level stays CRUISE; DESCENT only once a stable descent has been recorded.
     const trend = String(flight?.track?.trend || '').toLowerCase();
     const sustainedClimb = trend === 'climb'
       || (!trend && Number.isFinite(vs) && vs > 500);
-    const sustainedDescent = trend === 'descent'
-      || (!trend && Number.isFinite(vs) && vs < -400);
+    const sustainedDescent = trend === 'descent';
     if (sustainedDescent) return under10k ? 'approach' : 'descent';
     // Published cruise altitude (OFP, else flight level). Above ~11,000 ft with no
     // published level counts as cruise terrain; reaching the level captures CRUISE
@@ -8956,10 +8982,8 @@ function renderMySchedulePage() {
     .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
   const upcoming = mine.filter((f) => f.status === 'upcoming')
     .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
-  const done = mine.filter((f) => f.status === 'completed')
-    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
-  const cancelled = mine.filter((f) => f.status === 'cancelled')
-    .sort((a, b) => Date.parse(b.filed_etd_utc) - Date.parse(a.filed_etd_utc));
+  const done = mine.filter((f) => f.status === 'completed').sort(compareRecentPast);
+  const cancelled = mine.filter((f) => f.status === 'cancelled').sort(compareRecentPast);
   const rowHtml = (f) => {
     const orig = f.origin.iata || f.origin.icao;
     const dest = f.dest.iata || f.dest.icao;
@@ -10661,7 +10685,7 @@ async function loadMobileInfo() {
     const parts = [];
     parts.push(info.configured
       ? `Relay configured · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
-      : 'Relay not configured: add SUPABASE_SERVICE_ROLE_KEY to .env');
+      : 'Relay not configured: sign in to your pilot profile (or add SUPABASE_SERVICE_ROLE_KEY to .env)');
     if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
     if (info.last_event) parts.push(info.last_event);
     if (info.last_error) parts.push(`error: ${info.last_error}`);
@@ -10692,7 +10716,11 @@ async function openSettings() {
   f.tracker.value = (data.tracker || state.meta?.tracker) === 'volanta' ? 'volanta' : 'elevatex';
   f.volanta_username.value = values.volanta_username || '';
   if (f.app_close_behavior) f.app_close_behavior.value = values.app_close_behavior === 'tray' ? 'tray' : 'exit';
-  if (f.window_mode) f.window_mode.value = values.window_mode === 'windowed' ? 'windowed' : 'fullscreen';
+  if (f.window_mode) {
+    const wm = values.window_mode === 'windowed' ? 'windowed'
+      : (values.window_mode === 'fullscreen_nobar' ? 'fullscreen_nobar' : 'fullscreen');
+    f.window_mode.value = wm;
+  }
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
   const drs = $('#discord-rpc-status');
   if (drs) {
@@ -10754,11 +10782,28 @@ function toggleTrackerSettings() {
   $('#tracker-volanta')?.classList.toggle('hidden', value !== 'volanta');
 }
 
+function normalizeWindowMode(mode) {
+  const raw = String(mode || '').trim().toLowerCase();
+  if (raw === 'windowed') return 'windowed';
+  if (raw === 'fullscreen_nobar' || raw === 'fullscreen-no-bar') return 'fullscreen_nobar';
+  return 'fullscreen';
+}
+
+function windowModeLabel(mode) {
+  const m = normalizeWindowMode(mode);
+  return m === 'windowed' ? 'Windowed' : (m === 'fullscreen_nobar' ? 'Fullscreen no bar' : 'Fullscreen');
+}
+
 async function applyWindowModeLive(mode) {
+  const normalized = normalizeWindowMode(mode);
   try {
     const apiBridge = window.pywebview && window.pywebview.api;
+    if (apiBridge && typeof apiBridge.set_window_mode === 'function') {
+      await apiBridge.set_window_mode(normalized);
+      return true;
+    }
     if (apiBridge && typeof apiBridge.set_fullscreen === 'function') {
-      await apiBridge.set_fullscreen(mode !== 'windowed');
+      await apiBridge.set_fullscreen(normalized === 'fullscreen');
       return true;
     }
   } catch (e) { /* setting still applies next launch */ }
@@ -10788,7 +10833,7 @@ async function saveSettings(ev) {
     volanta_username: volantaUsername,
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
     app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
-    window_mode: f.window_mode ? f.window_mode.value : 'fullscreen',
+    window_mode: normalizeWindowMode(f.window_mode ? f.window_mode.value : 'fullscreen'),
   };
   if ((state.welcomeBgDraft || '') !== (state.welcomeBgOriginal || '')) {
     payload.welcome_bg = state.welcomeBgDraft || '';
@@ -10808,7 +10853,7 @@ async function saveSettings(ev) {
     await refreshMeta();
     await refreshSettingsCache();
     applyWelcomeBg();
-    await applyWindowModeLive(payload.window_mode === 'windowed' ? 'windowed' : 'fullscreen');
+    await applyWindowModeLive(normalizeWindowMode(payload.window_mode));
   } catch (e) {
     toast(e.message);
   }
@@ -12054,7 +12099,7 @@ function bindEvents() {
     const btn = ev.currentTarget;
     const select = $('#settings-window-mode');
     const statusEl = $('#settings-window-mode-status');
-    const mode = select?.value === 'windowed' ? 'windowed' : 'fullscreen';
+    const mode = normalizeWindowMode(select?.value);
     if (btn.disabled) return;
     btn.disabled = true;
     const oldLabel = btn.textContent;
@@ -12062,10 +12107,10 @@ function bindEvents() {
     if (statusEl) statusEl.textContent = 'Saving...';
     try {
       const data = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ window_mode: mode }) });
-      const saved = data?.values?.window_mode === 'windowed' ? 'windowed' : 'fullscreen';
+      const saved = normalizeWindowMode(data?.values?.window_mode);
       if (select) select.value = saved;
       const live = await applyWindowModeLive(saved);
-      const label = saved === 'windowed' ? 'Windowed' : 'Fullscreen';
+      const label = windowModeLabel(saved);
       if (statusEl) statusEl.textContent = live ? `Saved: ${label} (applied now).` : `Saved: ${label}. Reopen Dispatch if it did not change now.`;
       toast(`Window mode saved: ${label}`, 'ok');
     } catch (e) {
@@ -13748,6 +13793,7 @@ function renderLiveMapSelected() {
     ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), LIVE_MAP.dropOpen?.graph === true)}
     ${mapMoreInfoHtml(f, ac, landingFpm)}
     <div class="map-sel-actions">
+      <button type="button" class="btn tiny ${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'primary' : 'ghost'}" data-map-follow="${f.id}">${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'Following \u2713 \u00b7 Stop' : 'Follow'}</button>
       <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight \u2192</button>
     </div>`;
   if (host.dataset.mapSelSig === selectedHtml) return;
@@ -13778,7 +13824,6 @@ function updateLiveMapChrome() {
       : 'Loading your flights\u2026';
     statusEl.classList.remove('is-error');
   }
-  $$('[data-map-source]').forEach((btn) => btn.classList.toggle('active', btn.dataset.mapSource === LIVE_MAP.statusFilter));
   const layerState = {
     weather: LIVE_MAP.showWeather,
   };
@@ -13801,6 +13846,23 @@ function refreshLiveMapAfterFlights() {
   if (LIVE_MAP.selectedId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.selectedId)) {
     LIVE_MAP.selectedId = null;
   }
+  // Follow mode: lock the selection and keep the camera centred on the followed aircraft.
+  if (state.followFlightId != null) {
+    const followKey = `f:${state.followFlightId}`;
+    const followed = LIVE_MAP.flights.find((a) => a.id === followKey);
+    if (followed) {
+      LIVE_MAP.selectedId = followKey;
+      if (LIVE_MAP.map) {
+        const centerKey = `${Number(followed.lat).toFixed(4)},${Number(followed.lon).toFixed(4)}`;
+        if (LIVE_MAP.followCenterKey !== centerKey) {
+          LIVE_MAP.followCenterKey = centerKey;
+          LIVE_MAP.map.setView([followed.lat, followed.lon], Math.max(LIVE_MAP.map.getZoom(), 6), { animate: true, duration: 0.7 });
+        }
+      }
+    } else {
+      LIVE_MAP.followCenterKey = '';
+    }
+  }
   const map = ensureFlightMap();
   if (map) {
     const el = $('#live-map');
@@ -13816,6 +13878,37 @@ function refreshLiveMapAfterFlights() {
   updateLiveMapChrome();
   redrawFlightMap();
   ensureLiveMapAnimation();
+}
+
+async function toggleFollowFlight(id) {
+  const fid = Number(id);
+  if (!Number.isFinite(fid)) return;
+  const stopping = state.followFlightId != null && String(state.followFlightId) === String(fid);
+  try {
+    const res = await api('/api/follow', {
+      method: 'POST',
+      body: JSON.stringify({ flight_id: stopping ? null : fid }),
+    });
+    state.followFlightId = res.flight_id != null ? String(res.flight_id) : null;
+    LIVE_MAP.followCenterKey = '';
+    if (state.followFlightId) {
+      const f = findFlight(fid);
+      const label = f ? (f.callsign || f.flight_number || 'flight') : 'flight';
+      toast(`Following ${label} \u00b7 map locked, phone notifications on`, 'ok');
+      const rec = LIVE_MAP.flights.find((x) => x.id === `f:${fid}`);
+      if (rec) {
+        LIVE_MAP.selectedId = rec.id;
+        if (LIVE_MAP.map) LIVE_MAP.map.setView([rec.lat, rec.lon], Math.max(LIVE_MAP.map.getZoom(), 6), { animate: true });
+      }
+    } else {
+      toast('Stopped following', 'ok');
+    }
+    renderLiveMapSide();
+    updateLiveMapChrome();
+    redrawFlightMap();
+  } catch (e) {
+    toast(e.message || 'Could not update follow mode', 'error');
+  }
 }
 
 function liveMapPick(id, { center = false } = {}) {
@@ -13871,14 +13964,6 @@ function initLiveMap() {
   });
 
   root.addEventListener('click', (ev) => {
-    const srcBtn = ev.target.closest('[data-map-source]');
-    if (srcBtn) {
-      LIVE_MAP.statusFilter = srcBtn.dataset.mapSource;
-      renderLiveMapSide();
-      updateLiveMapChrome();
-      redrawFlightMap();
-      return;
-    }
     const layerBtn = ev.target.closest('[data-map-layer]');
     if (layerBtn) {
       toggleFlightMapLayer(layerBtn.dataset.mapLayer);
@@ -13907,6 +13992,11 @@ function initLiveMap() {
     const pick = ev.target.closest('[data-map-pick]');
     if (pick) {
       liveMapPick(pick.dataset.mapPick, { center: true });
+      return;
+    }
+    const followBtn = ev.target.closest('[data-map-follow]');
+    if (followBtn) {
+      toggleFollowFlight(followBtn.dataset.mapFollow);
       return;
     }
     const openBtn = ev.target.closest('[data-map-open-flight]');

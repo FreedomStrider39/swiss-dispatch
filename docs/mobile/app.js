@@ -20,7 +20,7 @@
     ops_gate: true, ops_lastcall: true, ops_gateclosed: true,
     tod10: true, tod10_nm: 10, tod: true, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
-    aircraft: true, aircraft_min: 15, idle: true, auto_update: false, battery_saver: true,
+    aircraft: true, aircraft_min: 15, idle: true, news: true, auto_update: false, battery_saver: true,
     puzzle: false, puzzle_kind: 'word',
   };
   const PREF_OPTIONS = {
@@ -49,6 +49,9 @@
     ['Daily briefing', 'Quiet daily summaries and friendly reminders.', [
       ['digest', 'Daily Ops digest', 'Morning summary of today’s flights at your chosen time'],
       ['idle', 'Idle reminder', 'A friendly nudge when you have no live or upcoming flights'],
+    ]],
+    ['News', 'Official SWISS Group newsroom stories.', [
+      ['news', 'Latest news', 'Notify when SWISS, Edelweiss or Helvetic publish a new story'],
     ]],
     ['Departure & take-off', 'Everything around leaving the gate and getting airborne.', [
       ['departure', 'Departure reminders', 'Remind you before scheduled ETD — choose how early below'],
@@ -118,6 +121,9 @@
     pillPhaseAlt: false,
     speedShowAirspeed: false,
     followId: (() => { try { return localStorage.getItem('lx_mobile_follow_v1') || null; } catch { return null; } })(),
+    snapFollowId: null,
+    desktopFollow: false,
+    pendingUnfollowId: null,
     alarm: { ctx: null, timer: null, active: false, flightId: null, wakeLock: null, answer: '', kind: 'word' },
     todAlarmFired: {},
     pendingAlarm: false,
@@ -326,9 +332,10 @@
         const todPassedNow = Boolean(fc.todPassed);
         const under10k = Number.isFinite(alt) ? alt < 10000 : (Number.isFinite(agl) && agl < 10000);
         // Sustained trend only (backend ~45 s altitude window), not one V/S sample.
+        // Stable cruise stays CRUISE; DESCENT only after a stable descent is recorded.
         const trend = String(t.trend || '').toLowerCase();
         const sustainedClimb = trend === 'climb' || (!trend && Number.isFinite(vs) && vs > 500);
-        const sustainedDescent = trend === 'descent' || (!trend && Number.isFinite(vs) && vs < -400);
+        const sustainedDescent = trend === 'descent';
         let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
         const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
         if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
@@ -666,6 +673,7 @@
         return null;
       }
       state.snap = snap;
+      syncDesktopFollow(snap);
       state.syncAt = Date.now();
       state.syncError = '';
       syncNativeBridge();
@@ -930,6 +938,22 @@
   }
   function allFlights() { return (state.snap && state.snap.flights) || []; }
   function sortByEtd(list) { return [...list].sort((a, b) => Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0)); }
+  // Most recent completed/past flight first across all pilots (actual arrival/completion).
+  function flightRecencyMs(f) {
+    const t = (f && f.track) || {};
+    const candidates = f && f.status === 'cancelled'
+      ? [f.etd_utc, f.filed_etd_utc, f.eta_utc]
+      : [t.in_utc, t.on_utc, f && f.eta_utc, f && f.etd_utc, f && f.filed_etd_utc];
+    for (const value of candidates) {
+      const ms = Date.parse(value || '');
+      if (Number.isFinite(ms)) return ms;
+    }
+    return 0;
+  }
+  function compareRecentPast(a, b) {
+    const diff = flightRecencyMs(b) - flightRecencyMs(a);
+    return diff || Number((b && b.id) || 0) - Number((a && a.id) || 0);
+  }
   function pickLiveFlight() {
     const mine = ownFlights();
     if (state.selectedId != null) {
@@ -1935,8 +1959,8 @@
     const mine = ownFlights();
     const live = sortByEtd(mine.filter((f) => f.status === 'live'));
     const upcoming = sortByEtd(mine.filter((f) => f.status === 'upcoming'));
-    const completed = [...mine.filter((f) => f.status === 'completed')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
-    const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+    const completed = [...mine.filter((f) => f.status === 'completed')].sort(compareRecentPast);
+    const cancelled = [...mine.filter((f) => f.status === 'cancelled')].sort(compareRecentPast);
     const view = state.scheduleView === 'completed' ? 'completed' : 'scheduled';
     const head = pageHead(
       'MY SCHEDULE',
@@ -1982,7 +2006,7 @@
     const upcomingRows = rows.filter((f) => f.status === 'upcoming')
       .sort((a, b) => ownFirst(a, b) || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
     const pastRows = rows.filter((f) => f.status === 'completed' || f.status === 'cancelled')
-      .sort((a, b) => Date.parse(b.etd_utc || 0) - Date.parse(a.etd_utc || 0));
+      .sort(compareRecentPast);
     const sections = [
       { key: 'live', title: 'LIVE flights', items: liveRows },
       { key: 'upcoming', title: 'Upcoming flights', items: upcomingRows },
@@ -2490,13 +2514,8 @@
   function isFollowing(f) {
     return Boolean(f && state.followId != null && String(f.id) === String(state.followId));
   }
-  function setFollowFlight(f) {
-    if (!f) return;
-    if (!isNativeApp() || !window.AndroidAlarm?.followFlight) {
-      toast('Follow live notification is available in the Android app', 'error');
-      return;
-    }
-    const payload = {
+  function followPayload(f) {
+    return {
       id: f.id,
       flight_number: f.flight_number || '',
       callsign: f.callsign || '',
@@ -2512,28 +2531,93 @@
       aircraft: f.aircraft || {},
       gates: f.gates || {},
     };
-    let ok = false;
+  }
+  async function postRelayCommand(command, flightId = null) {
     try {
-      ok = window.AndroidAlarm.followFlight(JSON.stringify(payload)) !== false;
-    } catch { ok = false; }
-    if (!ok) {
-      toast('Could not start follow notification', 'error');
-      return;
+      if (!state.session || !state.pair) return;
+      const detail = {
+        token: state.pair,
+        command,
+        flight_id: flightId,
+        status: 'pending',
+        at: new Date().toISOString(),
+        user_id: ownUid(),
+      };
+      await rest('flight_events', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: { kind: `mobile_cmd_${state.pair}`, detail: JSON.stringify(detail), at_utc: new Date().toISOString() },
+      });
+    } catch { /* follow sync is best effort */ }
+  }
+  function activateFollowLocal(f, { fromDesktop = false } = {}) {
+    if (!f) return false;
+    if (isNativeApp() && window.AndroidAlarm?.followFlight) {
+      let ok = false;
+      try { ok = window.AndroidAlarm.followFlight(JSON.stringify(followPayload(f))) !== false; } catch { ok = false; }
+      if (!ok && !fromDesktop) {
+        toast('Could not start follow notification', 'error');
+        return false;
+      }
     }
     state.followId = String(f.id);
     try { localStorage.setItem(LS.follow, state.followId); } catch { /* ignore */ }
-    toast(`Following ${f.callsign || f.flight_number} · live progress notification on`, 'ok');
+    return true;
+  }
+  function setFollowFlight(f) {
+    if (!f) return;
+    if (!activateFollowLocal(f)) return;
+    state.desktopFollow = false;
+    state.pendingUnfollowId = null;
+    state.snapFollowId = String(f.id);
+    postRelayCommand('follow', f.id);
+    toast(`Following ${f.callsign || f.flight_number} ? live notifications on`, 'ok');
     if (state.tab === 'map') updateMobileMap(); else render();
   }
-  function clearFollowFlight() {
+  function clearFollowFlight({ silent = false } = {}) {
     if (isNativeApp() && window.AndroidAlarm?.unfollowFlight) {
       try { window.AndroidAlarm.unfollowFlight(); } catch { /* ignore */ }
     }
     const had = state.followId != null;
+    const activeDesktopFollow = state.desktopFollow || Boolean(state.snapFollowId);
+    const prevSnap = state.snapFollowId;
     state.followId = null;
+    state.snapFollowId = null;
+    state.desktopFollow = false;
     try { localStorage.removeItem(LS.follow); } catch { /* ignore */ }
-    if (had) toast('Stopped following', 'ok');
+    if (activeDesktopFollow) {
+      state.pendingUnfollowId = prevSnap;
+      postRelayCommand('unfollow', null);
+    }
+    if (had && !silent) toast('Stopped following', 'ok');
     if (state.tab === 'map') updateMobileMap(); else render();
+  }
+  function syncDesktopFollow(snap) {
+    const raw = snap && snap.follow_flight_id;
+    const deskFollow = raw != null && raw !== '' ? String(raw) : null;
+    if (deskFollow) {
+      if (state.pendingUnfollowId && state.pendingUnfollowId === deskFollow) return;
+      if (String(state.followId || '') !== deskFollow) {
+        const f = (snap.flights || []).find((x) => String(x.id) === deskFollow);
+        if (!f || f.status === 'completed' || f.status === 'cancelled') return;
+        state.desktopFollow = true;
+        state.snapFollowId = deskFollow;
+        if (activateFollowLocal(f, { fromDesktop: true })) {
+          toast(`Following ${f.callsign || f.flight_number} from desktop ? live notifications on`, 'ok');
+        }
+      } else {
+        state.desktopFollow = true;
+        state.snapFollowId = deskFollow;
+      }
+      return;
+    }
+    if (state.pendingUnfollowId) state.pendingUnfollowId = null;
+    if (state.desktopFollow) {
+      state.desktopFollow = false;
+      state.snapFollowId = null;
+      clearFollowFlight({ silent: true });
+    }
+    state.snapFollowId = null;
   }
   function mapCurveFor(f) {
     if (Array.isArray(f.curve) && f.curve.length > 1) return f.curve.filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))).map((p) => [Number(p[0]), Number(p[1])]);
@@ -2873,7 +2957,7 @@ function mapCardHtml(f) {
           <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
           ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
         </div>
-        <div class="chip-row"><span class="chip live">LIVE</span>${timingHtml}${following ? '<span class="chip following">FOLLOWING</span>' : ''}</div>
+        <div class="chip-row">${statusTimingPill(f)}${following ? '<span class="chip following">FOLLOWING</span>' : ''}</div>
       </div>
       ${airline ? `<div class="fr-sub"><span>${esc(airline)}</span></div>` : ''}
       ${mapPhotoHtml(ac)}
@@ -3565,6 +3649,14 @@ function mapCardHtml(f) {
         const msg = ev.data || {};
         if (msg.type === 'alarm') {
           startAlarm(msg.payload || { title: 'TOD reached - start descent', flight_id: msg.flightId });
+          return;
+        }
+        if (msg.payload && msg.payload.kind === 'news' && msg.payload.news_url) {
+          if (isNativeApp() && window.AndroidAlarm.openExternal) {
+            try { window.AndroidAlarm.openExternal(msg.payload.news_url); } catch { /* ignore */ }
+          } else {
+            window.open(msg.payload.news_url, '_blank', 'noopener');
+          }
           return;
         }
         if (msg.type === 'open-flight' && msg.flightId != null) {

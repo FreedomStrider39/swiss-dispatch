@@ -485,6 +485,8 @@ class _DispatchApi:
         self._state_cb = None
         self._force_close = False
         self._maximized = True
+        self._fullscreen = False
+        self._window_mode = "fullscreen"
 
     def _set_state(self, minimized: bool) -> None:
         try:
@@ -530,21 +532,39 @@ class _DispatchApi:
                 pass
             self._tray = None
 
-    def set_fullscreen(self, enabled: bool = True) -> bool:
-        """Switch the native window between maximized (keeps the taskbar) and windowed mode."""
+    def set_window_mode(self, mode: str = "fullscreen") -> bool:
+        """Apply one of: fullscreen (maximized, taskbar visible), fullscreen_nobar
+        (true fullscreen covering the taskbar, no title bar) or windowed."""
         try:
             if self._window is None:
                 return False
-            want = bool(enabled)
-            if want != bool(self._maximized):
-                if want:
+            raw = str(mode or "").strip().lower()
+            mode = (
+                "windowed" if raw == "windowed"
+                else "fullscreen_nobar" if raw in ("fullscreen_nobar", "fullscreen-no-bar")
+                else "fullscreen"
+            )
+            want_fs = mode == "fullscreen_nobar"
+            if want_fs != bool(self._fullscreen):
+                self._window.toggle_fullscreen()
+                self._fullscreen = want_fs
+            if not want_fs:
+                if mode == "fullscreen":
                     self._window.maximize()
+                    self._maximized = True
                 else:
                     self._window.restore()
-                self._maximized = want
+                    self._maximized = False
+            else:
+                self._maximized = False
+            self._window_mode = mode
             return True
         except Exception:  # noqa: BLE001
             return False
+
+    def set_fullscreen(self, enabled: bool = True) -> bool:
+        """Legacy two-mode entry point (maximized with taskbar vs windowed)."""
+        return self.set_window_mode("fullscreen" if enabled else "windowed")
 
     def minimize(self) -> bool:
         """Minimize to the Windows notification area (like Steam's tray icon)."""
@@ -582,7 +602,7 @@ def _close_to_tray_setting() -> bool:
 
 
 def _window_mode_setting() -> str:
-    """Read the desktop window preference: ``fullscreen`` (default) or ``windowed``."""
+    """Read the desktop window preference: fullscreen (default), fullscreen_nobar or windowed."""
     try:
         import sqlite3
         from app import config
@@ -595,7 +615,11 @@ def _window_mode_setting() -> str:
         finally:
             conn.close()
         value = str(row[0] or "").strip().lower() if row else ""
-        return "windowed" if value == "windowed" else "fullscreen"
+        if value == "windowed":
+            return "windowed"
+        if value in ("fullscreen_nobar", "fullscreen-no-bar"):
+            return "fullscreen_nobar"
+        return "fullscreen"
     except Exception:  # noqa: BLE001
         return "fullscreen"
 
@@ -613,7 +637,10 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
     try:
         api = _DispatchApi()
         window_mode = _window_mode_setting()
-        maximized = window_mode != "windowed"
+        fullscreen = window_mode == "fullscreen_nobar"
+        maximized = window_mode == "fullscreen"
+        api._window_mode = window_mode
+        api._fullscreen = fullscreen
         api._maximized = maximized
         window = webview.create_window(
             "SWISS Dispatch",
@@ -621,7 +648,7 @@ def _open_native_window(url: str, icon: str | None = None) -> bool:
             width=1440,
             height=920,
             min_size=(1000, 660),
-            fullscreen=False,
+            fullscreen=fullscreen,
             maximized=maximized,
             background_color="#f2f2f2",
             text_select=True,
