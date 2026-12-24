@@ -7365,3 +7365,23 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 @keyframes filingPlaneSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .filing-overlay-inner strong { font-family: var(--head); font-size: 22px; font-weight: 800; letter-spacing: .02em; color: #fff; }
 .filing-overlay-inner small { font-family: var(--sans); font-size: 12.5px; color: rgba(255,255,255,.78); }
+
+
+/* ---------- gates: larger, white and on every flight card/detail ---------- */
+.leg-gate, .today-gate { font-size: 15px; font-weight: 800; color: #fff; gap: 6px; }
+.leg-gate i, .today-gate i { font-size: 10.5px; font-weight: 800; letter-spacing: .08em; color: rgba(255,255,255,.82); }
+.leg-gate em, .today-gate em { color: rgba(255,255,255,.82); }
+.fr-gate { font-size: 19px !important; font-weight: 800; color: #fff; padding: 0 2px; }
+.gate-summary b, .gate-ro strong { font-size: 17px; font-weight: 800; color: #fff; }
+.gate-field input { font-size: 16px; font-weight: 800; }
+.cd-gates { display: flex; align-items: center; gap: 8px; margin: 7px 0 2px; font-family: var(--mono); font-size: 19px; font-weight: 800; color: #fff; }
+.cd-gates i { font-style: normal; font-family: var(--sans); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.78); margin-right: 5px; }
+.cd-gates em { font-style: normal; color: rgba(255,255,255,.68); }
+.fr-more-gates { font-size: 15px; color: #fff; white-space: normal; }
+:root[data-theme="light"] .leg-gate, :root[data-theme="light"] .today-gate,
+:root[data-theme="light"] .fr-gate, :root[data-theme="light"] .gate-summary b,
+:root[data-theme="light"] .gate-ro strong, :root[data-theme="light"] .cd-gates,
+:root[data-theme="light"] .fr-more-gates { color: var(--ink); }
+:root[data-theme="light"] .leg-gate i, :root[data-theme="light"] .today-gate i,
+:root[data-theme="light"] .leg-gate em, :root[data-theme="light"] .today-gate em,
+:root[data-theme="light"] .cd-gates i, :root[data-theme="light"] .cd-gates em { color: var(--muted); }

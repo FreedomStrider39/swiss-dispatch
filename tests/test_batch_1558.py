@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1575" in html
+    assert "/static/style.css?v=1577" in html
     assert "var(--red)" not in seg
 
 
@@ -544,3 +544,53 @@ def test_background_polling_and_cloud_push_while_minimized():
     assert "return events" in py
     assert "Push own-flight position/actual changes to the shared cloud" in py
     assert "cloud_service.push_flights(push_conn)" in py
+
+
+def test_pairing_code_uppercase_easy_and_case_insensitive_phone():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    assert "PAIR_ALPHABET = \"ABCDEFGHJKLMNPQRSTUVWXYZ23456789\"" in py
+    assert "PAIR_CODE_LEN = 8" in py
+    assert "def _new_pair_token" in py
+    assert "pairCodeCandidates" in js and "raw.toUpperCase()" in js
+    assert ".toUpperCase().replace(/[^A-Z0-9]/g, '')" in js
+    assert "text-transform:uppercase" in html
+
+
+def test_pairing_qr_has_white_background_and_quiet_zone():
+    py = Path("app/main.py").read_text(encoding="utf-8")
+    assert "ERROR_CORRECT_Q" in py and "border=4" in py
+    assert 'rect width="100%" height="100%" fill="#ffffff"' in py
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "Relay configured" in js
+
+
+def test_landing_fpm_volanta_time_gates_auto_complete_and_alerts_split():
+    py_recap = Path("app/services/recap.py").read_text(encoding="utf-8")
+    py_flights = Path("app/services/flights.py").read_text(encoding="utf-8")
+    py_main = Path("app/main.py").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "_LANDING_METRICS_CACHE" in py_recap
+    assert '"landing_fpm": landing_metrics.get("fpm")' in py_flights
+    assert "f.landing_fpm != null" in js
+    assert "actual_in_utc >= ?" in py_main and "recent_in" in py_main
+    assert "auto_complete_due" in py_flights and "maybePromptAutoComplete" in js
+    assert 'id="auto-complete-modal"' in html
+    assert ".cd-gates" in css and "font-size: 19px" in css and ".fr-more-gates" in css
+    assert "notifPushCard" in mobile_js and "alarmPushCard" in mobile_js
+    assert "One Notifications menu and one Alarm menu" in mobile_js
+
+
+def test_manual_pairing_only_with_retry():
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    desktop = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert 'id="pair-scan-btn"' not in html and "jsQR" not in html
+    assert 'id="mobile-pair-qr"' not in desktop
+    assert "Copy pairing code" in desktop
+    assert "for (let i = 0; i < 25; i += 1)" in js
+    assert "Connecting to your desktop" in js

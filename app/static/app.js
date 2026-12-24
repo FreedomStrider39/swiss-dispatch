@@ -3234,6 +3234,31 @@ function scheduleGateSuggestion() {
   state.gateSuggestionTimer = setTimeout(() => { checkGateSuggestion(); }, 450);
 }
 
+function autoCompleteDismissedIds() {
+  try { return new Set(JSON.parse(sessionStorage.getItem('dispatch_auto_complete_dismissed') || '[]').map(String)); }
+  catch { return new Set(); }
+}
+function dismissAutoComplete(id) {
+  try {
+    const set = autoCompleteDismissedIds();
+    set.add(String(id));
+    sessionStorage.setItem('dispatch_auto_complete_dismissed', JSON.stringify([...set].slice(-50)));
+  } catch { /* ignore */ }
+}
+function maybePromptAutoComplete() {
+  const modal = $('#auto-complete-modal');
+  if (!modal) return;
+  if (!modal.classList.contains('hidden')) return;
+  const dismissed = autoCompleteDismissedIds();
+  const flight = (state.flights || []).find((f) => f && f.status === 'live' && f.auto_complete_due
+    && isMyFlight(f) && !dismissed.has(String(f.id)));
+  if (!flight) return;
+  modal.dataset.flightId = String(flight.id);
+  const sub = $('#auto-complete-sub');
+  if (sub) sub.textContent = `${flight.flight_number} ${flight.origin.iata || flight.origin.icao} → ${flight.dest.iata || flight.dest.icao} is still waiting for deboarding. Mark it completed now?`;
+  modal.classList.remove('hidden');
+}
+
 function renderHome() {
   const meta = state.meta;
   if (!meta) return;
@@ -3425,6 +3450,7 @@ async function loadFlights({ force = false } = {}) {
     if (activeTabNow === 'myschedule') renderMySchedulePage();
     if (activeTabNow === 'fleet') renderFleet();
     updateAircraftAvailability();
+    maybePromptAutoComplete();
     if (typeof maybeAutoOpenReleaseOnGsx === 'function') maybeAutoOpenReleaseOnGsx();
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
       const schedAc = findFleetAircraft(state.scheduleReg);
@@ -7387,6 +7413,11 @@ function renderCountdownCard(f, { wide = false } = {}) {
           <span class="label" data-phase-caption>${isDone ? 'PROGRESS' : (opsStatus ? esc(opsStatus.caption) : 'STATUS')}</span>
           <span data-phase-label class="next-label phase-label">${isDone ? 'DONE' : isCancelled ? 'CANCELLED' : esc(opsStatus ? opsStatus.label : (groundPhase || phaseLabel(initialPhase)))}</span>
         </div>
+        ${(() => {
+          const g = f.gates || {};
+          if (!g.departure && !g.arrival) return '';
+          return `<div class="cd-gates"><span><i>Gate ${esc(orig)}</i><b>${esc(g.departure || 'N/A')}</b></span><em>→</em><span><i>Gate ${esc(destIata)}</i><b>${esc(g.arrival || 'N/A')}</b></span></div>`;
+        })()}
         <div class="cd-times">
           <div>
             <span title="Off-blocks (ETD) from the filed plan">Off-blocks · ${esc(orig)}</span>
@@ -9136,7 +9167,9 @@ function renderWatchFlightCard(f) {
   }
   const landed = Boolean(t.on_utc || t.in_utc || f.status === 'completed');
   const landingFpm = landed
-    ? landingFpmFromPoints(trailPoints, Date.parse(t.on_utc || t.in_utc || ''))
+    ? (f.landing_fpm != null && Number.isFinite(Number(f.landing_fpm))
+      ? Number(f.landing_fpm)
+      : landingFpmFromPoints(trailPoints, Date.parse(t.on_utc || t.in_utc || '')))
     : null;
   const open = state.watchDropOpen || {};
   const statusLabel = STATUS_LABEL[f.status] || String(f.status || '');
@@ -10688,8 +10721,6 @@ async function loadMobileInfo() {
     const info = await api('/api/mobile/info');
     codeEl.textContent = info.token || 'N/A';
     if (linkEl) linkEl.href = info.pwa_url || '#';
-    const qrEl = $('#mobile-pair-qr');
-    if (qrEl) qrEl.src = `/api/mobile/qr?t=${Date.now()}`;
     const parts = [];
     parts.push(info.configured
       ? `Relay configured · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
@@ -11401,6 +11432,30 @@ function bindEvents() {
     });
   });
 
+  $('#auto-complete-keep')?.addEventListener('click', () => {
+    const modal = $('#auto-complete-modal');
+    if (!modal) return;
+    dismissAutoComplete(modal.dataset.flightId || '');
+    modal.classList.add('hidden');
+  });
+  $('#auto-complete-confirm')?.addEventListener('click', async (ev) => {
+    const modal = $('#auto-complete-modal');
+    const fid = Number(modal?.dataset.flightId || 0);
+    if (!fid) return;
+    const btn = ev.currentTarget;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/flights/${fid}/complete`, { method: 'POST' });
+      modal.classList.add('hidden');
+      await loadFlights();
+      toast('Flight completed', 'ok');
+    } catch (e) {
+      toast(e.message || 'Could not complete the flight', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#home-schedule-board').addEventListener('click', (ev) => {
     const row = ev.target.closest('[data-open-flight]');
     if (row) openFlightInRotation(row.dataset.openFlight);
@@ -12272,12 +12327,12 @@ function bindEvents() {
 
   $('#settings-open').addEventListener('click', openSettings);
   $('#mobile-copy-link')?.addEventListener('click', async () => {
-    const link = $('#mobile-pair-link')?.href || '';
+    const code = ($('#mobile-pair-code')?.textContent || '').trim();
     try {
-      await navigator.clipboard.writeText(link);
-      toast('Mobile companion link copied', 'ok');
+      await navigator.clipboard.writeText(code);
+      toast('Pairing code copied', 'ok');
     } catch {
-      toast('Could not copy the link - select it manually', 'error');
+      toast('Could not copy the code - select it manually', 'error');
     }
   });
   $('#mobile-test-push')?.addEventListener('click', async () => {
@@ -13616,7 +13671,13 @@ function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.mor
   const landed = Boolean(f.status === 'completed' || f.track?.on_utc || f.track?.in_utc);
   const fpmTxt = landingFpm != null && Number.isFinite(Number(landingFpm))
     ? `${Math.round(Number(landingFpm))} fpm` : 'N/A';
-  const body = `
+  const mg = f.gates || {};
+  const mgOrig = f.origin?.iata || f.origin?.icao || '';
+  const mgDest = f.dest?.iata || f.dest?.icao || '';
+  const gateRow = (mg.departure || mg.arrival)
+    ? `<div class="fr-more-wide"><span>GATES</span><b class="fr-more-gates">${esc(mgOrig)} ${esc(mg.departure || 'N/A')} → ${esc(mgDest)} ${esc(mg.arrival || 'N/A')}</b></div>`
+    : '';
+  const body = `${gateRow}
       <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
       ${landed ? `<div class="fr-more-wide"><span>LANDING RATE</span><b>${esc(fpmTxt)}</b></div>` : ''}
       <div class="fr-more-grid">
@@ -13755,7 +13816,9 @@ function renderLiveMapSelected() {
   const trailPoints = (LIVE_MAP.trailCache[String(a.flightId)] || {}).points || [];
   const landed = Boolean(track.on_utc || track.in_utc || f.status === 'completed');
   const landingFpm = landed
-    ? landingFpmFromPoints(trailPoints, Date.parse(track.on_utc || track.in_utc || ''))
+    ? (f.landing_fpm != null && Number.isFinite(Number(f.landing_fpm))
+      ? Number(f.landing_fpm)
+      : landingFpmFromPoints(trailPoints, Date.parse(track.on_utc || track.in_utc || '')))
     : null;
   const selectedHtml = `
     <div class="fr-top">

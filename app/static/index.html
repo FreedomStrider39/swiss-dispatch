@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1575" />
+  <link rel="stylesheet" href="/static/style.css?v=1577" />
 </head>
 <body>
   <header class="topbar">
@@ -585,10 +585,9 @@
           <legend>Mobile companion · App</legend>
           <small class="muted">Use the SWISS Dispatch phone app to monitor your flights and schedule, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. It uses your Supabase account and syncs through the relay while Dispatch is running.</small>
           <div class="mobile-qr-row">
-            <img id="mobile-pair-qr" class="mobile-qr" src="/api/mobile/qr" alt="SWISS Dispatch mobile pairing QR code" width="132" height="132" />
             <div class="mobile-qr-text">
-              <span class="label-text">Scan to connect</span>
-              <small class="muted">Open the SWISS Dispatch app &rarr; <b>Pair your phone</b> &rarr; <b>Open camera &amp; scan QR code</b> and point the phone at this QR code to pair automatically inside the app. You can also enter the code manually below.</small>
+              <span class="label-text">Connect manually</span>
+              <small class="muted">Open the SWISS Dispatch phone app &rarr; <b>Pair your phone</b> and type the pairing code below. All letters are uppercase; spaces and dashes are ignored.</small>
             </div>
           </div>
           <div class="mobile-pair-grid">
@@ -602,7 +601,7 @@
             </div>
           </div>
           <div class="mobile-actions">
-            <button type="button" id="mobile-copy-link" class="btn tiny ghost">Copy link</button>
+            <button type="button" id="mobile-copy-link" class="btn tiny ghost">Copy pairing code</button>
             <button type="button" id="mobile-test-push" class="btn tiny ghost">Send test notification</button>
             <button type="button" id="mobile-reset-pair" class="btn tiny ghost danger">New pairing code</button>
           </div>
@@ -742,10 +741,21 @@
     </div>
   </div>
 
+  <div id="auto-complete-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auto-complete-title">
+    <div class="modal-card">
+      <h2 id="auto-complete-title">Flight completed?</h2>
+      <p id="auto-complete-sub" class="muted small"></p>
+      <div class="modal-actions">
+        <button type="button" id="auto-complete-keep" class="btn ghost">Not yet</button>
+        <button type="button" id="auto-complete-confirm" class="btn primary">Complete flight</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1575"></script>
+  <script src="/static/app.js?v=1577"></script>
 </body>
 </html>

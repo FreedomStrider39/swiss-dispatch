@@ -181,7 +181,11 @@ def test_stale_in_block_flight_without_deboarding_completion_auto_completes():
     recent = datetime(2027, 6, 15, 6, 20, tzinfo=timezone.utc)
     stale = datetime(2027, 6, 15, 7, 0, tzinfo=timezone.utc)
     assert flights_service._flight_status(recent, record) == "live"
-    assert flights_service._flight_status(stale, record) == "completed"
+    assert flights_service._auto_complete_due(recent, record) is False
+    # Past the deboarding grace window the flight stays live and the desktop asks
+    # "Flight completed?" instead of auto-completing silently.
+    assert flights_service._flight_status(stale, record) == "live"
+    assert flights_service._auto_complete_due(stale, record) is True
 
 
 def test_recap_uses_simbrief_pax_and_tracker_landing_event_fpm():

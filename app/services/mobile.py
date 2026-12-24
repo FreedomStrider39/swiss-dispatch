@@ -134,16 +134,35 @@ def _save_json(conn, key: str, value: Any) -> None:
     set_setting(conn, key, json.dumps(value, separators=(",", ":")))
 
 
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PAIR_CODE_LEN = 8
+
+
+def _new_pair_token() -> str:
+    return "".join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_CODE_LEN))
+
+
 def get_pair_token(conn) -> str:
-    token = _setting(conn, TOKEN_KEY)
-    if not token or len(token) < 8:
-        token = secrets.token_urlsafe(12)
-        set_setting(conn, TOKEN_KEY, token)
+    token = _setting(conn, TOKEN_KEY).strip()
+    canonical = token.upper()
+    if re.fullmatch(r"[A-Z0-9]{6,80}", canonical):
+        if token != canonical:
+            # Migrate an old mixed-case code to uppercase; the phone also tries
+            # uppercase/lowercase variants so an already-paired phone keeps working.
+            set_setting(conn, TOKEN_KEY, canonical)
+            token = canonical
+        return token
+    token = _new_pair_token()
+    set_setting(conn, TOKEN_KEY, token)
+    conn.execute(
+        "DELETE FROM settings WHERE key IN (?, ?, ?)",
+        (STATE_ROW_KEY, PROFILE_ROW_KEY, PROFILE_HASH_KEY),
+    )
     return token
 
 
 def reset_pair_token(conn) -> str:
-    token = secrets.token_urlsafe(12)
+    token = _new_pair_token()
     set_setting(conn, TOKEN_KEY, token)
     set_setting(conn, STATE_ROW_KEY, "")
     set_setting(conn, PROFILE_ROW_KEY, "")
@@ -1446,7 +1465,7 @@ async def _publish_state(client: httpx.AsyncClient, token: str, snapshot: dict) 
         res = await client.patch(
             _rest(f"flight_events?id=eq.{row_id}"),
             headers=headers,
-            json={"detail": detail, "at_utc": now_iso},
+            json={"kind": kind, "detail": detail, "at_utc": now_iso},
         )
         res.raise_for_status()
         if res.json():
@@ -1487,7 +1506,7 @@ async def _publish_profile(
         res = await client.patch(
             _rest(f"flight_events?id=eq.{row_id}"),
             headers=headers,
-            json={"detail": detail, "at_utc": now_iso},
+            json={"kind": kind, "detail": detail, "at_utc": now_iso},
         )
         res.raise_for_status()
         if res.json():

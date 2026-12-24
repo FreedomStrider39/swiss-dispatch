@@ -792,15 +792,22 @@ def mobile_pair_qr() -> Response:
         info = mobile_service.pairing_info(conn)
     qr = qrcode.QRCode(
         version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        error_correction=qrcode.constants.ERROR_CORRECT_Q,
         box_size=10,
-        border=2,
+        border=4,
     )
     qr.add_data(info["pwa_url"])
     qr.make(fit=True)
     img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    svg = img.to_string()
+    if isinstance(svg, bytes):
+        svg = svg.decode("utf-8")
+    # Explicit white background so the QR stays high-contrast in dark mode and scans
+    # reliably with phone cameras / the in-app jsQR scanner.
+    if ">" in svg:
+        svg = svg.replace(">", '><rect width="100%" height="100%" fill="#ffffff"/>', 1)
     return Response(
-        content=img.to_string(),
+        content=svg,
         media_type="image/svg+xml",
         headers={"Cache-Control": "no-store, max-age=0"},
     )
@@ -864,21 +871,26 @@ async def get_flights(
             # which made desktop flight details update several seconds late.
             win_start = iso(clock - timedelta(hours=2))
             win_end = iso(clock + timedelta(hours=6))
+            recent_in = iso(clock - timedelta(minutes=30))
             owner_sql = ""
-            params: tuple = (win_start, win_end)
+            params: tuple = (win_start, win_end, recent_in)
             if cloud_active:
                 uid = str((cloud_service.current_user(conn) or {}).get("id") or "")
                 if uid:
                     owner_sql = "AND (f.owner_id IS NULL OR f.owner_id = '' OR f.owner_id = ?)"
-                    params = (win_start, win_end, uid)
+                    params = (win_start, win_end, recent_in, uid)
             targets = rows(
                 conn,
                 "SELECT DISTINCT ac.* FROM aircraft ac "
                 "JOIN flight f ON f.aircraft_id = ac.id "
-                "WHERE f.actual_in_utc IS NULL "
-                "AND LOWER(COALESCE(f.track_status, '')) NOT IN ('cancelled', 'in_block') "
-                "AND (LOWER(COALESCE(f.track_status, '')) IN ('airborne', 'taxi', 'landed', 'boarding') "
-                "     OR (f.etd_utc >= ? AND f.etd_utc <= ?)) "
+                "WHERE LOWER(COALESCE(f.track_status, '')) NOT IN ('cancelled') "
+                "AND ( "
+                "  (f.actual_in_utc IS NULL AND ("
+                "     LOWER(COALESCE(f.track_status, '')) IN ('airborne', 'taxi', 'landed', 'boarding') "
+                "     OR (f.etd_utc >= ? AND f.etd_utc <= ?)"
+                "  )) "
+                "  OR (f.actual_in_utc IS NOT NULL AND f.actual_in_utc >= ?) "
+                ") "
                 f"{owner_sql} ORDER BY ac.reg",
                 params,
             )

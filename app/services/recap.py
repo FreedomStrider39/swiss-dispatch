@@ -194,6 +194,9 @@ def _landing_fpm(points: list[dict], on_ms: float | None) -> int | None:
     return best[1] if best else None
 
 
+_LANDING_METRICS_CACHE: dict[int, dict] = {}
+
+
 def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
     """Landing metrics from the tracker's own Landing event.
 
@@ -203,6 +206,10 @@ def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
     We use the same conversion so the recap FPM matches ElevateX, and also expose
     touchdown G and touchdown ground speed converted to knots.
     """
+    key = int(flight_id)
+    cached = _LANDING_METRICS_CACHE.get(key)
+    if cached:
+        return dict(cached)
     snapshots = rows(
         conn,
         "SELECT raw_json FROM track_snapshot WHERE flight_id = ? AND raw_json IS NOT NULL "
@@ -258,6 +265,7 @@ def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
                 # ElevateX event groundSpeed is m/s; convert to knots.
                 found["speed_kt"] = round(abs(speed) * 1.943844, 1)
         if found:
+            _LANDING_METRICS_CACHE[key] = dict(found)
             return found
     return {}
 

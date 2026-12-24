@@ -1712,6 +1712,23 @@ def _sustained_vertical_trend(conn: sqlite3.Connection, flight_id, now: datetime
     return "level"
 
 
+def _auto_complete_due(now: datetime, record: dict) -> bool:
+    """True when a landed flight has been waiting for deboarding past the grace window.
+
+    Dispatch no longer silently marks these completed: the desktop asks the pilot
+    "Flight completed?" with a popup. Until confirmed the flight stays live.
+    """
+    if not record.get("deboarding_required") or record.get("deboarding_done_utc"):
+        return False
+    ref_raw = record.get("actual_in_utc") or record.get("actual_on_utc")
+    if not ref_raw:
+        return False
+    try:
+        return now >= parse_iso(ref_raw) + timedelta(minutes=DEBOARDING_GRACE_MIN)
+    except (TypeError, ValueError):
+        return False
+
+
 def _flight_status(now: datetime, record: dict) -> str:
     """Upcoming / live / completed from coordinated times, tracker actuals and deboarding."""
     etd = parse_iso(record["etd_utc"])
@@ -1719,16 +1736,15 @@ def _flight_status(now: datetime, record: dict) -> str:
     awaiting_deboarding = bool(record.get("deboarding_required")) and not record.get("deboarding_done_utc")
     if record.get("actual_in_utc"):
         in_time = parse_iso(record["actual_in_utc"])
-        # GSX deboarding can keep a parked flight live briefly, but a flight that reached
-        # in-blocks and never got its deboarding completion (e.g. another pilot closed the
-        # sim) must not stay LIVE forever: auto-complete after the grace window.
-        if awaiting_deboarding and now < in_time + timedelta(minutes=DEBOARDING_GRACE_MIN):
+        # GSX deboarding keeps the flight live; when it exceeds the grace window the
+        # desktop shows a confirm popup (auto_complete_due) instead of auto-completing.
+        if awaiting_deboarding:
             return "live"
         return "completed" if now >= in_time else "live"
     if record.get("actual_on_utc") and now >= parse_iso(record["actual_on_utc"]) + timedelta(
         minutes=DEBOARDING_GRACE_MIN
     ):
-        if awaiting_deboarding and now < parse_iso(record["actual_on_utc"]) + STALE_LIVE_GRACE:
+        if awaiting_deboarding:
             return "live"
         return "completed"
     # Movement from the tracker (off-blocks / take-off / taxi / airborne) makes the flight
@@ -2197,13 +2213,27 @@ def flight_payload(
     vertical_trend = ""
     if pf.get("track_status") in ("airborne", "landed", "taxi") or pf.get("actual_off_utc"):
         vertical_trend = _sustained_vertical_trend(conn, pf["id"], now)
+    flight_status = "cancelled" if cancelled else _flight_status(now, pf)
+    auto_complete_due = (not cancelled) and _auto_complete_due(now, pf)
+    landing_metrics = {}
+    if flight_status == "completed" or pf.get("actual_on_utc") or pf.get("actual_in_utc"):
+        try:
+            from . import recap as recap_service
+
+            landing_metrics = recap_service.tracker_landing_metrics(conn, pf["id"])
+        except Exception:  # noqa: BLE001
+            landing_metrics = {}
 
     return {
         "id": pf["id"],
         "flight_number": pf["flight_number"],
         "callsign": pf["callsign"],
-        "status": "cancelled" if cancelled else _flight_status(now, pf),
+        "status": flight_status,
         "cancelled": cancelled,
+        "auto_complete_due": auto_complete_due,
+        "landing_fpm": landing_metrics.get("fpm"),
+        "landing_g": landing_metrics.get("g"),
+        "landing_speed_kt": landing_metrics.get("speed_kt"),
         "timing": _timing(pf, conn, now),
         "filed_etd_utc": pf["filed_etd_utc"],
         "etd_utc": pf["etd_utc"],

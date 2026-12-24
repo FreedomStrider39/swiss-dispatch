@@ -645,14 +645,28 @@
     if (!m) return '';
     try { return decodeURIComponent(m[1]); } catch { return m[1]; }
   }
+  function pairCodeCandidates() {
+    const raw = String(state.pair || '').trim();
+    if (!raw) return [];
+    const upper = raw.toUpperCase();
+    const clean = upper.replace(/[^A-Z0-9]/g, '');
+    return [...new Set([raw, upper, clean].filter(Boolean))];
+  }
   async function fetchSnapshot() {
-    const kind = `mobile_state_${state.pair}`;
-    const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,detail,at_utc&order=id.desc&limit=1`);
-    if (!Array.isArray(rows) || !rows.length) return null;
-    try {
-      const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
-      return detail && typeof detail === 'object' ? detail : null;
-    } catch { return null; }
+    for (const token of pairCodeCandidates()) {
+      const kind = `mobile_state_${token}`;
+      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,detail,at_utc&order=id.desc&limit=1`);
+      if (!Array.isArray(rows) || !rows.length) continue;
+      if (token !== state.pair) {
+        state.pair = token;
+        try { localStorage.setItem(LS.pair, token); } catch { /* ignore */ }
+      }
+      try {
+        const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
+        if (detail && typeof detail === 'object') return detail;
+      } catch { /* try next */ }
+    }
+    return null;
   }
   function snapshotRenderKey(snap) {
     try {
@@ -2211,15 +2225,18 @@
       : (!supported
         ? `<div class="notice warn">Push notifications are not supported in this browser. On iPhone/iPad, open this page in Safari, tap Share → Add to Home Screen, then open the installed app and enable notifications (iOS 16.4+).</div>`
         : (state.pushMessage ? `<div class="notice ${pushOk ? 'ok' : 'warn'}">${esc(state.pushMessage)}</div>` : ''));
-    const pushCard = (alarm) => `<div class="card">
-        <div class="card-head"><h3>${alarm ? 'Alarm permissions' : 'Push notifications'}</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
-        <p class="muted small pref-card-desc">${alarm
-          ? 'Allow notifications and alarms so the TOD wake-up can ring even with the screen locked. The phone also needs the background service running.'
-          : (nativeApp ? 'SWISS Dispatch Android polls your paired desktop relay in the background and fires native notifications even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.')}</p>
+    const notifPushCard = `<div class="card">
+        <div class="card-head"><h3>Notifications</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
+        <p class="muted small pref-card-desc">${nativeApp ? 'SWISS Dispatch Android polls your paired desktop relay in the background and fires native notifications even when the app is closed.' : 'Live alerts arrive on your phone via Web Push, even when the app is closed. The desktop app must be running and online to send them.'}</p>
         ${pushNotice}
-        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" style="margin-top:9px" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications & alarms' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
+        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" style="margin-top:9px" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow Android notifications' : (pushOk ? 'Refresh notification subscription' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable phone notifications'))}</button>
         <button type="button" id="test-push" class="btn ghost block" style="margin-top:8px" ${state.cmdBusy ? 'disabled' : ''}>Send test notification</button>
         <div class="cmd-status">${esc(state.cmdStatus || '')}</div>
+      </div>`;
+    const alarmPushCard = `<div class="card">
+        <div class="card-head"><h3>Alarm permissions</h3><span class="chip ${pushOk ? 'live' : (perm === 'denied' ? 'late' : 'upcoming')}">${pushOk ? 'Enabled' : (perm === 'denied' ? 'Blocked' : 'Not enabled')}</span></div>
+        <p class="muted small pref-card-desc">Allow notifications so the TOD wake-up alarm can ring even with the screen locked. The background service must be running.</p>
+        <button type="button" id="enable-push" class="btn ${pushOk ? 'ghost' : 'primary'} block" style="margin-top:9px" ${!supported || state.pushBusy ? 'disabled' : ''}>${nativeApp ? 'Allow alarm notifications' : (pushOk ? 'Refresh alarm permission' : (perm === 'denied' ? 'Notifications blocked in browser settings' : 'Enable alarm notifications'))}</button>
       </div>`;
 
     const todEnabled = state.prefs.tod !== false;
@@ -2230,7 +2247,7 @@
     const page = state.alertsPage === 'alarm' ? 'alarm' : 'notifications';
 
     const alarmPage = `
-      ${pushCard(true)}
+      ${alarmPushCard}
       <div class="card tod-section">
         <div class="card-head"><h3>TOD wake-up alarm</h3><span class="chip ${todEnabled ? 'live' : 'completed'}">${todEnabled ? 'ON' : 'OFF'}</span></div>
         <p class="muted small pref-card-desc">Wake-up call when top of descent is reached — full-screen alert, looping sound and vibration.</p>
@@ -2267,7 +2284,7 @@
       </div>`;
 
     const notificationsPage = `
-      ${pushCard(false)}
+      ${notifPushCard}
       <div class="notice alerts-overview"><b>${otherOn}/${otherCount}</b> notification types enabled. Turn each one on or off and tune its timing below — changes save instantly.</div>
       ${soundCard}
       ${otherGroups.map(([group, gdesc, items]) => {
@@ -2280,10 +2297,10 @@
       }).join('')}`;
 
     return `
-      ${pageHead('ALERTS', 'Alerts', 'Customize your TOD alarm and every flight notification')}
+      ${pageHead('ALERTS', 'Alerts', 'One Notifications menu and one Alarm menu')}
       <div class="alerts-pager" role="tablist" aria-label="Alerts settings pages">
-        <button type="button" role="tab" aria-selected="${page === 'alarm' ? 'true' : 'false'}" class="${page === 'alarm' ? 'active' : ''}" data-alerts-page="alarm">Alarm</button>
         <button type="button" role="tab" aria-selected="${page === 'notifications' ? 'true' : 'false'}" class="${page === 'notifications' ? 'active' : ''}" data-alerts-page="notifications">Notifications</button>
+        <button type="button" role="tab" aria-selected="${page === 'alarm' ? 'true' : 'false'}" class="${page === 'alarm' ? 'active' : ''}" data-alerts-page="alarm">Alarm</button>
       </div>
       ${page === 'alarm' ? alarmPage : notificationsPage}`;
   }
@@ -3490,19 +3507,34 @@ function mapCardHtml(f) {
   }
 
   async function pairWithCode(rawCode, { fromScanner = false } = {}) {
-    const code = String(rawCode || '').trim();
+    const code = String(rawCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const err = $('#pair-error');
     if (err) err.textContent = '';
-    if (!code) return;
+    if (!code) {
+      if (err) err.textContent = 'Enter the pairing code from the desktop app.';
+      return;
+    }
     stopPairScanner();
     state.pair = code;
     showScreen('app');
-    $('#view').innerHTML = '<div class="card empty-card">Checking pairing code.</div>';
-    const snap = await pollState().catch(() => null);
+    const view = $('#view');
+    const startedAt = Date.now();
+    let snap = null;
+    // Wait up to 25 s for the desktop to publish its first state (worker may still be starting).
+    for (let i = 0; i < 25; i += 1) {
+      if (view) {
+        view.innerHTML = `<div class="card empty-card"><b>Connecting to your desktop…</b><br><span class="small mono">Code ${esc(code)} · attempt ${i + 1}/25</span></div>`;
+      }
+      snap = await pollState().catch(() => null);
+      if (snap) break;
+      await sleep(1000);
+    }
     if (!snap) {
       state.pair = '';
       state.snap = null;
-      if (err) err.textContent = 'No live data found for that code. Open Settings > Mobile companion on the desktop, copy the pairing code, and make sure Dispatch is running.';
+      if (err) {
+        err.textContent = `Could not find live data for code ${code} after ${Math.round((Date.now() - startedAt) / 1000)}s. On the desktop open Settings → Mobile companion and check that Dispatch is updated, signed in, and the status says "Relay configured" — then try this code again.`;
+      }
       showScreen('pair');
       return;
     }
@@ -3559,8 +3591,8 @@ function mapCardHtml(f) {
       }
     });
 
-    // Pair form + in-app QR camera scanner
-    $('#pair-scan-btn').addEventListener('click', () => {
+    // Pair form (manual uppercase pairing code). QR camera scanner removed.
+    $('#pair-scan-btn')?.addEventListener('click', () => {
       const status = $('#pair-scan-status');
       if (state.pairScanStream) {
         stopPairScanner();
