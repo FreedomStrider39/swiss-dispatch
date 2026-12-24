@@ -192,8 +192,10 @@ class DiscordIPC:
             repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
             if getattr(sys, "frozen", False):
                 exe = sys.executable
+                cwd = os.path.dirname(exe) or repo_root
                 params = f"--discord-bridge --bridge-port {port} --bridge-token {token} --parent-pid {os.getpid()}"
             else:
+                cwd = repo_root
                 script = os.path.join(repo_root, "desktop.py")
                 exe = sys.executable
                 params = f'"{script}" --discord-bridge --bridge-port {port} --bridge-token {token} --parent-pid {os.getpid()}'
@@ -205,10 +207,15 @@ class DiscordIPC:
             )
             try:
                 import ctypes
+                from ctypes import wintypes
 
-                result = ctypes.windll.shell32.ShellExecuteW(
-                    None, "runas", exe, params, repo_root, 0
-                )
+                shell32 = ctypes.windll.shell32
+                shell32.ShellExecuteW.argtypes = [
+                    wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                    wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int,
+                ]
+                shell32.ShellExecuteW.restype = ctypes.c_void_p
+                result = shell32.ShellExecuteW(None, "runas", exe, params, cwd, 0)
             except Exception as exc:  # noqa: BLE001
                 _BRIDGE_LAST_ERROR = f"Windows administrator prompt failed: {exc}"
                 _set_status(connected=False, last_error=_BRIDGE_LAST_ERROR)
