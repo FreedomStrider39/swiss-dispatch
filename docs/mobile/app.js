@@ -646,16 +646,11 @@
     try { return decodeURIComponent(m[1]); } catch { return m[1]; }
   }
   function pairCodeCandidates() {
-    const raw = String(state.pair || '').trim();
-    const list = [];
+    // ONLY the signed-in pilot's own account id: a phone can never connect to
+    // another pilot's desktop/account.
     const uid = ownUid ? String(ownUid() || '').trim() : '';
-    if (uid) list.push(uid, uid.toLowerCase());
-    if (raw) {
-      const upper = raw.toUpperCase();
-      const clean = upper.replace(/[^A-Z0-9]/g, '');
-      list.push(raw, upper, clean);
-    }
-    return [...new Set(list.filter(Boolean))];
+    if (!uid) return [];
+    return [...new Set([uid, uid.toLowerCase()])];
   }
   async function fetchSnapshot() {
     for (const token of pairCodeCandidates()) {
@@ -668,11 +663,66 @@
       }
       try {
         const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
-        if (detail && typeof detail === 'object') return detail;
+        if (!detail || typeof detail !== 'object') continue;
+        // Hard account isolation: the desktop snapshot must belong to this phone's
+        // signed-in pilot account, otherwise reject it.
+        const owner = String(detail.desktop_user_id || '').trim().toLowerCase();
+        const mine = String(ownUid() || '').trim().toLowerCase();
+        if (!mine || !owner || owner !== mine) continue;
+        // Always use the verified account id as the relay key for state/commands/push.
+        if (mine !== String(state.pair || '').toLowerCase()) {
+          state.pair = ownUid();
+          try { localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
+        }
+        return detail;
       } catch { /* try next */ }
     }
     return null;
   }
+  function maybeFireTestPush(snap) {
+    const tp = snap && snap.test_push;
+    const tid = tp && typeof tp === 'object' ? String(tp.id || '') : '';
+    if (!tid || tid === state.lastTestPushId) return;
+    state.lastTestPushId = tid;
+    const title = String(tp.title || 'SWISS Dispatch test');
+    const body = String(tp.body || 'Notifications are working.');
+    if (isNativeApp() && window.AndroidAlarm?.testNotification) {
+      try { window.AndroidAlarm.testNotification(); } catch { /* ignore */ }
+    } else if ('Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(title, { body, tag: `lx-test-${tid}` }); } catch { /* ignore */ }
+    }
+    toast(body, 'ok');
+  }
+
+  async function registerClientPresence(force = false) {
+    if (!state.session) return;
+    const uid = ownUid ? String(ownUid() || '').trim() : '';
+    if (!uid) return;
+    const now = Date.now();
+    if (!force && now - Number(state.lastPresenceAt || 0) < 30000) return;
+    state.lastPresenceAt = now;
+    try {
+      const device = deviceId();
+      const tokenKey = uid;
+      const kind = `mobile_client_${tokenKey}_${device}`;
+      const detail = {
+        token: tokenKey,
+        device_id: device,
+        label: (navigator.userAgent || '').slice(0, 180),
+        platform: isNativeApp() ? 'android' : 'web',
+        app_version: CFG.version || '',
+        user_id: uid,
+        updated_at: new Date().toISOString(),
+      };
+      const existing = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id&limit=1`);
+      if (Array.isArray(existing) && existing.length) {
+        await rest(`flight_events?id=eq.${existing[0].id}`, { method: 'PATCH', body: { detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+      } else {
+        await rest('flight_events', { method: 'POST', body: { kind, detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+      }
+    } catch { /* presence is best effort */ }
+  }
+
   function snapshotRenderKey(snap) {
     try {
       const copy = { ...(snap || {}) };
@@ -692,6 +742,8 @@
         return null;
       }
       state.snap = snap;
+      maybeFireTestPush(snap);
+      registerClientPresence().catch(() => {});
       syncDesktopFollow(snap);
       state.syncAt = Date.now();
       state.syncError = '';
@@ -3603,6 +3655,7 @@ function mapCardHtml(f) {
       const snap = await pollState().catch(() => null);
       if (snap) {
         try { if (state.pair) localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
+        registerClientPresence(true).catch(() => {});
         syncNativeBridge();
         startPolling();
         render();
@@ -3754,6 +3807,7 @@ function mapCardHtml(f) {
       if (err) err.textContent = '';
     }
     try { if (state.pair) localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
+    if (snap) registerClientPresence(true).catch(() => {});
     syncNativeBridge();
     startPolling();
     if (snap) render();

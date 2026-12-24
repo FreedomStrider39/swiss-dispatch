@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1580" in html
+    assert "/static/style.css?v=1581" in html
     assert "var(--red)" not in seg
 
 
@@ -637,3 +637,20 @@ def test_cycle_does_not_shadow_relay_token_helper():
     assert "pilot_token" in cycle
     assert "token = relay_token(conn)" in cycle
     assert "token = relay_token(conn)" in py.split("async def send_test_push")[1]
+
+
+def test_native_test_notification_via_snapshot():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "TEST_PUSH_KEY" in py and '"test_push": _setting_json(conn, TEST_PUSH_KEY, None)' in py
+    assert "Test notification queued for the phone app" in py
+    assert "function maybeFireTestPush" in js and "AndroidAlarm?.testNotification" in js
+
+
+def test_phone_strict_account_isolation_and_device_presence():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "CLIENT_KIND_PREFIX" in py and "_fetch_client_count" in py
+    assert "mobile_client_" in js and "registerClientPresence" in js
+    assert "ONLY the signed-in pilot's own account id" in js
+    assert "Hard account isolation" in js and "owner !== mine" in js

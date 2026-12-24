@@ -54,12 +54,14 @@ PROFILE_HASH_KEY = "mobile_profile_hash"
 TIMING_MARKS_KEY = "mobile_timing_marks"
 NOTIFIED_KEY = "mobile_notified"
 NEWS_SEEN_KEY = "mobile_news_seen"
+TEST_PUSH_KEY = "mobile_test_push"
 WORKER_SECONDS = 1.5
 SUBS_REFRESH_SECONDS = 15.0
 TRACKER_INTERVAL = 1.0
 STATE_KIND_PREFIX = "mobile_state_"
 PUSH_KIND_PREFIX = "mobile_push_"
 CMD_KIND_PREFIX = "mobile_cmd_"
+CLIENT_KIND_PREFIX = "mobile_client_"
 NEWS_URL = "https://simpleflying.com/feed/"
 NEWS_SOURCE_URL = "https://simpleflying.com/"
 NEWS_REFRESH_SECONDS = 900.0
@@ -72,6 +74,8 @@ _runtime: dict[str, Any] = {
     "devices": 0,
     "last_event": "",
     "last_command": "",
+    "clients": 0,
+    "clients_at": 0.0,
 }
 _subs: list[dict] = []
 _subs_at: float = 0.0
@@ -1410,6 +1414,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "profile_hash": profile_hash,
         "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
+        "test_push": _setting_json(conn, TEST_PUSH_KEY, None),
         "follow_flight_id": followed_flight_id(conn),
         "flights": flight_snaps,
         "tracker": (
@@ -1570,7 +1575,8 @@ async def _fetch_subscriptions(client: httpx.AsyncClient, token: str) -> list[di
             "prefs": prefs,
             "label": detail.get("label") or "",
         })
-    _runtime["devices"] = len(out)
+    # Device count is computed separately from client presence rows + active push subs.
+    _runtime["devices"] = max(int(_runtime.get("clients") or 0), len(out))
     return out
 
 
@@ -1600,6 +1606,44 @@ async def _fetch_commands(client: httpx.AsyncClient, token: str) -> list[dict]:
             if isinstance(detail, dict):
                 out.append({"id": item.get("id"), "detail": detail})
     return out
+
+
+async def _fetch_client_count(client: httpx.AsyncClient, token: str) -> int:
+    """Count phones currently connected (fresh mobile_client_<token>_<device> rows)."""
+    try:
+        res = await client.get(
+            _rest(
+                f"flight_events?kind=like.{CLIENT_KIND_PREFIX}{token}_*"
+                "&select=id,detail,at_utc&limit=100"
+            ),
+            headers=_headers(),
+        )
+        if res.status_code >= 400:
+            return int(_runtime.get("clients") or 0)
+        data = res.json()
+    except Exception:  # noqa: BLE001
+        return int(_runtime.get("clients") or 0)
+    now = now_utc()
+    count = 0
+    for item in data if isinstance(data, list) else []:
+        try:
+            detail = json.loads(item.get("detail") or "{}")
+        except (TypeError, ValueError):
+            detail = {}
+        if not isinstance(detail, dict):
+            continue
+        if detail.get("token") and str(detail.get("token")) != token:
+            continue
+        stamp = detail.get("updated_at") or item.get("at_utc")
+        try:
+            seen = parse_iso(stamp) if stamp else None
+        except (TypeError, ValueError):
+            seen = None
+        if seen is not None and (now - seen).total_seconds() <= 120:
+            count += 1
+    _runtime["clients"] = count
+    _runtime["devices"] = max(count, len(_subs if isinstance(_subs, list) else []))
+    return count
 
 
 async def _update_command(client: httpx.AsyncClient, row_id: Any, detail: dict) -> None:
@@ -2767,6 +2811,10 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             _subs_at = time.monotonic()
         except Exception:  # noqa: BLE001
             pass
+    # Connected-device count (native + PWA phone presence, refreshed every 10 s).
+    if time.monotonic() - float(_runtime.get("clients_at") or 0.0) >= 10.0:
+        await _fetch_client_count(client, token)
+        _runtime["clients_at"] = time.monotonic()
 
     # Latest-news alerts: push newly published SWISS Group newsroom stories.
     for item in fresh_news[:3]:
@@ -2909,31 +2957,58 @@ def stop_background() -> None:
 
 async def send_test_push() -> dict:
     if not relay_configured():
-        return {"ok": False, "detail": "Supabase service_role key is not configured in .env."}
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        with session() as conn:
-            token = relay_token(conn)
-            private_pem, _ = ensure_vapid(conn)
-        try:
+        return {"ok": False, "detail": "Supabase URL/keys are not configured."}
+    title = "SWISS Dispatch test"
+    body = "Mobile notifications are working. TOD and departure alerts will arrive here."
+    # Queue a snapshot-level test so the native Android app (which polls the snapshot
+    # directly via its background service) also fires a notification immediately, even
+    # without a browser Web Push subscription.
+    test_obj = {
+        "id": secrets.token_hex(12),
+        "title": title,
+        "body": body,
+        "at": iso(now_utc()),
+    }
+    with session() as conn:
+        _save_json(conn, TEST_PUSH_KEY, test_obj)
+        conn.commit()
+    sent = 0
+    devices = 0
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            with session() as conn:
+                token = relay_token(conn)
+                private_pem, _ = ensure_vapid(conn)
             subs = await _fetch_subscriptions(client, token)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "detail": f"Relay error: {exc}"}
-        if not subs:
-            return {"ok": False, "detail": "No phone is subscribed yet. Open the mobile app, pair it and enable notifications first."}
-        payload = {
-            "kind": "test",
-            "title": "SWISS Dispatch test",
-            "body": "Mobile notifications are working. TOD and departure alerts will arrive here.",
-            "tag": "lx-test",
-            "url": "./",
-        }
-        sent = await _broadcast(client, subs, payload, private_pem)
+            devices = len(subs)
+            if subs:
+                payload = {
+                    "kind": "test",
+                    "title": title,
+                    "body": body,
+                    "tag": f"lx-test-{test_obj['id'][:8]}",
+                    "url": "./",
+                }
+                sent = await _broadcast(client, subs, payload, private_pem)
+    except Exception as exc:  # noqa: BLE001 - native snapshot queue still succeeds
         return {
-            "ok": sent > 0,
-            "sent": sent,
-            "devices": len(subs),
-            "detail": f"Test notification sent to {sent} of {len(subs)} device(s)." if sent else "Push service rejected the test notification.",
+            "ok": True,
+            "sent": 0,
+            "devices": 0,
+            "queued": True,
+            "detail": f"Test notification queued for the phone app ({exc}).",
         }
+    if sent > 0:
+        detail = f"Test notification sent to {sent} of {devices} device(s)."
+    else:
+        detail = "Test notification queued for the phone app — it will appear within a few seconds."
+    return {
+        "ok": True,
+        "sent": sent,
+        "devices": devices,
+        "queued": True,
+        "detail": detail,
+    }
 
 
 def status(conn) -> dict:

@@ -10719,7 +10719,7 @@ async function loadMobileInfo() {
     const info = await api('/api/mobile/info');
     const parts = [];
     parts.push(info.configured
-      ? `Relay configured · phone connects automatically with your pilot account · ${info.devices || 0} subscribed device${info.devices === 1 ? '' : 's'}`
+      ? `Relay configured · phone connects automatically with your pilot account · ${info.devices || 0} connected device${info.devices === 1 ? '' : 's'}`
       : 'Relay not configured: add SUPABASE_URL and SUPABASE_ANON_KEY in .env');
     if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
     if (info.last_event) parts.push(info.last_event);
