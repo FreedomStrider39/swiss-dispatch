@@ -782,14 +782,21 @@ public class RelayService extends Service {
             double gsNum = pos.optDouble("gs_kt", Double.NaN);
             String alt = (!Double.isNaN(altNum) && !Double.isInfinite(altNum)) ? String.valueOf(Math.round(altNum)) : "N/A";
             String speed = (!Double.isNaN(gsNum) && !Double.isInfinite(gsNum)) ? String.valueOf(Math.round(gsNum)) : "N/A";
+            double remNum = fc.optDouble("remainingNm", Double.NaN);
+            String remTxt = (!Double.isNaN(remNum) && !Double.isInfinite(remNum) && remNum >= 0)
+                    ? String.valueOf(Math.round(remNum)) + " NM left" : "";
             String content;
             if (landed) content = "Landed";
             else if (lost) content = "Signal lost";
-            else content = phase + " \u00b7 " + alt + " ft \u00b7 " + speed + " kt \u00b7 ETA " + eta;
-            String sig = followId + "|" + kind + "|" + phase + "|" + eta + "|" + dep + "|" + arr;
+            else content = phase + " \u00b7 " + alt + " ft \u00b7 " + speed + " kt"
+                    + (remTxt.isEmpty() ? "" : " \u00b7 " + remTxt) + " \u00b7 ETA " + eta;
+            int altStep = (!Double.isNaN(altNum) && !Double.isInfinite(altNum)) ? (int) Math.round(altNum / 100.0) : -1;
+            int gsStep = (!Double.isNaN(gsNum) && !Double.isInfinite(gsNum)) ? (int) Math.round(gsNum / 5.0) : -1;
+            String sig = followId + "|" + kind + "|" + phase + "|" + eta + "|" + dep + "|" + arr
+                    + "|" + pct + "|" + altStep + "|" + gsStep;
             long lastPost = prefs.getLong("follow_last_post_ms", 0L);
             String lastSig = prefs.getString("follow_last_sig", "");
-            boolean due = !sig.equals(lastSig) || (now - lastPost >= 30000L);
+            boolean due = !sig.equals(lastSig) || (now - lastPost >= 15000L);
             if (!due) return;
             boolean ongoing = !landed && !lost;
             postFollowNotification(ctx, prefs, followId, title, content, pct, ongoing, ongoing, landed || lost, sig);

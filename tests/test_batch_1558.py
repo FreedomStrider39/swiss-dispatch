@@ -479,3 +479,19 @@ def test_welcome_map_has_no_all_active_filter():
     assert 'data-map-source="all"' not in html
     assert 'data-map-source="live"' not in html
     assert 'aria-label="Flight status"' not in html
+
+
+def test_follow_live_notification_keeps_updating_with_progress_and_altitude():
+    java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    seg = java.split("static void updateFollowNotification")[1].split("// ---------- state processing")[0]
+    assert "+ \"|\" + pct + \"|\" + altStep + \"|\" + gsStep" in seg
+    assert "now - lastPost >= 15000L" in seg
+    assert "NM left" in seg
+
+
+def test_welcome_hero_rule_is_grey_white_and_longer():
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    seg = css.split(".hero-rule {")[1].split("}")[0]
+    assert "width: 280px" in seg
+    assert "rgba(255, 255, 255, 0.58)" in seg
+    assert "var(--red)" not in seg
