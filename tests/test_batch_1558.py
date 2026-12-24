@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1572" in html
+    assert "/static/style.css?v=1573" in html
     assert "var(--red)" not in seg
 
 
@@ -512,3 +512,25 @@ def test_question_mark_mojibake_and_faster_desktop_polling():
     assert ".join(' \u00b7 ')" in js
     assert "livePollingActive() ? 500 : 60000" in js
     assert "Only poll the tracker for aircraft with a relevant live/near flight" in main_py
+
+
+def test_follow_notification_uses_touchdown_remaining_like_desktop():
+    java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    seg = java.split("static void updateFollowNotification")[1].split("// ---------- state processing")[0]
+    assert 'fc.optDouble("landingMs"' in seg
+    assert "followRemaining(showMs, now)" in seg
+    assert "hhmmLocal(showMs, destTz)" in seg
+    assert "scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS)" in java
+
+
+def test_hero_follow_button_and_follow_sync():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert 'id="hero-follow-btn"' in html
+    assert "syncHeroFollowButton" in js and "data-follow-flight" in js
+    assert ".hero-follow-btn" in css
+    assert '"follow_flight_id": followed_id' in main_py
+    assert "if not current:" in mobile_py

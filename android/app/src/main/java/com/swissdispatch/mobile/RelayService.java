@@ -89,7 +89,7 @@ public class RelayService extends Service {
         }
         if (!scheduled && executor != null && !executor.isShutdown()) {
             scheduled = true;
-            executor.scheduleWithFixedDelay(this::pollOnce, 0, 10, TimeUnit.SECONDS);
+            executor.scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS);
         }
         return START_STICKY;
     }
@@ -772,12 +772,18 @@ public class RelayService extends Service {
             double etaNum = fc.optDouble("etaMs", Double.NaN);
             long etaMs = (!Double.isNaN(etaNum) && !Double.isInfinite(etaNum))
                     ? Math.round(etaNum) : parseIso(jstr(flight, "eta_utc"));
+            // Match the desktop flight-details countdown: it counts down to touchdown
+            // (landingMs), not to on-blocks (etaMs, which adds taxi-in).
+            double landNum = fc.optDouble("landingMs", Double.NaN);
+            long landMs = (!Double.isNaN(landNum) && !Double.isInfinite(landNum))
+                    ? Math.round(landNum) : etaMs;
+            long showMs = landMs > 0 ? landMs : etaMs;
             String destTz = jstr(dest, "tz");
             if (destTz.isEmpty()) destTz = "UTC";
-            String eta = etaMs > 0 ? hhmmLocal(etaMs, destTz) : "N/A";
+            String eta = showMs > 0 ? hhmmLocal(showMs, destTz) : "N/A";
             String routeTitle = callsign + "  " + dep + " \u2192 " + arr;
             String title = routeTitle + (landed ? " \u00b7 Landed"
-                    : (lost ? " \u00b7 Signal lost" : " \u00b7 " + followRemaining(etaMs, now)));
+                    : (lost ? " \u00b7 Signal lost" : " \u00b7 " + followRemaining(showMs, now)));
             double altNum = pos.optDouble("alt_ft", Double.NaN);
             double gsNum = pos.optDouble("gs_kt", Double.NaN);
             String alt = (!Double.isNaN(altNum) && !Double.isInfinite(altNum)) ? String.valueOf(Math.round(altNum)) : "N/A";

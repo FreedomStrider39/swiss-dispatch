@@ -2847,6 +2847,10 @@ function renderHeroStats(flights) {
     ['cargo', 'kg', 'payload carried'],
     ['hours', 'h', 'flown'],
   ];
+  $('#hero-follow-btn')?.addEventListener('click', (ev) => {
+    const fid = ev.currentTarget?.dataset.followFlight;
+    if (fid) toggleFollowFlight(fid);
+  });
   $$('[data-hero-period]').forEach((btn) => {
     const active = btn.dataset.heroPeriod === period;
     btn.classList.toggle('active', active);
@@ -3234,6 +3238,27 @@ function scheduleGateSuggestion() {
   state.gateSuggestionTimer = setTimeout(() => { checkGateSuggestion(); }, 450);
 }
 
+function syncHeroFollowButton(flight = null) {
+  const btn = $('#hero-follow-btn');
+  if (!btn) return;
+  let f = flight;
+  if (f === null) {
+    const flights = (state.flights || []).map(withEffectiveStatus);
+    f = locationSummary(flights).flight;
+  }
+  if (!f || f.status !== 'live') {
+    btn.classList.add('hidden');
+    btn.classList.remove('is-following');
+    btn.removeAttribute('data-follow-flight');
+    return;
+  }
+  btn.classList.remove('hidden');
+  btn.dataset.followFlight = String(f.id);
+  const following = state.followFlightId != null && String(state.followFlightId) === String(f.id);
+  btn.textContent = following ? 'Following \u2713 \u00b7 Stop' : 'Follow';
+  btn.classList.toggle('is-following', following);
+}
+
 function renderHome() {
   const meta = state.meta;
   if (!meta) return;
@@ -3255,6 +3280,7 @@ function renderHome() {
   if (heroLoc) heroLoc.textContent = loc.title;
   const heroSub = $('#hero-location-sub');
   if (heroSub) heroSub.textContent = loc.sub;
+  syncHeroFollowButton(loc.flight);
 
   const todays = flights
     .filter(isHomeFlight)
@@ -3388,6 +3414,10 @@ async function loadFlights({ force = false } = {}) {
     const data = await api(`/api/flights${params ? `?${params}` : ''}`);
     state.flights = data.flights || [];
     state.tracker = data.tracker || {};
+    if (Object.prototype.hasOwnProperty.call(data, 'follow_flight_id')) {
+      const fid = data.follow_flight_id;
+      state.followFlightId = fid != null && fid !== '' ? String(fid) : null;
+    }
     renderTrackerPill();
     state.filingFloor = data.filing_floor || null;
     state.filingFloors = Array.isArray(data.filing_floors) ? data.filing_floors : (data.filing_floor ? [data.filing_floor] : []);
@@ -13903,6 +13933,7 @@ async function toggleFollowFlight(id) {
     } else {
       toast('Stopped following', 'ok');
     }
+    syncHeroFollowButton();
     renderLiveMapSide();
     updateLiveMapChrome();
     redrawFlightMap();

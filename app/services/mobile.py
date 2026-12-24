@@ -964,6 +964,10 @@ def _collect_new_news(conn) -> list[dict]:
     current = [it for it in news_service.items() if isinstance(it, dict)]
     seen = _setting_json(conn, NEWS_SEEN_KEY, None)
     if not isinstance(seen, list):
+        # Wait for the first successful feed load before seeding the seen list; seeding
+        # an empty list would push old headlines as a backlog once the feed arrives.
+        if not current:
+            return []
         links = [str(it.get("link") or "").strip() for it in current if it.get("link")]
         _save_json(conn, NEWS_SEEN_KEY, links[-200:])
         conn.commit()

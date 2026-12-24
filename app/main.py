@@ -975,6 +975,7 @@ async def get_flights(
             floor = floors[-1] if floors else None
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
+        followed_id = mobile_service.followed_flight_id(conn)
     health = tracker_health()
     health["name"] = tracker_name
     _health_err_l = str(health.get("error") or "").lower()
@@ -995,6 +996,7 @@ async def get_flights(
             "error": health.get("error") or tracker_error,
         },
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
+        "follow_flight_id": followed_id,
     }
 
 
