@@ -922,3 +922,20 @@ def test_gate_change_notifies_live_deboarding_but_not_completed():
     # Completed flights stay terminal: no gate alerts afterwards.
     done = {**snap, "status": "completed"}
     assert mobile._event_for_flight(done, now, seen) is None
+
+
+def test_mobile_forecast_takeoff_climb_does_not_balloon_eta():
+    f = _flight()
+    now = _ts("2026-12-21T10:01:00Z")
+    f["track"] = {
+        "status": "airborne",
+        "off_utc": "2026-12-21T10:00:00Z",
+        "position": {
+            "lat": 47.46, "lon": 8.55, "gs_kt": 170, "alt_ft": 2500,
+            "vs_fpm": 2200, "on_ground": 0,
+        },
+    }
+    fc = mobile.flight_forecast(f, now)
+    # Raw distance/GS at 170 kt would be hours; the planned navlog profile wins during climb.
+    assert fc["etaMs"] < now + 90 * 60 * 1000
+    assert abs(fc["etaMs"] - _ts("2026-12-21T10:45:00Z")) <= 6 * 60 * 1000

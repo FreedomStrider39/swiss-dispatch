@@ -445,10 +445,10 @@ def test_timing_reports_early_when_actuals_beat_the_schedule():
         flights = client.get("/api/flights?at=2027-06-15T05:35:00Z&track=false").json()["flights"]
         fl = next(x for x in flights if x["id"] == f["id"])
         assert fl["track"]["in_utc"] == "2027-06-15T05:32:00Z"
-        assert fl["timing"]["code"] == "early"
-        assert fl["timing"]["label"] == "EARLY"
+        assert fl["timing"]["code"] == "on_time"
+        assert fl["timing"]["label"] == "ON TIME"
         assert fl["timing"]["delay_min"] == 0
-        assert fl["timing"]["early_min"] == 8
+        assert fl["timing"]["early_min"] == 0
         assert fl["timing"]["basis"] == "actual_in"
 
 

@@ -97,7 +97,7 @@ const TRACKER_HINTS = {
 const OUTSTATION_EXTRA = { light: 10, medium: 10, heavy: 15 };
 
 function timingTone(code) {
-  return code === 'delayed' ? 'orange' : code === 'late' ? 'red' : code === 'early' ? 'blue' : 'green';
+  return code === 'delayed' ? 'orange' : code === 'late' ? 'red' : 'green';
 }
 
 function timingCodeForDelay(minutes) {
@@ -117,10 +117,10 @@ function timingChip(f) {
   if (f?.status === 'cancelled' || timing.code === 'cancelled') {
     return '<span class="timing-chip cancelled" title="Flight cancelled">CANCELLED</span>';
   }
-  const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const cls = code === 'on_time' ? 'on-time' : code;
   const delay = Number(timing.delay_min || 0);
-  const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
   const basisText = {
     turnaround: 'previous flight / turnaround',
     projected_live: 'live tracking ETA',
@@ -138,10 +138,10 @@ function statusTimingPill(f) {
   const status = f?.status || 'upcoming';
   const statusLabel = liveFlightStatusLabel(f) || STATUS_LABEL[status] || String(status).toUpperCase();
   const timing = f?.timing || {};
-  const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const timingCls = code === 'on_time' ? 'on-time' : code;
   const delay = Number(timing.delay_min || 0);
-  const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
+  const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
   const timingLabel = `${timing.label || code.toUpperCase()}${suffix}`;
   if (status === 'cancelled') {
     return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
@@ -2629,7 +2629,7 @@ function flightIsAirborne(f) {
 function timingClassOf(f) {
   if (f?.status === 'cancelled') return 'cancelled';
   const code = f?.timing?.code;
-  return ['on_time', 'early', 'delayed', 'late'].includes(code) ? code.replace('_', '-') : 'on-time';
+  return ['on_time', 'delayed', 'late'].includes(code) ? code.replace('_', '-') : 'on-time';
 }
 
 // Home page list: only recent flights — a flight clears from Home 24 h after it ended, and
@@ -3751,7 +3751,7 @@ function fmtOffsetMin(min) {
   return `${m > 0 ? '+' : ''}${m} min`;
 }
 
-const TIMING_COLORS = { ok: '#29CE1F', early: '#29CE1F', delayed: '#ff7400', late: '#E60005' };
+const TIMING_COLORS = { ok: '#29CE1F', delayed: '#ff7400', late: '#E60005' };
 function timingBand(delayMin) {
   if (delayMin >= 45) return 'late';
   if (delayMin >= 15) return 'delayed';
@@ -3837,7 +3837,7 @@ function renderRow(f) {
   const cancelled = f.status === 'cancelled';
   const timingCode = cancelled
     ? 'cancelled'
-    : (['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time');
+    : (['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time');
   const timingClass = timingCode.replace('_', '-');
   const oTz = f.origin.tz || 'UTC';
   const dTz = f.dest.tz || 'UTC';
@@ -4876,10 +4876,23 @@ function flightForecast(f, nowMs = Date.now()) {
   const gsPlanNow = _planAt(fixes, 'gs', alongNm);
   const todDNm = todIdx > 0 ? Number(fixes[todIdx].d) : NaN;
   const beforeTod = Number.isFinite(todDNm) ? alongNm < todDNm : true;
-  const liveOk = Number.isFinite(gsLive) && gsLive > 90 && Number.isFinite(gsPlanNow) && gsPlanNow > 90;
+  // Initial climb: right after take-off GS is still low and building; raw distance/GS
+  // would balloon to hours. Keep the planned navlog climb profile until established.
+  let initialClimb = false;
+  if (airborne) {
+    const offRaw = t.off_utc || plan.off_utc;
+    const offRawMs = offRaw ? Date.parse(offRaw) : NaN;
+    if (Number.isFinite(offRawMs)) {
+      const elapsedMin = (nowMs - offRawMs) / 60000;
+      initialClimb = (elapsedMin < 20 && ((Number.isFinite(altFt) && altFt < 15000)
+        || (Number.isFinite(vsFpm) && vsFpm > 600)))
+        || (elapsedMin < 12 && Number.isFinite(gsLive) && gsLive < 250);
+    }
+  }
+  const liveOk = !initialClimb && Number.isFinite(gsLive) && gsLive > 90 && Number.isFinite(gsPlanNow) && gsPlanNow > 90;
   const gsRatio = liveOk ? Math.max(0.7, Math.min(1.4, gsLive / gsPlanNow)) : 1;
   const cruiseScale = beforeTod ? gsRatio : 1 + (gsRatio - 1) * 0.3;
-  const hasLiveWind = airborne && Number.isFinite(windDir) && Number.isFinite(windKt) && windKt >= 2;
+  const hasLiveWind = airborne && !initialClimb && Number.isFinite(windDir) && Number.isFinite(windKt) && windKt >= 2;
   let perfRatio = 1, anomalyE = 0, anomalyN = 0, windDeltaKt = NaN, tempFactor = 1;
   let liveModelGs = NaN;
   if (hasLiveWind) {
@@ -4948,7 +4961,7 @@ function flightForecast(f, nowMs = Date.now()) {
     // This is the same "remaining" value ElevateX displays, never depends on the stale
     // planned eibt/eldt, and cannot hit 0 while the aircraft is still short of destination.
     let liveEteS = NaN;
-    if (hasPos && Number.isFinite(gsLive) && gsLive >= 1) {
+    if (!initialClimb && hasPos && Number.isFinite(gsLive) && gsLive >= 1) {
       const dLatNow = Number(f?.dest?.lat), dLonNow = Number(f?.dest?.lon);
       if (Number.isFinite(dLatNow) && Number.isFinite(dLonNow)) {
         const remDistNm = liveMapDistanceNm(lat, lon, dLatNow, dLonNow);
@@ -7303,7 +7316,7 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const destIata = f.dest.iata || f.dest.icao;
   const oTz = f.origin.tz || 'UTC';
   const dTz = f.dest.tz || 'UTC';
-  const watchTimingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  const watchTimingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   const watchTimingClass = watchTimingCode.replace('_', '-');
   const nowMs = Date.now();
   const forecast = flightForecast(f, nowMs);
@@ -7406,7 +7419,7 @@ function _timelineTaxiMin(f) {
 }
 
 // Whole-flight timeline with actual / forecast times and the delay colour of each step:
-// green = on time or early, orange = delayed 15-44 min, red = late 45+ min.
+// green = on time, orange = delayed 15-44 min, red = late 45+ min.
 function timelineItems(f, forecast, nowMs = Date.now()) {
   const t = f.track || {};
   const filedMs = Date.parse(f.filed_etd_utc || f.etd_utc);
@@ -7433,7 +7446,7 @@ function timelineItems(f, forecast, nowMs = Date.now()) {
       code, label, atMs, actualCode,
       offsetMin: Math.round(plannedOffsetMin != null ? plannedOffsetMin : (atMs - etdMs) / 60000),
       delayMin: delay,
-      cls: delay >= 45 ? 'late' : delay >= 15 ? 'delayed' : (delay < -2 ? 'early' : 'ok'),
+      cls: delay >= 45 ? 'late' : delay >= 15 ? 'delayed' : 'ok',
     });
   };
   // Pre-flight turnaround starts ETD minus the aircraft's minimum turnaround
@@ -7518,7 +7531,7 @@ function renderTimelineCard(f, forecast) {
   const list = items.map((it) => {
     const iso = new Date(it.atMs).toISOString();
     const big = isZuluMode() ? fmtZulu(iso) : fmtTime(iso, oTz);
-    const delayTxt = it.delayMin > 0 ? `+${it.delayMin} min` : (it.delayMin < -2 ? `${-it.delayMin} min early` : 'on time');
+    const delayTxt = it.delayMin > 0 ? `+${it.delayMin} min` : 'on time';
     return `
       <li class="milestone ms-${it.cls}" data-at="${it.atMs}" data-code="${esc(it.code)}" data-label="${esc(it.label)}"
           title="${esc(it.label)} · ${esc(big)} ${esc(isZuluMode() ? '' : `${orig} LT`)} · ${esc(fmtOffsetMin(it.offsetMin))} from ETD · ${esc(delayTxt)}${it.actualCode ? ` · ${it.actualCode} actual` : ''}">
@@ -7535,7 +7548,7 @@ function renderTimelineCard(f, forecast) {
           <span class="fcard-meta">${items.length} steps · ${isZuluMode() ? 'Zulu (UTC)' : `${esc(orig)} local time`} · offsets in min</span>
         </header>
         <ul class="milestones">${list}</ul>
-        <div class="ms-legend small muted"><span class="ms-key ms-key-ok">on time / early</span><span class="ms-key ms-key-delayed">delayed 15–44 min</span><span class="ms-key ms-key-late">late 45+ min</span></div>
+        <div class="ms-legend small muted"><span class="ms-key ms-key-ok">on time</span><span class="ms-key ms-key-delayed">delayed 15–44 min</span><span class="ms-key ms-key-late">late 45+ min</span></div>
         ${f.recalc_note ? `<div class="note-line"><span class="note-ico">↻</span><span>${esc(f.recalc_note)}</span></div>` : ''}
       </section>`;
 }
@@ -9032,7 +9045,7 @@ function renderWatchFlightCard(f) {
   const fc = flightForecast(f, now);
   const t = f.track || {};
   const timing = f.timing || {};
-  const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+  const timingCode = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
   const timeColor = (typeof LIVE_MAP_TIMING_COLORS !== 'undefined' && LIVE_MAP_TIMING_COLORS[timingCode])
     || '#29CE1F';
   const acReg = f.aircraft?.reg || '';
@@ -12436,7 +12449,7 @@ const LIVE_MAP = {
 // Same vector tile source and black flavour as the ElevateX public map (map.elevatex.app).
 const FLIGHT_MAP_TILE_URL = 'https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=c912aee6cdb088e7';
 const FLIGHT_MAP_ATTRIBUTION = '&copy; <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
-const LIVE_MAP_TIMING_COLORS = { on_time: '#29CE1F', early: '#4fb0ff', delayed: '#ff7400', late: '#e60005' };
+const LIVE_MAP_TIMING_COLORS = { on_time: '#29CE1F', delayed: '#ff7400', late: '#e60005' };
 const FLIGHT_MAP_ALT_STOPS = [
   [0, '#e60005'], [5000, '#f5a623'], [10000, '#f7e26b'], [18000, '#6fe08a'],
   [26000, '#4fb0ff'], [34000, '#7c6cff'], [42000, '#c26bff'],
@@ -12636,7 +12649,7 @@ function liveMapRecordFromFlight(f, now = Date.now()) {
     if (Number.isFinite(posHeading)) heading = posHeading;
   }
 
-  const timingCode = ['on_time', 'early', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
   return {
     id: `f:${f.id}`,
     flightId: f.id,

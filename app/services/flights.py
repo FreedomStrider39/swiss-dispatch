@@ -1572,16 +1572,15 @@ def _timing(
     conn: sqlite3.Connection | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Green ON TIME (0-14 min), orange DELAYED (15-44), red LATE (45+), blue EARLY.
+    """Green ON TIME (0-14 min), orange DELAYED (15-44), red LATE (45+).
 
     Delay is measured against the scheduled arrival (ETA) from the actual in-block,
     projected landing + taxi-in, live tracked position + ground speed while airborne,
-    or - with only departure data - the departure delay. An early departure never
-    flags the flight EARLY by itself: EARLY only applies when the actual arrival beats
-    the schedule. Projected actuals (live ETA, landing without in-block, take-off
-    without landing/in-block) are converted to a projected in-block delay the same way
-    the chain computes the next turnaround, so the timing colour and the revised next
-    ETD always agree.
+    or - with only departure data - the departure delay. Arriving or departing early
+    is simply ON TIME (there is no EARLY state). Projected actuals (live ETA, landing
+    without in-block, take-off without landing/in-block) are converted to a projected
+    in-block delay the same way the chain computes the next turnaround, so the timing
+    colour and the revised next ETD always agree.
     """
     filed = parse_iso(record["filed_etd_utc"])
     delay = max(0, minutes_between(filed, parse_iso(record["etd_utc"])))
@@ -1632,6 +1631,9 @@ def _timing(
         delay, basis = arrival_diff, arrival_basis
     elif departure_diff is not None and departure_diff > delay:
         delay, basis = departure_diff, departure_basis
+    elif arrival_diff is not None and arrival_basis:
+        # On time (or early, which is shown as ON TIME): report what the timing is based on.
+        basis = arrival_basis
     delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
     early_min = 0
@@ -1646,11 +1648,6 @@ def _timing(
         code, label = "late", "LATE"
     elif delay > TIMING_ON_TIME_MAX_MIN:
         code, label = "delayed", "DELAYED"
-    elif arrival_diff is not None and arrival_diff <= -1 and delay <= 0:
-        # Arrived/projected in-block earlier than schedule and not delayed elsewhere.
-        code, label = "early", "EARLY"
-        early_min = -int(arrival_diff)
-        basis = arrival_basis or basis
     else:
         code, label = "on_time", "ON TIME"
     return {

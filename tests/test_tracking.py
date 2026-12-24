@@ -374,10 +374,10 @@ def test_gsx_at_stand_completes_a_landed_flight_without_tracker_aibt():
         f = client.get(f"/api/flights?at={later}&track=false").json()["flights"][0]
         assert f["status"] == "completed"
         assert f["track"]["in_utc"] == "2027-06-15T04:47:00Z"
-        # Timing is based on the actual in-block (04:47Z vs 04:51Z planned -> 4 min early).
-        assert f["timing"]["code"] == "early"
-        assert f["timing"]["label"] == "EARLY"
-        assert f["timing"]["early_min"] == 4
+        # Timing is based on the actual in-block (04:47Z vs 04:51Z planned -> early = ON TIME).
+        assert f["timing"]["code"] == "on_time"
+        assert f["timing"]["label"] == "ON TIME"
+        assert f["timing"]["early_min"] == 0
 
 
 def test_gsx_deboarding_completed_message_finishes_flight_even_when_service_dropped():

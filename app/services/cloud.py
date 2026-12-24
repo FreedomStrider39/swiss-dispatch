@@ -763,6 +763,7 @@ def _record_remote_trail(conn: sqlite3.Connection, local_id: int, aircraft_id: i
 def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
     aircraft_ids = {r["reg"]: r["id"] for r in rows(conn, "SELECT id, reg FROM aircraft")}
     airport_ids = {r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airport")}
+    local_uid = str((current_user(conn) or {}).get("id") or "")
     remote_ids: list[str] = []
     for item in items:
         cloud_id = _clean(item.get("id"))
@@ -888,6 +889,20 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                     "UPDATE flight SET dep_gate = ?, arr_gate = ?, gate_source = ?, gate_ref = ? WHERE cloud_id = ?",
                     (*gate_values, cloud_id),
                 )
+    # Another pilot's flight is finished on their desktop (GSX deboarding / in-block).
+    # Shared cloud rows carry actual_in_utc but not local deboarding tracking, so never
+    # keep a friend's flight "live awaiting deboarding" on this desktop: once it has an
+    # actual in-block time it is completed and must leave the live map/trail. Run for all
+    # cached friend flights (even rows skipped as stale) so old rows self-heal.
+    if local_uid:
+        conn.execute(
+            "UPDATE flight SET deboarding_required = 0, "
+            "deboarding_done_utc = COALESCE(deboarding_done_utc, actual_in_utc) "
+            "WHERE owner_id IS NOT NULL AND owner_id != '' AND owner_id != ? "
+            "AND actual_in_utc IS NOT NULL "
+            "AND (deboarding_required != 0 OR deboarding_done_utc IS NULL)",
+            (local_uid,),
+        )
     if remote_ids:
         marks = ",".join("?" for _ in remote_ids)
         conn.execute(

@@ -244,7 +244,7 @@
   function iata(ap) { return (ap && (ap.iata || ap.icao)) || 'N/A'; }
   function airportName(ap) { return (ap && (ap.name || ap.city || ap.icao)) || 'N/A'; }
   function statusLabel(s) { return ({ live: 'LIVE', upcoming: 'Upcoming', completed: 'Completed', cancelled: 'Cancelled' }[s] || String(s || '')); }
-  function timingLabel(t) { return t && t.label ? t.label : ({ on_time: 'ON TIME', early: 'EARLY', delayed: 'DELAYED', late: 'LATE' }[String(t && t.code || 'on_time')] || ''); }
+  function timingLabel(t) { return t && t.label ? t.label : ({ on_time: 'ON TIME', delayed: 'DELAYED', late: 'LATE' }[String(t && t.code || 'on_time')] || ''); }
   function mobileGsxPhaseKind() {
     const g = state.snap && state.snap.gsx;
     if (!g || g.available === false) return '';
@@ -491,10 +491,10 @@
   function statusTimingPill(f) {
     const status = String((f && f.status) || 'upcoming');
     const timing = (f && f.timing) || {};
-    const code = ['on_time', 'early', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
+    const code = ['on_time', 'delayed', 'late'].includes(timing.code) ? timing.code : 'on_time';
     const timingCls = code === 'on_time' ? 'on-time' : code;
     const delay = Number(timing.delay_min || 0);
-    const suffix = (code === 'on_time' || code === 'early') ? '' : (delay > 0 ? ` +${delay}'` : '');
+    const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
     const timingText = `${timingLabel(timing)}${suffix}`;
     const statusText = mobileFlightPhaseLabel(f);
     if (status === 'cancelled') {
@@ -1072,7 +1072,7 @@
     }
   }
   // ---------- timing-coloured, smoothly animated progress bars ----------
-  const TIMING_COLORS = { on_time: '#29CE1F', early: '#4fb0ff', delayed: '#ff7400', late: '#e60005' };
+  const TIMING_COLORS = { on_time: '#29CE1F', delayed: '#ff7400', late: '#e60005' };
   function timingColor(code) { return TIMING_COLORS[String(code || 'on_time')] || TIMING_COLORS.on_time; }
   function timingColorStops(f, pct) {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -2996,8 +2996,18 @@ function mapCardHtml(f) {
         // No tracker fix on this poll: keep the last real tracker position/heading.
         pos = [Number(prevPos.lat), Number(prevPos.lon)];
         heading = Number.isFinite(Number(prevPos.hdg)) ? Number(prevPos.hdg) : 0;
+      } else if (trailPts.length) {
+        // Position temporarily missing (e.g. parked on stand): keep the plane at the
+        // last known point of its flown trail instead of teleporting back to the origin.
+        const lastTrail = trailPts[trailPts.length - 1];
+        const tLat = Number(lastTrail.lat), tLon = Number(lastTrail.lon);
+        if (Number.isFinite(tLat) && Number.isFinite(tLon)) {
+          pos = [tLat, tLon];
+          heading = Number.isFinite(Number(trackPos.hdg)) ? Number(trackPos.hdg) : 0;
+          state.mapPos[fKey] = { lat: tLat, lon: tLon, hdg: heading };
+        }
       } else if (curve.length >= 2) {
-        // No tracker fix has ever arrived yet: park at origin (planned position only).
+        // No tracker fix or trail yet: park at origin (planned position only).
         pos = curve[0];
         heading = Number.isFinite(Number(trackPos.hdg)) ? Number(trackPos.hdg) : 0;
       }

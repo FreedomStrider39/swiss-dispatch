@@ -92,12 +92,26 @@ def _match_flight(
 ) -> dict | None:
     from ..services import opsmeta
 
+    # The tracker on this desktop belongs to this pilot's sim: only ever match own /
+    # unowned flights, never another pilot's shared flight that happens to use the same
+    # airframe. Friends' flights arrive through cloud sync, not our local tracker.
+    try:
+        owner_row = rows(conn, "SELECT value FROM settings WHERE key = 'cloud_user_id'")
+        local_uid = str(owner_row[0]["value"] or "") if owner_row else ""
+    except Exception:  # noqa: BLE001
+        local_uid = ""
+    if local_uid:
+        owner_sql = "AND (owner_id IS NULL OR owner_id = '' OR owner_id = ?)"
+        owner_params: tuple = (aircraft["id"], local_uid)
+    else:
+        owner_sql = ""
+        owner_params = (aircraft["id"],)
     candidates = [
         f
         for f in rows(
             conn,
-            "SELECT * FROM flight WHERE aircraft_id = ? ORDER BY filed_etd_utc, id",
-            (aircraft["id"],),
+            f"SELECT * FROM flight WHERE aircraft_id = ? {owner_sql} ORDER BY filed_etd_utc, id",
+            owner_params,
         )
         if not opsmeta.is_cancelled(f.get("simbrief_params_json"))
     ]
@@ -360,9 +374,23 @@ def apply_gsx_in_block(
     """
     if not gsx or not gsx.get("available"):
         return None
+    # GSX runs on THIS pilot's sim only: never let our local stand/deboarding state
+    # touch another pilot's shared flight (e.g. marking a friend's landed flight as
+    # awaiting our deboarding and keeping it live on the phone map).
+    try:
+        owner_row = rows(conn, "SELECT value FROM settings WHERE key = 'cloud_user_id'")
+        local_uid = str(owner_row[0]["value"] or "") if owner_row else ""
+    except Exception:  # noqa: BLE001
+        local_uid = ""
+    if local_uid:
+        owner_sql = "AND (owner_id IS NULL OR owner_id = '' OR owner_id = ?)"
+        owner_params: tuple = (aircraft["id"], local_uid)
+    else:
+        owner_sql = ""
+        owner_params = (aircraft["id"],)
     landed = rows(
         conn,
-        """SELECT * FROM flight
+        f"""SELECT * FROM flight
            WHERE aircraft_id = ?
              AND LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
              AND (
@@ -370,8 +398,9 @@ def apply_gsx_in_block(
                OR LOWER(COALESCE(track_status, '')) IN ('landed', 'in_block')
                OR actual_in_utc IS NOT NULL
              )
+             {owner_sql}
            ORDER BY etd_utc DESC, id DESC""",
-        (aircraft["id"],),
+        owner_params,
     )
     if not landed:
         return None

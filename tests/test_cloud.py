@@ -216,6 +216,22 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         assert by_number["LX999"]["pilot"]["name"] == "Second Pilot"
         assert by_number["LX1022"]["pilot"]["name"] == "Etienne M. Pilot"
 
+        # A friend's flight with an actual in-block time is completed here too, even
+        # though local deboarding tracking is not shared: it leaves the phone live map.
+        fake.tables["flights"]["22222222-2222-2222-2222-222222222222"].update({
+            "actual_out_utc": "2027-06-15T05:05:00Z",
+            "actual_off_utc": "2027-06-15T05:12:00Z",
+            "actual_on_utc": "2027-06-15T05:40:00Z",
+            "actual_in_utc": "2027-06-15T05:44:00Z",
+            "track_status": "in_block",
+            "updated_at": "2027-06-15T05:44:30Z",
+        })
+        later = client.get("/api/flights?at=2027-06-15T06:00:00Z&track=false").json()
+        friend = next(f for f in later["flights"] if f["flight_number"] == "LX999")
+        assert friend["status"] == "completed"
+        assert friend["deboarding_required"] is False
+        assert friend["track"]["in_utc"] == "2027-06-15T05:44:00Z"
+
         # Amending / deleting our flight pushes the change / removes it remotely.
         patched = client.patch(f"/api/flights/{flight['id']}?at={AT}", json={"notes": "Shared edit"})
         assert patched.status_code == 200, patched.text

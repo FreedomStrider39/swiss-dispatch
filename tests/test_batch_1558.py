@@ -363,3 +363,39 @@ def test_off_blocks_movement_timestamp_is_pinned_and_not_repainted_every_second(
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     assert "offBlockSeen" in js
     assert "Never use the live-updating tracker timestamp" in js
+
+
+def test_no_early_state_and_forecast_climb_guard():
+    flights = Path("app/services/flights.py").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert 'code, label = "early", "EARLY"' not in flights
+    assert "EARLY only applies" not in flights
+    assert "initialClimb" in js
+    assert "initial_climb" in Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "'early'" not in js.split("function timingTone")[1].split("function timingCodeForDelay")[0]
+    assert "early: " not in mobile_js.split("const TIMING_COLORS")[1].split("};")[0]
+
+
+def test_phone_map_never_teleports_to_origin_when_trail_exists_and_fast_refresh():
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "keep the plane at the" in mobile_js and "lastTrail" in mobile_js
+    worker = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "mono - last_pull >= 3.5" in worker
+    main = Path("app/main.py").read_text(encoding="utf-8")
+    assert "_LAST_CLOUD_PULL >= 8.0" in main
+    cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    assert "friend's flight \"live awaiting deboarding\"" in cloud or "live awaiting deboarding" in cloud
+
+
+def test_local_gsx_never_touches_friends_shared_flight_and_map_fallback():
+    svc = Path("app/tracking/service.py").read_text(encoding="utf-8")
+    assert "never let our local stand/deboarding state" in svc
+    assert "owner_id = ?" in svc
+    assert "cloud_user_id" in svc
+
+
+def test_local_tracker_only_matches_own_flights():
+    svc = Path("app/tracking/service.py").read_text(encoding="utf-8")
+    assert "Friends' flights arrive through cloud sync, not our local tracker." in svc
+    assert "SELECT * FROM flight WHERE aircraft_id = ? {owner_sql}" in svc

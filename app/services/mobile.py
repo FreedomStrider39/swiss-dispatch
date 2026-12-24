@@ -513,15 +513,33 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     gs_plan_now = _plan_at(fixes, "gs", along_nm)
     tod_d_nm = _num(fixes[tod_idx].get("d")) if tod_idx > 0 else float("nan")
     before_tod = along_nm < tod_d_nm if math.isfinite(tod_d_nm) else True
+    # Initial climb: right after take-off the ground speed is still low and building.
+    # Raw distance/GS would show hours of remaining air time; keep the planned navlog
+    # climb profile (same rule as eta.project_in_block) until the aircraft is established.
+    initial_climb = False
+    if airborne:
+        off_raw = t.get("off_utc") or plan.get("off_utc")
+        off_raw_ms = _ms(off_raw)
+        if math.isfinite(off_raw_ms):
+            elapsed_min = (now_ms - off_raw_ms) / 60000.0
+            vs_fpm = _num(pos.get("vs_fpm"))
+            initial_climb = (
+                elapsed_min < 20.0 and (
+                    (math.isfinite(alt_ft) and alt_ft < 15000.0)
+                    or (math.isfinite(vs_fpm) and vs_fpm > 600.0)
+                )
+            ) or (elapsed_min < 12.0 and math.isfinite(gs_live) and gs_live < 250.0)
     live_ok = (
-        math.isfinite(gs_live) and gs_live > 90 and math.isfinite(gs_plan_now) and gs_plan_now > 90
+        not initial_climb
+        and math.isfinite(gs_live) and gs_live > 90 and math.isfinite(gs_plan_now) and gs_plan_now > 90
     )
     gs_ratio = max(0.7, min(1.4, gs_live / gs_plan_now)) if live_ok else 1.0
     cruise_scale = gs_ratio if before_tod else 1 + (gs_ratio - 1) * 0.3
     wind_dir_live = _num(pos.get("wind_dir"))
     wind_kt_live = _num(pos.get("wind_kt"))
     has_live_wind = (
-        airborne and math.isfinite(wind_dir_live) and math.isfinite(wind_kt_live) and wind_kt_live >= 2
+        airborne and not initial_climb
+        and math.isfinite(wind_dir_live) and math.isfinite(wind_kt_live) and wind_kt_live >= 2
     )
     perf_ratio = 1.0
     temp_factor = 1.0
@@ -600,7 +618,7 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         # aircraft position to the destination airport / ACTUAL current ground speed.
         # As the aircraft slows for approach, live GS drops and the ETE extends naturally.
         live_ete_s = float("nan")
-        if has_pos and math.isfinite(gs_live) and gs_live >= 1:
+        if (not initial_climb) and has_pos and math.isfinite(gs_live) and gs_live >= 1:
             dest = f.get("dest") or {}
             dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
             if math.isfinite(dlat) and math.isfinite(dlon):
@@ -2537,7 +2555,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if cloud_service.configured():
             mono = time.monotonic()
             last_pull = float(_runtime.get("cloud_pull_at") or 0.0)
-            if mono - last_pull >= 10.0:
+            if mono - last_pull >= 3.5:
                 def _pull_shared() -> None:
                     with session() as pull_conn:
                         if cloud_service.authenticated(pull_conn):

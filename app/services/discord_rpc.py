@@ -535,7 +535,7 @@ def _timing_label(f: dict) -> str:
     label = str(timing.get("label") or "").strip().upper()
     if label:
         return label
-    return {"on_time": "ON TIME", "early": "EARLY", "delayed": "DELAYED", "late": "LATE"}.get(
+    return {"on_time": "ON TIME", "early": "ON TIME", "delayed": "DELAYED", "late": "LATE"}.get(
         str(timing.get("code") or "on_time").lower(), "ON TIME"
     )
 
