@@ -255,6 +255,11 @@ const state = {
   appStarted: false,
   homeRevealInit: false,
   scheduleReg: null,
+  zrhBoard: null,
+  zrhBoardView: 'departures',
+  zrhBoardLoading: false,
+  zrhBoardError: '',
+  zrhBoardLastFetch: 0,
 };
 
 /* ---------- helpers ---------- */
@@ -2673,6 +2678,103 @@ function renderHeroStats(flights) {
   }
 }
 
+/* ---------- live real-world Zurich Airport board (LX / WK / 2L only) ---------- */
+
+function zrhBoardTimeHtml(row) {
+  const sched = String(row.scheduled_local || '').trim() || '--:--';
+  const est = String(row.estimated_local || '').trim();
+  const actual = String(row.actual_local || '').trim();
+  const primary = actual || est || sched;
+  const changed = (actual && actual !== sched) || (!actual && est && est !== sched);
+  if (!changed) return `<span class="zrh-time-main">${esc(primary)}</span>`;
+  const tag = actual ? 'actual' : 'est';
+  return `<span class="zrh-time-main">${esc(primary)}</span><span class="zrh-time-sub"><s>${esc(sched)}</s>${tag}</span>`;
+}
+
+function zrhBoardStatusClass(status) {
+  const s = String(status || '').toLowerCase();
+  if (/(cancel|closed|divert)/.test(s)) return 'bad';
+  if (/(departed|landed|arrived)/.test(s)) return 'done';
+  if (/(boarding|go to gate|en route|approach|rolling|expected|estimated|delayed)/.test(s)) return 'live';
+  return 'quiet';
+}
+
+function zrhBoardRowHtml(row, view) {
+  const code = String(row.carrier_code || '').toUpperCase();
+  const airline = row.airline || ({ LX: 'SWISS', WK: 'Edelweiss', '2L': 'Helvetic' }[code] || '');
+  const acTxt = [row.aircraft, row.registration].filter(Boolean).join(' · ');
+  const routeCity = row.city || row.airport_name || 'N/A';
+  const routeCode = row.airport_iata || '';
+  let info = '';
+  if (view === 'arrivals') {
+    const bits = [];
+    if (row.terminal) bits.push(`Terminal ${row.terminal}`);
+    if (row.belt) bits.push(`Belt ${row.belt}`);
+    if (row.gate) bits.push(`Gate ${row.gate}`);
+    info = bits.join(' · ') || '—';
+  } else {
+    const bits = [];
+    if (row.gate) bits.push(`Gate ${row.gate}`);
+    if (row.terminal) bits.push(`Terminal ${row.terminal}`);
+    if (row.checkin) bits.push(`Check-in ${row.checkin}`);
+    info = bits.join(' · ') || 'Gate —';
+  }
+  const status = row.status || '';
+  return `<div class="zrh-board-row ${row.type === 'A' ? 'is-arr' : 'is-dep'}">
+    <div class="zrh-time">${zrhBoardTimeHtml(row)}</div>
+    <div class="zrh-flight"><b>${esc(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small></div>
+    <div class="zrh-route"><b>${esc(routeCity)}</b><small>${esc(routeCode)}</small></div>
+    <div class="zrh-info">${esc(info)}</div>
+    <div class="zrh-status status-${zrhBoardStatusClass(status)}">${esc(status)}</div>
+  </div>`;
+}
+
+function renderZrhBoard() {
+  const metaEl = $('#zrh-board-meta');
+  const listEl = $('#zrh-board-list');
+  if (!metaEl || !listEl) return;
+  const view = state.zrhBoardView === 'arrivals' ? 'arrivals' : 'departures';
+  $$('.zrh-board-tab').forEach((btn) => {
+    const active = btn.dataset.zrhView === view;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const data = state.zrhBoard;
+  if (!data) {
+    metaEl.textContent = state.zrhBoardLoading
+      ? 'Loading Zurich live board…'
+      : (state.zrhBoardError ? `Zurich board unavailable: ${state.zrhBoardError}` : 'Loading Zurich live board…');
+    listEl.innerHTML = `<div class="zrh-board-empty">${state.zrhBoardLoading ? 'Loading…' : 'No Zurich board data yet.'}</div>`;
+    return;
+  }
+  const rows = Array.isArray(data[view]) ? data[view] : [];
+  const updated = data.updated_at ? fmtTime(data.updated_at, 'Europe/Zurich') : '';
+  const staleTxt = data.stale ? ' · Cached — airport feed temporarily unreachable' : '';
+  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${staleTxt}`;
+  if (!rows.length) {
+    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights for this day.</div>`;
+    return;
+  }
+  listEl.innerHTML = rows.map((row) => zrhBoardRowHtml(row, view)).join('');
+}
+
+async function loadZrhBoard(force = false) {
+  if (state.zrhBoardLoading) return;
+  state.zrhBoardLoading = true;
+  if (!state.zrhBoard) renderZrhBoard();
+  try {
+    const data = await api(`/api/zurich-board${force ? '?refresh=1' : ''}`, { timeout: 20000 });
+    state.zrhBoard = data;
+    state.zrhBoardError = data && data.error ? String(data.error) : '';
+  } catch (e) {
+    state.zrhBoardError = e && e.message ? e.message : String(e);
+  } finally {
+    state.zrhBoardLoading = false;
+    state.zrhBoardLastFetch = Date.now();
+    renderZrhBoard();
+  }
+}
+
 function renderHome() {
   const meta = state.meta;
   if (!meta) return;
@@ -2693,6 +2795,11 @@ function renderHome() {
   if (heroLoc) heroLoc.textContent = loc.title;
   const heroSub = $('#hero-location-sub');
   if (heroSub) heroSub.textContent = loc.sub;
+
+  renderZrhBoard();
+  if (!state.zrhBoardLoading && Date.now() - (state.zrhBoardLastFetch || 0) > 60000) {
+    loadZrhBoard();
+  }
 
   const todays = flights
     .filter(isHomeFlight)
@@ -10656,6 +10763,15 @@ function bindEvents() {
     const row = ev.target.closest('[data-open-flight]');
     if (row) openFlightInRotation(row.dataset.openFlight);
   });
+  $('#zrh-live-board')?.addEventListener('click', (ev) => {
+    const tab = ev.target.closest('[data-zrh-view]');
+    if (tab) {
+      state.zrhBoardView = tab.dataset.zrhView === 'arrivals' ? 'arrivals' : 'departures';
+      renderZrhBoard();
+      return;
+    }
+    if (ev.target.closest('#zrh-board-refresh')) loadZrhBoard(true);
+  });
   $('#home-schedule-board').addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     const row = ev.target.closest('[data-open-flight]');
@@ -13046,6 +13162,9 @@ async function init() {
   setInterval(tickCountdowns, 1000);
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
   setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
+  setInterval(() => {
+    if (!uiSuspended() && state.activeTab === 'home') loadZrhBoard().catch(() => {});
+  }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
   setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 3000);
   // Auto-update state (the server checks GitHub every few hours): cheap local read.

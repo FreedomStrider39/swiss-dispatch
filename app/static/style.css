@@ -6967,3 +6967,86 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .map-progress-bar span { background: #e60005 !important; }
 .fr-progress-track > span { background: #e60005 !important; }
 .fr-progress-track > i { color: #ffffff !important; }
+
+
+/* ---------- Live real-world Zurich Airport board (flat, no bubbles) ---------- */
+.home-board {
+  margin-left: 24px;
+  margin-right: 24px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.home-board .board-head { margin-bottom: 8px; }
+.zrh-board-tools { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.zrh-board-tabs { display: flex; align-items: center; gap: 16px; }
+.zrh-board-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 4px 0 5px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  cursor: pointer;
+}
+.zrh-board-tab:hover, .zrh-board-tab:focus-visible { color: var(--red); outline: none; }
+.zrh-board-tab.active { color: var(--red); border-bottom-color: var(--red); }
+.zrh-board-refresh {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 0;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.zrh-board-refresh:hover { color: var(--red); }
+.zrh-board-meta { margin: 0 0 6px; font-size: 11.5px; color: var(--muted); }
+.zrh-board-list { border-top: 1px solid var(--line); }
+.zrh-board-row {
+  display: grid;
+  grid-template-columns: 78px minmax(150px, 1.1fr) minmax(150px, 1.2fr) minmax(130px, 1fr) minmax(120px, .9fr);
+  gap: 14px;
+  align-items: center;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+.zrh-board-row:hover { background: var(--panel-2); }
+.zrh-time { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.zrh-time-main { font-family: var(--mono); font-size: 16px; font-weight: 800; line-height: 1.1; color: var(--ink); }
+.zrh-time-sub { display: inline-flex; align-items: baseline; gap: 4px; font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.zrh-time-sub s { color: var(--muted-2); }
+.zrh-flight b { display: block; font-family: var(--mono); font-size: 13.5px; font-weight: 800; color: var(--ink); line-height: 1.15; }
+.zrh-flight small, .zrh-route small { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zrh-route b { display: block; font-size: 13px; font-weight: 700; color: var(--ink); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zrh-info { font-size: 11.5px; line-height: 1.35; color: var(--ink-2); }
+.zrh-status { font-size: 11.5px; font-weight: 700; line-height: 1.3; color: var(--muted); }
+.zrh-status.status-live { color: var(--red); }
+.zrh-status.status-done { color: var(--green-ink, var(--green)); }
+.zrh-status.status-bad { color: var(--red-dark, var(--red)); }
+.zrh-board-empty { padding: 22px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.zrh-board-foot { margin-top: 7px; font-size: 10px; color: var(--muted-2); }
+@media (max-width: 900px) {
+  .zrh-board-row { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 6px 12px; }
+  .zrh-route { grid-column: 2; }
+  .zrh-info { grid-column: 2; }
+  .zrh-status { grid-column: 3; grid-row: 1 / span 3; text-align: right; }
+  .zrh-flight { grid-column: 2; }
+  .zrh-time { grid-row: 1 / span 3; }
+}
+@media (max-width: 700px) {
+  .home-board { margin-left: 12px; margin-right: 12px; }
+}

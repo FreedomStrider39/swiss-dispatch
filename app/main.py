@@ -31,6 +31,7 @@ from .services import mobile as mobile_service
 from .services import recap as recap_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
+from .services import zurich_board as zurich_board_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
 from .tracking import gsx as gsx_service
 from .tracking.base import TrackerError, reset_trackers
@@ -447,6 +448,12 @@ def client_log(payload: ClientLogIn) -> dict:
 @app.get("/api/diagnostics/log")
 def diagnostics_log(lines: int = 250) -> dict:
     return {"path": str(applog.log_path()), "lines": applog.tail(lines)}
+
+
+@app.get("/api/zurich-board")
+def zurich_board(date: str | None = None, refresh: bool = False) -> dict:
+    """Live real-world Zurich Airport board (SWISS, Edelweiss, Helvetic only)."""
+    return zurich_board_service.board_payload(date=date, force=refresh)
 
 
 @app.get("/api/update")

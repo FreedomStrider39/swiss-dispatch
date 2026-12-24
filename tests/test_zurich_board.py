@@ -1,0 +1,117 @@
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services import zurich_board
+
+
+def _raw(day="2026-12-24"):
+    return [
+        {
+            "id": "d1", "flightType": "D", "FLC": "LX", "FLN": "430", "airline": "SWISS",
+            "PDS": "LGW", "cityEn": "London", "airportName": "London Gatwick Airport",
+            "SDT": day, "STD": f"{day}T06:00:00Z", "ETD": f"{day}T06:10:00Z",
+            "ATD": f"{day}T06:16:01Z", "GAT": "D38", "CAM": "1", "REG": "YLABT",
+            "ICT": "BCS3", "statusCode": 4, "statusTextEn": "Departed",
+            "codeShare": "BA 1234", "airlineLogo": "https://example.test/swiss.svg",
+        },
+        {
+            "id": "d2", "flightType": "D", "FLC": "WK", "FLN": "52", "airline": "Edelweiss",
+            "PDS": "TFS", "cityEn": "Tenerife", "SDT": day,
+            "STD": f"{day}T09:00:00Z", "GAT": "A10", "statusCode": 3,
+            "statusTextEn": "Boarding",
+        },
+        {
+            "id": "d3", "flightType": "D", "FLC": "2L", "FLN": "701", "airline": "Helvetic Airways",
+            "PDS": "GVA", "cityEn": "Geneva", "SDT": day,
+            "STD": f"{day}T07:00:00Z", "GAT": "B4", "statusTextEn": None, "statusCode": 90,
+        },
+        {
+            "id": "d4", "flightType": "D", "FLC": "LH", "FLN": "1234", "airline": "Lufthansa",
+            "PDS": "FRA", "cityEn": "Frankfurt", "SDT": day,
+            "STD": f"{day}T07:30:00Z", "GAT": "A1", "statusTextEn": "Boarding",
+        },
+        {
+            "id": "d5", "flightType": "D", "FLC": "XXG", "FLN": "746", "airline": None,
+            "PDS": "LSXU", "cityEn": "Untervaz", "SDT": day,
+            "STD": f"{day}T07:40:00Z",
+        },
+        {
+            "id": "a1", "flightType": "A", "FLC": "LX", "FLN": "017", "airline": "SWISS",
+            "POR": "JFK", "cityEn": "New York", "SDT": day,
+            "STA": f"{day}T05:15:00Z", "ETA": f"{day}T05:10:00Z",
+            "ATA": f"{day}T05:11:01Z", "TER": "2", "BDC": 4, "GAT": "E23",
+            "statusCode": 7, "statusTextEn": "Landed", "REG": "HBJHH", "ICT": "A333",
+        },
+        {
+            "id": "a2", "flightType": "A", "FLC": "LX", "FLN": "15", "airline": "SWISS",
+            "POR": "LAX", "cityEn": "Los Angeles", "SDT": day,
+            "STA": f"{day}T12:00:00Z", "ETA": f"{day}T12:35:00Z",
+            "statusTextEn": None, "statusCode": None,
+        },
+        {
+            "id": "old", "flightType": "D", "FLC": "LX", "FLN": "99", "airline": "SWISS",
+            "SDT": "2026-12-23", "STD": "2026-12-23T10:00:00Z",
+        },
+    ]
+
+
+def test_zurich_board_filters_carriers_and_normalizes(monkeypatch):
+    zurich_board.clear_cache()
+    monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))
+    now = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+    payload = zurich_board.board_payload(date="2026-12-24", now=now)
+    assert payload["stale"] is False and payload["error"] is None
+    assert payload["carriers"] == ["LX", "WK", "2L"]
+    deps = payload["departures"]
+    arrs = payload["arrivals"]
+    assert [r["flight_number"] for r in deps] == ["LX430", "2L701", "WK52"]
+    assert all(r["carrier_code"] in ("LX", "WK", "2L") for r in deps + arrs)
+    lx = deps[0]
+    assert lx["city"] == "London" and lx["airport_iata"] == "LGW"
+    assert lx["scheduled_local"] == "07:00"  # 06:00Z in Zurich (CET = UTC+1)
+    assert lx["estimated_local"] == "07:10" and lx["actual_local"] == "07:16"
+    assert lx["gate"] == "D38" and lx["status"] == "Departed"
+    assert lx["codeshares"] == "BA 1234" and lx["registration"] == "YLABT"
+    assert [r["flight_number"] for r in arrs] == ["LX17", "LX15"]
+    first_arr = arrs[0]
+    assert first_arr["airport_iata"] == "JFK" and first_arr["terminal"] == "2"
+    assert first_arr["belt"] == "4" and first_arr["status"] == "Landed"
+    assert arrs[1]["status"] == "Estimated"
+    assert arrs[1]["estimated_local"] == "13:35"
+    assert payload["updated_at"].startswith("2026-12-24T10:00:00")
+
+
+def test_zurich_board_cache_and_stale_fallback(monkeypatch):
+    zurich_board.clear_cache()
+    calls = {"n": 0}
+
+    def fake(day):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _raw(day)
+        raise RuntimeError("airport offline")
+
+    monkeypatch.setattr(zurich_board, "_fetch_day", fake)
+    now = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+    first = zurich_board.board_payload(date="2026-12-24", now=now)
+    second = zurich_board.board_payload(date="2026-12-24", now=now)
+    assert calls["n"] == 1
+    assert second["cached"] is True and second["stale"] is False
+    stale = zurich_board.board_payload(date="2026-12-24", now=now, force=True)
+    assert calls["n"] == 2
+    assert stale["stale"] is True and stale["error"] == "airport offline"
+    assert stale["departures"] == first["departures"]
+
+
+def test_zurich_board_endpoint(monkeypatch):
+    zurich_board.clear_cache()
+    monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))
+    with TestClient(app) as client:
+        res = client.get("/api/zurich-board?date=2026-12-24")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["date"] == "2026-12-24"
+    assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK52"]
+    assert "departures" in data and "arrivals" in data

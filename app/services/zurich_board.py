@@ -1,0 +1,264 @@
+"""Live real-world Zurich Airport (LSZH) departures & arrivals board.
+
+Uses the official Zurich Airport public flight feed that powers the airport
+website: https://flightdata.flughafen-zuerich.ch/flights?date=YYYY-MM-DD
+
+Only SWISS Group carriers are kept: SWISS (LX), Edelweiss (WK) and Helvetic (2L).
+Responses are cached briefly server-side and the last good board is kept when the
+airport feed is temporarily unreachable.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from .times import iso, now_utc, parse_iso
+from ..version import app_version
+
+BOARD_URL = "https://flightdata.flughafen-zuerich.ch/flights"
+ZURICH_TZ = ZoneInfo("Europe/Zurich")
+CARRIER_CODES = frozenset({"LX", "WK", "2L"})
+CARRIER_NAME_HINTS = ("swiss", "edelweiss", "helvetic")
+CACHE_SECONDS = 45.0
+REQUEST_TIMEOUT = 12.0
+USER_AGENT = f"SWISSDispatch/{app_version()} (personal sim dispatch)"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_STATUS_BY_CODE = {
+    2: "Closed",
+    3: "Boarding",
+    4: "Departed",
+    7: "Landed",
+    8: "Cancelled",
+    13: "Go to Gate",
+    200: "Rolling",
+    201: "Approach",
+    202: "En Route",
+}
+
+_CACHE: dict[str, dict[str, Any]] = {}
+_LOCK = threading.RLock()
+
+
+def clear_cache() -> None:
+    with _LOCK:
+        _CACHE.clear()
+
+
+def _fetch_day(day: str) -> list[dict]:
+    res = httpx.get(
+        BOARD_URL,
+        params={"date": day},
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        timeout=REQUEST_TIMEOUT,
+        follow_redirects=True,
+    )
+    res.raise_for_status()
+    data = res.json()
+    return data if isinstance(data, list) else []
+
+
+def _utc_text(value) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return iso(parse_iso(text))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _local_time(value) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return parse_iso(text).astimezone(ZURICH_TZ).strftime("%H:%M")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_group_carrier(raw: dict) -> bool:
+    code = str(raw.get("FLC") or "").strip().upper()
+    if code in CARRIER_CODES:
+        return True
+    name = str(raw.get("airline") or "").strip().lower()
+    return any(hint in name for hint in CARRIER_NAME_HINTS)
+
+
+def _flight_number(code: str, raw_number) -> str:
+    number = str(raw_number or "").strip()
+    if number.isdigit():
+        number = str(int(number))
+    return f"{code}{number}" if code and number else (code or number or "LX")
+
+
+def _status_text(raw: dict, direction: str) -> str:
+    text = str(raw.get("statusTextEn") or raw.get("statusTextDe") or "").strip()
+    if text:
+        return text
+    code = raw.get("statusCode")
+    try:
+        code_int = int(code) if code is not None and str(code).strip() != "" else None
+    except (TypeError, ValueError):
+        code_int = None
+    if code_int in _STATUS_BY_CODE:
+        return _STATUS_BY_CODE[code_int]
+    if direction == "A" and (raw.get("ATA") or raw.get("ATD")):
+        return "Landed"
+    if direction == "D" and (raw.get("ATD") or raw.get("ATD")):
+        return "Departed"
+    if raw.get("ETA") or raw.get("ETD"):
+        return "Estimated"
+    return "Scheduled"
+
+
+def _normalize(raw: dict, day: str) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    sdt = str(raw.get("SDT") or "").strip()
+    if sdt and sdt[:10] != day:
+        return None
+    direction = str(raw.get("flightType") or "").strip().upper()
+    if direction not in ("D", "A"):
+        return None
+    code = str(raw.get("FLC") or "").strip().upper()
+    if not code:
+        return None
+    if direction == "D":
+        scheduled_raw = raw.get("STD")
+        estimated_raw = raw.get("ETD")
+        actual_raw = raw.get("ATD")
+        airport_iata = str(raw.get("PDS") or "").strip().upper()
+    else:
+        scheduled_raw = raw.get("STA")
+        estimated_raw = raw.get("ETA")
+        actual_raw = raw.get("ATA")
+        airport_iata = str(raw.get("POR") or "").strip().upper()
+    scheduled_utc = _utc_text(scheduled_raw)
+    estimated_utc = _utc_text(estimated_raw)
+    actual_utc = _utc_text(actual_raw)
+    belt = raw.get("BDC")
+    return {
+        "id": str(raw.get("id") or ""),
+        "type": direction,
+        "flight_number": _flight_number(code, raw.get("FLN")),
+        "carrier_code": code,
+        "airline": str(raw.get("airline") or "").strip(),
+        "codeshares": str(raw.get("codeShare") or "").strip(),
+        "airport_iata": airport_iata,
+        "city": str(raw.get("cityEn") or raw.get("cityDe") or "").strip(),
+        "airport_name": str(raw.get("airportName") or "").strip(),
+        "scheduled_utc": scheduled_utc,
+        "estimated_utc": estimated_utc,
+        "actual_utc": actual_utc,
+        "scheduled_local": _local_time(scheduled_raw),
+        "estimated_local": _local_time(estimated_raw),
+        "actual_local": _local_time(actual_raw),
+        "gate": str(raw.get("GAT") or "").strip(),
+        "terminal": str(raw.get("TER") or "").strip(),
+        "belt": str(belt).strip() if belt is not None and str(belt).strip() else "",
+        "checkin": str(raw.get("CAM") or "").strip(),
+        "checkin_self_bag_drop": str(raw.get("checkinSelfBagDrop") or "").strip(),
+        "status": _status_text(raw, direction),
+        "status_code": raw.get("statusCode"),
+        "aircraft": str(raw.get("ICT") or raw.get("model") or "").strip(),
+        "registration": str(raw.get("REG") or "").strip(),
+        "airline_logo": str(raw.get("airlineLogo") or "").strip(),
+        "_sort": scheduled_utc or "",
+    }
+
+
+def _normalize_day(raw_flights: list[dict], day: str) -> tuple[list[dict], list[dict]]:
+    departures: list[dict] = []
+    arrivals: list[dict] = []
+    for raw in raw_flights or []:
+        if not _is_group_carrier(raw):
+            continue
+        row = _normalize(raw, day)
+        if not row:
+            continue
+        if row["type"] == "D":
+            departures.append(row)
+        else:
+            arrivals.append(row)
+    departures.sort(key=lambda r: (r["_sort"], r["flight_number"]))
+    arrivals.sort(key=lambda r: (r["_sort"], r["flight_number"]))
+    for row in departures + arrivals:
+        row.pop("_sort", None)
+    return departures, arrivals
+
+
+def _resolve_day(date: str | None, now: datetime) -> str:
+    local_now = now.astimezone(ZURICH_TZ)
+    if date and _DATE_RE.match(str(date).strip()):
+        candidate = str(date).strip()
+        try:
+            datetime.strptime(candidate, "%Y-%m-%d")
+            return candidate
+        except ValueError:
+            pass
+    return local_now.strftime("%Y-%m-%d")
+
+
+def board_payload(date: str | None = None, now: datetime | None = None,
+                  force: bool = False) -> dict:
+    now = now or now_utc()
+    day = _resolve_day(date, now)
+    mono = time.monotonic()
+    with _LOCK:
+        cached = _CACHE.get(day)
+        if cached and not force and mono - cached["_mono"] < CACHE_SECONDS:
+            payload = dict(cached["payload"])
+            payload["cached"] = True
+            return payload
+    try:
+        raw_flights = _fetch_day(day)
+        departures, arrivals = _normalize_day(raw_flights, day)
+        payload = {
+            "date": day,
+            "timezone": "Europe/Zurich",
+            "source": "Zurich Airport official flight data",
+            "source_url": BOARD_URL,
+            "updated_at": iso(now),
+            "stale": False,
+            "cached": False,
+            "error": None,
+            "carriers": ["LX", "WK", "2L"],
+            "departures": departures,
+            "arrivals": arrivals,
+        }
+        with _LOCK:
+            _CACHE[day] = {"_mono": mono, "payload": payload}
+        return dict(payload)
+    except Exception as exc:  # noqa: BLE001 - airport feed is optional
+        message = str(exc) or exc.__class__.__name__
+        with _LOCK:
+            cached = _CACHE.get(day)
+        if cached:
+            payload = dict(cached["payload"])
+            payload.update({
+                "stale": True,
+                "cached": True,
+                "error": message,
+            })
+            return payload
+        return {
+            "date": day,
+            "timezone": "Europe/Zurich",
+            "source": "Zurich Airport official flight data",
+            "source_url": BOARD_URL,
+            "updated_at": iso(now),
+            "stale": True,
+            "cached": False,
+            "error": message,
+            "carriers": ["LX", "WK", "2L"],
+            "departures": [],
+            "arrivals": [],
+        }
