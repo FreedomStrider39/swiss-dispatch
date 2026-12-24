@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1574" in html
+    assert "/static/style.css?v=1575" in html
     assert "var(--red)" not in seg
 
 
@@ -523,15 +523,15 @@ def test_follow_notification_uses_touchdown_remaining_like_desktop():
     assert "scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS)" in java
 
 
-def test_hero_follow_button_and_follow_sync():
+def test_hero_follow_removed_but_map_follow_and_sync_kept():
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     css = Path("app/static/style.css").read_text(encoding="utf-8")
     main_py = Path("app/main.py").read_text(encoding="utf-8")
     mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
-    assert 'id="hero-follow-btn"' in html
-    assert "syncHeroFollowButton" in js and "data-follow-flight" in js
-    assert ".hero-follow-btn" in css
+    assert 'id="hero-follow-btn"' not in html
+    assert "syncHeroFollowButton" not in js and ".hero-follow-btn" not in css
+    assert "data-map-follow" in js and "toggleFollowFlight" in js
     assert '"follow_flight_id": followed_id' in main_py
     assert "if not current:" in mobile_py
 

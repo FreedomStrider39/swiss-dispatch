@@ -2795,30 +2795,6 @@ body { padding-bottom: 50px; }
   line-height: 1.45;
   color: rgba(255, 255, 255, 0.8);
 }
-.hero-follow-btn {
-  display: inline-flex;
-  align-items: center;
-  margin-top: 11px;
-  padding: 6px 13px;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  font: inherit;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-.hero-follow-btn:hover { background: rgba(255, 255, 255, 0.22); }
-.hero-follow-btn.is-following {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: #fff;
-  color: #101010;
-}
-.hero-follow-btn.hidden { display: none !important; }
 .hero-date {
   color: rgba(255, 255, 255, 0.86);
   font-size: 11px;
