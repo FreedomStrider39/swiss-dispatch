@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1573" in html
+    assert "/static/style.css?v=1574" in html
     assert "var(--red)" not in seg
 
 
@@ -510,7 +510,7 @@ def test_question_mark_mojibake_and_faster_desktop_polling():
     assert "join(' ? ')" not in js and "join(' ? ')" not in mobile_js
     assert "HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}\u00b0" in js
     assert ".join(' \u00b7 ')" in js
-    assert "livePollingActive() ? 500 : 60000" in js
+    assert "uiSuspended() ? 1500 : 500" in js
     assert "Only poll the tracker for aircraft with a relevant live/near flight" in main_py
 
 
@@ -534,3 +534,13 @@ def test_hero_follow_button_and_follow_sync():
     assert ".hero-follow-btn" in css
     assert '"follow_flight_id": followed_id' in main_py
     assert "if not current:" in mobile_py
+
+
+def test_background_polling_and_cloud_push_while_minimized():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "if (!state.appStarted || state.polling) return;" in js
+    assert "uiSuspended() ? 1500 : 500" in js
+    assert "return events" in py
+    assert "Push own-flight position/actual changes to the shared cloud" in py
+    assert "cloud_service.push_flights(push_conn)" in py

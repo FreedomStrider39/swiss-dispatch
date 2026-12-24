@@ -10654,7 +10654,7 @@ async function installUpdate() {
 /* ---------- polling & settings ---------- */
 
 async function poll() {
-  if (!state.appStarted || state.polling || uiSuspended()) return;
+  if (!state.appStarted || state.polling) return;
   state.polling = true;
   try {
     await loadFlights();
@@ -10688,7 +10688,11 @@ function livePollingActive() {
 }
 function schedulePoll(delay = null) {
   if (pollTimer) clearTimeout(pollTimer);
-  const wait = delay != null ? delay : (livePollingActive() ? 500 : 60000);
+  const wait = delay != null
+    ? delay
+    : (livePollingActive()
+      ? (uiSuspended() ? 1500 : 500)
+      : (uiSuspended() ? 10000 : 60000));
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     await poll();

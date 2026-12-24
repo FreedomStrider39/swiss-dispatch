@@ -2545,8 +2545,9 @@ async def _tracker_targets(conn, now: datetime) -> list[dict]:
     return targets
 
 
-async def _poll_live_trackers(conn, now: datetime) -> None:
+async def _poll_live_trackers(conn, now: datetime) -> list[dict]:
     now_ms = now.timestamp() * 1000.0
+    events: list[dict] = []
     items = flights_service.list_flights(conn, now)
     by_reg: dict[str, dict] = {}
     for f in items:
@@ -2568,10 +2569,12 @@ async def _poll_live_trackers(conn, now: datetime) -> None:
         if mono - _track_at.get(str(ac["id"]), 0.0) < TRACKER_INTERVAL:
             continue
         try:
-            await poll_tracker(conn, ac, now)
+            outcome = await poll_tracker(conn, ac, now)
+            events.extend(outcome.get("events") or [])
             _track_at[str(ac["id"])] = mono
         except TrackerError:
             _track_at[str(ac["id"])] = mono
+    return events
 
 
 _HOME_WEATHER_NAMES = {"LSZH": "Zurich", "LSGG": "Geneva"}
@@ -2661,11 +2664,24 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     with session() as conn:
         token = get_pair_token(conn)
         private_pem, _ = ensure_vapid(conn)
+        tracker_events: list[dict] = []
         try:
-            await _poll_live_trackers(conn, now)
+            tracker_events = await _poll_live_trackers(conn, now)
         except Exception:  # noqa: BLE001 - tracking is best effort
             pass
         conn.commit()
+        # Push own-flight position/actual changes to the shared cloud even when the
+        # desktop window is minimised/hidden (its UI polling is paused/throttled).
+        if tracker_events and cloud_service.configured() and cloud_service.authenticated(conn):
+            try:
+                def _push_tracker_changes() -> None:
+                    with session() as push_conn:
+                        cloud_service.push_flights(push_conn)
+                        push_conn.commit()
+
+                await asyncio.to_thread(_push_tracker_changes)
+            except Exception:  # noqa: BLE001 - relay sync stays best effort
+                pass
         try:
             gsx_data = await gsx_service.get_gsx_status(now)
         except Exception:  # noqa: BLE001
