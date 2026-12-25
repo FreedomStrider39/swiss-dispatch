@@ -907,6 +907,14 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "filed_eta_utc": f.get("filed_eta_utc"),
         "block_min": f.get("block_min"),
         "air_time_min": f.get("air_time_min"),
+        "distance_nm": f.get("distance_nm"),
+        "fuel_burn_kg": f.get("fuel_burn_kg"),
+        "pax": f.get("pax"),
+        "waypoints": [
+            str(fix.get("id") or "").strip()
+            for fix in (plan.get("fixes") if isinstance(plan.get("fixes"), list) else [])
+            if isinstance(fix, dict) and str(fix.get("id") or "").strip()
+        ][:80],
         "milestones": [
             {"code": m.get("code"), "offset_min": m.get("offset_min")}
             for m in (f.get("milestones") or [])
@@ -1350,11 +1358,13 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
                 pts = recap_service.track_points(conn, int(f["id"]), limit=5000)
             except Exception:  # noqa: BLE001
                 pts = None
-        if sf.get("status") == "live":
+        if sf.get("status") == "live" or landed:
             chart_series = _track_chart_series(conn, f.get("id"), points=pts)
             if chart_series:
                 sf["track_series"] = chart_series
+        if sf.get("status") == "live":
             # Actual flown path (lat/lon/altitude) for the altitude-coloured map trail.
+            # Only live flights need the large trail; completed reviews use track_series.
             if pts:
                 try:
                     trail_pts = [
@@ -2821,8 +2831,13 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         )
         notified_before = dict(notified)
 
-    await _publish_profile(client, token, profile_full, profile_hash)
+    # State is the critical phone link: publish it first, and never let a profile
+    # photo/row error block or delay the live state update.
     await _publish_state(client, token, snapshot)
+    try:
+        await _publish_profile(client, token, profile_full, profile_hash)
+    except Exception:  # noqa: BLE001
+        pass
 
     # Subscriptions are refreshed periodically (and once at worker start).
     if not _subs or time.monotonic() - _subs_at > SUBS_REFRESH_SECONDS:

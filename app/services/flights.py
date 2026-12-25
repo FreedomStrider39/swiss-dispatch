@@ -1072,10 +1072,10 @@ SELECT f.*,
        al.load_factor AS al_load_factor, al.callsign AS al_callsign,
        o.icao AS origin_icao, o.iata AS origin_iata, o.name AS origin_name,
        o.city AS origin_city, o.tz AS origin_tz, o.max_taxi_out AS origin_taxi_out,
-       o.lat AS origin_lat, o.lon AS origin_lon,
+       o.lat AS origin_lat, o.lon AS origin_lon, o.country AS origin_country,
        d.icao AS dest_icao, d.iata AS dest_iata, d.name AS dest_name,
        d.city AS dest_city, d.tz AS dest_tz, d.max_taxi_in AS dest_taxi_in,
-       d.lat AS dest_lat, d.lon AS dest_lon
+       d.lat AS dest_lat, d.lon AS dest_lon, d.country AS dest_country
 FROM flight f
 JOIN aircraft l_ac ON l_ac.id = f.aircraft_id
 JOIN airline al ON al.id = l_ac.airline_id
@@ -2310,6 +2310,7 @@ def flight_payload(
             # tracker's live lat/lon along the route.
             "lat": pf.get("origin_lat"),
             "lon": pf.get("origin_lon"),
+            "country": pf.get("origin_country"),
         },
         "dest": {
             "icao": pf["dest_icao"],
@@ -2319,6 +2320,7 @@ def flight_payload(
             "tz": dest_tz,
             "lat": pf.get("dest_lat"),
             "lon": pf.get("dest_lon"),
+            "country": pf.get("dest_country"),
         },
         "turn": turn,
         "gates": _gate_state(conn, pf),

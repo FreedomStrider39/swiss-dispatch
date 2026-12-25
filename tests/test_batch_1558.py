@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1586" in html
+    assert "/static/style.css?v=1587" in html
     assert "var(--red)" not in seg
 
 
@@ -831,12 +831,17 @@ def test_next_update_welcome_destination_map_and_myflight_route_only():
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     css = Path("app/static/style.css").read_text(encoding="utf-8")
     assert "Destination map" in html and "Where we have flown" in html
-    assert "data-map-layer=\"timezones\"" in html
-    for needle in ["welcomeRouteData", "WELCOME_BASES", "liveMapGreatCircle(r.base.lat", "#e60005", "drawWelcomeTimezoneGrid", "designWelcomeCityWeather"]:
-        if needle == "designWelcomeCityWeather":
-            continue
+    assert 'id="map-gear-btn"' not in html and 'id="map-menu"' not in html
+    for needle in ["welcomeRouteData", "WELCOME_BASES", "welcomeRouteArc", "#e60005", "drawWelcomeTimezoneGrid", "welcomeRouteTooltipHtml", "data-welcome-flight"]:
         assert needle in js, needle
-    assert "drawWelcomeCityWeather" in js and "ensureWelcomeCityWeather" in js and "map-city-weather" in css and "map-tz-label" in css
+    assert "drawWelcomeCityWeather" not in js and "ensureWelcomeCityWeather" not in js
+    assert "#f2f6fb" in js and "#ff2d2d" in js and "airport-tip" in js
+    assert "welcome-map-side" not in html and "function renderWelcomeMapSide" not in js
+    assert "airport-map-tip" in js and "airport-map-name" in js and "airport-map-codes" in js and "airport-map-icon" in js
+    assert "mapAirportWeatherBody" not in js and "apt-wx-cycle" not in js
+    assert ".leaflet-tooltip.airport-tip::after" in css and ".airport-map-name" in css and ".airport-map-icon" in css
+    assert "openFlightRecap(fid, 'home')" in js
+    assert "worldCopyJump: true" in js and "zoomAnimation: false" not in js.split("function ensureFlightMap")[1][:1200]
     assert "LIVE_MAP.flights = [];" in js
     seg = js.split("function updateMyFlightRouteMap")[1].split("function loadFlightRecap")[0]
     assert "drawMyFlightTrail(f)" not in seg
@@ -870,3 +875,48 @@ def test_next_update_video_fleet_profile_image_and_feature_idea_docs():
     assert ".airframe-profile-body > .airframe-photo" in css and "object-fit: contain" in css
     assert "newsReadMinutes" in js
     assert Path("docs/FEATURE_IDEAS_BOARDING_PASS_FLIGHT_BIDS.md").exists()
+
+
+def test_phone_mojibake_clean_and_review_page_layout():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    # No corrupted interrogation-point separators in user-visible phone text.
+    for bad in ["Pilot ? Flight Dispatch", "SWISS Dispatch ? Crew ID", "LT ? ", "ZRH ? ", "GVA ? ", " ? ${esc("]:
+        assert bad not in js, bad
+    assert "Pilot \\u00b7 Flight Dispatch" in js or ("Pilot " + chr(183) + " Flight Dispatch") in js
+    # Flight rows + completed review + full-width photos.
+    for needle in ["fr-row-route", "fr-row-line", "renderFlightReviewPage", "review-page", "rev-photo", "flightStatusChip(f)"]:
+        assert needle in js, needle
+    assert "f.status === 'completed'" in js and "renderFlightReviewPage(f)" in js
+    assert ".review-page" in css and ".rev-photo { position: relative; margin: 0 -14px;" in css
+    assert ".detail-photo-wide img" in css and "aspect-ratio: 16 / 9" in css
+    assert ".rev-section { border-top: 1px solid var(--line);" in css
+    assert ".fr-row-route { display: grid;" in css
+
+
+def test_mobile_snapshot_has_completed_review_data_and_conn_stability():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    for needle in ['"distance_nm": f.get("distance_nm")', '"fuel_burn_kg": f.get("fuel_burn_kg")', '"waypoints": [', 'if sf.get("status") == "live" or landed:']:
+        assert needle in py, needle
+    assert "await _publish_state(client, token, snapshot)" in py
+    assert py.index("await _publish_state(client, token, snapshot)") < py.index("await _publish_profile(client, token, profile_full, profile_hash)")
+    assert "let refreshPromise = null" in js and "if (refreshPromise) return refreshPromise;" in js
+    assert "cache: 'no-store'" in js and "new AbortController()" in js and "if (retry && method === 'GET')" in js
+
+
+def test_pc_flights_dropdown_tracker_pill_and_welcome_map_refinements():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="chain-status-select"' in js and 'chain-status-drop' in css
+    assert 'data-chain-status="${key}"' not in js.split("function renderChain")[1][:4000]
+    assert 'id="chain-status-select"' in js and "ev.target.id === 'chain-status-select'" in js
+    assert "tracker-pill-logo" in js and "tracker-elevatex.png" in js and "tracker-volanta.png" in js
+    assert Path("app/static/tracker-elevatex.png").exists() and Path("app/static/tracker-volanta.png").exists()
+    assert ".welcome-route-tip" in css and ".wrt-flight" in css
+    assert "welcomeRouteTooltipHtml" in js and "bindTooltip(welcomeRouteTooltipHtml(r)" in js
+    assert "function welcomeRouteArc" in js and "welcomeRouteArc(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64)" in js
+    assert "const ctrlLat = (lat1 + lat2) / 2 + py * lift;" in js
+    assert "interactive: true" in js.split("function drawWelcomeRoutesMap")[1][:2000]

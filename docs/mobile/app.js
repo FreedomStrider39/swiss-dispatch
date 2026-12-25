@@ -622,10 +622,15 @@
     try { localStorage.removeItem(LS.session); } catch { /* ignore */ }
     try { window.AndroidAlarm?.clearSession?.(); } catch { /* ignore */ }
   }
+  let refreshPromise = null;
   async function refreshSession() {
-    if (!state.session || !state.session.refresh_token) throw new Error('Session expired - sign in again.');
-    const data = await authRequest('token?grant_type=refresh_token', { refresh_token: state.session.refresh_token });
-    saveSession(data);
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      if (!state.session || !state.session.refresh_token) throw new Error('Session expired - sign in again.');
+      const data = await authRequest('token?grant_type=refresh_token', { refresh_token: state.session.refresh_token });
+      saveSession(data);
+    })();
+    try { await refreshPromise; } finally { refreshPromise = null; }
   }
   async function ensureFreshSession() {
     if (!state.session) throw new Error('Not signed in');
@@ -637,17 +642,33 @@
   }
   async function rest(path, { method = 'GET', body = null, headers = {}, retry = true } = {}) {
     await ensureFreshSession();
-    const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
-      method,
-      headers: {
-        apikey: SB_ANON,
-        Authorization: `Bearer ${state.session.access_token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...headers,
-      },
-      body: body == null ? undefined : JSON.stringify(body),
-    });
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, 20000) : null;
+    let res;
+    try {
+      res = await fetch(`${SB_URL}/rest/v1/${path}`, {
+        method,
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
+        headers: {
+          apikey: SB_ANON,
+          Authorization: `Bearer ${state.session.access_token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...headers,
+        },
+        body: body == null ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      // Transient network drop: retry idempotent reads once before surfacing an error.
+      if (retry && method === 'GET') {
+        await sleep(700);
+        return rest(path, { method, body, headers, retry: false });
+      }
+      throw e;
+    }
+    if (timer) clearTimeout(timer);
     if (res.status === 401 && retry) {
       await refreshSession();
       return rest(path, { method, body, headers, retry: false });
@@ -1083,7 +1104,7 @@
                 <span class="idf-holo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.85"/></svg></span>
               </figure>
               <div class="idf-info">
-                <span class="idf-role">Pilot ? Flight Dispatch</span>
+                <span class="idf-role">Pilot · Flight Dispatch</span>
                 <strong class="idf-name${nameClass}" id="profile-card-name" title="${esc(name)}">${esc(name)}</strong>
                 <dl class="idf-facts">
                   <div><dt>Date of birth</dt><dd class="mono">${dobLabel ? esc(dobLabel.toUpperCase()) : 'N/A'}</dd></div>
@@ -1101,7 +1122,7 @@
             <div class="idf-mrz" aria-hidden="true"><span>${esc(mrzLine1)}</span><span>${esc(mrzLine2)}</span></div>
           </div>
           <div class="id-face id-back" aria-hidden="true">
-            <div class="idb-top"><span>SWISS Dispatch ? Crew ID</span><span class="mono">${esc(cardNo)}</span></div>
+            <div class="idb-top"><span>SWISS Dispatch · Crew ID</span><span class="mono">${esc(cardNo)}</span></div>
             <div class="idb-mag"></div>
             <div class="idb-body">
               <div class="idb-sign-row">
@@ -1113,7 +1134,7 @@
               </div>
               <div class="idb-fine">
                 <p>This card is the property of Swiss International Air Lines Ltd. and must be surrendered on request.</p>
-                <p>Issued by SWISS Dispatch ? Operations Control ? Zurich (LSZH) / Geneva (LSGG)</p>
+                <p>Issued by SWISS Dispatch · Operations Control · Zurich (LSZH) / Geneva (LSGG)</p>
                 <p>Pilot ID (SimBrief) <b class="mono">${simbrief ? esc(simbrief) : 'N/A'}</b> ? Home base <b>${esc(homeBases)}</b> ? Valid thru <b class="mono">${esc(validThru)}</b></p>
                 <p><b>For flight simulation use only</b> ? not valid for real-world travel or identification.</p>
               </div>
@@ -2033,6 +2054,7 @@
     const backBtn = `<button type="button" class="detail-back-btn" data-detail-back="1">← Back to ${esc(backName)}</button>`;
     const f = findFlightAny(state.detailId);
     if (!f) return `${backBtn}<div class="card empty-card"><b>Flight not found</b><br><span class="small">It may have been removed from Dispatch.</span></div>`;
+    if (f.status === 'completed') return `${backBtn}${renderFlightReviewPage(f)}`;
     const timing = f.timing || {};
     const tColor = timingColor(timing.code);
     const fc = f.forecast || {};
@@ -2053,20 +2075,18 @@
     const photoCredit = ac.photo_credit || '';
     const progressMeta = distanceRemainingHtml(f);
     return `${backBtn}
-      <section class="detail-top-card">
-        <div class="detail-top-grid">
-          <div class="detail-route-block">
-            <div class="detail-codes">
-              <div class="detail-code"><b>${esc(iata(orig))}</b><span>${esc(airportName(orig))}</span><em>Gate ${esc(depGate)}</em></div>
-              <i class="detail-route-arrow">→</i>
-              <div class="detail-code right"><b>${esc(iata(dest))}</b><span>${esc(airportName(dest))}</span><em>Gate ${esc(arrGate)}</em></div>
-            </div>
-            <div class="detail-flight-line"><b class="mono">${flightNoHtml(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` · ${esc(ac.type_icao)}` : ''}</span></div>
+      <section class="detail-top-card detail-top-card-full">
+        <div class="detail-photo-box detail-photo-wide">
+          ${photo ? `<img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="detail-photo-ph">No aircraft photo</span>'}
+          ${photoCredit ? `<small>${esc(photoCredit)}</small>` : ''}
+        </div>
+        <div class="detail-route-block">
+          <div class="detail-codes">
+            <div class="detail-code"><b>${esc(iata(orig))}</b><span>${esc(airportName(orig))}</span><em>Gate ${esc(depGate)}</em></div>
+            <i class="detail-route-arrow">\u2192</i>
+            <div class="detail-code right"><b>${esc(iata(dest))}</b><span>${esc(airportName(dest))}</span><em>Gate ${esc(arrGate)}</em></div>
           </div>
-          <div class="detail-photo-box">
-            ${photo ? `<img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="detail-photo-ph">No aircraft photo</span>'}
-            ${photoCredit ? `<small>${esc(photoCredit)}</small>` : ''}
-          </div>
+          <div class="detail-flight-line"><b class="mono">${flightNoHtml(f.flight_number || 'Flight')}</b><span class="mono">${esc(ac.reg || 'N/A')}${ac.type_icao ? ` \u00b7 ${esc(ac.type_icao)}` : ''}</span></div>
         </div>
       </section>
       <article class="hero-flight detail-progress-card">
@@ -2101,6 +2121,113 @@
         <div class="stat" style="margin-top:8px"><span>ROUTE</span><b class="txt mono" style="white-space:normal;overflow:visible">${esc(f.route || 'N/A')}</b></div>
       </div>
       `;
+  }
+
+  function fmtReviewTime(iso, tz) {
+    if (!iso) return 'N/A';
+    return `${fmtZ(iso)} \u00b7 ${fmtLocal(iso, tz)}`;
+  }
+  function minutesBetween(aIso, bIso) {
+    const a = Date.parse(aIso || ''), b = Date.parse(bIso || '');
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return null;
+    return Math.round((b - a) / 60000);
+  }
+  function fmtMinutesShort(min) {
+    if (min == null || !Number.isFinite(Number(min))) return 'N/A';
+    const m = Math.max(0, Math.round(Number(min)));
+    return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+  }
+  function reviewAirlineLabel(flightNumber) {
+    const fn = String(flightNumber || '').toUpperCase();
+    if (fn.startsWith('WK') || fn.startsWith('EDW')) return 'Edelweiss';
+    if (fn.startsWith('2L') || fn.startsWith('OAW')) return 'Helvetic';
+    return 'SWISS';
+  }
+  function renderFlightReviewPage(f) {
+    const timing = f.timing || {};
+    const t = f.track || {};
+    const ac = f.aircraft || {};
+    const orig = f.origin || {};
+    const dest = f.dest || {};
+    const gates = f.gates || {};
+    const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
+    const photoCredit = ac.photo_credit || '';
+    const typeTxt = [ac.manufacturer, ac.type_name || ac.type_icao].filter(Boolean).join(' ') || 'N/A';
+    const series = Array.isArray(f.track_series) ? f.track_series : [];
+    const alts = series.map((p) => Number(p.alt_ft)).filter((v) => Number.isFinite(v));
+    const gsList = series.map((p) => Number(p.gs_kt)).filter((v) => Number.isFinite(v));
+    const maxAlt = alts.length ? Math.max(...alts) : null;
+    const avgGs = gsList.length ? gsList.reduce((a, b) => a + b, 0) / gsList.length : null;
+    const maxGs = gsList.length ? Math.max(...gsList) : null;
+    const fpm = f.landing_fpm != null && Number.isFinite(Number(f.landing_fpm)) ? `${Math.round(Number(f.landing_fpm))} fpm` : 'N/A';
+    const landG = f.landing_g != null && Number.isFinite(Number(f.landing_g)) ? `${Number(f.landing_g).toFixed(2)} G` : 'N/A';
+    const landSpd = f.landing_speed_kt != null && Number.isFinite(Number(f.landing_speed_kt)) ? `${Math.round(Number(f.landing_speed_kt))} kt` : 'N/A';
+    const blockMin = minutesBetween(t.out_utc, t.in_utc) ?? (f.block_min != null ? Number(f.block_min) : null);
+    const airMin = minutesBetween(t.off_utc, t.on_utc) ?? (f.air_time_min != null ? Number(f.air_time_min) : null);
+    const taxiOut = minutesBetween(t.out_utc, t.off_utc);
+    const taxiIn = minutesBetween(t.on_utc, t.in_utc);
+    const routeText = f.route || '';
+    const waypoints = Array.isArray(f.waypoints) ? f.waypoints.filter(Boolean) : [];
+    const cell = (label, value, sub = '') => `<div class="rev-cell"><span>${esc(label)}</span><b>${value == null || value === '' ? 'N/A' : value}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+    const timeRow = (label, iso, tz) => `<div class="rev-time-row"><span>${esc(label)}</span><b class="mono">${esc(fmtReviewTime(iso, tz))}</b></div>`;
+    const pilotName = (f.pilot && f.pilot.name) || '';
+    const dateIso = f.etd_utc || t.out_utc;
+    const dateTxt = dateIso ? new Date(dateIso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A';
+    return `<div class="review-page">
+      ${photo
+        ? `<figure class="rev-photo"><img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />${photoCredit ? `<figcaption>${esc(photoCredit)}</figcaption>` : ''}</figure>`
+        : `<div class="rev-photo rev-photo-empty"><span>No aircraft photo</span></div>`}
+      <header class="rev-head">
+        <span class="rev-eyebrow">FLIGHT REVIEW</span>
+        <h1>${flightNoHtml(f.flight_number || 'Flight')}</h1>
+        <div class="rev-route">${esc(iata(orig))} <i>\u2192</i> ${esc(iata(dest))}</div>
+        <div class="rev-route-names">${esc(airportName(orig))} \u2192 ${esc(airportName(dest))}</div>
+        <div class="rev-chips">${statusTimingPill(f)}</div>
+      </header>
+      <section class="rev-section">
+        <h2>Flight</h2>
+        <div class="rev-grid">
+          ${cell('Date', esc(dateTxt))}
+          ${cell('Pilot', esc(pilotName || 'N/A'))}
+          ${cell('Aircraft', `<span class="mono">${esc(ac.reg || 'N/A')}</span>`, typeTxt)}
+          ${cell('Callsign', esc(f.callsign || 'N/A'))}
+          ${cell('Airline', esc((f.airline && (f.airline.name || f.airline.iata)) || reviewAirlineLabel(f.flight_number)))}
+          ${cell('Flight level', esc(f.flight_level || 'N/A'))}
+          ${cell('Alternate', esc(f.alternate || 'N/A'))}
+          ${cell('Passengers', f.pax != null ? esc(String(f.pax)) : 'N/A')}
+          ${cell('Departure gate', `${esc(gates.departure || 'N/A')} \u00b7 ${esc(iata(orig))}`)}
+          ${cell('Arrival gate', `${esc(gates.arrival || 'N/A')} \u00b7 ${esc(iata(dest))}`)}
+        </div>
+      </section>
+      <section class="rev-section">
+        <h2>Times</h2>
+        <div class="rev-times">
+          ${timeRow('Off-blocks \u00b7 ' + iata(orig), t.out_utc, orig.tz)}
+          ${timeRow('Take-off \u00b7 ' + iata(orig), t.off_utc, orig.tz)}
+          ${timeRow('Landing \u00b7 ' + iata(dest), t.on_utc, dest.tz)}
+          ${timeRow('In-block \u00b7 ' + iata(dest), t.in_utc, dest.tz)}
+        </div>
+      </section>
+      <section class="rev-section">
+        <h2>Performance</h2>
+        <div class="rev-grid">
+          ${cell('Landing rate', esc(fpm))}
+          ${cell('Landing G', esc(landG))}
+          ${cell('Landing speed', esc(landSpd))}
+          ${cell('Block time', esc(fmtMinutesShort(blockMin)))}
+          ${cell('Air time', esc(fmtMinutesShort(airMin)))}
+          ${cell('Taxi out', taxiOut != null ? `${taxiOut} min` : 'N/A')}
+          ${cell('Taxi in', taxiIn != null ? `${taxiIn} min` : 'N/A')}
+          ${cell('Max altitude', maxAlt != null ? `${Math.round(maxAlt).toLocaleString('en-US')} ft` : 'N/A')}
+          ${cell('Average GS', avgGs != null ? `${Math.round(avgGs)} kt` : 'N/A')}
+          ${cell('Max GS', maxGs != null ? `${Math.round(maxGs)} kt` : 'N/A')}
+          ${cell('Distance', f.distance_nm != null && Number.isFinite(Number(f.distance_nm)) ? `${Math.round(Number(f.distance_nm)).toLocaleString('en-US')} NM` : 'N/A')}
+          ${cell('Fuel burned (est.)', f.fuel_burn_kg != null && Number.isFinite(Number(f.fuel_burn_kg)) ? `${Math.round(Number(f.fuel_burn_kg)).toLocaleString('en-US')} kg` : 'N/A')}
+        </div>
+      </section>
+      ${series.length > 1 ? `<section class="rev-section"><h2>Speed &amp; altitude</h2><div class="rev-graph">${frGraphSvg(series, orig.tz)}</div></section>` : ''}
+      ${routeText || waypoints.length ? `<section class="rev-section"><h2>Route</h2>${routeText ? `<p class="rev-route-text mono">${esc(routeText)}</p>` : ''}${waypoints.length ? `<div class="rev-waypoints">${waypoints.map((w) => `<span>${esc(w)}</span>`).join('')}</div>` : ''}</section>` : ''}
+    </div>`;
   }
 
   const EMPTY_WELCOME_MESSAGES = [
@@ -2176,12 +2303,20 @@
       ? `<span class="delay-note">Expected delay ${delayMin} min</span>` : '';
     const actualTime = t.in_utc ? { label: 'AIBT', iso: t.in_utc, tz: (f.dest && f.dest.tz) || 'UTC' }
       : (t.off_utc ? { label: 'ATOT', iso: t.off_utc, tz: (f.origin && f.origin.tz) || 'UTC' } : null);
-    const actual = actualTime ? `${actualTime.label} ${fmtZ(actualTime.iso)} ? ${fmtLocal(actualTime.iso, actualTime.tz)}` : '';
+    const actual = actualTime ? `${actualTime.label} ${fmtZ(actualTime.iso)} \u00b7 ${fmtLocal(actualTime.iso, actualTime.tz)}` : '';
+    const origCity = airportName(f.origin);
+    const destCity = airportName(f.dest);
+    const showStatusChip = f.status !== 'completed' && !isCancelled;
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}"${isCancelled ? ' disabled' : ` data-pick-flight="${esc(f.id)}"`}>
-      <div class="fr-top"><b>${flightNoHtml(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
-      <div class="fr-route">${esc(iata(f.origin))} ? ${esc(iata(f.dest))}${airportName(f.dest) && airportName(f.dest) !== 'N/A' ? ` <small class="fr-route-city">${esc(airportName(f.dest))}</small>` : ''}</div>
-      <div class="fr-meta fr-times-row"><span class="mono">${esc(depPair.primary)}${etdChanged && filedPair ? ` <s class="fr-old-etd">${esc(filedPair.primary)}</s>` : ''} ? ${esc(arrPair.primary)}</span><span class="time-alt">${esc(depPair.alt)} ? ${esc(arrPair.alt)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} ? ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
-      <div class="fr-meta"><span class="time-alt">${esc(actual)}</span>${delayNote}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
+      <div class="fr-top"><b class="fr-flight-no">${flightNoHtml(f.flight_number)}</b><span class="fr-top-chips">${showStatusChip ? flightStatusChip(f) : ''}${statusTimingPill(f)}</span></div>
+      <div class="fr-row-route">
+        <span class="fr-ap"><b>${esc(iata(f.origin))}</b><small>${esc(origCity && origCity !== 'N/A' ? origCity : '')}</small></span>
+        <span class="fr-route-arrow">\u2192</span>
+        <span class="fr-ap right"><b>${esc(iata(f.dest))}</b><small>${esc(destCity && destCity !== 'N/A' ? destCity : '')}</small></span>
+      </div>
+      <div class="fr-row-line"><span class="mono">${esc(depPair.primary)} \u2192 ${esc(arrPair.primary)}</span><span class="time-alt">${esc(depPair.alt)} \u2192 ${esc(arrPair.alt)}</span></div>
+      <div class="fr-row-line"><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span><span>Gate ${esc(gates.departure || 'N/A')} \u2192 ${esc(gates.arrival || 'N/A')}</span></div>
+      ${actual || delayNote ? `<div class="fr-row-line fr-row-foot"><span class="time-alt">${esc(actual)}</span>${delayNote}</div>` : ''}
     </button>`;
   }
   function dayHeading(iso) {
@@ -2493,7 +2628,7 @@
           <label class="switch"><input type="checkbox" data-pref="tod" ${todEnabled ? 'checked' : ''} /><i></i></label>
         </div>
         <div class="toggle-row">
-          <div><b>TOD heads-up</b><small>Send a heads-up before top of descent ? choose how far before</small>${prefOptionHtml('tod10')}</div>
+          <div><b>TOD heads-up</b><small>Send a heads-up before top of descent — choose how far before</small>${prefOptionHtml('tod10')}</div>
           <label class="switch"><input type="checkbox" data-pref="tod10" ${tod10Enabled ? 'checked' : ''} /><i></i></label>
         </div>
         ${nativeApp ? `<div class="toggle-row">
@@ -3239,8 +3374,8 @@ function mapCardHtml(f) {
         </div>
       </div>
       <div class="fr-times">
-        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT ? ${esc(fmtZ(depIso))}</small></div>
-        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT ? ${esc(fmtZ(schedArrIso))}</small></div>
+        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT · ${esc(fmtZ(depIso))}</small></div>
+        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT · ${esc(fmtZ(schedArrIso))}</small></div>
         <div><span>Actual</span><b style="color:${timeColor}">${esc(actualDep)}</b><small>${esc(iata(orig))} LT</small></div>
         <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
       </div>

@@ -3323,37 +3323,37 @@ const HOME_WEATHER_CITIES = [
 ];
 
 function homeWeatherLine(w) {
-  if (!w) return 'The sky is waiting ? have a great flight.';
+  if (!w) return 'The sky is waiting \u2014 have a great flight.';
   const temp = Number(w.temperature_c);
   const cond = String(w.condition || '').toLowerCase();
   const label = String(w.label || '').toLowerCase();
   const wet = ['rain', 'drizzle', 'thunderstorm', 'snow'].includes(cond);
   if (cond === 'snow') {
     return temp <= 0
-      ? 'Snowy and cold today ? a perfect excuse for a hot chocolate while the runway lights glow.'
-      : 'Snow is falling ? take it slow, stay warm and enjoy the winter view.';
+      ? 'Snowy and cold today \u2014 a perfect excuse for a hot chocolate while the runway lights glow.'
+      : 'Snow is falling \u2014 take it slow, stay warm and enjoy the winter view.';
   }
-  if (cond === 'thunderstorm') return 'Thunderstorms around ? stay safe, keep dry and watch the storm roll by.';
+  if (cond === 'thunderstorm') return 'Thunderstorms around \u2014 stay safe, keep dry and watch the storm roll by.';
   if (wet) {
     return temp <= 10
-      ? 'Rainy and chilly ? grab a warm coat and a cup of tea before heading out.'
-      : 'Rain is moving through ? take an umbrella and enjoy the sound of it on the windows.';
+      ? 'Rainy and chilly \u2014 grab a warm coat and a cup of tea before heading out.'
+      : 'Rain is moving through \u2014 take an umbrella and enjoy the sound of it on the windows.';
   }
   if (cond === 'fog' || cond === 'mist' || cond === 'haze') {
-    return 'Misty and calm ? visibility is low, so take your time and travel safely.';
+    return 'Misty and calm \u2014 visibility is low, so take your time and travel safely.';
   }
   if (Number.isFinite(temp)) {
     if (temp <= -5) return 'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.';
     if (temp <= 0) return 'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.';
-    if (temp <= 7) return 'Chilly out there ? a warm jacket and a hot drink before the flight are a good idea.';
-    if (temp <= 14) return 'Cool and crisp ? perfect flying weather with a light jacket.';
-    if (temp <= 22) return 'Mild and pleasant today ? ideal conditions for a smooth flight.';
-    if (temp <= 29) return 'Warm and sunny ? bring some water and enjoy the clear skies.';
+    if (temp <= 7) return 'Chilly out there \u2014 a warm jacket and a hot drink before the flight are a good idea.';
+    if (temp <= 14) return 'Cool and crisp \u2014 perfect flying weather with a light jacket.';
+    if (temp <= 22) return 'Mild and pleasant today \u2014 ideal conditions for a smooth flight.';
+    if (temp <= 29) return 'Warm and sunny \u2014 bring some water and enjoy the clear skies.';
     return 'Hot day! Stay hydrated and keep cool before heading to the airport.';
   }
-  if (cond === 'clear') return 'Clear skies today ? a gorgeous day for flying.';
-  if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return 'Soft clouds overhead ? calm skies and a great day to be in the air.';
-  return label ? `Today looks ${label} ? enjoy the view from the cockpit.` : 'A lovely day to be in the air.';
+  if (cond === 'clear') return 'Clear skies today \u2014 a gorgeous day for flying.';
+  if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return 'Soft clouds overhead \u2014 calm skies and a great day to be in the air.';
+  return label ? `Today looks ${label} \u2014 enjoy the view from the cockpit.` : 'A lovely day to be in the air.';
 }
 
 async function loadHomeWeather(force = false) {
@@ -3529,7 +3529,8 @@ function renderTrackerPill() {
   const online = tr.detected !== false && !tr.error;
   pill.classList.remove('hidden', 'online', 'offline');
   pill.classList.add(online ? 'online' : 'offline');
-  pill.innerHTML = `<span class="tracker-pill-dot" aria-hidden="true"></span><span>${esc(name)} \u00b7 ${online ? 'Online' : 'Offline'}</span>`;
+  const logo = name === 'Volanta' ? '/static/tracker-volanta.png' : '/static/tracker-elevatex.png';
+  pill.innerHTML = `<img class="tracker-pill-logo" src="${logo}" alt="${esc(name)}" /><span class="tracker-pill-dot" aria-hidden="true"></span>`;
   pill.title = online
     ? `${name} tracking is online`
     : (tr.error || `${name} is offline — start ${name} and make sure the flight is active.`);
@@ -3721,16 +3722,14 @@ function renderChain() {
   regFiltered.forEach((f) => {
     if (counts[f.status] !== undefined) counts[f.status] += 1;
   });
-  // The summary chips are also the status filters: All | Active | Scheduled | Completed.
-  const chip = (key, label, count, cls = '') =>
-    `<button type="button" class="sum sum-btn${cls ? ` ${cls}` : ''}${statusFilter === key ? ' active' : ''}" data-chain-status="${key}" aria-pressed="${statusFilter === key ? 'true' : 'false'}" title="Show ${label} flights"><b>${count}</b> ${label}</button>`;
-  const sums = [
-    chip('all', regFiltered.length === 1 ? 'flight' : 'flights', regFiltered.length, 'sum-total'),
-    chip('live', 'live', counts.live, 'live'),
-    chip('upcoming', 'scheduled', counts.upcoming),
-    chip('completed', 'completed', counts.completed),
+  // Status/count filters live in one compact dropdown at the top of the Flights page.
+  const statusOptions = [
+    ['all', `${regFiltered.length} ${regFiltered.length === 1 ? 'flight' : 'flights'}`],
+    ['live', `${counts.live} live`],
+    ['upcoming', `${counts.upcoming} scheduled`],
+    ['completed', `${counts.completed} completed`],
   ];
-  summary.innerHTML = sums.join('');
+  summary.innerHTML = `<label class="chain-status-drop"><span>Show</span><select id="chain-status-select" aria-label="Filter flights by status">${statusOptions.map(([key, label]) => `<option value="${key}"${statusFilter === key ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
 
   const visible = regFiltered.filter((f) =>
     statusFilter === 'all'
@@ -8601,6 +8600,7 @@ function ensureMyFlightRouteMap() {
   const map = L.map(el, {
     zoomControl: false,
     attributionControl: true,
+    worldCopyJump: true,
     maxBounds: [[-85, -180], [85, 180]],
     maxBoundsViscosity: 1.0,
     minZoom: 1,
@@ -8611,13 +8611,10 @@ function ensureMyFlightRouteMap() {
     zoomDelta: 1,
     wheelPxPerZoomLevel: 120,
     wheelDebounceTime: 100,
-    // No CSS zoom animation on vector canvas tiles: fast zooming was overloading
-    // WebView2 compositing and could white out the whole page.
-    zoomAnimation: false,
-    fadeAnimation: false,
-    markerZoomAnimation: false,
-    inertia: false,
-    preferCanvas: true,
+    // Match the ElevateX map configuration: keep Leaflet's default zoom/fade
+    // animations and tile loading behaviour. Disabling them removed the old
+    // tiles during a dezoom before the async Protomaps canvas tiles were ready,
+    // leaving a blank map until repaint.
   });
   if (map.attributionControl) map.attributionControl.setPrefix(false);
   if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
@@ -10014,11 +10011,6 @@ function ensureFleetMap() {
     zoomDelta: 1,
     wheelPxPerZoomLevel: 120,
     wheelDebounceTime: 100,
-    zoomAnimation: false,
-    fadeAnimation: false,
-    markerZoomAnimation: false,
-    inertia: false,
-    preferCanvas: true,
   });
   if (map.attributionControl) map.attributionControl.setPrefix(false);
   if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
@@ -10028,9 +10020,7 @@ function ensureFleetMap() {
       lang: 'en',
       attribution: FLIGHT_MAP_ATTRIBUTION,
       maxDataZoom: 15,
-      updateWhenZooming: false,
-      updateWhenIdle: true,
-      keepBuffer: 4,
+      keepBuffer: 2,
       tileDelay: 0,
     }).addTo(map);
   }
@@ -11959,6 +11949,12 @@ function bindEvents() {
     state.chainStatus = chip.dataset.chainStatus;
     renderChain();
   });
+  $('#chain-summary').addEventListener('change', (ev) => {
+    if (ev.target && ev.target.id === 'chain-status-select') {
+      state.chainStatus = CHAIN_STATUS_FILTERS.includes(ev.target.value) ? ev.target.value : 'all';
+      renderChain();
+    }
+  });
 
   const board = $('#chain-board');
   board.addEventListener('click', (ev) => {
@@ -12997,6 +12993,7 @@ function ensureFlightMap() {
   const map = L.map(el, {
     zoomControl: false,
     attributionControl: true,
+    worldCopyJump: true,
     maxBounds: [[-85, -180], [85, 180]],
     maxBoundsViscosity: 1.0,
     minZoom: 1,
@@ -13007,13 +13004,8 @@ function ensureFlightMap() {
     zoomDelta: 1,
     wheelPxPerZoomLevel: 120,
     wheelDebounceTime: 100,
-    // No CSS zoom animation on vector canvas tiles: fast zooming was overloading
-    // WebView2 compositing and could white out the whole page.
-    zoomAnimation: false,
-    fadeAnimation: false,
-    markerZoomAnimation: false,
-    inertia: false,
-    preferCanvas: true,
+    // Match ElevateX / Leaflet defaults: keep zoom/fade animations and tile
+    // loading behaviour so old tiles stay visible while dezoomed tiles render.
   });
   if (map.attributionControl) map.attributionControl.setPrefix(false);
   if (window.protomapsL && typeof protomapsL.leafletLayer === 'function') {
@@ -13023,12 +13015,6 @@ function ensureFlightMap() {
       lang: 'en',
       attribution: FLIGHT_MAP_ATTRIBUTION,
       maxDataZoom: 15,
-      // Smoother zooming: keep surrounding tiles buffered, do not churn tiles mid-zoom
-      // (which caused blank/white flashes while dezooming), fetch them right after.
-      updateWhenZooming: false,
-      updateWhenIdle: true,
-      keepBuffer: 4,
-      tileDelay: 0,
     });
     LIVE_MAP.baseLayer.addTo(map);
   }
@@ -13037,13 +13023,11 @@ function ensureFlightMap() {
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
   LIVE_MAP.timezoneLayer = L.layerGroup().addTo(map);
-  LIVE_MAP.cityWeatherLayer = L.layerGroup().addTo(map);
+  try { el.style.background = '#151b24'; } catch { /* ignore */ }
   map.on('zoomend', () => {
+    // Welcome map is static: keep the route arcs/markers intact. The legacy live-map
+    // helpers clear LIVE_MAP.routesLayer, which wiped the welcome routes after zoom.
     drawWelcomeTimezoneGrid(map);
-    drawWelcomeCityWeather(map);
-    if (LIVE_MAP.selectedId) drawFlightMapSelection();
-    else redrawFlightMapWaypoints();
-    redrawFlightMap();
   });
   map.on('click', () => {
     if (!LIVE_MAP.selectedId) return;
@@ -13156,8 +13140,8 @@ async function toggleFlightMapLayer(layer) {
 /* ---------- Welcome static destination map: curved base-to-destination routes ---------- */
 
 const WELCOME_BASES = {
-  LSZH: { lat: 47.4647, lon: 8.5492, code: 'ZRH', name: 'Zurich' },
-  LSGG: { lat: 46.2381, lon: 6.1089, code: 'GVA', name: 'Geneva' },
+  LSZH: { lat: 47.4647, lon: 8.5492, code: 'ZRH', name: 'Zurich Airport', city: 'Zurich' },
+  LSGG: { lat: 46.2381, lon: 6.1089, code: 'GVA', name: 'Geneva Airport', city: 'Geneva' },
 };
 
 function welcomeBaseFor(flight) {
@@ -13183,8 +13167,7 @@ function welcomeRouteData() {
   let flightCount = 0;
   flights.forEach((f) => {
     if (!f || f.status === 'cancelled') return;
-    const t = f.track || {};
-    const flown = f.status === 'completed' || t.on_utc || t.in_utc;
+    const flown = f.status === 'completed';
     if (!flown) return;
     const d = f.dest || {};
     const dLat = Number(d.lat), dLon = Number(d.lon);
@@ -13192,13 +13175,83 @@ function welcomeRouteData() {
     if (!code || !Number.isFinite(dLat) || !Number.isFinite(dLon)) return;
     const base = welcomeBaseFor(f);
     const rkey = `${base.icao}>${code}`;
-    const route = routes.get(rkey) || { base, dest: { code, iata: d.iata || code, city: d.city || d.name || '', lat: dLat, lon: dLon }, count: 0 };
+    const route = routes.get(rkey) || { base, dest: { code, iata: d.iata || code, city: d.city || d.name || '', name: d.name || d.city || code, tz: d.tz || '', country: String(d.country || '').toUpperCase(), lat: dLat, lon: dLon }, count: 0, flights: [] };
     route.count += 1;
+    const flightDate = newsDateText(f.filed_etd_utc || f.etd_utc || '');
+    route.flights.push({ id: f.id, flight_number: f.flight_number || '', date: flightDate, recency: flightRecencyMs(f) });
     routes.set(rkey, route);
-    dests.set(code, route.dest);
+    const prevDest = dests.get(code) || route.dest;
+    const recency = flightRecencyMs(f);
+    const latest = (!prevDest.latestMs || recency >= prevDest.latestMs)
+      ? { latestMs: recency, latestFlightId: f.id, latestFlightNumber: f.flight_number || '', latestDate: flightDate }
+      : { latestMs: prevDest.latestMs, latestFlightId: prevDest.latestFlightId, latestFlightNumber: prevDest.latestFlightNumber, latestDate: prevDest.latestDate };
+    dests.set(code, { ...route.dest, ...prevDest, ...latest, count: (prevDest.count || 0) + 1 });
     flightCount += 1;
   });
   return { routes: [...routes.values()], dests: [...dests.values()], flightCount };
+}
+
+function mapAirportTooltipHtml(info) {
+  const name = info.name || info.city || info.code || '';
+  const code = String(info.code || '').toUpperCase();
+  const iata = String(info.iata || '').toUpperCase();
+  const swiss = code.startsWith('LS') || String(info.country || '').toUpperCase() === 'CH';
+  const cc = String(info.country || '').toLowerCase();
+  const flag = (!swiss && /^[a-z]{2}$/.test(cc))
+    ? `<img class="airport-map-flag" src="https://flagcdn.com/w40/${cc}.png" alt="${esc(info.country)}" loading="lazy" referrerpolicy="no-referrer" />`
+    : '';
+  const icon = swiss
+    ? `<span class="airport-map-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="currentColor"/></svg></span>`
+    : (flag || `<span class="airport-map-icon is-pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11Z"/><circle cx="12" cy="10" r="2.4" fill="currentColor" stroke="none"/></svg></span>`);
+  const codes = [iata, code].filter(Boolean).join(' / ');
+  return `<div class="airport-map-tip"><div class="airport-map-name">${esc(name)}</div><div class="airport-map-codes">${icon}<span>${esc(codes)}</span></div></div>`;
+}
+
+function bindAirportTooltip(marker, info) {
+  marker.bindTooltip(mapAirportTooltipHtml(info), {
+    direction: 'top', offset: [0, -10], className: 'airport-tip', opacity: 1, interactive: false,
+  });
+  marker.on('click', () => {
+    const fid = Number(info.latestFlightId || 0);
+    if (fid) openFlightRecap(fid, 'home');
+  });
+}
+
+// Curved flight-map arcs: a quadratic B?zier bowed toward the pole so every route
+// visibly climbs away from the base and comes back down into the destination.
+function welcomeRouteArc(lat1, lon1, lat2, lon2, steps = 64) {
+  let l2 = lon2;
+  if (l2 - lon1 > 180) l2 -= 360;
+  else if (lon1 - l2 > 180) l2 += 360;
+  const dx = l2 - lon1;
+  const dy = lat2 - lat1;
+  const len = Math.hypot(dx, dy) || 0.001;
+  // Perpendicular in lat/lon space, flipped so the bow goes north/upward.
+  let px = -dy / len;
+  let py = dx / len;
+  if (py < 0 || (Math.abs(py) < 0.05 && px < 0)) { px = -px; py = -py; }
+  const lift = Math.min(14, Math.max(0.4, len * 0.19));
+  const ctrlLat = (lat1 + lat2) / 2 + py * lift;
+  const ctrlLon = (lon1 + l2) / 2 + px * lift;
+  const pts = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const u = i / steps;
+    const v = 1 - u;
+    let lon = v * v * lon1 + 2 * v * u * ctrlLon + u * u * l2;
+    if (lon > 180) lon -= 360;
+    else if (lon < -180) lon += 360;
+    pts.push([v * v * lat1 + 2 * v * u * ctrlLat + u * u * lat2, lon]);
+  }
+  return pts;
+}
+
+function welcomeRouteTooltipHtml(route) {
+  const flights = Array.isArray(route.flights) ? route.flights : [];
+  const shown = flights.slice(0, 10);
+  const items = shown.map((fl) =>
+    `<button type="button" class="wrt-flight" data-welcome-flight="${esc(fl.id)}"><b>${esc(fl.flight_number)}</b><span>${esc(fl.date || '')}</span></button>`).join('');
+  const more = flights.length > shown.length ? `<span class="wrt-more">+${flights.length - shown.length} more</span>` : '';
+  return `<div class="wrt"><div class="wrt-head">${esc(route.base.code)} \u2192 ${esc(route.dest.iata || route.dest.code)} <span>${route.count} flight${route.count === 1 ? '' : 's'}</span></div><div class="wrt-list">${items}${more}</div></div>`;
 }
 
 function drawWelcomeRoutesMap() {
@@ -13206,7 +13259,7 @@ function drawWelcomeRoutesMap() {
   if (!map) return;
   const data = welcomeRouteData();
   LIVE_MAP.welcomeDests = data.dests;
-  const sig = JSON.stringify([data.routes.map((r) => [r.base.icao, r.dest.code, r.count]), data.dests.length]);
+  const sig = JSON.stringify([data.routes.map((r) => [r.base.icao, r.dest.code, r.count, r.flights.map((x) => x.id)]), data.dests.length]);
   if (sig !== LIVE_MAP.welcomeSig) {
     LIVE_MAP.welcomeSig = sig;
     LIVE_MAP.routesLayer.clearLayers();
@@ -13214,33 +13267,45 @@ function drawWelcomeRoutesMap() {
     LIVE_MAP.selectedLayer.clearLayers();
     const points = [];
     data.routes.forEach((r) => {
-      const curve = liveMapGreatCircle(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64);
-      L.polyline(curve, {
-        color: '#e60005', weight: Math.min(3.2, 1.3 + r.count * 0.22), opacity: Math.min(0.78, 0.28 + r.count * 0.07),
-        lineCap: 'round', lineJoin: 'round', interactive: false,
+      const curve = welcomeRouteArc(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64);
+      const line = L.polyline(curve, {
+        color: '#ff2d2d', weight: Math.min(3.6, 1.8 + r.count * 0.24), opacity: Math.min(0.9, 0.42 + r.count * 0.09),
+        lineCap: 'round', lineJoin: 'round', interactive: true,
       }).addTo(LIVE_MAP.routesLayer);
+      line.bindTooltip(welcomeRouteTooltipHtml(r), {
+        sticky: true, direction: 'top', className: 'welcome-route-tip', opacity: 1, interactive: true,
+      });
       curve.forEach((pt) => points.push(pt));
     });
     Object.entries(WELCOME_BASES).forEach(([icao, base]) => {
-      L.circleMarker([base.lat, base.lon], {
-        radius: 6.5, color: '#ffffff', weight: 2, fillColor: '#e60005', fillOpacity: 1,
-      }).addTo(LIVE_MAP.markersLayer).bindTooltip(`${base.name} (${base.code}) ? home base`, { direction: 'top', offset: [0, -7], className: 'fmap-tip', opacity: 1 });
+      const info = { code: icao, iata: base.code, name: base.name, city: base.city || '', role: 'SWISS home base', tz: 'Europe/Zurich', country: 'CH' };
+      const marker = L.circleMarker([base.lat, base.lon], {
+        radius: 3.4, color: '#1a2230', weight: 1, fillColor: '#f2f6fb', fillOpacity: 1,
+      }).addTo(LIVE_MAP.markersLayer);
+      bindAirportTooltip(marker, info);
     });
     data.dests.forEach((dest) => {
-      L.circleMarker([dest.lat, dest.lon], {
-        radius: 4.2, color: '#ffffff', weight: 1.4, fillColor: '#2f8fff', fillOpacity: 1,
-      }).addTo(LIVE_MAP.markersLayer).bindTooltip(`${dest.city || dest.code} (${dest.iata || dest.code})`, { direction: 'top', offset: [0, -5], className: 'fmap-tip', opacity: 1 });
+      // Zurich and Geneva already have their dark-red base marker: never draw a grey
+      // destination dot inside/overlapping them.
+      if (WELCOME_BASES[String(dest.code || '').toUpperCase()]) return;
+      const info = {
+        code: dest.code, iata: dest.iata || dest.code, name: dest.name || dest.city || dest.code,
+        city: dest.city || '', tz: dest.tz || '', country: dest.country || '', count: dest.count || 0,
+        latestFlightId: dest.latestFlightId, latestFlightNumber: dest.latestFlightNumber,
+        latestDate: dest.latestDate,
+      };
+      const marker = L.circleMarker([dest.lat, dest.lon], {
+        radius: 3.4, color: '#1a2230', weight: 1, fillColor: '#f2f6fb', fillOpacity: 1,
+      }).addTo(LIVE_MAP.markersLayer);
+      bindAirportTooltip(marker, info);
     });
     if (points.length) {
       const bounds = L.latLngBounds(points);
       const same = Math.abs(bounds.getNorth() - bounds.getSouth()) < 0.2 && Math.abs(bounds.getEast() - bounds.getWest()) < 0.2;
-      try { if (same) map.setView(points[0], 5, { animate: false }); else map.fitBounds(bounds.pad(0.16), { maxZoom: 4, animate: false }); } catch { /* ignore */ }
-    } else {
-      map.setView([46.8, 8.2], 4, { animate: false });
+      try { if (same) map.setView(points[0], 5, { animate: false }); else if (map.getZoom() < 2 || LIVE_MAP.welcomeFitted !== sig) map.fitBounds(bounds.pad(0.16), { maxZoom: 4, animate: false }); } catch { /* ignore */ }
     }
   }
   drawWelcomeTimezoneGrid(map);
-  drawWelcomeCityWeather(map);
 }
 
 function drawWelcomeTimezoneGrid(map) {
@@ -13251,7 +13316,7 @@ function drawWelcomeTimezoneGrid(map) {
     const offset = Math.round(lon / 15);
     const label = offset === 0 ? 'UTC' : `UTC${offset > 0 ? '+' : ''}${offset}`;
     L.polyline([[-80, lon], [80, lon]], {
-      color: 'rgba(225,235,245,0.16)', weight: 1, dashArray: '4 6', interactive: false,
+      color: 'rgba(225,235,245,0.2)', weight: 1, dashArray: '4 6', interactive: false,
     }).addTo(LIVE_MAP.timezoneLayer);
     [0, 55].forEach((lat) => {
       L.marker([lat, lon], {
@@ -13260,43 +13325,6 @@ function drawWelcomeTimezoneGrid(map) {
       }).addTo(LIVE_MAP.timezoneLayer);
     });
   }
-}
-
-async function ensureWelcomeCityWeather(code) {
-  const c = String(code || '').toUpperCase();
-  if (!c || state.metarData[c] || LIVE_MAP.welcomeWeatherPending[c]) return;
-  LIVE_MAP.welcomeWeatherPending[c] = true;
-  try {
-    state.metarData[c] = await api(`/api/metar?station=${encodeURIComponent(c)}`, { timeout: 15000 });
-  } catch (e) {
-    state.metarData[c] = { station: c, weather: null, error: e.message || 'unavailable' };
-  } finally {
-    delete LIVE_MAP.welcomeWeatherPending[c];
-  }
-  if (state.activeTab === 'home' && LIVE_MAP.map) drawWelcomeCityWeather(LIVE_MAP.map);
-}
-
-function drawWelcomeCityWeather(map) {
-  if (!LIVE_MAP.cityWeatherLayer) return;
-  LIVE_MAP.cityWeatherLayer.clearLayers();
-  if (!map || map.getZoom() < 5) return;
-  const dests = LIVE_MAP.welcomeDests || [];
-  dests.slice(0, 40).forEach((dest) => {
-    const code = String(dest.code || '').toUpperCase();
-    const data = state.metarData[code];
-    const w = data && data.weather;
-    if (!w) { ensureWelcomeCityWeather(code); return; }
-    const temp = weatherNumber(w.temperature_c, 0);
-    const tempTxt = temp != null ? `${temp}\u00b0` : '';
-    L.marker([dest.lat, dest.lon], {
-      icon: L.divIcon({
-        className: 'map-city-weather',
-        html: `<span class="mcw-ico">${weatherIcon(w.condition || 'unknown')}</span><span class="mcw-txt">${esc(tempTxt)}</span>`,
-        iconSize: [54, 30], iconAnchor: [27, 30],
-      }),
-      interactive: true, keyboard: false, zIndexOffset: 800,
-    }).addTo(LIVE_MAP.cityWeatherLayer).bindTooltip(`${esc(dest.city || dest.code)} \u00b7 ${esc(tempTxt || 'N/A')}`, { direction: 'top', offset: [0, -4], className: 'fmap-tip', opacity: 1 });
-  });
 }
 
 function mapTipPair(a, b) {
@@ -14253,6 +14281,10 @@ function initWelcomeVideo() {
   video.addEventListener('loadeddata', show);
   video.addEventListener('canplay', show);
   video.addEventListener('error', hide, true);
+  video.muted = true;
+  video.defaultMuted = true;
+  video.volume = 0;
+  video.playsInline = true;
   video.src = url;
   try { video.load(); const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ }
 }
@@ -14289,6 +14321,12 @@ function initLiveMap() {
   });
 
   root.addEventListener('click', (ev) => {
+    const welcomeFlight = ev.target.closest('[data-welcome-flight]');
+    if (welcomeFlight) {
+      const fid = Number(welcomeFlight.dataset.welcomeFlight);
+      if (fid) openFlightRecap(fid, 'home');
+      return;
+    }
     const layerBtn = ev.target.closest('[data-map-layer]');
     if (layerBtn) {
       toggleFlightMapLayer(layerBtn.dataset.mapLayer);

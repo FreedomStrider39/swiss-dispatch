@@ -7313,7 +7313,7 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .hw-icon { flex: 0 0 auto; width: 66px; height: 66px; display: grid; place-items: center; color: var(--ink); }
 .hw-icon svg { width: 62px; height: 62px; display: block; }
 .hw-copy { min-width: 0; flex: 1 1 auto; }
-.hw-topline { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; max-width: 520px; }
+.hw-topline { display: flex; align-items: baseline; justify-content: flex-start; gap: 12px; max-width: 520px; }
 .hw-city { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .hw-temp { font-family: var(--head); font-size: 32px; font-weight: 800; line-height: 1; color: var(--ink); letter-spacing: -0.02em; }
 .hw-cond { margin-top: 3px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
@@ -7462,3 +7462,127 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .map-city-weather .mcw-ico { display: block; width: 26px; height: 26px; margin: 0 auto; color: #fff; filter: drop-shadow(0 1px 3px rgba(0,0,0,0.85)); }
 .map-city-weather .mcw-ico svg { width: 26px; height: 26px; display: block; }
 .map-city-weather .mcw-txt { display: block; margin-top: -2px; text-align: center; font-family: var(--mono); font-size: 9px; font-weight: 800; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.9); }
+
+
+/* Welcome destination map tooltips + simplified tracker pill + Flights dropdown */
+.tracker-pill { gap: 6px; padding: 5px 8px; }
+.tracker-pill-logo { display: block; height: 20px; width: auto; border-radius: 4px; }
+.tracker-pill-dot { width: 9px !important; height: 9px !important; }
+.welcome-route-tip { padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; }
+.welcome-route-tip::before { display: none !important; }
+.welcome-route-tip .leaflet-tooltip-content { margin: 0 !important; }
+.wrt { min-width: 190px; max-width: 260px; padding: 9px 10px; border-radius: 8px; background: #111823; border: 1px solid #334052; color: #eef3f9; box-shadow: 0 10px 28px rgba(0,0,0,.45); font-family: var(--sans); }
+.wrt-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: 11px; font-weight: 800; letter-spacing: .06em; color: #fff; }
+.wrt-head span { font-size: 9.5px; font-weight: 600; color: #9aa6b6; letter-spacing: 0; }
+.wrt-list { display: flex; flex-direction: column; gap: 2px; max-height: 230px; overflow-y: auto; }
+.wrt-flight { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 5px 6px; border: 0; border-radius: 5px; background: transparent; color: #eef3f9; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.wrt-flight:hover, .wrt-flight:focus-visible { background: rgba(230,0,5,.18); outline: none; }
+.wrt-flight b { font-family: var(--mono); font-weight: 700; }
+.wrt-flight span { font-size: 9.5px; color: #9aa6b6; }
+.wrt-more { padding: 4px 6px 0; font-size: 9.5px; color: #9aa6b6; }
+.chain-status-drop { display: inline-flex; align-items: center; gap: 8px; }
+.chain-status-drop > span { font-size: 10.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.chain-status-drop select { appearance: auto; min-width: 150px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.chain-status-drop select:focus { outline: none; border-color: #e60005; }
+
+
+/* Airport hover etiquette: rectangular panel with name, IATA/ICAO and live icon+temp */
+.leaflet-tooltip.airport-tip { padding: 0 !important; border: 1px solid #3b495b !important; border-radius: 6px !important; background: #101720 !important; color: #eef3f9 !important; box-shadow: 0 10px 26px rgba(0,0,0,.5) !important; }
+.leaflet-tooltip.airport-tip::before { display: none !important; }
+.leaflet-tooltip.airport-tip .leaflet-tooltip-content { margin: 0 !important; }
+.apt-tip { min-width: 168px; padding: 9px 11px 10px; font-family: var(--sans); }
+.apt-tip-name { font-size: 12.5px; font-weight: 800; line-height: 1.25; color: #fff; }
+.apt-tip-codes { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
+.apt-tip-codes b { font-size: 12px; font-weight: 800; color: #ff5a5e; letter-spacing: .04em; }
+.apt-tip-codes span { font-size: 10px; color: #9aa6b6; letter-spacing: .06em; }
+.apt-tip-wx { margin-top: 8px; padding-top: 7px; border-top: 1px solid #2a3544; }
+.apt-wx-live { display: inline-flex; align-items: center; gap: 8px; }
+.apt-wx-ico { display: inline-grid; place-items: center; width: 28px; height: 28px; }
+.apt-wx-ico svg { width: 28px; height: 28px; display: block; }
+.apt-wx-temp { font-family: var(--mono); font-size: 13px; font-weight: 700; color: #fff; }
+
+
+/* Welcome map: subtle fade into the page at the bottom edge */
+.map-stage::after { content: ""; position: absolute; inset: 0; z-index: 500; pointer-events: none; background: linear-gradient(180deg, rgba(8, 11, 16, 0) 70%, rgba(8, 11, 16, .72) 100%); }
+:root[data-theme="light"] .map-stage::after { background: linear-gradient(180deg, rgba(255, 255, 255, 0) 72%, rgba(255, 255, 255, .75) 100%); }
+
+
+/* Enriched airport hover panel for passengers: full name, codes, weather, local time, history */
+.apt-tip { min-width: 238px; max-width: 288px; padding: 11px 12px 10px; }
+.apt-tip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.apt-tip-name { font-size: 13.5px; font-weight: 800; line-height: 1.22; color: #fff; }
+.apt-tip-badge { flex: none; margin-top: 1px; padding: 2px 6px; border-radius: 4px; background: rgba(230,0,5,.22); border: 1px solid rgba(230,0,5,.5); color: #ffb3b5; font-size: 8px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; white-space: nowrap; }
+.apt-tip-sub { margin-top: 2px; font-size: 10.5px; color: #9aa6b6; }
+.apt-tip-codes { display: flex; align-items: baseline; gap: 6px; margin-top: 7px; }
+.apt-tip-label { font-size: 8px; font-weight: 800; letter-spacing: .1em; color: #7f8b9b; }
+.apt-tip-codes b { margin-right: 8px; font-size: 12px; font-weight: 800; color: #ff6b6e; letter-spacing: .05em; }
+.apt-tip-codes b:last-child { margin-right: 0; color: #eef3f9; }
+.apt-tip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #2a3544; }
+.apt-tip-wx { grid-column: 1 / -1; margin-top: 0 !important; padding-top: 0 !important; border-top: 0 !important; }
+.apt-wx-live { display: inline-flex; align-items: center; gap: 8px; }
+.apt-wx-text { display: flex; flex-direction: column; gap: 1px; }
+.apt-wx-text b { font-family: var(--mono); font-size: 14px; font-weight: 800; color: #fff; line-height: 1.1; }
+.apt-wx-text small { font-size: 9.5px; color: #b9c4d2; }
+.apt-tip-fact { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.apt-tip-fact span { font-size: 8px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #7f8b9b; }
+.apt-tip-fact b { font-size: 11.5px; font-weight: 700; color: #eef3f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apt-tip-foot { margin-top: 8px; padding-top: 6px; border-top: 1px solid #2a3544; font-size: 9.5px; color: #9aa6b6; }
+
+
+/* Airport hover popup v2: big icon bottom-left, cycling details, condition label, Swiss logo for bases */
+.apt-tip { width: 282px; min-width: 282px; max-width: 282px; padding: 11px 12px 10px; box-sizing: border-box; }
+.apt-tip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.apt-tip-headtext { min-width: 0; flex: 1 1 auto; }
+.apt-tip-name { font-size: 16px; font-weight: 800; line-height: 1.15; color: #fff; }
+.apt-tip-codes { display: flex; align-items: baseline; gap: 7px; margin-top: 3px; }
+.apt-tip-codes b { margin: 0; font-size: 11.5px; font-weight: 800; color: #ff6b6e; letter-spacing: .06em; }
+.apt-tip-codes span { font-size: 10px; color: #9aa6b6; letter-spacing: .06em; }
+.apt-tip-logo { flex: none; display: block; height: 22px; width: auto; padding: 3px 6px; border-radius: 4px; background: #fff; box-sizing: content-box; }
+.apt-tip-wxbody { margin-top: 9px; padding-top: 9px; border-top: 1px solid #2a3544; min-height: 86px; }
+.apt-wxrow { display: flex; align-items: center; gap: 12px; }
+.apt-wx-ico-big { flex: 0 0 auto; width: 50px; height: 50px; display: inline-grid; place-items: center; }
+.apt-wx-ico-big svg { width: 50px; height: 50px; display: block; }
+.apt-wx-cycle { position: relative; flex: 1 1 auto; height: 42px; overflow: hidden; }
+.apt-wx-slide { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; opacity: 0; transform: translateY(9px); animation: aptWxCycle 12s ease infinite; }
+.apt-wx-slide:nth-child(1) { animation-delay: 0s; }
+.apt-wx-slide:nth-child(2) { animation-delay: -9s; }
+.apt-wx-slide:nth-child(3) { animation-delay: -6s; }
+.apt-wx-slide:nth-child(4) { animation-delay: -3s; }
+.apt-wx-slide span { font-size: 8px; font-weight: 800; letter-spacing: .11em; text-transform: uppercase; color: #7f8b9b; }
+.apt-wx-slide b { font-size: 13px; font-weight: 700; color: #eef3f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes aptWxCycle {
+  0% { opacity: 0; transform: translateY(9px); }
+  5% { opacity: 1; transform: translateY(0); }
+  20% { opacity: 1; transform: translateY(0); }
+  25% { opacity: 0; transform: translateY(-9px); }
+  100% { opacity: 0; transform: translateY(-9px); }
+}
+.apt-tip-condition { margin-top: 7px; font-size: 12px; font-weight: 700; color: #dfe7f1; }
+@media (prefers-reduced-motion: reduce) {
+  .apt-wx-slide { animation: none; }
+  .apt-wx-slide:first-child { opacity: 1; transform: none; }
+}
+
+
+/* Airport hover callout: clean white bubble like a map label (name + IATA / ICAO) */
+.leaflet-tooltip.airport-tip { padding: 0 !important; border: 0 !important; border-radius: 8px !important; background: #ffffff !important; color: #111111 !important; box-shadow: 0 3px 12px rgba(0,0,0,.32) !important; }
+.leaflet-tooltip.airport-tip::before { display: none !important; }
+.leaflet-tooltip.airport-tip::after { content: ""; position: absolute; left: 50%; bottom: -8px; transform: translateX(-50%); width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid #ffffff; }
+.leaflet-tooltip.airport-tip .leaflet-tooltip-content { margin: 0 !important; }
+.airport-map-tip { padding: 8px 12px 9px; min-width: 148px; font-family: var(--sans); }
+.airport-map-name { font-size: 17px; font-weight: 600; line-height: 1.2; color: #111111; white-space: nowrap; }
+.airport-map-codes { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 15px; font-weight: 600; line-height: 1.2; color: #111111; letter-spacing: .01em; white-space: nowrap; }
+.airport-map-icon { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 2px; background: #e60005; color: #ffffff; }
+.airport-map-icon.is-pin { background: #3d4856; }
+.airport-map-icon svg { display: block; width: 15px; height: 15px; }
+
+
+/* Country flag as the airport callout icon */
+.airport-map-flag { flex: none; display: block; width: 20px; height: 20px; object-fit: cover; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0,0,0,.18); }
+
+
+/* Brighter air-map palette: lift tile contrast, routes and airport dots readability */
+.flight-map canvas.leaflet-tile,
+.fleet-map canvas.leaflet-tile,
+.mf-route-map canvas.leaflet-tile { filter: brightness(1.18) contrast(1.04) saturate(1.05); }
+.map-tz-label span { color: rgba(225,235,245,0.62); }
