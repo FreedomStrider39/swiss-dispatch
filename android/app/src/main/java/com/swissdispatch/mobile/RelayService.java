@@ -116,6 +116,30 @@ public class RelayService extends Service {
             "tod10", "tod", "landing", "gate", "delay", "digest", "aircraft", "idle"
     };
 
+    /** Notification types that can each have their own sound (TOD alarm is separate). */
+    static final String[] SOUND_KEYS = {
+            "digest", "idle", "departure", "boarding", "takeoff",
+            "ops_gate", "ops_lastcall", "ops_gateclosed",
+            "tod10", "landing", "gate", "delay", "aircraft"
+    };
+
+    static String soundTypeLabel(String type) {
+        if ("digest".equals(type)) return "Daily Ops digest";
+        if ("idle".equals(type)) return "Idle reminder";
+        if ("departure".equals(type)) return "Departure reminders";
+        if ("boarding".equals(type)) return "Boarding & pushback";
+        if ("takeoff".equals(type)) return "Take-off / airborne";
+        if ("ops_gate".equals(type)) return "Go to gate";
+        if ("ops_lastcall".equals(type)) return "Last call";
+        if ("ops_gateclosed".equals(type)) return "Gate closed";
+        if ("tod10".equals(type)) return "TOD heads-up";
+        if ("landing".equals(type)) return "Landing";
+        if ("gate".equals(type)) return "Gate assigned or changed";
+        if ("delay".equals(type)) return "Delays & schedule changes";
+        if ("aircraft".equals(type)) return "Aircraft delayed";
+        return "Flight alerts";
+    }
+
     static final String[] INT_PREF_KEYS = {
             "departure_min", "tod10_nm", "delay_min", "digest_hour", "aircraft_min"
     };
@@ -201,20 +225,59 @@ public class RelayService extends Service {
         try { return Uri.parse(v); } catch (Exception e) { return RingtoneManager.getDefaultUri(defaultType); }
     }
 
-    /** Dynamic channel id matching the currently chosen sound + vibration preference. */
-    static String channelFor(Context ctx, boolean alarm) {
-        Uri sound = soundUriForKey(ctx, alarm ? "alarm_sound_uri" : "alert_sound_uri",
-                alarm ? RingtoneManager.TYPE_ALARM : RingtoneManager.TYPE_NOTIFICATION);
-        String prefix = alarm ? "lx_alarm_" : "lx_alerts_";
+    /** Sound URI for a notification type; falls back to the legacy global alert sound. */
+    static Uri soundUriForType(Context ctx, String type) {
+        if ("tod".equals(type)) return soundUriForKey(ctx, "alarm_sound_uri", RingtoneManager.TYPE_ALARM);
+        if (type == null || type.isEmpty() || "default".equals(type)) {
+            return soundUriForKey(ctx, "alert_sound_uri", RingtoneManager.TYPE_NOTIFICATION);
+        }
+        String v = RelayApi.prefs(ctx).getString("sound_" + type + "_uri", "");
+        if (v == null || v.isEmpty()) {
+            return soundUriForKey(ctx, "alert_sound_uri", RingtoneManager.TYPE_NOTIFICATION);
+        }
+        if ("silent".equals(v)) return null;
+        try { return Uri.parse(v); } catch (Exception e) {
+            return soundUriForKey(ctx, "alert_sound_uri", RingtoneManager.TYPE_NOTIFICATION);
+        }
+    }
+
+    static String soundLabel(Context ctx, String prefKey, int ringerType) {
+        String v = RelayApi.prefs(ctx).getString(prefKey, "");
+        if ("silent".equals(v)) return "Silent";
+        Uri uri = soundUriForKey(ctx, prefKey, ringerType);
+        if (uri == null) return "Silent";
+        try {
+            RingtoneManager rm = new RingtoneManager(ctx);
+            rm.setType(ringerType);
+            int idx = rm.getRingtonePosition(uri);
+            if (idx >= 0) {
+                String name = rm.getRingtone(idx).getTitle(ctx);
+                if (name != null && name.length() > 16) name = name.substring(0, 14) + "...";
+                if (name != null) return name;
+            }
+        } catch (Exception ignored) {
+        }
+        return v.isEmpty() ? "Default" : "Custom";
+    }
+
+    /** Dynamic channel id matching the notification type + chosen sound + vibration. */
+    static String channelForType(Context ctx, String type) {
+        boolean alarm = "tod".equals(type);
+        String t = (type == null || type.isEmpty()) ? "default" : type;
+        Uri sound = soundUriForType(ctx, t);
+        String prefix = alarm ? "lx_alarm_" : ("lx_alerts_" + t.replaceAll("[^a-z0-9_]", "") + "_");
         String hash = sound == null ? "silent" : String.valueOf(sound.toString().hashCode());
         if (vibrationEnabled(ctx)) hash += "_v"; else hash += "_nv";
         String id = prefix + hash;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null && nm.getNotificationChannel(id) == null) {
-                NotificationChannel ch = new NotificationChannel(
-                        id, alarm ? "TOD alarm" : "Flight alerts", NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription(alarm ? "Full-screen wake-up alarm at top of descent." : "Flight notifications and reminders.");
+                String channelName = alarm ? "TOD alarm" : ("Flight alerts - " + soundTypeLabel(t));
+                String channelDesc = alarm
+                        ? "Full-screen wake-up alarm at top of descent."
+                        : ("Flight notifications: " + soundTypeLabel(t));
+                NotificationChannel ch = new NotificationChannel(id, channelName, NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription(channelDesc);
                 boolean vib = vibrationEnabled(ctx);
                 ch.enableVibration(vib);
                 if (vib && alarm) ch.setVibrationPattern(new long[]{500, 180, 500, 180, 750, 300});
@@ -228,6 +291,11 @@ public class RelayService extends Service {
             }
         }
         return id;
+    }
+
+    /** Backwards-compatible helper: alarm channel or the global flight alert channel. */
+    static String channelFor(Context ctx, boolean alarm) {
+        return channelForType(ctx, alarm ? "tod" : "default");
     }
 
     static void createChannels(Context ctx) {
@@ -244,9 +312,10 @@ public class RelayService extends Service {
         follow.setDescription("Live progress notification for a flight you follow on the map.");
         follow.setShowBadge(false);
         nm.createNotificationChannel(follow);
-        // Create the currently selected customizable alert/alarm channels.
-        channelFor(ctx, false);
-        channelFor(ctx, true);
+        // Create the currently selected customizable channels (per notification + alarm).
+        for (String key : SOUND_KEYS) channelForType(ctx, key);
+        channelForType(ctx, "default");
+        channelForType(ctx, "tod");
     }
 
     private Notification buildServiceNotification() {
@@ -409,6 +478,10 @@ public class RelayService extends Service {
     }
 
     private void sendAlert(String key, String title, String body) {
+        sendAlert(key, title, body, "default");
+    }
+
+    private void sendAlert(String key, String title, String body, String type) {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -422,7 +495,8 @@ public class RelayService extends Service {
             open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent pi = PendingIntent.getActivity(this, 2, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification n = new Notification.Builder(this, channelFor(this, false))
+            String channelId = channelForType(this, type);
+            Notification n = new Notification.Builder(this, channelId)
                     .setSmallIcon(R.drawable.ic_stat_swiss)
                     .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
                     .setContentTitle(title)
@@ -432,10 +506,9 @@ public class RelayService extends Service {
                     .setContentIntent(pi)
                     .setCategory(Notification.CATEGORY_STATUS)
                     .build();
-            String channelId = channelFor(this, false);
             if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(channelId) != null
                     && nm.getNotificationChannel(channelId).getImportance() == NotificationManager.IMPORTANCE_NONE) {
-                lastAlertError = "The Flight alerts notification channel is blocked in Android settings";
+                lastAlertError = "The " + soundTypeLabel(type) + " notification channel is blocked in Android settings";
                 return;
             }
             nm.notify(notifId(key), n);
@@ -875,7 +948,7 @@ public class RelayService extends Service {
                 };
                 String msg = msgs[Math.abs(calIdle.get(java.util.Calendar.DAY_OF_YEAR)) % msgs.length];
                 sendAlert(idleKey, msg,
-                        "No live or upcoming flights in your schedule - file a flight when you're ready.");
+                        "No live or upcoming flights in your schedule - file a flight when you're ready.", "idle");
                 markFired(ed, idleKey);
             }
         } catch (Exception ignored) {
@@ -912,7 +985,7 @@ public class RelayService extends Service {
                     if (todays.size() > 3) body.append(" · +").append(todays.size() - 3).append(" more");
                     if (block > 0) body.append(String.format(Locale.US, " · %dh %02dm block", block / 60, block % 60));
                     if (!first) {
-                        sendAlert(digestKey, "Today's flights - " + todays.size() + " scheduled", body.toString());
+                        sendAlert(digestKey, "Today's flights - " + todays.size() + " scheduled", body.toString(), "digest");
                     }
                     markFired(ed, digestKey);
                 }
@@ -1119,10 +1192,10 @@ public class RelayService extends Service {
             if (canSend && !prefs.getBoolean("fired:" + key, false)) {
                 if (prev.isEmpty()) {
                     sendAlert(key, "Gate assigned",
-                            "Flight " + flt + " has been assigned gate " + gate + " in " + ap + ".");
+                            "Flight " + flt + " has been assigned gate " + gate + " in " + ap + ".", "gate");
                 } else {
                     sendAlert(key, "Gate changed",
-                            "The gate for flight " + flt + " has changed. The new gate is gate " + gate + ".");
+                            "The gate for flight " + flt + " has changed. The new gate is gate " + gate + ".", "gate");
                 }
             }
             markFired(ed, key);
@@ -1182,7 +1255,7 @@ public class RelayService extends Service {
                 if (!prefs.getBoolean("fired:" + key, false) && !prefs.getBoolean("fired:" + legacyAltKey, false)) {
                     if (!first && recent) {
                         sendAlert(key, "Flight " + flt + " has landed", "Flight " + flt + " from " + origin + " to " + dest
-                                + " has landed, flight will park at gate " + (arrGate.isEmpty() ? "N/A" : arrGate) + ".");
+                                + " has landed, flight will park at gate " + (arrGate.isEmpty() ? "N/A" : arrGate) + ".", "landing");
                     }
                     markFired(ed, key);
                 }
@@ -1229,7 +1302,7 @@ public class RelayService extends Service {
                     String body = "Flight " + flt + " from " + origin + " to " + dest
                             + " - ETD " + hhmmZ(etdMs)
                             + (depGate.isEmpty() ? "" : " - Gate " + depGate);
-                    sendAlert(firedKey, "Departure in " + Math.max(0, Math.round(mins)) + " min", body);
+                    sendAlert(firedKey, "Departure in " + Math.max(0, Math.round(mins)) + " min", body, "departure");
                     markFired(ed, firedKey);
                 }
             }
@@ -1272,7 +1345,7 @@ public class RelayService extends Service {
                 String body = "Flight " + flt + " from " + origin + " to " + dest
                         + " - You will arrive at " + dest + " at " + hhmmZ(etaMs)
                         + ". At the TOD, tap to pause the flight.";
-                sendAlert(key, todNm + " NM from TOD", body);
+                sendAlert(key, todNm + " NM from TOD", body, "tod10");
                 markFired(ed, key);
             }
         }
@@ -1291,7 +1364,7 @@ public class RelayService extends Service {
                     if (!prefs.getBoolean("fired:" + key, false)) {
                         sendAlert(key, "Boarding started", "Flight " + flt + " from " + origin + " to " + dest
                                 + " - boarding at gate " + (depGate.isEmpty() ? "N/A" : depGate)
-                                + ". ETD " + hhmmZ(etdMs) + ".");
+                                + ". ETD " + hhmmZ(etdMs) + ".", "boarding");
                         markFired(ed, key);
                     }
                 }
@@ -1300,7 +1373,7 @@ public class RelayService extends Service {
                     if (!prefs.getBoolean("fired:" + key, false)) {
                         sendAlert(key, "Pushback started", "Flight " + flt + " from " + origin + " to " + dest
                                 + " - doors closed and pushback underway from gate "
-                                + (depGate.isEmpty() ? "N/A" : depGate) + ". Next: take-off.");
+                                + (depGate.isEmpty() ? "N/A" : depGate) + ". Next: take-off.", "boarding");
                         markFired(ed, key);
                     }
                 }
@@ -1335,7 +1408,7 @@ public class RelayService extends Service {
                                 body = base + " - gate " + gateTxt + " closed at "
                                         + hhmmZ(ops.optLong("gate_close", 0L)) + "; waiting for pushback.";
                             }
-                            sendAlert(opKey, title, body);
+                            sendAlert(opKey, title, body, kind);
                             markFired(ed, opKey);
                         }
                     }
@@ -1351,7 +1424,7 @@ public class RelayService extends Service {
                 if (!first) {
                     String body = "Flight " + flt + " from " + origin + " to " + dest + " - ETA " + hhmmZ(etaMs)
                             + (todMs > 0 ? " - TOD " + hhmmZ(todMs) : "") + ". Live tracking is active.";
-                    sendAlert(key, "Airborne - wheels up", body);
+                    sendAlert(key, "Airborne - wheels up", body, "takeoff");
                 }
                 markFired(ed, key);
             }
@@ -1404,7 +1477,7 @@ public class RelayService extends Service {
                             + "We apologize for the inconvenience. For passengers with a connection flight, "
                             + "please check the SWISS App for more information regarding connections.";
                 }
-                sendAlert(key, title, body);
+                sendAlert(key, title, body, "delay");
                 markFired(ed, key);
                 ed.putInt(stateKey, d);
             }
@@ -1441,7 +1514,7 @@ public class RelayService extends Service {
                         sendAlert(key, reg + " running late",
                                 reg + " is running late and will have a delay of about " + amount + ". "
                                 + "The next flight operating as " + flt + " to " + dest + " with ETD "
-                                + hhmmZ(etdMs) + " may be affected.");
+                                + hhmmZ(etdMs) + " may be affected.", "aircraft");
                         markFired(ed, key);
                     }
                 }

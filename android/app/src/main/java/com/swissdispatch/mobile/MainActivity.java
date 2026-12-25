@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.BitmapFactory;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,6 +36,8 @@ public class MainActivity extends Activity {
     private boolean autoInstallPending = false;
     private boolean pendingOtherPermissions = false;
     private PermissionRequest pendingWebPermission;
+    private String pendingSoundKey = "";
+    private static final int REQ_SOUND_PICK = 6201;
     private static volatile boolean appVisible = false;
 
     static boolean isAppVisible() {
@@ -334,6 +337,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SOUND_PICK) return;
+        String key = pendingSoundKey;
+        pendingSoundKey = "";
+        if (resultCode != RESULT_OK || data == null || key == null || key.isEmpty()) return;
+        Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+        if (picked == null) RelayApi.prefs(this).edit().putString(key, "silent").commit();
+        else RelayApi.prefs(this).edit().putString(key, picked.toString()).commit();
+        RelayService.createChannels(this);
+        if (webView != null) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('lx-sound-changed'))", null);
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public void syncSession(String json) {
@@ -462,6 +481,72 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void pickSound(String prefKey) {
+            if (prefKey == null) return;
+            final boolean alarm = "alarm_sound_uri".equals(prefKey);
+            boolean valid = alarm || "alert_sound_uri".equals(prefKey);
+            if (!valid && prefKey.startsWith("sound_") && prefKey.endsWith("_uri")) {
+                String type = prefKey.substring(6, prefKey.length() - 4);
+                for (String k : RelayService.SOUND_KEYS) {
+                    if (k.equals(type)) { valid = true; break; }
+                }
+            }
+            if (!valid) return;
+            final String key = prefKey;
+            runOnUiThread(() -> {
+                try {
+                    pendingSoundKey = key;
+                    Intent i = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+                    i.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE,
+                            alarm ? RingtoneManager.TYPE_ALARM : RingtoneManager.TYPE_NOTIFICATION);
+                    i.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, alarm ? "TOD alarm ringtone" : "Notification sound");
+                    i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                    i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true);
+                    Uri current = RelayService.soundUriForKey(MainActivity.this, key,
+                            alarm ? RingtoneManager.TYPE_ALARM : RingtoneManager.TYPE_NOTIFICATION);
+                    if (current != null) i.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, current);
+                    startActivityForResult(i, REQ_SOUND_PICK);
+                } catch (Exception ignored) {
+                    pendingSoundKey = "";
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getSoundLabels() {
+            JSONObject o = new JSONObject();
+            try {
+                for (String k : RelayService.SOUND_KEYS) {
+                    o.put(k, RelayService.soundLabel(MainActivity.this, "sound_" + k + "_uri",
+                            RingtoneManager.TYPE_NOTIFICATION));
+                }
+                o.put("alarm", RelayService.soundLabel(MainActivity.this, "alarm_sound_uri",
+                        RingtoneManager.TYPE_ALARM));
+            } catch (Exception ignored) {
+            }
+            return o.toString();
+        }
+
+        @JavascriptInterface
+        public void testAlarm() {
+            runOnUiThread(() -> {
+                try {
+                    JSONObject info = new JSONObject();
+                    info.put("key", "test-tod");
+                    info.put("flight_id", JSONObject.NULL);
+                    info.put("type", "tod");
+                    info.put("flight_number", "LX777");
+                    info.put("origin", "ZRH");
+                    info.put("dest", "GVA");
+                    Intent i = new Intent(MainActivity.this, AlarmActivity.class);
+                    i.putExtra("info", info.toString());
+                    startActivity(i);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void setPrefs(String json) {
             try {
                 JSONObject o = new JSONObject(json == null ? "{}" : json);
@@ -475,10 +560,23 @@ public class MainActivity extends Activity {
                 }
                 if (o.has("auto_update")) ed.putBoolean("pref_auto_update", o.optBoolean("auto_update", false));
                 if (o.has("battery_saver")) ed.putBoolean("pref_battery_saver", o.optBoolean("battery_saver", true));
+                if (o.has("vibrate")) ed.putBoolean("pref_vibrate", o.optBoolean("vibrate", true));
                 if (o.has("puzzle")) ed.putBoolean("pref_puzzle", o.optBoolean("puzzle", false));
                 if (o.has("puzzle_kind")) {
                     String pk = o.optString("puzzle_kind", "word");
                     if ("math".equals(pk) || "word".equals(pk)) ed.putString("pref_puzzle_kind", pk);
+                }
+                if (o.has("puzzle_level")) {
+                    String pl = o.optString("puzzle_level", "medium");
+                    if ("easy".equals(pl) || "medium".equals(pl) || "hard".equals(pl)) ed.putString("pref_puzzle_level", pl);
+                }
+                if (o.has("snooze_min")) {
+                    int v = o.optInt("snooze_min", 5);
+                    if (v == 5 || v == 10 || v == 15 || v == 20) ed.putInt("pref_snooze_min", v);
+                }
+                if (o.has("snooze_max")) {
+                    int v = o.optInt("snooze_max", 3);
+                    if (v == 1 || v == 2 || v == 3 || v == 5) ed.putInt("pref_snooze_max", v);
                 }
                 ed.commit();
                 if (o.has("tod") && !o.optBoolean("tod", true)) {
@@ -506,8 +604,12 @@ public class MainActivity extends Activity {
                 }
                 o.put("auto_update", RelayApi.prefs(MainActivity.this).getBoolean("pref_auto_update", false));
                 o.put("battery_saver", RelayApi.prefs(MainActivity.this).getBoolean("pref_battery_saver", true));
+                o.put("vibrate", RelayService.vibrationEnabled(MainActivity.this));
                 o.put("puzzle", RelayService.puzzleEnabled(MainActivity.this));
                 o.put("puzzle_kind", RelayService.puzzleKind(MainActivity.this));
+                o.put("puzzle_level", RelayService.puzzleLevel(MainActivity.this));
+                o.put("snooze_min", RelayService.snoozeMinutes(MainActivity.this));
+                o.put("snooze_max", RelayService.snoozeMax(MainActivity.this));
                 o.put("initialized", RelayApi.prefs(MainActivity.this).contains("pref_departure"));
             } catch (Exception ignored) {
             }

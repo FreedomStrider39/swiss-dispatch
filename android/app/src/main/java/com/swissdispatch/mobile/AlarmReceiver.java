@@ -76,7 +76,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent pi = PendingIntent.getActivity(ctx, 3, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                Notification n = new Notification.Builder(ctx, RelayService.channelFor(ctx, false))
+                Notification n = new Notification.Builder(ctx, RelayService.channelForType(ctx, "departure"))
                         .setSmallIcon(R.drawable.ic_stat_swiss)
                         .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
                         .setContentTitle("Departure in " + t + " min")

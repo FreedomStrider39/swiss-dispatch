@@ -1398,6 +1398,17 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
                         sf["landing_fpm"] = fpm
             except Exception:  # noqa: BLE001
                 pass
+    test_push = _setting_json(conn, TEST_PUSH_KEY, None)
+    if isinstance(test_push, dict):
+        # Test pushes are one-shot signals: keep them in the snapshot for 10 minutes
+        # so every phone can pick them up, then drop them so an old test can never
+        # pop again on a later app launch.
+        try:
+            tp_at = parse_iso(str(test_push.get("at") or ""))
+            if (now - tp_at).total_seconds() > 600:
+                test_push = None
+        except Exception:  # noqa: BLE001
+            test_push = None
     profile = _profile_info(conn)
     profile_public = {k: v for k, v in profile.items() if k != "photo"}
     profile_hash = hashlib.sha1(
@@ -1414,7 +1425,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "profile_hash": profile_hash,
         "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
-        "test_push": _setting_json(conn, TEST_PUSH_KEY, None),
+        "test_push": test_push,
         "follow_flight_id": followed_flight_id(conn),
         "flights": flight_snaps,
         "tracker": (

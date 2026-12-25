@@ -95,6 +95,7 @@ input:focus { border-color: var(--red); }
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: max(10px, env(safe-area-inset-top)) 14px 10px; background: rgba(8, 11, 16, 0.92); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
 .topbar strong { display: block; font-size: 13px; line-height: 1.1; }
 .topbar .brand-name { font-size: 14px; font-weight: 800; letter-spacing: 0.11em; color: var(--ink); white-space: nowrap; }
+.topbar .brand-name .brand-dispatch { font-size: 0.78em; color: #E60005; letter-spacing: 0.08em; margin-left: 4px; }
 .sync-pill { padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 10px; font-weight: 700; white-space: nowrap; }
 .sync-pill.live { color: var(--green); border-color: rgba(111, 180, 60, 0.35); }
 .sync-pill.error { color: #ff7b7f; border-color: rgba(230, 0, 5, 0.4); }

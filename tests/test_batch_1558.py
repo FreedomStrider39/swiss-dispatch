@@ -581,8 +581,8 @@ def test_landing_fpm_volanta_time_gates_auto_complete_and_alerts_split():
     assert "auto_complete_due" in py_flights and "maybePromptAutoComplete" in js
     assert 'id="auto-complete-modal"' in html
     assert ".cd-gates" in css and "font-size: 19px" in css and ".fr-more-gates" in css
-    assert "notifPushCard" in mobile_js and "alarmPushCard" in mobile_js
-    assert "One Notifications menu and one Alarm menu" in mobile_js
+    assert "notifPushCard" not in mobile_js and "alarmPushCard" in mobile_js
+    assert "Notifications and Alarm settings" in mobile_js
 
 
 def test_phone_auto_retries_after_login():
@@ -645,7 +645,8 @@ def test_cycle_does_not_shadow_relay_token_helper():
 def test_native_test_notification_via_snapshot():
     py = Path("app/services/mobile.py").read_text(encoding="utf-8")
     js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
-    assert "TEST_PUSH_KEY" in py and '"test_push": _setting_json(conn, TEST_PUSH_KEY, None)' in py
+    assert "TEST_PUSH_KEY" in py and '"test_push": test_push,' in py
+    assert "(now - tp_at).total_seconds() > 600" in py
     assert "Test notification queued for the phone app" in py
     assert "function maybeFireTestPush" in js and "AndroidAlarm?.testNotification" in js
 
@@ -683,3 +684,61 @@ def test_profile_photo_row_rekeys_to_account_and_phone_retries_until_read():
     seg = js.split("async function fetchProfileDetail")[1].split("function ownFlights")[0]
     assert "Only remember the hash once the matching profile row was actually read" in seg
     assert "state.profileDetail = detail;\n            // Only remember" in seg
+
+
+def test_phone_test_push_one_shot_and_old_signals_expire():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "TEST_PUSH_KEY" in py and "> 600" in py
+    seg = js.split("function maybeFireTestPush")[1].split("async function registerClientPresence")[0]
+    assert "lx_mobile_test_push_seen_v1" in js
+    assert "localStorage.getItem(LS.testPush)" in seg
+    assert "localStorage.setItem(LS.testPush, tid)" in seg
+    assert "First launch" in seg or "first launch" in seg
+
+
+def test_notifications_tab_cleanup_and_alarm_tab_has_all_alarm_settings():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "notifPushCard" not in js
+    assert "alerts-overview" not in js
+    assert "Send test notification" not in js
+    assert "Allow Android notifications" not in js
+    assert "notificationsPage = `" in js and "soundCard" in js
+    alarm = js.split("const alarmPage = `")[1].split("const soundCard")[0]
+    for needle in ["choose-alarm-sound", "snooze_min", "snooze_max", "puzzle_level",
+                   "test-tod-alarm", "TOD wake-up alarm", "TOD heads-up", "Puzzle to stop alarm", "Vibration"]:
+        assert needle in alarm, needle
+    assert "Alarm permissions" in js
+
+
+def test_android_notification_sounds_are_per_notification_only():
+    relay = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    sounds = Path("android/app/src/main/java/com/swissdispatch/mobile/NotificationSettingsActivity.java").read_text(encoding="utf-8")
+    main = Path("android/app/src/main/java/com/swissdispatch/mobile/MainActivity.java").read_text(encoding="utf-8")
+    alarm = Path("android/app/src/main/java/com/swissdispatch/mobile/AlarmReceiver.java").read_text(encoding="utf-8")
+    assert "SOUND_KEYS" in relay and "channelForType" in relay and "soundUriForType" in relay
+    for t in ["gate", "landing", "departure", "tod10", "boarding", "takeoff", "delay", "aircraft", "idle", "digest"]:
+        assert ('"' + t + '"') in relay
+    assert "sendAlert(opKey, title, body, kind)" in relay
+    assert 'channelForType(ctx, "departure")' in alarm
+    # Native sounds screen must ONLY choose sounds: no alarm section/toggles/test buttons.
+    assert '"sound_" + key + "_uri"' in sounds
+    assert "TOD alarm ringtone" not in sounds
+    assert "TOD wake-up alarm" not in sounds
+    assert "Snooze duration" not in sounds
+    assert "Puzzle to stop alarm" not in sounds
+    assert "Send test flight notification" not in sounds
+    assert "Show notification types" not in sounds
+    # Web Alarm tab bridge support.
+    assert "public void pickSound" in main and "getSoundLabels" in main and "testAlarm" in main
+    assert '"puzzle_level"' in main and '"snooze_min"' in main and '"snooze_max"' in main
+
+
+def test_phone_empty_welcome_messages_and_lx_dispatch_brand():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    assert "EMPTY_WELCOME_MESSAGES" in js and "Ready to fly? Time to go!" in js
+    assert "File or import a flight on the desktop Flight Plan tab" not in js
+    assert 'class="brand-dispatch"' in html and '<span class="brand-lx">LX</span>' in html
+    assert ".brand-name .brand-dispatch" in css and "#E60005" in css and "0.78em" in css
