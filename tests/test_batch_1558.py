@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1594" in html
+    assert "/static/style.css?v=1595" in html
     assert "var(--red)" not in seg
 
 
@@ -812,7 +812,7 @@ def test_next_update_welcome_cleanup_idle_animation_news_and_hero_panels():
     assert "TODAY_IDLE_LINES" in js and "todayIdleHtml" in js and "Ready to fly? Time to go!" in js
     assert "todayIdleCycle" in css and "today-idle-line" in css
     assert "data-home-news-dot" in js and "function selectHomeNews" in js
-    assert "home-news-dot" in css and ".home-news { min-width: 0; max-width: 100%" in css
+    assert "home-news-dot" in css and ".home-news { min-width: 0; max-width: none; width: auto;" in css
     assert "state.heroCycleIndex = 1" in js and "clearInterval(state.heroCycleTimer)" in js
 
 
@@ -1088,15 +1088,22 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     assert "temperature_2m_max" in py and "weather_code" in py
     assert '"daily": data.get("daily")' in mobile_py
 
-    # PC welcome weather: one fading info line under temp, cozy sentence at bottom,
-    # current -> forecast -> next city cycling with slide-up.
-    pc_weather = js.split("function renderHomeWeather() {")[1].split("function renderHome() {")[0]
-    assert "hw-info-line" in pc_weather and "hw-info-slot" in pc_weather
+    # PC welcome weather: two tall columns (Zurich / Geneva), each with the phone logic:
+    # one fading info line under temp, cozy sentence at bottom, current -> forecast cycling.
+    pc_weather = js.split("function homeWeatherColumnHtml")[1].split("function renderHome() {")[0]
+    assert "hw-info-line" in pc_weather and "hw-info-slot-" in pc_weather
     assert 'class="hw-line"' in pc_weather and "homeWeatherLine(w, city.code)" in pc_weather
     assert "hw-days" in pc_weather and "forecastDayLabel" in pc_weather
-    assert "state.homeWeatherMode = 'forecast'" in pc_weather
+    assert "hw-columns" in pc_weather and "HOME_WEATHER_CITIES.map" in pc_weather
+    assert "state.homeWeatherMode === 'now' ? 'forecast' : 'now'" in pc_weather
     assert "hwSlideUp" in css and "hwInfoUp" in css and ".hw-days {" in css
+    assert ".hw-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert ".hw-col + .hw-col { border-left: 1px solid var(--line); }" in css
+    # Weather title/section no longer sticks out at the left edge.
+    assert ".home-weather { margin-left: 24px; margin-right: 24px;" in css
+    assert ".home-news { width: auto; margin-left: 24px; margin-right: 24px; }" in css
 
+    assert "?C" not in js and "?C" not in mobile_js  # no corrupted degree symbols
     # Phone weather: temperature kept, one fading info line, cozy sentence, forecast slide-up.
     mob_weather = mobile_js.split("function weatherPaneHtml(s, idx, mode = 'now') {")[1].split("function nextUpCardHtml")[0]
     assert "wx-info-line" in mob_weather and "wx-mobile-cozy" in mob_weather

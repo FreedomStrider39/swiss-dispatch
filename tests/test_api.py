@@ -151,6 +151,27 @@ def test_airport_search_and_runways_full_database():
         client.delete(f"/api/flights/{flight['id']}?at={AT}")
 
 
+def test_flight_only_shows_live_when_tracker_or_actuals_detect_it():
+    with TestClient(app) as client:
+        f = file_flight(client)  # 04:30Z-05:40Z, no tracker activity
+        mid = client.get(
+            "/api/flights?at=2027-06-15T05:00:00Z&track=false"
+        ).json()["flights"]
+        fl = next(x for x in mid if x["id"] == f["id"])
+        # Filed time has started but nothing is flying/detected: still scheduled, not LIVE.
+        assert fl["status"] == "upcoming"
+        assert fl["timing"]["code"] == "on_time"
+        # Same for another pilot's future flight (cloud-synced view).
+        with session() as conn:
+            conn.execute("UPDATE flight SET owner_id = ?, owner_name = ? WHERE id = ?",
+                         ("friend-uid", "Friend Pilot", f["id"]))
+            conn.commit()
+        friend_view = client.get(
+            "/api/flights?at=2027-06-15T05:00:00Z&track=false"
+        ).json()["flights"]
+        assert next(x for x in friend_view if x["id"] == f["id"])["status"] == "upcoming"
+
+
 def test_future_turnaround_only_coordinates_after_previous_flight_has_actuals():
     with TestClient(app) as client:
         a = file_flight(client)  # push 04:30Z, in-block 05:40Z, A320 (medium)

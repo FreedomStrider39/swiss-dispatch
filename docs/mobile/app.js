@@ -2233,7 +2233,7 @@
       `Humidity ${w.humidity_pct != null ? `${Math.round(Number(w.humidity_pct))}%` : 'N/A'}`,
       `Clouds ${cloudTxt}`,
     ];
-    if (w.dewpoint_c != null && Number.isFinite(Number(w.dewpoint_c))) items.push(`Dew point ${Math.round(Number(w.dewpoint_c))}?C`);
+    if (w.dewpoint_c != null && Number.isFinite(Number(w.dewpoint_c))) items.push(`Dew point ${Math.round(Number(w.dewpoint_c))}\u00b0C`);
     return items;
   }
   function weatherPaneHtml(s, idx, mode = 'now') {
@@ -2242,7 +2242,7 @@
     const name = (s && s.name) || station;
     const cat = String((s && s.flight_category) || w.flight_category || 'N/A').toUpperCase();
     const temp = Number(w.temperature_c);
-    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}?C` : 'N/A';
+    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}\u00b0C` : 'N/A';
     const cozy = homeWeatherLine(s && s.raw ? w : null, station);
     const daily = wxDailyList(s);
     if (mode === 'forecast' && daily.length) {

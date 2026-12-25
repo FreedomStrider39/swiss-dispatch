@@ -1807,13 +1807,11 @@ def _flight_status(now: datetime, record: dict) -> str:
             gs = 0.0
         if og in (True, 1, "1", "true", "True") and gs > 50:
             return "live"
-    if now < etd:
-        return "upcoming"
-    if now <= eta + timedelta(minutes=90):
-        return "live"
+    # A flight is only LIVE when the tracker / GSX / actuals detect it operating.
+    # Without live tracking it stays scheduled (upcoming) even after its filed ETD/ETA.
     if awaiting_deboarding:
         return "live"
-    return "completed"
+    return "upcoming"
 
 
 def _validate_aircraft_route(

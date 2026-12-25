@@ -3590,31 +3590,53 @@ function forecastDayLabel(dateStr, index = 0) {
 
 function homeWeatherInfoItems(w) {
   if (!w) return ['Weather unavailable'];
-  const items = [];
-  if (w.label) items.push(w.label);
-  (typeof weatherDetails === 'function' ? weatherDetails(w) : []).forEach((d) => {
-    if (d && d.k && d.v) items.push(`${d.k} ${d.v}`);
-  });
-  return items.length ? items : ['Current conditions'];
+  const windDir = w.wind_dir;
+  const windSpd = w.wind_speed_kt != null && Number.isFinite(Number(w.wind_speed_kt)) ? Math.round(Number(w.wind_speed_kt)) : null;
+  const windGust = w.wind_gust_kt != null && Number.isFinite(Number(w.wind_gust_kt)) ? Math.round(Number(w.wind_gust_kt)) : null;
+  const windTxt = windDir != null
+    ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}\u00b0` : String(windDir)} ${windSpd != null ? windSpd : 'N/A'} kt${windGust != null ? ` G${windGust}` : ''}`
+    : (windSpd === 0 || (windSpd == null && windGust == null) ? 'calm' : `${windSpd != null ? `${windSpd} kt` : 'N/A'}${windGust != null ? ` G${windGust}` : ''}`);
+  const visNum = Number(w.visibility_km);
+  const visTxt = w.visibility_km != null && Number.isFinite(visNum)
+    ? (visNum >= 9.95 && visNum <= 10.05 ? '10 km+' : `${weatherNumber(visNum)} km`)
+    : 'N/A';
+  const cloudTxt = (Array.isArray(w.clouds) ? w.clouds : []).slice(0, 3)
+    .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
+    .filter(Boolean).join(' \u00b7 ') || String(w.cloud_cover || 'N/A');
+  const items = [
+    `Wind ${windTxt}`,
+    `Visibility ${visTxt}`,
+    `QNH ${w.qnh_hpa != null ? `${Math.round(Number(w.qnh_hpa))} hPa` : 'N/A'}`,
+    `Humidity ${w.humidity_pct != null ? `${Math.round(Number(w.humidity_pct))}%` : 'N/A'}`,
+    `Clouds ${cloudTxt}`,
+  ];
+  if (w.dewpoint_c != null && Number.isFinite(Number(w.dewpoint_c))) {
+    items.push(`Dew point ${Math.round(Number(w.dewpoint_c))}\u00b0C`);
+  }
+  return items;
 }
 
-function startHomeWeatherInfo(items) {
+function startHomeWeatherInfoColumns(entries) {
   clearInterval(state.homeWeatherInfoTimer);
   state.homeWeatherInfoTimer = null;
-  const slot = $('#hw-info-slot');
-  if (!slot || !items.length) return;
-  let index = 0;
-  const paint = () => {
-    slot.innerHTML = `<span class="hw-info-item">${esc(items[index])}</span>`;
+  const slots = (entries || []).map((entry) => ({
+    id: entry.id,
+    items: Array.isArray(entry.items) ? entry.items : [],
+    index: 0,
+  })).filter((slot) => slot.id && slot.items.length);
+  if (!slots.length) return;
+  const paint = (slot) => {
+    const el = document.getElementById(slot.id);
+    if (el) el.innerHTML = `<span class="hw-info-item">${esc(slot.items[slot.index])}</span>`;
   };
-  paint();
-  if (items.length < 2) return;
+  slots.forEach(paint);
+  if (slots.every((slot) => slot.items.length < 2)) return;
   state.homeWeatherInfoTimer = setInterval(() => {
     if (document.hidden || state.activeTab !== 'home') return;
-    const liveSlot = $('#hw-info-slot');
-    if (!liveSlot) return;
-    index = (index + 1) % items.length;
-    liveSlot.innerHTML = `<span class="hw-info-item">${esc(items[index])}</span>`;
+    slots.forEach((slot) => {
+      slot.index = (slot.index + 1) % slot.items.length;
+      paint(slot);
+    });
   }, 2300);
 }
 
@@ -3633,89 +3655,126 @@ async function loadHomeWeather(force = false) {
   renderHomeWeather();
 }
 
-function renderHomeWeather() {
-  const host = $('#home-weather-card');
-  if (!host) return;
-  const tabs = $('#hw-city-tabs');
-  const idx = ((state.homeWeatherIndex % HOME_WEATHER_CITIES.length) + HOME_WEATHER_CITIES.length) % HOME_WEATHER_CITIES.length;
-  const city = HOME_WEATHER_CITIES[idx];
-  if (tabs) {
-    tabs.innerHTML = HOME_WEATHER_CITIES.map((c, i) =>
-      `<button type="button" class="hw-city-tab${i === idx ? ' active' : ''}" data-hw-city="${i}" role="tab" aria-selected="${i === idx ? 'true' : 'false'}">${esc(c.city)}</button>`).join('');
-  }
-  const data = state.metarData[city.code];
+function homeWeatherColumnHtml(city, data, mode) {
   const w = data && data.weather;
   const daily = (data && Array.isArray(data.daily))
     ? data.daily.filter((d) => d && d.condition && Number.isFinite(Date.parse(d.date || '')))
     : [];
-  const mode = state.homeWeatherMode === 'forecast' && daily.length ? 'forecast' : 'now';
+  const cat = String((data && data.flight_category) || (w && w.flight_category) || 'N/A').toUpperCase();
+  const colMode = mode === 'forecast' && daily.length ? 'forecast' : 'now';
+  const head = `<div class="hw-col-head">
+      <div><span class="hw-city">${esc(city.name)}</span><b class="mono">${esc(city.code)}</b></div>
+      ${colMode === 'forecast'
+        ? '<span class="hw-forecast-kicker">Next few days</span>'
+        : (cat && cat !== 'N/A' ? `<span class="hw-cat hw-cat-${esc(cat.toLowerCase())}">${esc(cat)}</span>` : '')}
+    </div>`;
+  if (!w && !daily.length) {
+    return `<article class="hw-col" data-city="${esc(city.code)}">${head}
+      <div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>
+    </article>`;
+  }
+  if (colMode === 'forecast') {
+    const first = daily[0] || {};
+    return `<article class="hw-col" data-city="${esc(city.code)}">
+      ${head}
+      <div class="hw-inner hw-forecast">
+        <span class="hw-icon" aria-hidden="true">${weatherIcon(first.condition || (w && w.condition) || 'unknown')}</span>
+        <div class="hw-copy">
+          <div class="hw-days">${daily.slice(0, 4).map((d, i) => `
+            <div class="hw-day">
+              <span class="hw-day-icon" aria-hidden="true">${weatherIcon(d.condition || 'unknown')}</span>
+              <span class="hw-day-name">${esc(forecastDayLabel(d.date, i))}</span>
+              <span class="hw-day-temps"><strong>${d.tmax_c != null ? `${Math.round(Number(d.tmax_c))}\u00b0` : '--'}</strong><i>${d.tmin_c != null ? `${Math.round(Number(d.tmin_c))}\u00b0` : '--'}</i></span>
+            </div>`).join('')}</div>
+        </div>
+      </div>
+      <p class="hw-line">${esc(homeWeatherLine(w || first, city.code))}</p>
+    </article>`;
+  }
+  if (!w) {
+    return `<article class="hw-col" data-city="${esc(city.code)}">${head}
+      <div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>
+    </article>`;
+  }
+  const temp = weatherNumber(w.temperature_c, 0);
+  const tempTxt = temp != null ? `${temp}\u00b0C` : 'N/A';
+  const infoItems = homeWeatherInfoItems(w);
+  return `<article class="hw-col" data-city="${esc(city.code)}">
+    ${head}
+    <div class="hw-inner">
+      <span class="hw-icon" aria-hidden="true">${weatherIcon(w.condition || 'unknown')}</span>
+      <div class="hw-copy">
+        <div class="hw-topline"><span class="hw-temp">${esc(tempTxt)}</span><span class="hw-cond">${esc(w.label || 'Current conditions')}</span></div>
+        <div class="hw-info-line" id="hw-info-slot-${esc(city.code)}" aria-live="polite"><span class="hw-info-item">${esc(infoItems[0] || '')}</span></div>
+      </div>
+    </div>
+    <p class="hw-line">${esc(homeWeatherLine(w, city.code))}</p>
+  </article>`;
+}
+
+function renderHomeWeather() {
+  const host = $('#home-weather-card');
+  if (!host) return;
+  const tabs = $('#hw-city-tabs');
+  if (tabs) tabs.innerHTML = '';
+  const columns = HOME_WEATHER_CITIES.map((city) => ({
+    city,
+    data: state.metarData[city.code] || null,
+  }));
+  const anyForecast = columns.some(({ data }) =>
+    Boolean(data && Array.isArray(data.daily) && data.daily.filter((d) => d && d.condition).length));
+  const mode = state.homeWeatherMode === 'forecast' && anyForecast ? 'forecast' : 'now';
   state.homeWeatherMode = mode;
 
-  const sig = [city.code, mode, data && data.observed_at || '', daily.map((d) => `${d.date}:${d.condition}:${d.tmax_c}:${d.tmin_c}`).join(','),
-    w ? `${w.condition}:${w.temperature_c}:${w.label}:${w.wind_speed_kt}:${w.visibility_km}:${w.qnh_hpa}:${w.humidity_pct}` : 'no-w'].join('|');
-  let infoItems = [];
+  const sig = [mode, ...columns.map(({ city, data }) => {
+    const w = data && data.weather;
+    const daily = (data && Array.isArray(data.daily)) ? data.daily : [];
+    return [city.code, data && data.observed_at || '',
+      daily.map((d) => `${d.date}:${d.condition}:${d.tmax_c}:${d.tmin_c}`).join(','),
+      w ? `${w.condition}:${w.temperature_c}:${w.label}:${w.wind_dir}:${w.wind_speed_kt}:${w.visibility_km}:${w.qnh_hpa}:${w.humidity_pct}:${w.dewpoint_c}` : 'no-w',
+      data && data.flight_category || ''].join('|');
+  })].join('||');
+
   if (host.dataset.hwSig !== sig) {
     host.dataset.hwSig = sig;
-    let html = '';
-    if (!w && !daily.length) {
-      html = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>`;
-    } else if (mode === 'forecast') {
-      const first = daily[0] || {};
-      html = `<div class="hw-inner hw-forecast" data-city="${esc(city.code)}">
-          <span class="hw-icon" aria-hidden="true">${weatherIcon(first.condition || (w && w.condition) || 'unknown')}</span>
-          <div class="hw-copy">
-            <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-forecast-kicker">Next few days</span></div>
-            <div class="hw-days">${daily.slice(0, 4).map((d, i) => `
-              <div class="hw-day">
-                <span class="hw-day-icon" aria-hidden="true">${weatherIcon(d.condition || 'unknown')}</span>
-                <span class="hw-day-name">${esc(forecastDayLabel(d.date, i))}</span>
-                <span class="hw-day-temps"><strong>${d.tmax_c != null ? `${Math.round(Number(d.tmax_c))}\u00b0` : '--'}</strong><i>${d.tmin_c != null ? `${Math.round(Number(d.tmin_c))}\u00b0` : '--'}</i></span>
-              </div>`).join('')}</div>
-          </div>
-        </div>
-        <p class="hw-line">${esc(homeWeatherLine(w || first, city.code))}</p>`;
-    } else if (w) {
-      const temp = weatherNumber(w.temperature_c, 0);
-      const tempTxt = temp != null ? `${temp}\u00b0C` : 'N/A';
-      infoItems = homeWeatherInfoItems(w);
-      html = `<div class="hw-inner" data-city="${esc(city.code)}">
-          <span class="hw-icon" aria-hidden="true">${weatherIcon(w.condition || 'unknown')}</span>
-          <div class="hw-copy">
-            <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-temp">${esc(tempTxt)}</span></div>
-            <div class="hw-info-line" id="hw-info-slot" aria-live="polite"><span class="hw-info-item">${esc(infoItems[0] || '')}</span></div>
-          </div>
-        </div>
-        <p class="hw-line">${esc(homeWeatherLine(w, city.code))}</p>`;
-    } else {
-      html = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>`;
+    host.innerHTML = `<div class="hw-columns">${columns.map(({ city, data }) => homeWeatherColumnHtml(city, data, mode)).join('')}</div>`;
+    const infoEntries = [];
+    if (mode === 'now') {
+      columns.forEach(({ city, data }) => {
+        const w = data && data.weather;
+        const daily = (data && Array.isArray(data.daily)) ? data.daily : [];
+        if (w && !daily.length) infoEntries.push({ id: `hw-info-slot-${city.code}`, items: homeWeatherInfoItems(w) });
+        else if (w) infoEntries.push({ id: `hw-info-slot-${city.code}`, items: homeWeatherInfoItems(w) });
+      });
     }
-    host.innerHTML = html;
-    if (mode === 'now' && infoItems.length) startHomeWeatherInfo(infoItems);
+    // Columns without forecast still show "now" while the other side switches to forecast.
+    columns.forEach(({ city, data }) => {
+      const w = data && data.weather;
+      const daily = (data && Array.isArray(data.daily)) ? data.daily.filter((d) => d && d.condition) : [];
+      const colMode = mode === 'forecast' && daily.length ? 'forecast' : 'now';
+      if (mode === 'forecast' && colMode === 'now' && w) {
+        infoEntries.push({ id: `hw-info-slot-${city.code}`, items: homeWeatherInfoItems(w) });
+      }
+    });
+    if (infoEntries.length) startHomeWeatherInfoColumns(infoEntries);
     else {
       clearInterval(state.homeWeatherInfoTimer);
       state.homeWeatherInfoTimer = null;
     }
   }
 
-  const key = `${city.code}|${mode}`;
+  const key = `${mode}|${anyForecast ? '1' : '0'}`;
   if (state.homeWeatherTimerKey !== key) {
     clearTimeout(state.homeWeatherTimer);
     state.homeWeatherTimer = null;
     state.homeWeatherTimerKey = key;
+    if (!anyForecast) return;
     const delay = mode === 'forecast' ? 6500 : 5200;
     state.homeWeatherTimer = setTimeout(() => {
       state.homeWeatherTimer = null;
       state.homeWeatherTimerKey = '';
       if (document.hidden || state.activeTab !== 'home') return;
-      const curCity = HOME_WEATHER_CITIES[state.homeWeatherIndex] || HOME_WEATHER_CITIES[0];
-      const curData = state.metarData[curCity.code];
-      const hasForecast = Boolean(curData && Array.isArray(curData.daily) && curData.daily.length);
-      if (state.homeWeatherMode === 'now' && hasForecast) {
-        state.homeWeatherMode = 'forecast';
-      } else {
-        state.homeWeatherMode = 'now';
-        state.homeWeatherIndex = (state.homeWeatherIndex + 1) % HOME_WEATHER_CITIES.length;
-      }
+      state.homeWeatherMode = state.homeWeatherMode === 'now' ? 'forecast' : 'now';
       renderHomeWeather();
     }, delay);
   }
