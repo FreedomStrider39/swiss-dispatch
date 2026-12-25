@@ -1824,6 +1824,9 @@
     return `
       <section class="welcome-hero" aria-label="Welcome">
         <div class="hero-photo" aria-hidden="true"></div>
+        <video class="hero-bg-video" autoplay muted loop playsinline preload="metadata" poster="../assets/hero.jpg" aria-hidden="true">
+          <source src="../assets/welcome-hero.mp4" type="video/mp4" />
+        </video>
         <div class="hero-shade" aria-hidden="true"></div>
         <div class="hero-content">
           <div class="hero-slides" id="hero-slides">

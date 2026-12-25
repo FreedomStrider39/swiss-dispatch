@@ -2716,8 +2716,8 @@ body { padding-bottom: 50px; }
 }
 .hero-video.is-ready { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
+  /* Still show the welcome video; only stop the image Ken Burns animation. */
   .hero::before { animation: none; }
-  .hero-video { display: none; }
 }
 .hero::after {
   content: "";
@@ -7586,3 +7586,10 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .fleet-map canvas.leaflet-tile,
 .mf-route-map canvas.leaflet-tile { filter: brightness(1.18) contrast(1.04) saturate(1.05); }
 .map-tz-label span { color: rgba(225,235,245,0.62); }
+
+
+/* Reliable video background: decode with <video>, paint frames to a 2D canvas so
+   WebView2 / Chromium video overlay issues cannot hide the welcome video. */
+.hero-video { opacity: 0 !important; pointer-events: none; }
+.hero-video-canvas { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.2s ease; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.98) 0%, #000 68%, rgba(0, 0, 0, 0.55) 88%, transparent 100%); mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.98) 0%, #000 68%, rgba(0, 0, 0, 0.55) 88%, transparent 100%); }
+.hero-video-canvas.is-ready { opacity: 1; }

@@ -3322,38 +3322,114 @@ const HOME_WEATHER_CITIES = [
   { code: 'LSGG', iata: 'GVA', city: 'Geneva', name: 'Geneva Airport' },
 ];
 
+const HOME_WEATHER_LINE_SETS = {
+  snow_cold: [
+    'Snowy and cold today \u2014 a perfect excuse for a hot chocolate while the runway lights glow.',
+    'Snow is falling and the air is crisp \u2014 wrap up warm and enjoy the winter wonderland.',
+    'Cold and snowy \u2014 take it slow on the roads and keep a warm drink close by.',
+  ],
+  snow_mild: [
+    'Snow is falling \u2014 take it slow, stay warm and enjoy the winter view.',
+    'Light snow in the air \u2014 a beautiful day to watch the flakes drift past the window.',
+  ],
+  storm: [
+    'Thunderstorms around \u2014 stay safe, keep dry and watch the storm roll by.',
+    'Stormy skies today \u2014 maybe wait it out with a hot drink before heading out.',
+    'Thunder is rumbling nearby \u2014 stay indoors if you can and enjoy the show from the window.',
+  ],
+  rain_cold: [
+    'Rainy and chilly \u2014 grab a warm coat and a cup of tea before heading out.',
+    'Cold rain outside \u2014 perfect weather for a blanket, a book and something warm to drink.',
+    'Wet and cool today \u2014 take an umbrella and give yourself extra time on the way to the airport.',
+  ],
+  rain_mild: [
+    'Rain is moving through \u2014 take an umbrella and enjoy the sound of it on the windows.',
+    'A little rain never stopped a good flight \u2014 keep dry and enjoy the fresh air.',
+    'Showers on and off today \u2014 pack a light rain jacket just in case.',
+  ],
+  mist: [
+    'Misty and calm \u2014 visibility is low, so take your time and travel safely.',
+    'Foggy start to the day \u2014 drive carefully and let the world wake up slowly.',
+    'Soft mist in the air \u2014 a quiet, mysterious kind of morning.',
+  ],
+  freezing: [
+    'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.',
+    'Brr \u2014 it is properly freezing out there. Hat, scarf and a hot drink are essential!',
+    'Very cold today \u2014 layer up and treat yourself to a warm drink before the flight.',
+  ],
+  cold: [
+    'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.',
+    'Cold weather today! A warm scarf and a cup of hot chocolate sound like a great idea.',
+    'Chilly and crisp \u2014 perfect weather for a hot drink and a cozy jacket.',
+  ],
+  chilly: [
+    'Chilly out there \u2014 a warm jacket and a hot drink before the flight are a good idea.',
+    'A bit chilly today \u2014 grab a sweater and enjoy the crisp fresh air.',
+    'Cool morning \u2014 a light jacket will keep you comfortable while you travel.',
+  ],
+  cool: [
+    'Cool and crisp \u2014 perfect flying weather with a light jacket.',
+    'Fresh and cool today \u2014 great conditions for a smooth climb into clear skies.',
+    'A crisp, cool day \u2014 the kind of weather that makes flying feel wonderful.',
+  ],
+  mild: [
+    'Mild and pleasant today \u2014 ideal conditions for a smooth flight.',
+    'Lovely mild weather today \u2014 perfect for a walk on the apron before departure.',
+    'Comfortable temperatures and calm skies \u2014 a great day to travel.',
+  ],
+  warm: [
+    'Warm and sunny \u2014 bring some water and enjoy the clear skies.',
+    'Warm sunshine today \u2014 stay hydrated and enjoy the bright blue sky.',
+    'A beautifully warm day \u2014 grab a cold drink and take in the view.',
+  ],
+  hot: [
+    'Hot day! Stay hydrated and keep cool before heading to the airport.',
+    'It is scorching today \u2014 plenty of water, shade and maybe an ice cream before the flight.',
+    'Very hot outside \u2014 take it easy and stay cool until departure.',
+  ],
+  clear: [
+    'Clear skies today \u2014 a gorgeous day for flying.',
+    'Blue skies all the way \u2014 visibility is fantastic and the views will be stunning.',
+    'Not a cloud in sight \u2014 enjoy a beautiful day in the air.',
+  ],
+  cloudy: [
+    'Soft clouds overhead \u2014 calm skies and a great day to be in the air.',
+    'Partly cloudy skies today \u2014 smooth conditions and pleasant temperatures for flying.',
+    'A blanket of clouds overhead \u2014 cozy weather and a calm day ahead.',
+  ],
+  default: [
+    'A lovely day to be in the air.',
+    'Blue skies and smooth flying ahead.',
+    'The sky is waiting \u2014 enjoy your flight.',
+  ],
+};
+
 function homeWeatherLine(w) {
   if (!w) return 'The sky is waiting \u2014 have a great flight.';
+  const pick = (key) => {
+    const list = HOME_WEATHER_LINE_SETS[key] || HOME_WEATHER_LINE_SETS.default;
+    return list[Math.floor(Math.random() * list.length)];
+  };
   const temp = Number(w.temperature_c);
   const cond = String(w.condition || '').toLowerCase();
   const label = String(w.label || '').toLowerCase();
   const wet = ['rain', 'drizzle', 'thunderstorm', 'snow'].includes(cond);
-  if (cond === 'snow') {
-    return temp <= 0
-      ? 'Snowy and cold today \u2014 a perfect excuse for a hot chocolate while the runway lights glow.'
-      : 'Snow is falling \u2014 take it slow, stay warm and enjoy the winter view.';
-  }
-  if (cond === 'thunderstorm') return 'Thunderstorms around \u2014 stay safe, keep dry and watch the storm roll by.';
-  if (wet) {
-    return temp <= 10
-      ? 'Rainy and chilly \u2014 grab a warm coat and a cup of tea before heading out.'
-      : 'Rain is moving through \u2014 take an umbrella and enjoy the sound of it on the windows.';
-  }
-  if (cond === 'fog' || cond === 'mist' || cond === 'haze') {
-    return 'Misty and calm \u2014 visibility is low, so take your time and travel safely.';
-  }
+  if (cond === 'snow') return pick(temp <= 0 ? 'snow_cold' : 'snow_mild');
+  if (cond === 'thunderstorm') return pick('storm');
+  if (wet) return pick(temp <= 10 ? 'rain_cold' : 'rain_mild');
+  if (cond === 'fog' || cond === 'mist' || cond === 'haze') return pick('mist');
   if (Number.isFinite(temp)) {
-    if (temp <= -5) return 'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.';
-    if (temp <= 0) return 'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.';
-    if (temp <= 7) return 'Chilly out there \u2014 a warm jacket and a hot drink before the flight are a good idea.';
-    if (temp <= 14) return 'Cool and crisp \u2014 perfect flying weather with a light jacket.';
-    if (temp <= 22) return 'Mild and pleasant today \u2014 ideal conditions for a smooth flight.';
-    if (temp <= 29) return 'Warm and sunny \u2014 bring some water and enjoy the clear skies.';
-    return 'Hot day! Stay hydrated and keep cool before heading to the airport.';
+    if (temp <= -5) return pick('freezing');
+    if (temp <= 0) return pick('cold');
+    if (temp <= 7) return pick('chilly');
+    if (temp <= 14) return pick('cool');
+    if (temp <= 22) return pick('mild');
+    if (temp <= 29) return pick('warm');
+    return pick('hot');
   }
-  if (cond === 'clear') return 'Clear skies today \u2014 a gorgeous day for flying.';
-  if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return 'Soft clouds overhead \u2014 calm skies and a great day to be in the air.';
-  return label ? `Today looks ${label} \u2014 enjoy the view from the cockpit.` : 'A lovely day to be in the air.';
+  if (cond === 'clear') return pick('clear');
+  if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return pick('cloudy');
+  return label ? `Today looks ${label} \u2014 enjoy the view from the cockpit.` : pick('default');
 }
 
 async function loadHomeWeather(force = false) {
@@ -12998,8 +13074,8 @@ function ensureFlightMap() {
     maxBoundsViscosity: 1.0,
     minZoom: 1,
     maxZoom: 16,
-    center: [26, 6],
-    zoom: 2,
+    center: [47.46, 8.55],
+    zoom: 5,
     zoomSnap: 1,
     zoomDelta: 1,
     wheelPxPerZoomLevel: 120,
@@ -13299,11 +13375,8 @@ function drawWelcomeRoutesMap() {
       }).addTo(LIVE_MAP.markersLayer);
       bindAirportTooltip(marker, info);
     });
-    if (points.length) {
-      const bounds = L.latLngBounds(points);
-      const same = Math.abs(bounds.getNorth() - bounds.getSouth()) < 0.2 && Math.abs(bounds.getEast() - bounds.getWest()) < 0.2;
-      try { if (same) map.setView(points[0], 5, { animate: false }); else if (map.getZoom() < 2 || LIVE_MAP.welcomeFitted !== sig) map.fitBounds(bounds.pad(0.16), { maxZoom: 4, animate: false }); } catch { /* ignore */ }
-    }
+    // Keep the default view focused on Zurich/Switzerland. Users can zoom out to
+    // see the full destination network; we do not auto-fit to all routes on load.
   }
   drawWelcomeTimezoneGrid(map);
 }
@@ -14274,19 +14347,69 @@ function liveMapPick(id, { center = false } = {}) {
 function initWelcomeVideo() {
   const video = document.getElementById('hero-video');
   if (!video) return;
+  let started = false;
+  const host = video.parentElement;
+  let canvas = document.getElementById('hero-video-canvas');
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.id = 'hero-video-canvas';
+    canvas.className = 'hero-video-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    video.insertAdjacentElement('afterend', canvas);
+  }
+  const ctx = canvas.getContext('2d');
+  let raf = 0;
+  const paint = () => {
+    try {
+      if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+        const vw = video.videoWidth, vh = video.videoHeight;
+        // Cover the hero box without stretching the frame.
+        const boxW = host?.clientWidth || 1200, boxH = host?.clientHeight || 700;
+        const scale = Math.max(boxW / vw, boxH / vh);
+        const sw = Math.min(vw, boxW / scale);
+        const sh = Math.min(vh, boxH / scale);
+        const sx = (vw - sw) / 2;
+        const sy = (vh - sh) * 0.42;
+        const cw = 1280, ch = 720;
+        if (canvas.width !== cw) canvas.width = cw;
+        if (canvas.height !== ch) canvas.height = ch;
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
+        if (video.currentTime > 0.02) canvas.classList.add('is-ready');
+      }
+    } catch { /* ignore */ }
+    if (!video.paused && !video.ended) raf = requestAnimationFrame(paint);
+  };
+  const show = () => {
+    try { canvas.classList.add('is-ready'); } catch { /* ignore */ }
+    if (!raf) raf = requestAnimationFrame(paint);
+  };
+  const hide = () => { try { canvas.classList.remove('is-ready'); } catch { /* ignore */ } };
+  const start = (url) => {
+    if (!url || started) return;
+    started = true;
+    video.addEventListener('loadeddata', show);
+    video.addEventListener('canplay', show);
+    video.addEventListener('playing', show);
+    video.addEventListener('timeupdate', () => { if (video.currentTime > 0.02) show(); });
+    video.addEventListener('error', hide, true);
+    video.muted = true;
+    video.defaultMuted = true;
+    video.volume = 0;
+    video.playsInline = true;
+    video.src = url;
+    try { video.load(); } catch { /* ignore */ }
+    let p = null;
+    try { p = video.play(); } catch { /* ignore */ }
+    if (p && typeof p.then === 'function') p.then(show).catch(() => { /* keep image fallback until canplay */ });
+    setTimeout(() => { try { if (video.readyState >= 2) show(); } catch { /* ignore */ } }, 900);
+  };
   const url = String(state.meta?.welcome_video_url || '').trim();
-  if (!url) return;  // no video asset present: animated hero image fallback stays active
-  const show = () => { try { video.classList.add('is-ready'); } catch { /* ignore */ } };
-  const hide = () => { try { video.classList.remove('is-ready'); } catch { /* ignore */ } };
-  video.addEventListener('loadeddata', show);
-  video.addEventListener('canplay', show);
-  video.addEventListener('error', hide, true);
-  video.muted = true;
-  video.defaultMuted = true;
-  video.volume = 0;
-  video.playsInline = true;
-  video.src = url;
-  try { video.load(); const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ }
+  if (url) { start(url); return; }
+  // Re-check metadata once in case the boot meta was cached from an older server build.
+  api('/api/meta', { timeout: 8000 }).then((meta) => {
+    const fresh = String(meta?.welcome_video_url || '').trim();
+    if (fresh) { try { state.meta = { ...(state.meta || {}), ...meta }; } catch { /* ignore */ } start(fresh); }
+  }).catch(() => {});
 }
 
 function initLiveMap() {

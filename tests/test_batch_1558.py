@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1587" in html
+    assert "/static/style.css?v=1588" in html
     assert "var(--red)" not in seg
 
 
@@ -819,6 +819,7 @@ def test_next_update_home_weather_section_clean_and_fades():
     css = Path("app/static/style.css").read_text(encoding="utf-8")
     assert 'id="home-weather-card"' in html and 'id="hw-city-tabs"' in html
     assert "homeWeatherLine" in js and "Cold weather today! Make sure to grab a cup of hot chocolate" in js
+    assert "HOME_WEATHER_LINE_SETS" in js and "rain_cold" in js and "freezing" in js and "snow_mild" in js
     assert "HOME_WEATHER_CITIES" in js and "LSZH" in js and "LSGG" in js
     assert "setInterval" in js and "renderHomeWeather" in js
     assert "hwFadeIn" in css and ".home-weather {" in css
@@ -920,3 +921,12 @@ def test_pc_flights_dropdown_tracker_pill_and_welcome_map_refinements():
     assert "function welcomeRouteArc" in js and "welcomeRouteArc(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64)" in js
     assert "const ctrlLat = (lat1 + lat2) / 2 + py * lift;" in js
     assert "interactive: true" in js.split("function drawWelcomeRoutesMap")[1][:2000]
+
+
+def test_phone_welcome_hero_uses_muted_video():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    assert 'class="hero-bg-video" autoplay muted loop playsinline' in js
+    assert '../assets/welcome-hero.mp4' in js
+    assert ".welcome-hero .hero-bg-video" in css and "object-fit: cover" in css
+    assert Path("docs/assets/welcome-hero.mp4").exists()
