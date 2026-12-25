@@ -7614,3 +7614,7 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   .hero-location strong { font-size: 24px; }
   .hero-loc-sub { font-size: 14px; }
 }
+
+
+/* When the video is actually playing, remove the fallback image behind it completely. */
+.hero.hero-video-active::before { background-image: none !important; animation: none !important; }

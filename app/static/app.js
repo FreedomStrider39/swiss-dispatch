@@ -637,6 +637,7 @@ function setTab(tab, { push = true } = {}) {
   if (tab !== 'home') destroyHomeFlightMap();
   if (tab !== 'myflight') destroyMyFlightRouteMap();
   if (tab !== 'fleet') destroyFleetMap();
+  try { window.dispatchEvent(new Event('lx-tab-change')); } catch { /* ignore */ }
   if (tab === 'home') {
     renderHome();
     refreshLiveMapAfterFlights();
@@ -14348,6 +14349,8 @@ function initWelcomeVideo() {
   const video = document.getElementById('hero-video');
   if (!video) return;
   let started = false;
+  let heroVisible = true;
+  let raf = 0;
   const host = video.parentElement;
   let canvas = document.getElementById('hero-video-canvas');
   if (!canvas) {
@@ -14358,8 +14361,23 @@ function initWelcomeVideo() {
     video.insertAdjacentElement('afterend', canvas);
   }
   const ctx = canvas.getContext('2d');
-  let raf = 0;
+  let windowFocused = true;
+  const syncPlayback = () => {
+    if (!started) return;
+    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home';
+    try {
+      if (shouldPlay) {
+        if (video.paused) {
+          const p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      } else if (!video.paused) {
+        video.pause();
+      }
+    } catch { /* ignore */ }
+  };
   const paint = () => {
+    raf = 0;
     try {
       if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
         const vw = video.videoWidth, vh = video.videoHeight;
@@ -14374,16 +14392,40 @@ function initWelcomeVideo() {
         if (canvas.width !== cw) canvas.width = cw;
         if (canvas.height !== ch) canvas.height = ch;
         ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
-        if (video.currentTime > 0.02) canvas.classList.add('is-ready');
+        if (video.currentTime > 0.02) {
+          canvas.classList.add('is-ready');
+          host?.classList.add('hero-video-active');
+        }
       }
     } catch { /* ignore */ }
     if (!video.paused && !video.ended) raf = requestAnimationFrame(paint);
   };
   const show = () => {
-    try { canvas.classList.add('is-ready'); } catch { /* ignore */ }
+    try { canvas.classList.add('is-ready'); host?.classList.add('hero-video-active'); } catch { /* ignore */ }
     if (!raf) raf = requestAnimationFrame(paint);
   };
-  const hide = () => { try { canvas.classList.remove('is-ready'); } catch { /* ignore */ } };
+  const hide = () => {
+    try { canvas.classList.remove('is-ready'); host?.classList.remove('hero-video-active'); } catch { /* ignore */ }
+  };
+  video.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(paint); });
+  video.addEventListener('pause', () => { /* rAF loop stops on next frame */ });
+  if ('IntersectionObserver' in window && host) {
+    try {
+      const io = new IntersectionObserver((entries) => {
+        const e = entries[0];
+        heroVisible = Boolean(e && e.isIntersecting && e.intersectionRatio >= 0.08);
+        syncPlayback();
+      }, { threshold: [0, 0.08, 0.25, 0.5] });
+      io.observe(host);
+    } catch { /* ignore */ }
+  }
+  document.addEventListener('visibilitychange', syncPlayback);
+  window.addEventListener('focus', () => { windowFocused = true; syncPlayback(); });
+  window.addEventListener('blur', () => { windowFocused = false; syncPlayback(); });
+  window.addEventListener('lx-tab-change', syncPlayback);
+  window.addEventListener('pagehide', () => { try { video.pause(); } catch { /* ignore */ } });
+  window.addEventListener('pageshow', syncPlayback);
+
   const start = (url) => {
     if (!url || started) return;
     started = true;
@@ -14398,9 +14440,8 @@ function initWelcomeVideo() {
     video.playsInline = true;
     video.src = url;
     try { video.load(); } catch { /* ignore */ }
-    let p = null;
-    try { p = video.play(); } catch { /* ignore */ }
-    if (p && typeof p.then === 'function') p.then(show).catch(() => { /* keep image fallback until canplay */ });
+    if (video.readyState >= 2) show();
+    syncPlayback();
     setTimeout(() => { try { if (video.readyState >= 2) show(); } catch { /* ignore */ } }, 900);
   };
   const url = String(state.meta?.welcome_video_url || '').trim();
