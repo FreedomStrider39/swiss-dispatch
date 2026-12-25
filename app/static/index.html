@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1592" />
+  <link rel="stylesheet" href="/static/style.css?v=1594" />
 </head>
 <body>
   <header class="topbar">
@@ -467,6 +467,37 @@
     </div>
   </div>
 
+  <div id="welcome-route-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="welcome-route-title">
+    <div class="modal-card welcome-route-card">
+      <header class="modal-head">
+        <div>
+          <span class="page-eyebrow">Route history</span>
+          <h2 id="welcome-route-title">Route</h2>
+          <p id="welcome-route-sub" class="muted small"></p>
+        </div>
+        <button type="button" class="btn ghost icon-btn" id="welcome-route-close" aria-label="Close route flights">&times;</button>
+      </header>
+      <div id="welcome-route-list" class="welcome-route-list"></div>
+    </div>
+  </div>
+
+  <div id="early-turn-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="early-turn-title">
+    <div class="modal-card early-turn-card">
+      <header class="modal-head">
+        <div>
+          <span class="page-eyebrow">Flight plan</span>
+          <h2 id="early-turn-title">Turnaround too short</h2>
+        </div>
+        <button type="button" class="btn ghost icon-btn" id="early-turn-close" aria-label="Close">&times;</button>
+      </header>
+      <div id="early-turn-body" class="early-turn-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="early-turn-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="early-turn-confirm">Yes, file anyway</button>
+      </div>
+    </div>
+  </div>
+
   <div id="gate-suggest-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gate-suggest-title">
     <div class="modal-card gate-suggest-card">
       <header class="modal-head">
@@ -737,6 +768,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1592"></script>
+  <script src="/static/app.js?v=1594"></script>
 </body>
 </html>

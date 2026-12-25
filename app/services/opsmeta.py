@@ -18,7 +18,8 @@ TURN_KEY = "_turn_min"
 CANCELLED_KEY = "_cancelled"
 FULL_STOP_KEY = "_full_stop"
 TURNAROUND_KEY = "_turnaround"
-SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY)
+EARLY_TURN_KEY = "_early_turn"
+SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY)
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
 
 
@@ -95,6 +96,21 @@ def is_full_stop(params) -> bool:
 def is_turnaround_planned(params) -> bool:
     data = parse_params(params)
     return str(data.get(TURNAROUND_KEY) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_early_turn_override(params) -> bool:
+    """Pilot confirmed a fast departure below the normal minimum turnaround."""
+    data = parse_params(params)
+    return str(data.get(EARLY_TURN_KEY) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def params_with_early_turn(params, allow: bool) -> dict:
+    out = parse_params(params)
+    if allow:
+        out[EARLY_TURN_KEY] = "1"
+    else:
+        out.pop(EARLY_TURN_KEY, None)
+    return out
 
 
 def params_with_turnaround_choice(params, *, full_stop: bool | None = None, turnaround: bool | None = None) -> dict:

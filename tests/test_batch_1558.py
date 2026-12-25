@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1592" in html
+    assert "/static/style.css?v=1594" in html
     assert "var(--red)" not in seg
 
 
@@ -839,7 +839,8 @@ def test_next_update_welcome_destination_map_and_myflight_route_only():
     for needle in ["welcomeRouteData", "WELCOME_BASES", "welcomeRouteArc", "#e60005", "drawWelcomeTimezoneGrid", "welcomeRouteTooltipHtml", "data-welcome-flight"]:
         assert needle in js, needle
     assert "drawWelcomeCityWeather" not in js and "ensureWelcomeCityWeather" not in js
-    assert "#f2f6fb" in js and "#ff2d2d" in js and "airport-tip" in js
+    assert "#cfd4da" in js and "#E60005" in js and "airport-tip" in js
+    assert "showTimezones: false" in js
     assert "welcome-map-side" not in html and "function renderWelcomeMapSide" not in js
     assert "airport-map-tip" in js and "airport-map-name" in js and "airport-map-codes" in js and "airport-map-icon" in js
     assert "mapAirportWeatherBody" not in js and "apt-wx-cycle" not in js
@@ -919,8 +920,14 @@ def test_pc_flights_dropdown_tracker_pill_and_welcome_map_refinements():
     assert 'id="chain-status-select"' in js and "ev.target.id === 'chain-status-select'" in js
     assert "tracker-pill-logo" in js and "tracker-elevatex.png" in js and "tracker-volanta.png" in js
     assert Path("app/static/tracker-elevatex.png").exists() and Path("app/static/tracker-volanta.png").exists()
-    assert ".welcome-route-tip" in css and ".wrt-flight" in css
-    assert "welcomeRouteTooltipHtml" in js and "bindTooltip(welcomeRouteTooltipHtml(r)" in js
+    assert ".welcome-route-card" in css and ".wrt-flight" in css
+    assert "welcomeRouteTooltipHtml" in js and "bindTooltip(welcomeRouteTooltipHtml(r)" not in js
+    assert 'id="welcome-route-modal"' in html and "openWelcomeRouteModal(r)" in js
+    # Hovering a route shows the ElevateX-style route card and turns that line red.
+    assert "function welcomeRouteHoverHtml" in js and "bindTooltip(welcomeRouteHoverHtml(r)" in js
+    assert "welcome-route-hover-tip" in js and ".wrh {" in css and ".wrh-stats" in css
+    assert "color: '#ff2d2d'" in js and "line.on('mouseover'" in js and "line.on('mouseout'" in js
+    assert "Click to show these flights" in js and "toLocaleString('en-US')" in js
     assert "function welcomeRouteArc" in js and "welcomeRouteArc(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64)" in js
     assert "const ctrlLat = (lat1 + lat2) / 2 + py * lift;" in js
     assert "interactive: true" in js.split("function drawWelcomeRoutesMap")[1][:2000]
@@ -1053,3 +1060,89 @@ def test_v0165_phone_brand_review_sections_pills_and_thin_bottom_bar():
     btn_seg = css.split(".nav-btn { display: flex;")[1].split("}")[0]
     assert "padding: 4px 4px 3px" in btn_seg
     assert ".nav-btn svg { width: 19px; height: 19px;" in css
+
+def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    mobile_css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    py = Path("app/services/metar.py").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+
+    # Fleet / airframe photos are shown whole (never cropped) inside their strips.
+    fleet_thumb = css.split(".fleet-row > .fleet-thumb img {")[1].split("}")[0]
+    assert "object-fit: contain" in fleet_thumb and "object-fit: cover" not in fleet_thumb
+    airframe_photo = css.split(".airframe-photo img {")[1].split("}")[0]
+    assert "object-fit: contain" in airframe_photo
+
+    # Welcome map uses neutral ElevateX-style arcs + SWISS red dots + matching map tone.
+    map = js.split("function drawWelcomeRoutesMap")[1].split("function drawWelcomeTimezoneGrid")[0]
+    assert "color: '#cfd4da'" in map and "fillColor: '#B40004'" in map
+    assert "showTimezones: false" in js and "'#1e1e1e'" in js
+    assert "#live-map { background: #1e1e1e !important; }" in css
+    assert "#live-map canvas.leaflet-tile" in css and "filter: none !important" in css
+
+    # Backend forecast: Open-Meteo daily forecast added to METAR + mobile snapshot.
+    assert "FORECAST_URL" in py and "api.open-meteo.com" in py
+    assert "async def fetch_daily_forecast" in py and '"daily": daily' in py
+    assert "temperature_2m_max" in py and "weather_code" in py
+    assert '"daily": data.get("daily")' in mobile_py
+
+    # PC welcome weather: one fading info line under temp, cozy sentence at bottom,
+    # current -> forecast -> next city cycling with slide-up.
+    pc_weather = js.split("function renderHomeWeather() {")[1].split("function renderHome() {")[0]
+    assert "hw-info-line" in pc_weather and "hw-info-slot" in pc_weather
+    assert 'class="hw-line"' in pc_weather and "homeWeatherLine(w, city.code)" in pc_weather
+    assert "hw-days" in pc_weather and "forecastDayLabel" in pc_weather
+    assert "state.homeWeatherMode = 'forecast'" in pc_weather
+    assert "hwSlideUp" in css and "hwInfoUp" in css and ".hw-days {" in css
+
+    # Phone weather: temperature kept, one fading info line, cozy sentence, forecast slide-up.
+    mob_weather = mobile_js.split("function weatherPaneHtml(s, idx, mode = 'now') {")[1].split("function nextUpCardHtml")[0]
+    assert "wx-info-line" in mob_weather and "wx-mobile-cozy" in mob_weather
+    assert "wx-mobile-days" in mob_weather and "wxForecastDayLabel" in mob_weather
+    assert "homeWeatherLine(" in mobile_js and "wx-slide-up" in mobile_js
+    assert "state.weatherMode === 'now' && daily.length" in mobile_js
+    assert ".wx-info-line" in mobile_css and ".wx-mobile-cozy" in mobile_css
+    assert ".wx-mobile-days {" in mobile_css and "wxSlideUp" in mobile_css
+    assert "wx-mobile-grid" not in mob_weather and "wx-mobile-clouds" not in mob_weather
+
+def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    py_chain = Path("app/services/chain.py").read_text(encoding="utf-8")
+    py_flights = Path("app/services/flights.py").read_text(encoding="utf-8")
+    py_ops = Path("app/services/opsmeta.py").read_text(encoding="utf-8")
+
+    # Timeline: every flight starts at the release / OFP review milestone; no turnaround step.
+    seg = js.split("function timelineItems")[1].split("function renderTimelineCard")[0]
+    assert "TURNAROUND" not in seg and "Turnaround starts" not in seg
+    assert "const ofpItem = items.find((item) => item.code === 'OFP');" in seg
+    assert "item.code === 'OFP' || item.atMs >= ofpItem.atMs" in seg
+    # The next flight has no turnaround planned at all until the previous flight is live.
+    assert "if basis == \"planned\":\n        return None" in py_chain
+    assert '"turn_pending_from": turn_pending_from' in py_flights
+    assert "No turnaround planned yet for" in js and "turn_pending_from" in js
+
+    # Early turnaround warning modal + confirmation flow (manual and imported filing).
+    assert 'id="early-turn-modal"' in html and "Turnaround too short" in html
+    assert "function earlyTurnaroundCheck" in js and "function showEarlyTurnaroundConfirm" in js
+    assert "resolveEarlyTurnaround(true)" in js and "resolveEarlyTurnaround(false)" in js
+    assert "earlyTurnaround = await showEarlyTurnaroundConfirm(earlyCheck)" in js
+    assert "payload.early_turnaround = true" in js
+    assert "early_turnaround: true" in js  # imported filing path
+    assert ".early-turn-card" in css and ".early-turn-grid" in css
+    assert 'id="early-turn-confirm"' in html and "Yes, file anyway" in html
+
+    # Backend override flag + no planned-ETA coordination before previous flight is live.
+    assert "EARLY_TURN_KEY" in py_ops and "is_early_turn_override" in py_ops
+    assert "is_early_turn_override(flight.get(\"simbrief_params_json\"))" in py_chain
+    assert "_basis != \"planned\"" in py_chain
+    assert "early_turnaround" in Path("app/main.py").read_text(encoding="utf-8")
+    assert '"early_turnaround": opsmeta.is_early_turn_override(simbrief_params)' in py_flights
+    # Timing fallback: turnaround delay stays ON TIME while previous has only planned basis.
+    assert 'basis == "turnaround" and delay > 0' in py_flights
+    assert 'chain.in_block(conn, prev, now or now_utc())[1] == "planned"' in py_flights
+    # Turnaround card shows the authorized fast departure.
+    assert 'turn.early_turnaround' in js and 'Fast departure <b>authorized</b>' in js

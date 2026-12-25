@@ -124,6 +124,8 @@ class FlightIn(BaseModel):
     simbrief_params: dict | None = None
     dep_gate: str | None = None
     arr_gate: str | None = None
+    # Pilot confirmed a fast departure below the normal minimum turnaround.
+    early_turnaround: bool | None = None
 
 
 class FlightPatch(BaseModel):
@@ -151,6 +153,7 @@ class FlightPatch(BaseModel):
     turnaround: bool | None = None
     # Soft cancel: the flight stays on file (shown in red) but leaves the aircraft's chain.
     cancelled: bool | None = None
+    early_turnaround: bool | None = None
 
 
 class SettingsPatch(BaseModel):

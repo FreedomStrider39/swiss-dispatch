@@ -352,23 +352,22 @@ def test_airframe_min_gap_change_recalculates_chain_and_delete_is_blocked():
         # First flight LSZH -> LSGG (both SWISS home bases, so the LSGG turn uses the base gap).
         first = _file(client, "HB-IJL", "LX1022", "06:30", 70, dest="LSGG")
         second = _file(client, "HB-IJL", "LX1023", "08:00", 70, origin="LSGG", dest="LSZH")
-        # 06:30 local = 04:30Z, lands 05:40Z; +45 min => 06:25Z coordinated push,
-        # even though LX1023 was filed for 08:00 local (06:00Z) => delayed 25 min.
+        # First flight has not flown yet, so LX1023 stays at its filed 06:00Z push.
         assert first["etd_utc"] == "2027-06-15T04:30:00Z"
         assert second["filed_etd_utc"] == "2027-06-15T06:00:00Z"
-        assert second["etd_utc"] == "2027-06-15T06:25:00Z"
-        assert second["timing"]["code"] == "delayed"
+        assert second["etd_utc"] == "2027-06-15T06:00:00Z"
+        assert second["coordinated"] is False
+        assert second["timing"]["code"] == "on_time"
 
         patched = client.patch("/api/aircraft/HB-IJL", json={"min_turn": 30})
         assert patched.status_code == 200, patched.text
-        shifts = patched.json()["shifts"]
-        assert len(shifts) == 1
-        assert shifts[0]["flight_number"] == "LX1023"
-        assert shifts[0]["new_etd_utc"] == "2027-06-15T06:10:00Z"
+        assert patched.json()["shifts"] == []
 
         flights = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
         lx1023 = next(f for f in flights if f["flight_number"] == "LX1023")
-        assert lx1023["etd_utc"] == "2027-06-15T06:10:00Z"
+        assert lx1023["etd_utc"] == "2027-06-15T06:00:00Z"
+        assert lx1023["turn"] is None
+        assert lx1023["turn_pending_from"] == "LX1022"
         assert lx1023["timing"]["code"] == "on_time"
 
         # The airframe cannot be removed while flights are still filed on it.

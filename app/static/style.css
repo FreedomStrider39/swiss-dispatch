@@ -3714,7 +3714,7 @@ body { padding-bottom: 50px; }
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center center;
 }
 .fleet-row > .fleet-thumb svg { width: 24px; height: 24px; }
@@ -3869,7 +3869,7 @@ body { padding-bottom: 50px; }
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .airframe-photo-empty {
   position: absolute;
@@ -7317,7 +7317,7 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .hw-city-tab.active { color: #e60005; border-bottom-color: #e60005; }
 .home-weather-card { min-height: 96px; padding: 14px 0 4px; }
 .hw-loading { color: var(--muted); font-size: 12.5px; padding: 12px 0; }
-.hw-inner { display: flex; align-items: center; gap: 18px; animation: hwFadeIn .8s ease both; }
+.hw-inner { display: flex; align-items: center; gap: 18px; animation: hwSlideUp .6s cubic-bezier(.22,.8,.3,1) both; }
 .hw-icon { flex: 0 0 auto; width: 66px; height: 66px; display: grid; place-items: center; color: var(--ink); }
 .hw-icon svg { width: 62px; height: 62px; display: block; }
 .hw-copy { min-width: 0; flex: 1 1 auto; }
@@ -7325,9 +7325,27 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .hw-city { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .hw-temp { font-family: var(--head); font-size: 32px; font-weight: 800; line-height: 1; color: var(--ink); letter-spacing: -0.02em; }
 .hw-cond { margin-top: 3px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
-.hw-line { margin: 6px 0 0; max-width: 620px; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.hw-info-line { min-height: 20px; max-width: 620px; margin-top: 4px; overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ink-2); }
+.hw-info-item { display: inline-block; animation: hwInfoUp 2.3s ease both; }
+.hw-line { margin: 8px 0 0; max-width: 620px; font-size: 13.5px; line-height: 1.5; color: var(--muted); animation: hwFadeIn .7s ease both; }
+.hw-forecast-kicker { font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.hw-days { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 14px; margin-top: 7px; }
+.hw-day { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.hw-day-icon { flex: 0 0 auto; width: 27px; height: 27px; display: grid; place-items: center; color: var(--ink); }
+.hw-day-icon svg { width: 25px; height: 25px; display: block; }
+.hw-day-name { min-width: 0; font-size: 11px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hw-day-temps { margin-left: auto; display: inline-flex; align-items: baseline; gap: 4px; font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.hw-day-temps strong { color: var(--ink); }
+.hw-day-temps i { font-style: normal; color: var(--muted-2); }
 @keyframes hwFadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .hw-inner { animation: none; } }
+@keyframes hwSlideUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes hwInfoUp {
+  0% { opacity: 0; transform: translateY(9px); }
+  12%, 84% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-8px); }
+}
+@media (max-width: 760px) { .hw-days { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (prefers-reduced-motion: reduce) { .hw-inner, .hw-info-item, .hw-line { animation: none; } }
 
 /* Home latest-news slider */
 .home-news { min-width: 0; max-width: 100%; width: 100%; box-sizing: border-box; }
@@ -7636,3 +7654,57 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .airport-map-icon, .apt-tip-badge, .apt-tip-logo {
   border-radius: 999px !important;
 }
+
+/* ---------- v0.16.5: welcome flight map matches ElevateX tone with SWISS red airport dots ---------- */
+#live-map { background: #1e1e1e !important; }
+#live-map canvas.leaflet-tile,
+#live-map .leaflet-tile { filter: none !important; background: #1e1e1e; }
+#live-map .leaflet-control-attribution { background: rgba(30, 30, 30, .72) !important; color: #8f969e !important; }
+#live-map .leaflet-control-attribution a { color: #b7bec6 !important; }
+
+/* ---------- Welcome route click: big flight-list popup (no hover tooltip) ---------- */
+.welcome-route-card { width: min(620px, 100%); max-width: 620px; }
+.welcome-route-list { margin-top: 6px; }
+.welcome-route-card .wrt { min-width: 0; max-width: none; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--ink); }
+.welcome-route-card .wrt-head { display: none; }
+.welcome-route-card .wrt-list { max-height: min(58vh, 520px); gap: 6px; overflow-y: auto; padding-right: 2px; }
+.welcome-route-card .wrt-flight { display: grid; grid-template-columns: minmax(76px, auto) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.welcome-route-card .wrt-flight:hover,
+.welcome-route-card .wrt-flight:focus-visible { border-color: var(--red-line); background: var(--red-soft); outline: none; }
+.welcome-route-card .wrt-flight b { font-family: var(--mono); font-size: 14px; font-weight: 800; color: var(--ink); }
+.welcome-route-card .wrt-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.welcome-route-card .wrt-open { font-style: normal; font-size: 9.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--red-dark); white-space: nowrap; }
+@media (max-width: 520px) {
+  .welcome-route-card .wrt-flight { grid-template-columns: minmax(0, 1fr) auto; }
+  .welcome-route-card .wrt-meta { grid-column: 1 / -1; grid-row: 2; }
+  .welcome-route-card .wrt-open { grid-column: 2; grid-row: 1; }
+}
+
+/* ---------- Welcome route hover: ElevateX-style route card + red highlight ---------- */
+.leaflet-tooltip.welcome-route-hover-tip { padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; pointer-events: none !important; }
+.leaflet-tooltip.welcome-route-hover-tip::before { display: none !important; }
+.welcome-route-hover-tip .leaflet-tooltip-content { margin: 0 !important; }
+.wrh { width: 300px; max-width: min(78vw, 320px); padding: 13px 16px 10px; border-radius: 14px; background: rgba(16, 19, 23, .94); border: 1px solid rgba(255, 255, 255, .13); box-shadow: 0 16px 38px rgba(0, 0, 0, .55); color: #fff; font-family: var(--sans); }
+.wrh-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.wrh-end { display: flex; flex-direction: column; min-width: 0; }
+.wrh-end.left { align-items: flex-start; text-align: left; }
+.wrh-end.right { align-items: flex-end; text-align: right; }
+.wrh-end b { font-family: var(--head); font-size: 24px; font-weight: 800; line-height: 1; letter-spacing: .02em; color: #fff; }
+.wrh-end span { margin-top: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 1.15; color: #aeb6c0; }
+.wrh-swap { flex: 0 0 auto; align-self: center; width: 24px; height: 24px; margin-top: 4px; color: #8f98a3; }
+.wrh-swap svg { display: block; width: 100%; height: 100%; }
+.wrh-divider { height: 1px; margin: 12px 0 10px; background: rgba(255, 255, 255, .13); }
+.wrh-stats { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 16px; color: #fff; }
+.wrh-stats span { font-weight: 800; }
+.wrh-stats span b { font-size: 18px; }
+.wrh-stats strong { font-size: 16px; font-weight: 700; white-space: nowrap; }
+.wrh-cta { margin-top: 8px; text-align: center; font-size: 12px; color: #7f8995; }
+
+/* ---------- Early / fast turnaround confirmation popup ---------- */
+.early-turn-card { max-width: 520px; }
+.early-turn-lead { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--ink); }
+.early-turn-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 10px 0; }
+.early-turn-grid > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.early-turn-grid span { font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.early-turn-grid strong { font-size: 13px; color: var(--ink); }
+.early-turn-note { margin: 6px 0 0; line-height: 1.5; }

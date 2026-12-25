@@ -112,7 +112,9 @@
     nativePrefsSig: '',
     nativeSessionSig: '',
     weatherIndex: 0,
+    weatherMode: 'now',
     weatherTimer: null,
+    weatherInfoTimer: null,
     flightFilter: 'all',
     newsAirline: 'swiss',
     newsArticleUrl: null,
@@ -935,7 +937,7 @@
       if (document.hidden && state.prefs.battery_saver !== false) return;
       pollState({ quiet: true });
     }, 2000);
-    state.weatherTimer = setInterval(toggleWeatherPane, 8000);
+    state.weatherTimer = setInterval(toggleWeatherPane, 5500);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;
       if (state.tab === 'home' || state.tab === 'detail') tickHomeCountdown();
@@ -1384,7 +1386,11 @@
     // Keep the welcome video element alive across Home re-renders (polling updates), otherwise
     // replacing innerHTML reloads the <video> and restarts it from the beginning.
     let keepHeroVideo = null;
-    if (state.tab === 'home') keepHeroVideo = view.querySelector('.hero-bg-video');
+    let keepWeatherCard = null;
+    if (state.tab === 'home') {
+      keepHeroVideo = view.querySelector('.hero-bg-video');
+      keepWeatherCard = view.querySelector('.wx-mobile-card');
+    }
     if (state.tab === 'home') {
       view.innerHTML = renderHomeTab();
       if (keepHeroVideo) {
@@ -1399,6 +1405,23 @@
               if (playing && playing.catch) playing.catch(() => {});
             } catch { /* ignore */ }
           }
+        }
+      }
+      let weatherKept = false;
+      if (keepWeatherCard) {
+        const freshWeather = view.querySelector('.wx-mobile-card');
+        if (freshWeather && freshWeather.dataset.wxSig === keepWeatherCard.dataset.wxSig) {
+          freshWeather.replaceWith(keepWeatherCard);
+          weatherKept = true;
+        }
+      }
+      if (!weatherKept) {
+        const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
+        const cur = list[state.weatherIndex] || null;
+        if (cur && state.weatherMode === 'now') startMobileWeatherInfoTicker(mobileWeatherInfoItems(cur));
+        else {
+          clearInterval(state.weatherInfoTimer);
+          state.weatherInfoTimer = null;
         }
       }
     }
@@ -2026,6 +2049,121 @@
     }
     state.routePrev = target;
   }
+  const HOME_WEATHER_LINE_SETS = {
+    snow_cold: [
+      'Snowy and cold today \u2014 a perfect excuse for a hot chocolate while the runway lights glow.',
+      'Snow is falling and the air is crisp \u2014 wrap up warm and enjoy the winter wonderland.',
+      'Cold and snowy \u2014 take it slow on the roads and keep a warm drink close by.',
+    ],
+    snow_mild: [
+      'Snow is falling \u2014 take it slow, stay warm and enjoy the winter view.',
+      'Light snow in the air \u2014 a beautiful day to watch the flakes drift past the window.',
+    ],
+    storm: [
+      'Thunderstorms around \u2014 stay safe, keep dry and watch the storm roll by.',
+      'Stormy skies today \u2014 maybe wait it out with a hot drink before heading out.',
+      'Thunder is rumbling nearby \u2014 stay indoors if you can and enjoy the show from the window.',
+    ],
+    rain_cold: [
+      'Rainy and chilly \u2014 grab a warm coat and a cup of tea before heading out.',
+      'Cold rain outside \u2014 perfect weather for a blanket, a book and something warm to drink.',
+      'Wet and cool today \u2014 take an umbrella and give yourself extra time on the way to the airport.',
+    ],
+    rain_mild: [
+      'Rain is moving through \u2014 take an umbrella and enjoy the sound of it on the windows.',
+      'A little rain never stopped a good flight \u2014 keep dry and enjoy the fresh air.',
+      'Showers on and off today \u2014 pack a light rain jacket just in case.',
+    ],
+    mist: [
+      'Misty and calm \u2014 visibility is low, so take your time and travel safely.',
+      'Foggy start to the day \u2014 drive carefully and let the world wake up slowly.',
+      'Soft mist in the air \u2014 a quiet, mysterious kind of morning.',
+    ],
+    freezing: [
+      'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.',
+      'Brr \u2014 it is properly freezing out there. Hat, scarf and a hot drink are essential!',
+      'Very cold today \u2014 layer up and treat yourself to a warm drink before the flight.',
+    ],
+    cold: [
+      'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.',
+      'Cold weather today! A warm scarf and a cup of hot chocolate sound like a great idea.',
+      'Chilly and crisp \u2014 perfect weather for a hot drink and a cozy jacket.',
+    ],
+    chilly: [
+      'Chilly out there \u2014 a warm jacket and a hot drink before the flight are a good idea.',
+      'A bit chilly today \u2014 grab a sweater and enjoy the crisp fresh air.',
+      'Cool morning \u2014 a light jacket will keep you comfortable while you travel.',
+    ],
+    cool: [
+      'Cool and crisp \u2014 perfect flying weather with a light jacket.',
+      'Fresh and cool today \u2014 great conditions for a smooth climb into clear skies.',
+      'A crisp, cool day \u2014 the kind of weather that makes flying feel wonderful.',
+    ],
+    mild: [
+      'Mild and pleasant today \u2014 ideal conditions for a smooth flight.',
+      'Lovely mild weather today \u2014 perfect for a walk on the apron before departure.',
+      'Comfortable temperatures and calm skies \u2014 a great day to travel.',
+    ],
+    warm: [
+      'Warm and sunny \u2014 bring some water and enjoy the clear skies.',
+      'Warm sunshine today \u2014 stay hydrated and enjoy the bright blue sky.',
+      'A beautifully warm day \u2014 grab a cold drink and take in the view.',
+    ],
+    hot: [
+      'Hot day! Stay hydrated and keep cool before heading to the airport.',
+      'It is scorching today \u2014 plenty of water, shade and maybe an ice cream before the flight.',
+      'Very hot outside \u2014 take it easy and stay cool until departure.',
+    ],
+    clear: [
+      'Clear skies today \u2014 a gorgeous day for flying.',
+      'Blue skies all the way \u2014 visibility is fantastic and the views will be stunning.',
+      'Not a cloud in sight \u2014 enjoy a beautiful day in the air.',
+    ],
+    cloudy: [
+      'Soft clouds overhead \u2014 calm skies and a great day to be in the air.',
+      'Partly cloudy skies today \u2014 smooth conditions and pleasant temperatures for flying.',
+      'A blanket of clouds overhead \u2014 cozy weather and a calm day ahead.',
+    ],
+    default: [
+      'A lovely day to be in the air.',
+      'Blue skies and smooth flying ahead.',
+      'The sky is waiting \u2014 enjoy your flight.',
+    ],
+  };
+
+  function homeWeatherLine(w, seed = '') {
+    if (!w) return 'The sky is waiting \u2014 have a great flight.';
+    // Stable per station / conditions / day so a background re-render never changes the line.
+    const stamp = new Date().toISOString().slice(0, 10);
+    const keyText = `${seed}|${stamp}|${w.condition || ''}|${w.temperature_c ?? ''}|${w.label || ''}`;
+    let h = 0;
+    for (let i = 0; i < keyText.length; i += 1) h = ((h * 31) + keyText.charCodeAt(i)) >>> 0;
+    const pick = (key) => {
+      const list = HOME_WEATHER_LINE_SETS[key] || HOME_WEATHER_LINE_SETS.default;
+      return list[h % list.length];
+    };
+    const temp = Number(w.temperature_c);
+    const cond = String(w.condition || '').toLowerCase();
+    const label = String(w.label || '').toLowerCase();
+    const wet = ['rain', 'drizzle', 'thunderstorm', 'snow'].includes(cond);
+    if (cond === 'snow') return pick(temp <= 0 ? 'snow_cold' : 'snow_mild');
+    if (cond === 'thunderstorm') return pick('storm');
+    if (wet) return pick(temp <= 10 ? 'rain_cold' : 'rain_mild');
+    if (cond === 'fog' || cond === 'mist' || cond === 'haze') return pick('mist');
+    if (Number.isFinite(temp)) {
+      if (temp <= -5) return pick('freezing');
+      if (temp <= 0) return pick('cold');
+      if (temp <= 7) return pick('chilly');
+      if (temp <= 14) return pick('cool');
+      if (temp <= 22) return pick('mild');
+      if (temp <= 29) return pick('warm');
+      return pick('hot');
+    }
+    if (cond === 'clear') return pick('clear');
+    if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return pick('cloudy');
+    return label ? `Today looks ${label} \u2014 enjoy the view from the cockpit.` : pick('default');
+  }
+
   // ---------- Welcome weather tab: Zurich <-> Geneva cross-fade from live METAR ----------
   function weatherKind(w) {
     const cond = String((w && w.condition) || '').toLowerCase();
@@ -2062,23 +2200,70 @@
     }
     return '<svg viewBox="0 0 64 64" aria-hidden="true">' + cloud + '</svg>';
   }
-  function weatherPaneHtml(s, idx) {
+  function wxDailyList(s) {
+    return (s && Array.isArray(s.daily)) ? s.daily.filter((d) => d && d.condition) : [];
+  }
+  function wxForecastDayLabel(dateStr, index = 0) {
+    if (index === 0) return 'Today';
+    if (index === 1) return 'Tomorrow';
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''));
+    if (!m) return `Day ${index + 1}`;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (Number.isNaN(d.getTime())) return dateStr;
+    return d.toLocaleDateString('en-GB', { weekday: 'short' });
+  }
+  function mobileWeatherInfoItems(s) {
+    const w = (s && s.weather) || {};
+    if (!s || !s.raw || !s.weather) return ['Weather unavailable'];
+    const windDir = w.wind_dir;
+    const windSpd = w.wind_speed_kt != null && Number.isFinite(Number(w.wind_speed_kt)) ? Math.round(Number(w.wind_speed_kt)) : null;
+    const windGust = w.wind_gust_kt != null && Number.isFinite(Number(w.wind_gust_kt)) ? Math.round(Number(w.wind_gust_kt)) : null;
+    const windTxt = windDir != null
+      ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}\u00b0` : String(windDir)} ${windSpd != null ? windSpd : 'N/A'} kt${windGust != null ? ` G${windGust}` : ''}`
+      : (windSpd === 0 || (windSpd == null && windGust == null) ? 'calm' : `${windSpd != null ? `${windSpd} kt` : 'N/A'}${windGust != null ? ` G${windGust}` : ''}`);
+    const visNum = Number(w.visibility_km);
+    const visTxt = w.visibility_km != null && Number.isFinite(visNum) ? (visNum >= 9.95 && visNum <= 10.05 ? '10 km+' : `${visNum} km`) : 'N/A';
+    const cloudTxt = (Array.isArray(w.clouds) ? w.clouds : []).slice(0, 3)
+      .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
+      .filter(Boolean).join(' \u00b7 ') || String(w.cloud_cover || 'N/A');
+    const items = [
+      `Wind ${windTxt}`,
+      `Visibility ${visTxt}`,
+      `QNH ${w.qnh_hpa != null ? `${Math.round(Number(w.qnh_hpa))} hPa` : 'N/A'}`,
+      `Humidity ${w.humidity_pct != null ? `${Math.round(Number(w.humidity_pct))}%` : 'N/A'}`,
+      `Clouds ${cloudTxt}`,
+    ];
+    if (w.dewpoint_c != null && Number.isFinite(Number(w.dewpoint_c))) items.push(`Dew point ${Math.round(Number(w.dewpoint_c))}?C`);
+    return items;
+  }
+  function weatherPaneHtml(s, idx, mode = 'now') {
     const w = (s && s.weather) || {};
     const station = (s && s.station) || 'N/A';
     const name = (s && s.name) || station;
     const cat = String((s && s.flight_category) || w.flight_category || 'N/A').toUpperCase();
     const temp = Number(w.temperature_c);
-    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}°C` : 'N/A';
-    const windDir = w.wind_dir;
-    const windTxt = windDir != null
-      ? `${typeof windDir === 'number' ? `${String(Math.round(windDir)).padStart(3, '0')}°` : String(windDir)} ${w.wind_speed_kt != null ? Math.round(Number(w.wind_speed_kt)) : 'N/A'} kt${w.wind_gust_kt != null ? ` G${Math.round(Number(w.wind_gust_kt))}` : ''}`
-      : 'N/A';
-    const visNum = Number(w.visibility_km);
-    const visTxt = w.visibility_km != null && Number.isFinite(visNum) ? (visNum >= 10 ? '10+ km' : `${visNum} km`) : 'N/A';
-    const cloudTxt = (Array.isArray(w.clouds) ? w.clouds : []).slice(0, 3)
-      .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
-      .filter(Boolean).join(' · ') || String(w.cloud_cover || 'N/A');
-    return `<div class="wx-mobile-pane${idx === state.weatherIndex ? ' active' : ''}" data-wx-index="${idx}">
+    const tempTxt = Number.isFinite(temp) && w.temperature_c != null ? `${Math.round(temp)}?C` : 'N/A';
+    const cozy = homeWeatherLine(s && s.raw ? w : null, station);
+    const daily = wxDailyList(s);
+    if (mode === 'forecast' && daily.length) {
+      return `<div class="wx-mobile-pane active wx-slide-up" data-wx-index="${idx}" data-wx-mode="forecast">
+        <div class="wx-mobile-forecast">
+          <div class="wx-mobile-top">
+            <div><span class="wx-mobile-city">${esc(name)}</span><b class="mono">${esc(station)}</b></div>
+            <span class="wx-forecast-kicker">Next few days</span>
+          </div>
+          <div class="wx-mobile-days">${daily.slice(0, 4).map((d, i) => `
+            <div class="wx-mobile-day">
+              <span class="wx-day-icon">${weatherIconSvg(d)}</span>
+              <b class="wx-day-name">${esc(wxForecastDayLabel(d.date, i))}</b>
+              <span class="wx-day-temp"><strong>${d.tmax_c != null ? `${Math.round(Number(d.tmax_c))}\u00b0` : '--'}</strong><i>${d.tmin_c != null ? `${Math.round(Number(d.tmin_c))}\u00b0` : '--'}</i></span>
+            </div>`).join('')}</div>
+        </div>
+        <p class="wx-mobile-cozy">${esc(cozy)}</p>
+      </div>`;
+    }
+    const infoItems = mobileWeatherInfoItems(s);
+    return `<div class="wx-mobile-pane active wx-slide-up" data-wx-index="${idx}" data-wx-mode="now">
       <div class="wx-mobile-body">
         <div class="wx-mobile-icon">${s && s.raw ? weatherIconSvg(w) : '<span class="muted small">N/A</span>'}</div>
         <div class="wx-mobile-info">
@@ -2087,32 +2272,78 @@
             <span class="wx-cat wx-cat-${esc(cat.toLowerCase())}">${esc(cat)}</span>
           </div>
           <div class="wx-mobile-temp"><b>${esc(tempTxt)}</b><span>${esc(w.label || (s && s.error) || 'Weather unavailable')}</span></div>
-          <div class="wx-mobile-grid">
-            <div><span>WIND</span><b>${esc(windTxt)}</b></div>
-            <div><span>VISIBILITY</span><b>${esc(visTxt)}</b></div>
-            <div><span>QNH</span><b>${esc(w.qnh_hpa != null ? `${w.qnh_hpa} hPa` : 'N/A')}</b></div>
-            <div><span>HUMIDITY</span><b>${esc(w.humidity_pct != null ? `${w.humidity_pct}%` : 'N/A')}</b></div>
-          </div>
-          <div class="wx-mobile-clouds">CLOUDS · ${esc(cloudTxt)}</div>
+          <div class="wx-info-line" aria-live="polite"><span class="wx-info-item">${esc(infoItems[0] || '')}</span></div>
         </div>
       </div>
+      <p class="wx-mobile-cozy">${esc(cozy)}</p>
     </div>`;
+  }
+  function mobileWeatherSig(list, idx, mode) {
+    return list.map((s) => {
+      const w = (s && s.weather) || {};
+      const daily = wxDailyList(s).map((d) => `${d.date}:${d.condition}:${d.tmax_c}:${d.tmin_c}`).join(',');
+      return [s && s.station, s && s.observed_at, w.condition, w.temperature_c, w.label, w.wind_speed_kt, w.visibility_km, w.qnh_hpa, w.humidity_pct, daily].join(':');
+    }).join('|') + `|${idx}|${mode}`;
   }
   function weatherWidgetHtml() {
     const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
     if (!list.length) return '';
     if (state.weatherIndex >= list.length) state.weatherIndex = 0;
-    return `<div class="card wx-mobile-card" data-card="weather">
-      <div class="card-head"><h3>Weather · Switzerland</h3><span class="wx-mobile-dots">${list.map((_, i) => `<i class="${i === state.weatherIndex ? 'active' : ''}" data-wx-dot="${i}"></i>`).join('')}</span></div>
-      <div class="wx-mobile-stage">${list.map((s, i) => weatherPaneHtml(s, i)).join('')}</div>
+    const idx = state.weatherIndex;
+    const daily = wxDailyList(list[idx]);
+    const mode = state.weatherMode === 'forecast' && daily.length ? 'forecast' : 'now';
+    state.weatherMode = mode;
+    const sig = mobileWeatherSig(list, idx, mode);
+    return `<div class="card wx-mobile-card" data-card="weather" data-wx-sig="${esc(sig)}">
+      <div class="card-head"><h3>Weather \u00b7 Switzerland</h3><span class="wx-mobile-dots">${list.map((_, i) => `<i class="${i === idx ? 'active' : ''}" data-wx-dot="${i}"></i>`).join('')}</span></div>
+      <div class="wx-mobile-stage" id="wx-mobile-stage">${weatherPaneHtml(list[idx], idx, mode)}</div>
     </div>`;
+  }
+  function startMobileWeatherInfoTicker(items) {
+    clearInterval(state.weatherInfoTimer);
+    state.weatherInfoTimer = null;
+    const slot = document.querySelector('.wx-info-line');
+    if (!slot || !items || !items.length) return;
+    let i = 0;
+    const paint = () => { slot.innerHTML = `<span class="wx-info-item">${esc(items[i])}</span>`; };
+    if (items.length < 2) { paint(); return; }
+    state.weatherInfoTimer = setInterval(() => {
+      if (document.hidden || state.tab !== 'home') return;
+      const liveSlot = document.querySelector('.wx-info-line');
+      if (!liveSlot) return;
+      i = (i + 1) % items.length;
+      liveSlot.innerHTML = `<span class="wx-info-item">${esc(items[i])}</span>`;
+    }, 2300);
+  }
+  function updateMobileWeatherStage() {
+    const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
+    if (!list.length || state.tab !== 'home') return;
+    if (state.weatherIndex >= list.length) state.weatherIndex = 0;
+    const idx = state.weatherIndex;
+    const s = list[idx];
+    const daily = wxDailyList(s);
+    const mode = state.weatherMode === 'forecast' && daily.length ? 'forecast' : 'now';
+    state.weatherMode = mode;
+    const stage = document.querySelector('#wx-mobile-stage');
+    if (stage) stage.innerHTML = weatherPaneHtml(s, idx, mode);
+    $$('.wx-mobile-dots i').forEach((d) => d.classList.toggle('active', Number(d.dataset.wxDot) === idx));
+    const card = document.querySelector('.wx-mobile-card');
+    if (card) card.dataset.wxSig = mobileWeatherSig(list, idx, mode);
+    if (mode === 'now') startMobileWeatherInfoTicker(mobileWeatherInfoItems(s));
+    else { clearInterval(state.weatherInfoTimer); state.weatherInfoTimer = null; }
   }
   function toggleWeatherPane() {
     const list = (state.snap && Array.isArray(state.snap.weather)) ? state.snap.weather : [];
-    if (list.length < 2 || document.hidden) return;
-    state.weatherIndex = (state.weatherIndex + 1) % list.length;
-    $$('.wx-mobile-pane').forEach((p) => p.classList.toggle('active', Number(p.dataset.wxIndex) === state.weatherIndex));
-    $$('.wx-mobile-dots i').forEach((d) => d.classList.toggle('active', Number(d.dataset.wxDot) === state.weatherIndex));
+    if (!list.length || document.hidden || state.tab !== 'home') return;
+    const cur = list[state.weatherIndex] || {};
+    const daily = wxDailyList(cur);
+    if (state.weatherMode === 'now' && daily.length) {
+      state.weatherMode = 'forecast';
+    } else {
+      state.weatherMode = 'now';
+      if (list.length > 1) state.weatherIndex = (state.weatherIndex + 1) % list.length;
+    }
+    updateMobileWeatherStage();
   }
   function nextUpCardHtml(current) {
     const next = sortByEtd(ownFlights().filter((f) => f.status === 'upcoming'));

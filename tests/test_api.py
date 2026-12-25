@@ -151,13 +151,12 @@ def test_airport_search_and_runways_full_database():
         client.delete(f"/api/flights/{flight['id']}?at={AT}")
 
 
-def test_turnaround_coordination_shifts_and_restores():
+def test_future_turnaround_only_coordinates_after_previous_flight_has_actuals():
     with TestClient(app) as client:
         a = file_flight(client)  # push 04:30Z, in-block 05:40Z, A320 (medium)
         assert a["timing"]["code"] == "on_time" and a["timing"]["label"] == "ON TIME"
-        # B is filed at 08:05 Berlin = 06:05Z. After A's 05:40Z in-block the
-        # turnaround at EDDB (outstation) is 45' medium + 10' outstation = 55',
-        # so the earliest legal push is 06:35Z and B is coordinated +30'.
+        # B is filed early (06:05Z) vs the 55' EDDB turnaround after A (earliest 06:35Z).
+        # A has not flown yet, so B stays exactly as filed and ON TIME / scheduled.
         res = client.post(
             f"/api/flights?at={AT}",
             json={
@@ -172,42 +171,25 @@ def test_turnaround_coordination_shifts_and_restores():
         ).json()
         b = res["flight"]
         assert b["filed_etd_utc"] == "2027-06-15T06:05:00Z"
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
-        assert b["eta_utc"] == "2027-06-15T07:45:00Z"
-        assert b["coordinated"] is True
-        assert b["etd_local"] == "08:35" and b["filed_etd_local"] == "08:05"
-        assert "LX1022" in b["recalc_note"]
-        assert any(s["flight_id"] == b["id"] for s in res["shifts"])
-        turn = b["turn"]
-        assert turn["from_flight"] == "LX1022"
-        assert turn["basis"] == "planned" and turn["basis_label"] == "coordinated ETA"
-        assert turn["in_utc"] == "2027-06-15T05:40:00Z"
-        assert turn["earliest_push_utc"] == "2027-06-15T06:35:00Z"
-        assert turn["min_turn"] == 55
-        assert turn["base_turn_min"] == 45 and turn["outstation_extra_min"] == 10
-        assert turn["turn_airport"] == "EDDB" and turn["airport_role"] == "outstation"
-        assert turn["category"] == "medium"
-        assert turn["slack_min"] == 0
-        assert turn["filed_slack_min"] == -30
-        assert turn["coordinated"] is True and turn["shift_min"] == 30
-        assert b["timing"]["code"] == "delayed"
-        assert b["timing"]["label"] == "DELAYED"
-        assert b["timing"]["delay_min"] == 30
+        assert b["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["eta_utc"] == "2027-06-15T07:15:00Z"
+        assert b["coordinated"] is False and b["recalc_note"] is None
+        assert res["shifts"] == []
+        assert b["turn"] is None
+        assert b["turn_pending_from"] == "LX1022"
+        assert b["turn_pending_from"]
+        assert b["timing"]["code"] == "on_time"
+        assert b["timing"]["label"] == "ON TIME"
+        assert b["timing"]["delay_min"] == 0
 
-        # C is filed at 09:45 Zurich = 07:45Z, exactly when B lands (no block
-        # overlap), at the LSZH home base (45' gap). B lands 07:45Z;
-        # +45' = 08:30Z, so C is coordinated +45'.
+        # C is also filed ahead of B's landing+turnaround (B arrives 07:15Z, earliest C 08:00Z).
         c = file_flight(
             client, flight_number="LX1024", origin="LSZH", dest="EDDM",
-            etd_local="09:45", block_min=60,
+            etd_local="09:45", block_min=60,  # filed 07:45Z
         )
         assert c["filed_etd_utc"] == "2027-06-15T07:45:00Z"
-        assert c["etd_utc"] == "2027-06-15T08:30:00Z"
-        assert c["eta_utc"] == "2027-06-15T09:30:00Z"
-        assert c["coordinated"] is True and c["turn"]["shift_min"] == 45
-        assert c["turn"]["min_turn"] == 45 and c["turn"]["outstation_extra_min"] == 0
-        assert c["turn"]["is_home_base"] is True and c["turn"]["airport_role"] == "home_base"
-        assert c["timing"]["code"] == "late" and c["timing"]["delay_min"] == 45
+        assert c["etd_utc"] == "2027-06-15T07:45:00Z"
+        assert c["coordinated"] is False and c["timing"]["code"] == "on_time"
 
         # A different aircraft never inherits HB-IJL's turnarounds.
         d = file_flight(
@@ -219,35 +201,49 @@ def test_turnaround_coordination_shifts_and_restores():
         assert d["etd_utc"] == "2027-06-15T04:00:00Z"
         assert d["turn"] is None and d["coordinated"] is False
 
-        # Edit A earlier: 06:00 Zurich = 04:00Z, in-block 05:10Z.
-        # B's earliest push becomes 06:05Z, exactly its filed time, so B returns
-        # to 06:05Z and C moves from 08:30Z to 08:00Z.
+        # Editing A earlier before it flies keeps everything as filed.
         patched = client.patch(
             f"/api/flights/{a['id']}?at={AT}", json={"etd_local": "06:00"}
         ).json()
         assert patched["flight"]["filed_etd_utc"] == "2027-06-15T04:00:00Z"
         assert patched["flight"]["eta_utc"] == "2027-06-15T05:10:00Z"
-        shifted_ids = {s["flight_id"] for s in patched["shifts"]}
-        assert {b["id"], c["id"]} <= shifted_ids
-
         flights = {
             f["id"]: f
             for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
         }
         assert flights[b["id"]]["etd_utc"] == "2027-06-15T06:05:00Z"
-        assert flights[b["id"]]["eta_utc"] == "2027-06-15T07:15:00Z"
-        assert flights[b["id"]]["coordinated"] is False
-        assert flights[b["id"]]["recalc_note"] is None
-        assert flights[b["id"]]["turn"]["slack_min"] == 0
-        assert flights[b["id"]]["turn"]["from_flight"] == "LX1022"
-        assert flights[c["id"]]["etd_utc"] == "2027-06-15T08:00:00Z"
-        assert flights[c["id"]]["eta_utc"] == "2027-06-15T09:00:00Z"
-        assert flights[c["id"]]["coordinated"] is True
-        assert flights[c["id"]]["turn"]["from_flight"] == "LX1023"
-        assert flights[c["id"]]["turn"]["shift_min"] == 15
         assert flights[b["id"]]["timing"]["code"] == "on_time"
-        assert flights[c["id"]]["timing"]["code"] == "delayed"
-        assert flights[c["id"]]["timing"]["delay_min"] == 15
+        assert flights[c["id"]]["etd_utc"] == "2027-06-15T07:45:00Z"
+        assert flights[c["id"]]["timing"]["code"] == "on_time"
+
+        # Once A actually flies and blocks in late (05:45Z), B is coordinated from the real
+        # in-block (+35' -> 06:40Z, delayed). C stays as filed until B itself is in flight.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="in_block",
+                    out_utc="2027-06-15T04:30:00Z", off_utc="2027-06-15T04:40:00Z",
+                    in_utc="2027-06-15T05:45:00Z", source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:50:00Z"),
+            )
+        assert event and event.get("recalc")
+        flights = {
+            f["id"]: f
+            for f in client.get(
+                "/api/flights?at=2027-06-15T05:50:00Z&track=false"
+            ).json()["flights"]
+        }
+        assert flights[b["id"]]["etd_utc"] == "2027-06-15T06:40:00Z"
+        assert flights[b["id"]]["coordinated"] is True
+        assert flights[b["id"]]["timing"]["code"] == "delayed"
+        assert flights[b["id"]]["timing"]["delay_min"] == 35
+        assert flights[b["id"]]["timing"]["basis"] == "turnaround"
+        assert flights[c["id"]]["etd_utc"] == "2027-06-15T07:45:00Z"
+        assert flights[c["id"]]["timing"]["code"] == "on_time"
 
         # Notes-only patch keeps schedule and coordination intact.
         noted = client.patch(
@@ -257,24 +253,6 @@ def test_turnaround_coordination_shifts_and_restores():
         assert noted["notes"] == "Expect LSZH hold"
         assert noted["filed_etd_utc"] == "2027-06-15T06:05:00Z"
 
-        # Deleting B frees C: its previous flight is now A (in-block 05:10Z,
-        # earliest push 05:55Z with the 45' home-base gap), so C returns to its
-        # filed 07:45Z push with 110' spare.
-        deleted = client.delete(f"/api/flights/{b['id']}?at={AT}").json()
-        assert deleted["ok"] is True
-        assert any(s["flight_id"] == c["id"] for s in deleted["shifts"])
-        flights = {
-            f["id"]: f
-            for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
-        }
-        assert b["id"] not in flights
-        assert flights[c["id"]]["etd_utc"] == "2027-06-15T07:45:00Z"
-        assert flights[c["id"]]["eta_utc"] == "2027-06-15T08:45:00Z"
-        assert flights[c["id"]]["coordinated"] is False
-        assert flights[c["id"]]["turn"]["from_flight"] == "LX1022"
-        assert flights[c["id"]]["turn"]["slack_min"] == 110
-
-
 def test_tracker_actuals_recalculate_downstream():
     with TestClient(app) as client:
         a = file_flight(client)  # LX1022 push 04:30Z, block 70
@@ -282,10 +260,11 @@ def test_tracker_actuals_recalculate_downstream():
             client, flight_number="LX1023", origin="EDDB", dest="LSZH",
             etd_local="08:05", block_min=70,
         )
-        # Turnaround at EDDB outstation = 45' medium + 10' outstation = 55'.
-        # Coordinated from A's planned ETA: 05:40Z + 55' = 06:35Z.
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
-        assert b["eta_utc"] == "2027-06-15T07:45:00Z"
+        # A has not flown yet, so B stays at its filed 06:05Z push (ON TIME / scheduled).
+        assert b["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["eta_utc"] == "2027-06-15T07:15:00Z"
+        assert b["coordinated"] is False
+        assert b["timing"]["code"] == "on_time"
 
         # Deterministic ElevateX-style actuals: A blocks in at 06:45Z.
         with session() as conn:
@@ -408,9 +387,11 @@ def test_tracker_clears_actuals_when_flight_returns_to_scheduled():
         assert a_early["track"]["out_utc"] is None and a_early["track"]["in_utc"] is None
         pos = a_early["track"]["position"] or {}
         assert "lat" not in pos and "on_ground" not in pos
-        assert b_early["turn"]["basis"] == "planned"
-        assert b_early["turn"]["min_turn"] == 55
-        assert b_early["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert b_early["turn"] is None
+        assert b_early["turn_pending_from"] == "LX1022"
+        assert b_early["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b_early["coordinated"] is False
+        assert b_early["timing"]["code"] == "on_time"
 
 
 def _volanta_history_record(day: str, **overrides) -> dict:
@@ -444,8 +425,9 @@ def test_volanta_history_applies_completed_flight_and_ignores_old_entries():
             client, flight_number="LX1023", origin="EDDB", dest="LSZH",
             etd_local="08:05", block_min=70,
         )
-        # Turnaround at EDDB outstation = 55': 05:40Z + 55' = 06:35Z.
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        # A has not flown yet: B stays at its filed 06:05Z push.
+        assert b["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["coordinated"] is False
 
         with session() as conn:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
@@ -655,11 +637,11 @@ def test_delay_cascades_through_a_multi_leg_chain():
             client, flight_number="LX1024", origin="LSZH", dest="EDDM",
             etd_local="09:50", block_min=60,  # filed 07:50Z, after B's 07:45Z ETA
         )
-        # Initial chain: B +30' (EDDB 55'), C +40' on top of B.
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
-        assert c["etd_utc"] == "2027-06-15T08:30:00Z"
-        assert b["timing"]["code"] == "delayed" and b["timing"]["delay_min"] == 30
-        assert c["timing"]["code"] == "delayed" and c["timing"]["delay_min"] == 40
+        # A has not flown yet: B and C stay as filed and ON TIME / scheduled.
+        assert b["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert c["etd_utc"] == "2027-06-15T07:50:00Z"
+        assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 0
+        assert c["timing"]["code"] == "on_time" and c["timing"]["delay_min"] == 0
 
         def report_a_in_block(in_utc):
             with session() as conn:
@@ -678,15 +660,14 @@ def test_delay_cascades_through_a_multi_leg_chain():
                     parse_iso(in_utc),
                 )
 
-        # A lands 5 min late (05:45Z): B slips to 06:40Z (+35' delayed) and
-        # C slips again to 08:35Z (+45' late) even though B has no actuals yet.
+        # A lands 5 min late (05:45Z): B slips to 06:40Z (+35' delayed) because A is
+        # now in flight/has actuals. C stays as filed until B itself is in flight.
         event = report_a_in_block("2027-06-15T05:45:00Z")
         assert event and event.get("recalc")
         changes = {s["flight_number"]: s for s in event["recalc"]}
         assert changes["LX1023"]["new_etd_utc"] == "2027-06-15T06:40:00Z"
         assert changes["LX1023"]["shift_min"] == 35
-        assert changes["LX1024"]["new_etd_utc"] == "2027-06-15T08:35:00Z"
-        assert changes["LX1024"]["shift_min"] == 45
+        assert "LX1024" not in changes
 
         out = {
             f["flight_number"]: f
@@ -699,17 +680,15 @@ def test_delay_cascades_through_a_multi_leg_chain():
         assert out["LX1023"]["timing"]["delay_min"] == 35
         assert out["LX1023"]["timing"]["basis"] == "turnaround"
         assert "LX1022" in out["LX1023"]["recalc_note"]
-        assert out["LX1024"]["timing"]["code"] == "late"
-        assert out["LX1024"]["timing"]["delay_min"] == 45
-        assert "LX1023" in out["LX1024"]["recalc_note"]
+        assert out["LX1024"]["timing"]["code"] == "on_time"
+        assert out["LX1024"]["timing"]["delay_min"] == 0
 
-        # A slips further to 06:30Z (+50'): both B and C cascade again.
+        # A slips further to 06:30Z (+50'): B cascades again; C still waits for B.
         event2 = report_a_in_block("2027-06-15T06:30:00Z")
         changes2 = {s["flight_number"]: s for s in event2["recalc"]}
         assert changes2["LX1023"]["new_etd_utc"] == "2027-06-15T07:25:00Z"
         assert changes2["LX1023"]["shift_min"] == 80
-        assert changes2["LX1024"]["new_etd_utc"] == "2027-06-15T09:20:00Z"
-        assert changes2["LX1024"]["shift_min"] == 90
+        assert "LX1024" not in changes2
         out2 = {
             f["flight_number"]: f
             for f in client.get(
@@ -719,8 +698,8 @@ def test_delay_cascades_through_a_multi_leg_chain():
         assert out2["LX1022"]["timing"]["code"] == "late"
         assert out2["LX1022"]["timing"]["delay_min"] == 50
         assert out2["LX1023"]["timing"]["code"] == "late"
-        assert out2["LX1024"]["timing"]["code"] == "late"
-        assert out2["LX1024"]["timing"]["delay_min"] == 90
+        assert out2["LX1024"]["timing"]["code"] == "on_time"
+        assert out2["LX1024"]["timing"]["delay_min"] == 0
 
 
 def test_aircraft_lock_prevents_overlapping_planned_flights():
@@ -748,7 +727,8 @@ def test_aircraft_lock_prevents_overlapping_planned_flights():
             etd_local="07:40", block_min=70,  # 05:40Z = first ETA
         )
         assert boundary["filed_etd_utc"] == "2027-06-15T05:40:00Z"
-        assert boundary["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert boundary["etd_utc"] == "2027-06-15T05:40:00Z"
+        assert boundary["coordinated"] is False
 
         # A different aircraft can be planned at the same time.
         other = file_flight(
@@ -966,13 +946,12 @@ def test_full_swiss_group_fleet_and_geneva_second_home_base():
         )
         assert leg1["etd_utc"] == "2027-06-15T04:30:00Z"
         assert leg1["eta_utc"] == "2027-06-15T05:15:00Z"
-        # 07:30 Geneva = 05:30Z; 45' base gap => earliest 06:00Z (+30' shift).
+        # 07:30 Geneva = 05:30Z; previous flight has not flown, so leg2 stays at 05:30Z.
         assert leg2["filed_etd_utc"] == "2027-06-15T05:30:00Z"
-        assert leg2["etd_utc"] == "2027-06-15T06:00:00Z"
-        assert leg2["turn"]["turn_airport"] == "LSGG"
-        assert leg2["turn"]["is_home_base"] is True
-        assert leg2["turn"]["outstation_extra_min"] == 0
-        assert leg2["turn"]["min_turn"] == 45
+        assert leg2["etd_utc"] == "2027-06-15T05:30:00Z"
+        assert leg2["coordinated"] is False
+        assert leg2["turn"] is None
+        assert leg2["turn_pending_from"] == "LX2800"
         assert leg2["arrival_briefing"]["airport"]["icao"] == "LSZH"
         assert leg2["arrival_briefing"]["airport"]["is_home_base"] is True
         # Pure outstation buffer checks still apply at LSGG as base.
@@ -1059,11 +1038,11 @@ def test_aircraft_categories_outstation_buffers_and_arrival_briefing():
                 origin="EDDB", dest="LSZH", etd_local="08:05", block_min=70,
             )
             assert back["filed_etd_utc"] == "2027-06-15T06:05:00Z"
-            # A lands 05:40Z + 45' = 06:25Z -> +20' coordination.
-            assert back["etd_utc"] == "2027-06-15T06:25:00Z"
-            assert back["turn"]["min_turn"] == 45
-            assert back["turn"]["base_turn_min"] == 35
-            assert back["turn"]["outstation_extra_min"] == 10
+            # A has not flown yet, so the return leg stays at its filed 06:05Z push.
+            assert back["etd_utc"] == "2027-06-15T06:05:00Z"
+            assert back["coordinated"] is False
+            assert back["turn"] is None
+            assert back["turn_pending_from"] == "LX2100"
             # Re-read LX2100: its EDDB turnaround now plans for the real next leg LX2101 (70').
             light_now = client.get(f"/api/flights/{light['id']}?at={AT}").json()
             plan_now = light_now["arrival_briefing"]["turnaround_plan"]
@@ -1072,7 +1051,7 @@ def test_aircraft_categories_outstation_buffers_and_arrival_briefing():
             assert plan_now["basis"]["block_min"] == 70
             assert plan_now["basis"]["sector"] == "1h10"
             assert plan_now["basis"]["to_iata"] == "ZRH"
-            assert plan_now["basis"]["departure_local"] == "08:25"  # coordinated EDDB LT
+            assert plan_now["basis"]["departure_local"] == "08:05"  # filed EDDB LT
             assert plan_now["catering"]["required"] is True
             assert plan_now["cleaning"]["level"] == "quick"  # 70' < 90'
             assert plan_now["lavatory"]["required"] is True  # 70' >= 60'
@@ -1901,7 +1880,8 @@ def test_palma_turnaround_and_thirty_minute_delay_light():
         assert a["etd_utc"] == "2027-06-15T08:00:00Z"
         assert a["eta_utc"] == "2027-06-15T09:40:00Z"  # 11:40 Palma LT
         assert b["filed_etd_utc"] == "2027-06-15T10:25:00Z"  # 12:25 Palma LT
-        assert b["turn"]["min_turn"] == 45
+        assert b["turn"] is None
+        assert b["turn_pending_from"] == "LX100"
         assert b["etd_utc"] == "2027-06-15T10:25:00Z" and b["coordinated"] is False
         assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 0
 
@@ -1963,12 +1943,13 @@ def test_palma_medium_turnaround_and_late_threshold():
             client, aircraft="HB-IJL", flight_number="LX201",
             origin="LEPA", dest="LSZH", etd_local="12:25", block_min=100,
         )
-        # Even before any delay, a 45' scheduled gap is 10' short of the 55' minimum.
-        assert b["turn"]["min_turn"] == 55
+        # A has not flown yet: no turnaround planned for B at all.
+        assert b["turn"] is None
+        assert b["turn_pending_from"] == "LX200"
         assert b["filed_etd_utc"] == "2027-06-15T10:25:00Z"
-        assert b["etd_utc"] == "2027-06-15T10:35:00Z"
-        assert b["turn"]["shift_min"] == 10 and b["turn"]["slack_min"] == 0
-        assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 10
+        assert b["etd_utc"] == "2027-06-15T10:25:00Z"
+        assert b["coordinated"] is False
+        assert b["timing"]["code"] == "on_time" and b["timing"]["delay_min"] == 0
 
         def report(in_utc):
             with session() as conn:
@@ -2022,7 +2003,8 @@ def test_turnaround_delay_absorbed_by_slack():
             origin="LEPA", dest="LSGG", etd_local="13:05", block_min=100,
         )
         assert b["etd_utc"] == "2027-06-15T11:05:00Z" and b["coordinated"] is False
-        assert b["turn"]["slack_min"] == 40
+        assert b["turn"] is None
+        assert b["turn_pending_from"] == "LX110"
 
         with session() as conn:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-JBA'")
@@ -2566,16 +2548,116 @@ def test_return_flight_automatically_uses_scheduled_turnaround_gap():
         assert back["filed_etd_utc"] == "2027-06-15T06:45:00Z"
         assert back["etd_utc"] == "2027-06-15T06:45:00Z"
         assert back["coordinated"] is False
-        assert back["turn"]["min_turn"] == 65
-        assert back["turn"]["auto_return_turn"] is True
-        assert back["turn"]["auto_return_turn_min"] == 65
-        assert back["turn"]["slack_min"] == 0
+        assert back["turn"] is None and back["turn_pending_from"] == "LX2100"
         updated = client.get(f"/api/flights/{outbound['id']}?at={AT}").json()
         turn = updated["arrival_briefing"]["turnaround"]
         assert turn["min_turn"] == 65
         assert turn["auto_return_turn"] is True
         assert turn["auto_return_turn_min"] == 65
         assert turn["auto_return_next_flight"] == "LX2101"
+        # Once the outbound has actual in-block timing, the return leg gets its turnaround.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-JBA'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-JBA", callsign="SWR2100", flight_number="LX2100",
+                    status="in_block", in_utc="2027-06-15T05:40:00Z", source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:45:00Z"),
+            )
+        back_live = client.get(
+            f"/api/flights/{back['id']}?at=2027-06-15T05:45:00Z"
+        ).json()
+        assert back_live["turn"]["min_turn"] == 65
+        assert back_live["turn"]["auto_return_turn"] is True
+        assert back_live["turn"]["auto_return_turn_min"] == 65
+        assert back_live["turn"]["slack_min"] == 0
+
+
+def test_return_to_zurich_from_outstation_is_detected_even_without_exact_reverse():
+    with TestClient(app) as client:
+        # Outbound starts in Geneva and lands in Berlin; the next leg on the same
+        # registration goes Berlin -> Zurich (not back to Geneva): still a return leg.
+        outbound = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX2200",
+            origin="LSGG", dest="EDDB", etd_local="06:30", block_min=90,
+        )
+        assert outbound["eta_utc"] == "2027-06-15T06:00:00Z"
+        back = file_flight(
+            client, aircraft="HB-JBA", flight_number="LX2201",
+            origin="EDDB", dest="LSZH", etd_local="09:00", block_min=90,
+        )
+        assert back["filed_etd_utc"] == "2027-06-15T07:00:00Z"
+        assert back["turn"] is None and back["turn_pending_from"] == "LX2200"
+        updated = client.get(f"/api/flights/{outbound['id']}?at={AT}").json()
+        turn = updated["arrival_briefing"]["turnaround"]
+        assert turn["auto_return_turn"] is True
+        assert turn["auto_return_turn_min"] == 60
+        assert turn["auto_return_next_flight"] == "LX2201"
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-JBA'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-JBA", callsign="SWR2200", flight_number="LX2200",
+                    status="in_block", in_utc="2027-06-15T06:00:00Z", source="elevatex",
+                ),
+                parse_iso("2027-06-15T06:05:00Z"),
+            )
+        back_live = client.get(
+            f"/api/flights/{back['id']}?at=2027-06-15T06:05:00Z"
+        ).json()
+        assert back_live["turn"]["auto_return_turn"] is True
+        assert back_live["turn"]["auto_return_turn_min"] == 60
+
+
+def test_confirmed_fast_turnaround_override_is_authorized_and_stays_at_filed_time():
+    with TestClient(app) as client:
+        a = file_flight(client)  # LX1022 04:30Z-05:40Z
+        res = client.post(
+            f"/api/flights?at={AT}",
+            json={
+                "aircraft": "HB-IJL", "flight_number": "LX1023",
+                "origin": "EDDB", "dest": "LSZH", "date": DAY,
+                "etd_local": "08:05", "block_min": 70,  # 06:05Z, only 25' after A
+                "early_turnaround": True,
+            },
+        ).json()
+        b = res["flight"]
+        assert b["early_turnaround"] is True
+        assert b["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b["coordinated"] is False
+        assert b["turn"] is None
+        assert b["turn_pending_from"] == "LX1022"
+        assert b["timing"]["code"] == "on_time"
+
+        # Even once A is actually flying/blocked in, the confirmed fast departure is
+        # authorized and is not pushed back by Dispatch.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(
+                conn, aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="in_block", in_utc="2027-06-15T05:45:00Z", source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:50:00Z"),
+            )
+        out = {
+            f["id"]: f
+            for f in client.get(
+                "/api/flights?reg=HB-IJL&at=2027-06-15T06:00:00Z&track=false"
+            ).json()["flights"]
+        }
+        b_now = out[b["id"]]
+        assert b_now["etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b_now["coordinated"] is False
+        assert b_now["timing"]["code"] == "on_time"
+        assert b_now["turn"]["early_turnaround"] is True
+        assert b_now["turn"]["early_turnaround_min"] == 20
+        assert a["id"] in out
 
 
 def test_turnaround_or_full_stop_choice_persists_without_voiding_release():

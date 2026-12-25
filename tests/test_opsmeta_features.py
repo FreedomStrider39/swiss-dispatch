@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.db import row, session
 from app.main import app
 from app.services import simbrief as simbrief_service
+from app.services.times import parse_iso
 from app.tracking.base import TrackState
 from app.tracking.elevatex import normalize_payload
 from app.tracking.service import apply_state
@@ -126,14 +127,15 @@ def test_apply_state_stores_live_indications_in_position_json():
 def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
     with TestClient(app) as client:
         assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
-        # A: LSZH -> EDDB, 04:30Z-05:40Z. B: EDDB -> LSZH filed 05:50Z (only 10' after A lands;
-        # rule at EDDB outstation = 45' medium + 10' = 55' -> coordinated B 06:35Z).
+        # A: LSZH -> EDDB, 04:30Z-05:40Z. B: EDDB -> LSZH filed 05:50Z. A has not flown yet,
+        # so B stays at its filed time until A is actually in flight.
         a = file_flight(client, flight_number="LX1022")
         b = file_flight(client, flight_number="LX1023", origin="EDDB", dest="LSZH",
                         date="2027-06-15", etd_local="07:50", block_min=70)
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert b["etd_utc"] == "2027-06-15T05:50:00Z"
+        assert b["coordinated"] is False
+        assert b["turn"] is None and b["turn_pending_from"] == "LX1022"
         assert a["turn_min"] is None and a["arrival_briefing"]["turnaround"]["min_turn"] == 55
-        assert b["turn"]["min_turn"] == 55 and b["turn"]["custom_min_turn"] is None
 
         # Sign A's release; a ground-time change is an ops setting and must not void it.
         signed = client.post(f"/api/flights/{a['id']}/release?at={AT}",
@@ -141,18 +143,31 @@ def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
         assert signed.status_code == 200, signed.text
         assert signed.json()["flight"]["released"] is True
 
+        # Once A has actual in-block timing, B gets its rule-based EDDB turnaround.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="in_block",
+                in_utc="2027-06-15T05:40:00Z", source="elevatex",
+            ), parse_iso("2027-06-15T05:45:00Z"))
+        pre = client.get(f"/api/flights/{b['id']}?at=2027-06-15T05:45:00Z").json()
+        assert pre["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert pre["turn"]["min_turn"] == 55 and pre["turn"]["custom_min_turn"] is None
+
         r = client.patch(f"/api/flights/{a['id']}?at={AT}", json={"turn_min": 90})
         assert r.status_code == 200, r.text
         fa = r.json()["flight"]
         assert fa["turn_min"] == 90 and fa["released"] is True
         assert fa["arrival_briefing"]["turnaround"]["min_turn"] == 90
         assert fa["arrival_briefing"]["turnaround"]["custom_min"] == 90
-        # B now waits 90' after A's 05:40Z ETA -> 07:10Z (custom ground time in the note).
+        # The 90' custom ground time is stored and reflected in B's turnaround context,
+        # but B still stays as filed until A actually flies.
         flights = {f["flight_number"]: f for f in client.get(
             f"/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
         fb = flights["LX1023"]
         assert fb["etd_utc"] == "2027-06-15T07:10:00Z"
         assert fb["turn"]["min_turn"] == 90 and fb["turn"]["custom_min_turn"] == 90
+        assert fb["turn"]["earliest_push_utc"] == "2027-06-15T07:10:00Z"
         assert "custom ground time" in (fb["recalc_note"] or "")
         # _turn_min lives in the Dispatch-only simbrief_params key, never in the prefill URL.
         assert fb["etd_utc"] != fb["filed_etd_utc"]
@@ -164,8 +179,9 @@ def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
         assert r.status_code == 200 and r.json()["flight"]["turn_min"] == 2880
         flights = {f["flight_number"]: f for f in client.get(
             f"/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
-        # B is pushed to A's in-block estimate (05:40Z on the 15th) + 2 days = 17th 05:40Z.
+        # B is pushed to A's in-block (05:40Z on the 15th) + 2 days = 17th 05:40Z.
         assert flights["LX1023"]["etd_utc"] == "2027-06-17T05:40:00Z"
+        assert flights["LX1023"]["turn"]["earliest_push_utc"] == "2027-06-17T05:40:00Z"
         assert flights["LX1023"]["turn"]["custom_min_turn"] == 2880
 
         # Clearing the override restores the rule-based coordination.
@@ -174,6 +190,7 @@ def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
         flights = {f["flight_number"]: f for f in client.get(
             f"/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
         assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:35:00Z"
+        assert flights["LX1023"]["turn"]["min_turn"] == 55
         assert flights["LX1022"]["released"] is True
 
         # Out-of-range values are rejected.
@@ -286,8 +303,9 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         a = file_flight(client, flight_number="LX1022")
         b = file_flight(client, flight_number="LX1023", origin="EDDB", dest="LSZH",
                         date=DAY, etd_local="07:50", block_min=70)
-        # B waits 55' at EDDB outstation after A's 05:40Z ETA -> coordinated 06:35Z.
-        assert b["etd_utc"] == "2027-06-15T06:35:00Z"
+        # A has not flown yet: B stays as filed at 05:50Z and ON TIME.
+        assert b["etd_utc"] == "2027-06-15T05:50:00Z"
+        assert b["coordinated"] is False
         signed = client.post(f"/api/flights/{a['id']}/release?at={AT}",
                              json={"signature": "Test Pilot", "signature_image": SIG_PNG})
         assert signed.status_code == 200 and signed.json()["flight"]["released"] is True

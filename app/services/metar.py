@@ -17,8 +17,27 @@ import httpx
 from .times import iso, now_utc, parse_iso
 
 METAR_URL = "https://aviationweather.gov/api/data/metar"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 CACHE_TTL_SEC = 300
 SOURCE = "aviationweather.gov"
+FORECAST_SOURCE = "open-meteo.com"
+
+# Home-base coordinates for the multi-day forecast widget (Zurich / Geneva).
+_FORECAST_COORDS = {
+    "LSZH": (47.4647, 8.5492),
+    "LSGG": (46.2381, 6.1089),
+}
+
+# WMO weather interpretation codes -> the same compact conditions the icons use.
+_WMO_CONDITIONS = {
+    0: "clear", 1: "clear", 2: "partly_cloudy", 3: "cloudy",
+    45: "fog", 48: "fog",
+    51: "drizzle", 53: "drizzle", 55: "drizzle", 56: "drizzle", 57: "drizzle",
+    61: "rain", 63: "rain", 65: "rain", 66: "rain", 67: "rain",
+    80: "rain", 81: "rain", 82: "rain",
+    71: "snow", 73: "snow", 75: "snow", 77: "snow", 85: "snow", 86: "snow",
+    95: "thunderstorm", 96: "thunderstorm", 99: "thunderstorm",
+}
 
 _cache: dict[str, tuple[float, dict]] = {}
 
@@ -380,13 +399,79 @@ def _from_item(item: dict, station: str) -> dict:
     }
 
 
+async def fetch_daily_forecast(station: str) -> list[dict]:
+    """Next few days for a home-base station from Open-Meteo (best effort, never raises)."""
+    station = (station or "").strip().upper()
+    coords = _FORECAST_COORDS.get(station)
+    if not coords:
+        return []
+    lat, lon = coords
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
+            response = await client.get(
+                FORECAST_URL,
+                params={
+                    "latitude": f"{lat:.4f}",
+                    "longitude": f"{lon:.4f}",
+                    "daily": "weather_code,temperature_2m_max,temperature_2m_min",
+                    "timezone": "Europe/Zurich",
+                    "forecast_days": "4",
+                },
+                headers={"Accept": "application/json"},
+            )
+        if response.status_code >= 400:
+            return []
+        try:
+            payload = response.json()
+        except ValueError:
+            return []
+        if not isinstance(payload, dict):
+            return []
+        daily = payload.get("daily") if isinstance(payload.get("daily"), dict) else {}
+        dates = daily.get("time") if isinstance(daily.get("time"), list) else []
+        codes = daily.get("weather_code") if isinstance(daily.get("weather_code"), list) else []
+        highs = daily.get("temperature_2m_max") if isinstance(daily.get("temperature_2m_max"), list) else []
+        lows = daily.get("temperature_2m_min") if isinstance(daily.get("temperature_2m_min"), list) else []
+        out: list[dict] = []
+        for i, date in enumerate(dates[:4]):
+            try:
+                code = int(codes[i])
+            except (IndexError, TypeError, ValueError):
+                code = -1
+            condition = _WMO_CONDITIONS.get(code, "unknown")
+            def _rounded(seq):
+                try:
+                    val = _number(seq[i])
+                except (IndexError, TypeError):
+                    return None
+                return int(round(val)) if val is not None else None
+            out.append({
+                "date": str(date),
+                "code": code,
+                "condition": condition,
+                "label": CONDITION_LABELS.get(condition, CONDITION_LABELS["unknown"]),
+                "tmax_c": _rounded(highs),
+                "tmin_c": _rounded(lows),
+            })
+        return out
+    except Exception:  # noqa: BLE001 - forecast is best effort, never break the METAR
+        return []
+
+
 async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
-    """Latest METAR for one station; cached for five minutes, stale-on-error."""
+    """Latest METAR + daily forecast for one station; cached for five minutes, stale-on-error."""
     station = (station or "LSZH").strip().upper()
     now_mono = time.monotonic()
     cached = _cache.get(station)
     if cached and not force and now_mono - cached[0] < CACHE_TTL_SEC:
         return cached[1]
+
+    # Fetch the forecast first so the METAR request stays the last HTTP call (keeps the
+    # existing provider/params diagnostics and test expectations stable).
+    try:
+        daily = await fetch_daily_forecast(station)
+    except Exception:  # noqa: BLE001 - forecast is best effort
+        daily = []
 
     try:
         async with httpx.AsyncClient(timeout=12, follow_redirects=True) as client:
@@ -404,6 +489,8 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
         if not isinstance(payload, list) or not payload:
             raise MetarError(f"No METAR available for {station}")
         result = _from_item(payload[0], station)
+        result["daily"] = daily
+        result["forecast_source"] = FORECAST_SOURCE
         _cache[station] = (now_mono, result)
         return result
     except (httpx.HTTPError, MetarError) as exc:
@@ -415,7 +502,9 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
             "observed_at": None,
             "flight_category": None,
             "weather": None,
+            "daily": daily,
             "source": SOURCE,
+            "forecast_source": FORECAST_SOURCE,
             "fetched_at": iso(now_utc()),
             "stale": False,
             "error": f"METAR unavailable: {exc}",

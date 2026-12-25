@@ -123,6 +123,10 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
             if str(value).strip().lower() in ("1", "true", "yes", "on"):
                 cleaned[opsmeta.TURNAROUND_KEY] = "1"
             continue
+        if name == opsmeta.EARLY_TURN_KEY:
+            if str(value).strip().lower() in ("1", "true", "yes", "on"):
+                cleaned[opsmeta.EARLY_TURN_KEY] = "1"
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -1512,6 +1516,24 @@ def _resolve_filing(
         for special in opsmeta.SPECIAL_KEYS:
             if special not in simbrief_params and special in base_params:
                 simbrief_params[special] = base_params[special]
+        # Moving/retiming an early-turnaround override flight clears the old override
+        # unless the pilot confirms the new slot too.
+        try:
+            schedule_changed = (
+                base.get("filed_etd_utc") != filed_etd_utc
+                or int(base.get("block_min") or 0) != int(block)
+                or int(base.get("origin_id") or 0) != int(origin["id"])
+                or int(base.get("dest_id") or 0) != int(dest["id"])
+                or int(base.get("aircraft_id") or 0) != int(aircraft["id"])
+            )
+        except (TypeError, ValueError, KeyError):
+            schedule_changed = False
+        if schedule_changed and "early_turnaround" not in data:
+            simbrief_params = opsmeta.params_with_early_turn(simbrief_params, False)
+    if "early_turnaround" in data and data.get("early_turnaround") is not None:
+        simbrief_params = opsmeta.params_with_early_turn(
+            simbrief_params, bool(data.get("early_turnaround"))
+        )
 
     # Callsign: use the one entered on the plan, or keep the existing one, or derive it.
     raw_cs = data.get("callsign")
@@ -1634,6 +1656,18 @@ def _timing(
     elif arrival_diff is not None and arrival_basis:
         # On time (or early, which is shown as ON TIME): report what the timing is based on.
         basis = arrival_basis
+    elif basis == "turnaround" and delay > 0 and conn is not None and record.get("aircraft_id"):
+        # A coordinated turnaround delay only becomes real once the previous flight is
+        # actually in flight / has live or actual data. Before that the next flight stays
+        # ON TIME / scheduled, because no live ETA exists yet.
+        try:
+            legs = chain.chain_flights(conn, record["aircraft_id"])
+            idx = next((i for i, item in enumerate(legs) if item["id"] == record.get("id")), None)
+            prev = legs[idx - 1] if idx is not None and idx > 0 else None
+            if prev is not None and chain.in_block(conn, prev, now or now_utc())[1] == "planned":
+                delay = 0
+        except Exception:  # noqa: BLE001 - timing calculation must never fail
+            pass
     delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
     early_min = 0
@@ -1998,7 +2032,11 @@ def flight_payload(
         "airline_id": pf["ac_airline_id"],
         "category": pf.get("ac_category") or "medium",
     }
+    prev_leg = chain.previous_flight(conn, pf)
     turn = chain.turn_for(conn, pf, aircraft_ctx, now)
+    turn_pending_from = None
+    if turn is None and prev_leg is not None:
+        turn_pending_from = prev_leg.get("flight_number") or prev_leg.get("callsign") or None
     min_turn = chain.min_turn_for(conn, aircraft_ctx)
     category = chain.aircraft_category(aircraft_ctx)
 
@@ -2042,11 +2080,9 @@ def flight_payload(
         }
         # Return leg on the same aircraft: automatically use the scheduled gap as the
         # turnaround time (never below the aircraft/airport minimum). Manual overrides win.
+        # Any leg from this arrival airport back to Zurich (LSZH) counts as a return too.
         if not turn_override:
-            try:
-                is_return = int(next_row.get("dest_id") or 0) == int(pf.get("origin_id") or 0)
-            except (TypeError, ValueError):
-                is_return = False
+            is_return = chain.is_return_leg(conn, pf, next_row)
             if is_return and pf.get("eta_utc") and next_row.get("filed_etd_utc"):
                 gap = minutes_between(parse_iso(pf["eta_utc"]), parse_iso(next_row["filed_etd_utc"]))
                 rule_min = int(dest_turn.get("min_turn") or 0)
@@ -2269,6 +2305,7 @@ def flight_payload(
         "released_by": pf.get("released_by"),
         "released": bool(pf.get("released_at_utc") and pf.get("released_by")),
         "full_stop": opsmeta.is_full_stop(simbrief_params),
+        "early_turnaround": opsmeta.is_early_turn_override(simbrief_params),
         "turnaround_planned": opsmeta.is_turnaround_planned(simbrief_params),
         "deboarding_required": bool(pf.get("deboarding_required")),
         "deboarding_done_utc": pf.get("deboarding_done_utc"),
@@ -2323,6 +2360,7 @@ def flight_payload(
             "country": pf.get("dest_country"),
         },
         "turn": turn,
+        "turn_pending_from": turn_pending_from,
         "gates": _gate_state(conn, pf),
         "arrival_briefing": arrival_briefing,
         "departure_briefing": departure_briefing,

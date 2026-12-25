@@ -2724,6 +2724,7 @@ def _compact_weather(station: str, data: dict | None) -> dict:
         "flight_category": data.get("flight_category") or w.get("flight_category"),
         "stale": bool(data.get("stale")),
         "error": data.get("error"),
+        "daily": data.get("daily") if isinstance(data.get("daily"), list) else [],
         "weather": {
             "condition": w.get("condition"),
             "label": w.get("label"),

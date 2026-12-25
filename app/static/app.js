@@ -300,7 +300,9 @@ const state = {
   newsArticleUrl: '',
   homeNewsIndex: 0,
   homeWeatherIndex: 0,
+  homeWeatherMode: 'now',
   homeWeatherTimer: null,
+  homeWeatherInfoTimer: null,
   homeWeatherAt: 0,
   welcomeBgDraft: '',
   welcomeBgOriginal: '',
@@ -1781,7 +1783,7 @@ function updateAircraftAvailability() {
       if (win.startMs < earliestMs) {
         const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16) + 'Z';
         noteEl.textContent =
-          `${chosen} lands ${hhmm(prior.iv.end)} · needs ${minTurn}' turnaround — earliest off-blocks ${hhmm(earliestMs)}; Dispatch will coordinate the ETD.`;
+          `${chosen} lands ${hhmm(prior.iv.end)} · needs ${minTurn}' turnaround — earliest normal off-blocks ${hhmm(earliestMs)}; filing earlier asks for fast-departure confirmation.`;
         noteEl.classList.add('ok');
         return;
       }
@@ -2218,6 +2220,72 @@ function hideFilingOverlay() {
   $('#filing-overlay')?.classList.add('hidden');
 }
 
+let earlyTurnResolver = null;
+
+// Previous flight on the same registration arriving at this departure airport within the
+// turnaround window. Returns null when the turnaround is fine (or there is no prior leg).
+function earlyTurnaroundCheck(reg, originIcao, filedMs, excludeId = null) {
+  const code = String(reg || '').trim().toUpperCase();
+  const origin = String(originIcao || '').trim().toUpperCase();
+  if (!code || !origin || !Number.isFinite(filedMs)) return null;
+  const prior = (state.flights || [])
+    .filter((f) => f && f.status !== 'cancelled' && !f.cancelled
+      && String(f.aircraft?.reg || '').trim().toUpperCase() === code
+      && Number(f.id) !== Number(excludeId)
+      && String(f.dest?.icao || '').trim().toUpperCase() === origin)
+    .map((f) => ({ f, iv: flightLockInterval(f) }))
+    .filter((x) => x.iv && x.iv.start < filedMs && x.iv.end <= filedMs)
+    .sort((a, b) => b.iv.end - a.iv.end || Number(b.f.id) - Number(a.f.id))[0];
+  if (!prior) return null;
+  const ac = findFleetAircraft(code);
+  const minTurn = Number(prior.f.turn_min)
+    || Number(prior.f.arrival_briefing?.turnaround?.min_turn)
+    || (ac?.category === 'light' ? 35 : ac?.category === 'heavy' ? 75 : 45);
+  const earliestMs = prior.iv.end + minTurn * 60000;
+  if (filedMs >= earliestMs) return null;
+  const gapMin = Math.max(0, Math.round((filedMs - prior.iv.end) / 60000));
+  return {
+    prev: prior.f,
+    minTurn,
+    earliestMs,
+    gapMin,
+    shortMin: Math.max(1, Math.ceil((earliestMs - filedMs) / 60000)),
+    origin,
+  };
+}
+
+function showEarlyTurnaroundConfirm(check) {
+  return new Promise((resolve) => {
+    const modal = $('#early-turn-modal');
+    const body = $('#early-turn-body');
+    if (!modal || !body) { resolve(true); return; }
+    const prev = check.prev || {};
+    const prevNo = prev.flight_number || 'previous flight';
+    const prevReg = prev.aircraft?.reg || '';
+    const origin = check.origin || '';
+    body.innerHTML = `
+      <p class="early-turn-lead">${esc(origin)} is still inside the minimum turnaround after <b>${esc(prevNo)}</b>${prevReg ? ` (${esc(prevReg)})` : ''}.</p>
+      <div class="early-turn-grid">
+        <div><span>Previous arrival</span><strong class="mono">${esc(fmtZ(prev.eta_utc || prev.track?.in_utc || ''))}</strong></div>
+        <div><span>Minimum turnaround</span><strong class="mono">${esc(String(check.minTurn))}'</strong></div>
+        <div><span>Your ground time</span><strong class="mono">${esc(String(check.gapMin))}'</strong></div>
+        <div><span>Earliest normal off-blocks</span><strong class="mono">${esc(fmtZ(new Date(check.earliestMs).toISOString()))}</strong></div>
+      </div>
+      <p class="muted small early-turn-note">You are filing about <b>${esc(String(check.shortMin))} min</b> earlier than the normal turnaround for a fast departure. Choose <b>Cancel</b> to move the departure time to at least ${esc(fmtZ(new Date(check.earliestMs).toISOString()))}, or confirm to authorize this fast turnaround.</p>`;
+    earlyTurnResolver = resolve;
+    modal.classList.remove('hidden');
+    setTimeout(() => $('#early-turn-confirm')?.focus(), 20);
+  });
+}
+
+function resolveEarlyTurnaround(ok) {
+  const modal = $('#early-turn-modal');
+  modal?.classList.add('hidden');
+  const resolver = earlyTurnResolver;
+  earlyTurnResolver = null;
+  if (resolver) resolver(Boolean(ok));
+}
+
 function showFilingError(message) {
   const modal = $('#filing-error-modal');
   const body = $('#filing-error-body');
@@ -2262,6 +2330,21 @@ async function submitFlight(ev) {
     }
     if (etdInput) etdInput.value = normalizedTime;
     const payload = readForm();
+    const filedIso = zuluInputToIso(payload.date, payload.etd_local);
+    const filedMs = filedIso ? Date.parse(filedIso) : NaN;
+    const earlyCheck = earlyTurnaroundCheck(payload.aircraft, originIcao, filedMs, editingId);
+    let earlyTurnaround = false;
+    if (earlyCheck) {
+      hideFilingOverlay();
+      earlyTurnaround = await showEarlyTurnaroundConfirm(earlyCheck);
+      if (!earlyTurnaround) {
+        toast(editingId ? 'Amendment cancelled - adjust the departure time for the turnaround.' : 'Filing cancelled - adjust the departure time for the turnaround.', 'ok');
+        $('#f-etd')?.focus();
+        return;
+      }
+      showFilingOverlay(editingId ? 'Saving your amendment...' : 'Filing your flight plan...');
+    }
+    if (earlyTurnaround) payload.early_turnaround = true;
     const res = editingId
       ? await api(`/api/flights/${editingId}`, {
         method: 'PATCH', body: JSON.stringify(payload),
@@ -2516,9 +2599,21 @@ async function fileImportedPlan() {
   if (btn) btn.disabled = true;
   showFilingOverlay('Filing your imported flight plan...');
   try {
+    let earlyTurnaround = false;
+    const previewFiledMs = Date.parse(preview.etd_utc || '');
+    const earlyCheck = earlyTurnaroundCheck(reg, preview.origin?.icao || '', previewFiledMs, null);
+    if (earlyCheck) {
+      hideFilingOverlay();
+      earlyTurnaround = await showEarlyTurnaroundConfirm(earlyCheck);
+      if (!earlyTurnaround) {
+        toast('Filing cancelled - adjust the SimBrief departure time for the turnaround.', 'ok');
+        return;
+      }
+      showFilingOverlay('Filing your imported flight plan...');
+    }
     const res = await api('/api/flights', {
       method: 'POST',
-      body: JSON.stringify({ aircraft: reg, ...preview.filing }),
+      body: JSON.stringify({ aircraft: reg, ...preview.filing, ...(earlyTurnaround ? { early_turnaround: true } : {}) }),
     });
     const flight = res.flight;
     const shifts = res.shifts || [];
@@ -3450,11 +3545,16 @@ const HOME_WEATHER_LINE_SETS = {
   ],
 };
 
-function homeWeatherLine(w) {
+function homeWeatherLine(w, seed = '') {
   if (!w) return 'The sky is waiting \u2014 have a great flight.';
+  // Stable per station / conditions / day so a background re-render never changes the line.
+  const stamp = new Date().toISOString().slice(0, 10);
+  const keyText = `${seed}|${stamp}|${w.condition || ''}|${w.temperature_c ?? ''}|${w.label || ''}`;
+  let h = 0;
+  for (let i = 0; i < keyText.length; i += 1) h = ((h * 31) + keyText.charCodeAt(i)) >>> 0;
   const pick = (key) => {
     const list = HOME_WEATHER_LINE_SETS[key] || HOME_WEATHER_LINE_SETS.default;
-    return list[Math.floor(Math.random() * list.length)];
+    return list[h % list.length];
   };
   const temp = Number(w.temperature_c);
   const cond = String(w.condition || '').toLowerCase();
@@ -3476,6 +3576,46 @@ function homeWeatherLine(w) {
   if (cond === 'clear') return pick('clear');
   if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return pick('cloudy');
   return label ? `Today looks ${label} \u2014 enjoy the view from the cockpit.` : pick('default');
+}
+
+function forecastDayLabel(dateStr, index = 0) {
+  if (index === 0) return 'Today';
+  if (index === 1) return 'Tomorrow';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''));
+  if (!m) return `Day ${index + 1}`;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-GB', { weekday: 'short' });
+}
+
+function homeWeatherInfoItems(w) {
+  if (!w) return ['Weather unavailable'];
+  const items = [];
+  if (w.label) items.push(w.label);
+  (typeof weatherDetails === 'function' ? weatherDetails(w) : []).forEach((d) => {
+    if (d && d.k && d.v) items.push(`${d.k} ${d.v}`);
+  });
+  return items.length ? items : ['Current conditions'];
+}
+
+function startHomeWeatherInfo(items) {
+  clearInterval(state.homeWeatherInfoTimer);
+  state.homeWeatherInfoTimer = null;
+  const slot = $('#hw-info-slot');
+  if (!slot || !items.length) return;
+  let index = 0;
+  const paint = () => {
+    slot.innerHTML = `<span class="hw-info-item">${esc(items[index])}</span>`;
+  };
+  paint();
+  if (items.length < 2) return;
+  state.homeWeatherInfoTimer = setInterval(() => {
+    if (document.hidden || state.activeTab !== 'home') return;
+    const liveSlot = $('#hw-info-slot');
+    if (!liveSlot) return;
+    index = (index + 1) % items.length;
+    liveSlot.innerHTML = `<span class="hw-info-item">${esc(items[index])}</span>`;
+  }, 2300);
 }
 
 async function loadHomeWeather(force = false) {
@@ -3505,27 +3645,79 @@ function renderHomeWeather() {
   }
   const data = state.metarData[city.code];
   const w = data && data.weather;
-  if (!w) {
-    host.innerHTML = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather?`}</div>`;
-  } else {
-    const temp = weatherNumber(w.temperature_c, 0);
-    const tempTxt = temp != null ? `${temp}\u00b0C` : 'N/A';
-    const label = w.label || 'Current conditions';
-    host.innerHTML = `<div class="hw-inner" data-city="${esc(city.code)}">
-      <span class="hw-icon" aria-hidden="true">${weatherIcon(w.condition || 'unknown')}</span>
-      <div class="hw-copy">
-        <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-temp">${esc(tempTxt)}</span></div>
-        <div class="hw-cond">${esc(label)}</div>
-        <p class="hw-line">${esc(homeWeatherLine(w))}</p>
-      </div>
-    </div>`;
+  const daily = (data && Array.isArray(data.daily))
+    ? data.daily.filter((d) => d && d.condition && Number.isFinite(Date.parse(d.date || '')))
+    : [];
+  const mode = state.homeWeatherMode === 'forecast' && daily.length ? 'forecast' : 'now';
+  state.homeWeatherMode = mode;
+
+  const sig = [city.code, mode, data && data.observed_at || '', daily.map((d) => `${d.date}:${d.condition}:${d.tmax_c}:${d.tmin_c}`).join(','),
+    w ? `${w.condition}:${w.temperature_c}:${w.label}:${w.wind_speed_kt}:${w.visibility_km}:${w.qnh_hpa}:${w.humidity_pct}` : 'no-w'].join('|');
+  let infoItems = [];
+  if (host.dataset.hwSig !== sig) {
+    host.dataset.hwSig = sig;
+    let html = '';
+    if (!w && !daily.length) {
+      html = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>`;
+    } else if (mode === 'forecast') {
+      const first = daily[0] || {};
+      html = `<div class="hw-inner hw-forecast" data-city="${esc(city.code)}">
+          <span class="hw-icon" aria-hidden="true">${weatherIcon(first.condition || (w && w.condition) || 'unknown')}</span>
+          <div class="hw-copy">
+            <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-forecast-kicker">Next few days</span></div>
+            <div class="hw-days">${daily.slice(0, 4).map((d, i) => `
+              <div class="hw-day">
+                <span class="hw-day-icon" aria-hidden="true">${weatherIcon(d.condition || 'unknown')}</span>
+                <span class="hw-day-name">${esc(forecastDayLabel(d.date, i))}</span>
+                <span class="hw-day-temps"><strong>${d.tmax_c != null ? `${Math.round(Number(d.tmax_c))}\u00b0` : '--'}</strong><i>${d.tmin_c != null ? `${Math.round(Number(d.tmin_c))}\u00b0` : '--'}</i></span>
+              </div>`).join('')}</div>
+          </div>
+        </div>
+        <p class="hw-line">${esc(homeWeatherLine(w || first, city.code))}</p>`;
+    } else if (w) {
+      const temp = weatherNumber(w.temperature_c, 0);
+      const tempTxt = temp != null ? `${temp}\u00b0C` : 'N/A';
+      infoItems = homeWeatherInfoItems(w);
+      html = `<div class="hw-inner" data-city="${esc(city.code)}">
+          <span class="hw-icon" aria-hidden="true">${weatherIcon(w.condition || 'unknown')}</span>
+          <div class="hw-copy">
+            <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-temp">${esc(tempTxt)}</span></div>
+            <div class="hw-info-line" id="hw-info-slot" aria-live="polite"><span class="hw-info-item">${esc(infoItems[0] || '')}</span></div>
+          </div>
+        </div>
+        <p class="hw-line">${esc(homeWeatherLine(w, city.code))}</p>`;
+    } else {
+      html = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather\u2026`}</div>`;
+    }
+    host.innerHTML = html;
+    if (mode === 'now' && infoItems.length) startHomeWeatherInfo(infoItems);
+    else {
+      clearInterval(state.homeWeatherInfoTimer);
+      state.homeWeatherInfoTimer = null;
+    }
   }
-  if (!state.homeWeatherTimer) {
-    state.homeWeatherTimer = setInterval(() => {
+
+  const key = `${city.code}|${mode}`;
+  if (state.homeWeatherTimerKey !== key) {
+    clearTimeout(state.homeWeatherTimer);
+    state.homeWeatherTimer = null;
+    state.homeWeatherTimerKey = key;
+    const delay = mode === 'forecast' ? 6500 : 5200;
+    state.homeWeatherTimer = setTimeout(() => {
+      state.homeWeatherTimer = null;
+      state.homeWeatherTimerKey = '';
       if (document.hidden || state.activeTab !== 'home') return;
-      state.homeWeatherIndex = (state.homeWeatherIndex + 1) % HOME_WEATHER_CITIES.length;
+      const curCity = HOME_WEATHER_CITIES[state.homeWeatherIndex] || HOME_WEATHER_CITIES[0];
+      const curData = state.metarData[curCity.code];
+      const hasForecast = Boolean(curData && Array.isArray(curData.daily) && curData.daily.length);
+      if (state.homeWeatherMode === 'now' && hasForecast) {
+        state.homeWeatherMode = 'forecast';
+      } else {
+        state.homeWeatherMode = 'now';
+        state.homeWeatherIndex = (state.homeWeatherIndex + 1) % HOME_WEATHER_CITIES.length;
+      }
       renderHomeWeather();
-    }, 7000);
+    }, delay);
   }
 }
 
@@ -4280,22 +4472,29 @@ function dropChev() {
 function renderTurn(f) {
   const turn = f.turn;
   if (!turn) {
+    if (f.turn_pending_from) {
+      return `<div class="turn-empty muted small">No turnaround planned yet for <b>${esc(f.aircraft.reg)}</b> — waiting for <b>${esc(f.turn_pending_from)}</b> to be in flight. Dispatch will plan and coordinate the turnaround once it has a live ETA.</div>`;
+    }
     return `<div class="turn-empty muted small">First flight for <b>${esc(f.aircraft.reg)}</b> — no earlier flight, so your filed off-blocks time is used as entered.</div>`;
   }
   const sign = turn.slack_min >= 0 ? '+' : '';
   const extra = Number(turn.outstation_extra_min || 0);
   const custom = Number(turn.custom_min_turn || 0);
   const turnAirport = turn.turn_airport || f.origin.icao;
-  const gapDetail = custom > 0
-    ? `${esc(fmtGroundDuration(custom))} custom ground time set after ${esc(turn.from_flight)}`
-    : (turn.auto_return_turn
-      ? `${esc(turn.auto_return_turn_min)}' automatic return turnaround (scheduled gap after ${esc(turn.from_flight)})`
-      : (extra > 0
-        ? `${turn.base_turn_min}' base + ${extra}' outstation buffer at ${esc(turnAirport)} (not a SWISS base)`
-        : `${turn.base_turn_min}' base at home base ${esc(turnAirport)}`));
-  const note = turn.coordinated
-    ? `Your filed time was <b>${turn.shift_min} min too early</b> for the previous flight, so Dispatch moved it to <b>${fmtZ(turn.earliest_push_utc)}</b> (previous landing + ${turn.min_turn} min gap at ${esc(turnAirport)}${custom ? ', custom ground time' : turn.auto_return_turn ? ', automatic return turnaround' : extra ? `, incl. +${extra}' outstation` : ''}).`
-    : `There is <b>${sign}${turn.slack_min} min</b> of spare time after the previous flight.`;
+  const gapDetail = turn.early_turnaround
+    ? `${esc(turn.early_turnaround_min != null ? turn.early_turnaround_min : turn.min_turn)}' fast departure authorized (normal minimum ${esc(turn.base_turn_min)}${extra > 0 ? ` + ${esc(extra)}' outstation` : ''})`
+    : (custom > 0
+      ? `${esc(fmtGroundDuration(custom))} custom ground time set after ${esc(turn.from_flight)}`
+      : (turn.auto_return_turn
+        ? `${esc(turn.auto_return_turn_min)}' automatic return turnaround (scheduled gap after ${esc(turn.from_flight)})`
+        : (extra > 0
+          ? `${turn.base_turn_min}' base + ${extra}' outstation buffer at ${esc(turnAirport)} (not a SWISS base)`
+          : `${turn.base_turn_min}' base at home base ${esc(turnAirport)}`)));
+  const note = turn.early_turnaround
+    ? `Fast departure <b>authorized</b>: ${esc(turn.early_turnaround_min != null ? turn.early_turnaround_min : turn.min_turn)} min ground time at ${esc(turnAirport)} was confirmed by the pilot (below the normal ${esc(turn.base_turn_min)}${extra > 0 ? ` + ${esc(extra)}' outstation` : ''} minimum). Dispatch will not push this departure back.`
+    : (turn.coordinated
+      ? `Your filed time was <b>${turn.shift_min} min too early</b> for the previous flight, so Dispatch moved it to <b>${fmtZ(turn.earliest_push_utc)}</b> (previous landing + ${turn.min_turn} min gap at ${esc(turnAirport)}${custom ? ', custom ground time' : turn.auto_return_turn ? ', automatic return turnaround' : extra ? `, incl. +${extra}' outstation` : ''}).`
+      : `There is <b>${sign}${turn.slack_min} min</b> of spare time after the previous flight.`);
 
   return `
     <div class="turn-box ${turn.coordinated ? 'warn' : 'ok'}">
@@ -4341,6 +4540,8 @@ function renderTurnSection(f) {
   if (ownTurn) {
     const sign = Number(ownTurn.slack_min) >= 0 ? '+' : '';
     meta = `after ${ownTurn.from_flight} · ${sign}${ownTurn.slack_min}' spare`;
+  } else if (f.turn_pending_from) {
+    meta = `waiting for ${f.turn_pending_from} to be in flight`;
   }
   return `
     <section class="fcard" data-card="turnaround">
@@ -7881,14 +8082,8 @@ function timelineItems(f, forecast, nowMs = Date.now()) {
       cls: delay >= 45 ? 'late' : delay >= 15 ? 'delayed' : 'ok',
     });
   };
-  // Pre-flight turnaround starts ETD minus the aircraft's minimum turnaround
-  // (35' light / 45' medium / 90' heavy, plus any outstation buffer / return gap).
-  const turnMin = Number(f.turn?.min_turn) > 0 ? Number(f.turn.min_turn)
-    : (Number(f.aircraft?.min_turn) > 0 ? Number(f.aircraft.min_turn) : 45);
-  if (Number.isFinite(turnMin) && turnMin > 0) {
-    const turnLabel = f.turn?.outstation_extra_min ? 'Turnaround starts (outstation)' : 'Turnaround starts';
-    add('TURNAROUND', turnLabel, etdMs - turnMin * 60000, '', depDelay, -turnMin);
-  }
+  // The timeline always starts at the release / OFP review milestone. No turnaround step
+  // is shown here (a turnaround is planned only once the previous flight is in flight).
   for (const m of (f.milestones || [])) {
     const offset = Number(m.offset_min);
     const planned = filedMs + offset * 60000;
@@ -7953,6 +8148,11 @@ function timelineItems(f, forecast, nowMs = Date.now()) {
       Math.max(0, Math.round((pendingAt - plannedDeboard) / 60000)), blockMin + 15);
   }
   items.sort((a, b) => a.atMs - b.atMs);
+  const ofpItem = items.find((item) => item.code === 'OFP');
+  if (ofpItem) {
+    // Never show any step before the release / OFP review, even with custom milestones.
+    return items.filter((item) => item.code === 'OFP' || item.atMs >= ofpItem.atMs);
+  }
   return items;
 }
 
@@ -8312,7 +8512,10 @@ async function startReturnFlight(flight) {
   const panel = $('#file-panel');
   if (panel) panel.open = true;
   const blockMin = Number(current.block_min) || 60;
-  const turnMin = Number(current.turn?.min_turn)
+  const turnMin = (current.turn?.early_turnaround
+    ? (Number(current.turn?.base_turn_min || 0) + Number(current.turn?.outstation_extra_min || 0))
+    : 0)
+    || Number(current.turn?.min_turn)
     || Number(current.arrival_briefing?.turnaround?.min_turn)
     || Number(current.aircraft?.min_turn) || 45;
   const etaMs = Date.parse(current.eta_utc || current.filed_eta_utc || '');
@@ -11840,6 +12043,8 @@ function bindEvents() {
     const tab = ev.target.closest('[data-hw-city]');
     if (!tab) return;
     state.homeWeatherIndex = Number(tab.dataset.hwCity) || 0;
+    state.homeWeatherMode = 'now';
+    state.homeWeatherTimerKey = '';
     renderHomeWeather();
   });
   $('#home-news-slider')?.addEventListener('click', (ev) => {
@@ -11899,6 +12104,15 @@ function bindEvents() {
   $('#filing-error-close')?.addEventListener('click', hideFilingError);
   $('#filing-error-modal')?.addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) hideFilingError();
+  });
+  $('#early-turn-confirm')?.addEventListener('click', () => resolveEarlyTurnaround(true));
+  $('#early-turn-cancel')?.addEventListener('click', () => resolveEarlyTurnaround(false));
+  $('#early-turn-close')?.addEventListener('click', () => resolveEarlyTurnaround(false));
+  $('#early-turn-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) resolveEarlyTurnaround(false);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#early-turn-modal')?.classList.contains('hidden')) resolveEarlyTurnaround(false);
   });
   $('#gate-suggest-modal')?.addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) closeGateSuggestion();
@@ -12889,7 +13103,7 @@ const LIVE_MAP = {
   weatherFetchedAt: 0,
   showWeather: false,
   showSatellite: false,
-  showTimezones: true,
+  showTimezones: false,
   timezoneLayer: null,
   cityWeatherLayer: null,
   welcomeDests: [],
@@ -13279,7 +13493,7 @@ function ensureFlightMap() {
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
   LIVE_MAP.timezoneLayer = L.layerGroup().addTo(map);
-  try { el.style.background = '#151b24'; } catch { /* ignore */ }
+  try { el.style.background = '#1e1e1e'; } catch { /* ignore */ }
   map.on('zoomend', () => {
     // Welcome map is static: keep the route arcs/markers intact. The legacy live-map
     // helpers clear LIVE_MAP.routesLayer, which wiped the welcome routes after zoom.
@@ -13434,7 +13648,10 @@ function welcomeRouteData() {
     const route = routes.get(rkey) || { base, dest: { code, iata: d.iata || code, city: d.city || d.name || '', name: d.name || d.city || code, tz: d.tz || '', country: String(d.country || '').toUpperCase(), lat: dLat, lon: dLon }, count: 0, flights: [] };
     route.count += 1;
     const flightDate = newsDateText(f.filed_etd_utc || f.etd_utc || '');
-    route.flights.push({ id: f.id, flight_number: f.flight_number || '', date: flightDate, recency: flightRecencyMs(f) });
+    route.flights.push({
+      id: f.id, flight_number: f.flight_number || '', date: flightDate, recency: flightRecencyMs(f),
+      reg: (f.aircraft && f.aircraft.reg) || '', pilot: (f.pilot && f.pilot.name) || '',
+    });
     routes.set(rkey, route);
     const prevDest = dests.get(code) || route.dest;
     const recency = flightRecencyMs(f);
@@ -13502,12 +13719,64 @@ function welcomeRouteArc(lat1, lon1, lat2, lon2, steps = 64) {
 }
 
 function welcomeRouteTooltipHtml(route) {
-  const flights = Array.isArray(route.flights) ? route.flights : [];
-  const shown = flights.slice(0, 10);
-  const items = shown.map((fl) =>
-    `<button type="button" class="wrt-flight" data-welcome-flight="${esc(fl.id)}"><b>${esc(fl.flight_number)}</b><span>${esc(fl.date || '')}</span></button>`).join('');
-  const more = flights.length > shown.length ? `<span class="wrt-more">+${flights.length - shown.length} more</span>` : '';
-  return `<div class="wrt"><div class="wrt-head">${esc(route.base.code)} \u2192 ${esc(route.dest.iata || route.dest.code)} <span>${route.count} flight${route.count === 1 ? '' : 's'}</span></div><div class="wrt-list">${items}${more}</div></div>`;
+  const flights = (Array.isArray(route.flights) ? route.flights : [])
+    .slice()
+    .sort((a, b) => Number(b.recency || 0) - Number(a.recency || 0) || Number(b.id || 0) - Number(a.id || 0));
+  const items = flights.map((fl) => {
+    const meta = [fl.reg, fl.pilot, fl.date].filter(Boolean).join(' \u00b7 ');
+    return `<button type="button" class="wrt-flight" data-welcome-flight="${esc(fl.id)}" title="Open the Flight recap for ${esc(fl.flight_number || 'this flight')}"><b>${esc(fl.flight_number || 'Flight')}</b><span class="wrt-meta">${esc(meta)}</span><em class="wrt-open">Flight recap \u2192</em></button>`;
+  }).join('');
+  return `<div class="wrt"><div class="wrt-head">${esc(route.base.code)} \u2192 ${esc(route.dest.iata || route.dest.code)} <span>${route.count} flight${route.count === 1 ? '' : 's'}</span></div><div class="wrt-list">${items}</div></div>`;
+}
+
+function welcomeRouteHoverHtml(route) {
+  const base = route.base || {};
+  const dest = route.dest || {};
+  const baseCode = String(base.code || base.icao || '').toUpperCase();
+  const destCode = String(dest.iata || dest.code || '').toUpperCase();
+  const baseCity = base.city || base.name || '';
+  const destCity = dest.city || dest.name || '';
+  let distanceNm = NaN;
+  if (Number.isFinite(Number(base.lat)) && Number.isFinite(Number(base.lon))
+      && Number.isFinite(Number(dest.lat)) && Number.isFinite(Number(dest.lon))) {
+    distanceNm = Math.round(liveMapDistanceNm(Number(base.lat), Number(base.lon), Number(dest.lat), Number(dest.lon)));
+  }
+  const distanceTxt = Number.isFinite(distanceNm) ? `${distanceNm.toLocaleString('en-US')} nm` : '';
+  const count = Number(route.count) || 0;
+  const swapIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m0 0-4-4m4 4-4 4M20 16H6m0 0 4-4m-4 4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return `<div class="wrh">
+    <div class="wrh-top">
+      <div class="wrh-end left"><b>${esc(baseCode)}</b><span>${esc(baseCity)}</span></div>
+      <span class="wrh-swap" aria-hidden="true">${swapIcon}</span>
+      <div class="wrh-end right"><b>${esc(destCode)}</b><span>${esc(destCity)}</span></div>
+    </div>
+    <div class="wrh-divider"></div>
+    <div class="wrh-stats">
+      <span><b>${count}</b> flight${count === 1 ? '' : 's'}</span>
+      <strong>${esc(distanceTxt)}</strong>
+    </div>
+    <div class="wrh-cta">Click to show these flights</div>
+  </div>`;
+}
+
+function openWelcomeRouteModal(route) {
+  const modal = $('#welcome-route-modal');
+  if (!modal || !route) return;
+  const base = route.base || {};
+  const dest = route.dest || {};
+  const title = $('#welcome-route-title');
+  const sub = $('#welcome-route-sub');
+  const list = $('#welcome-route-list');
+  const destCode = dest.iata || dest.code || '';
+  const destName = dest.name || dest.city || dest.code || '';
+  if (title) title.textContent = `${base.code || ''} \u2192 ${destCode}`;
+  if (sub) sub.textContent = `${base.name || base.city || base.code || ''} to ${destName} \u00b7 ${route.count} completed flight${route.count === 1 ? '' : 's'}`;
+  if (list) list.innerHTML = welcomeRouteTooltipHtml(route);
+  modal.classList.remove('hidden');
+}
+
+function closeWelcomeRouteModal() {
+  $('#welcome-route-modal')?.classList.add('hidden');
 }
 
 function drawWelcomeRoutesMap() {
@@ -13515,7 +13784,10 @@ function drawWelcomeRoutesMap() {
   if (!map) return;
   const data = welcomeRouteData();
   LIVE_MAP.welcomeDests = data.dests;
-  const sig = JSON.stringify([data.routes.map((r) => [r.base.icao, r.dest.code, r.count, r.flights.map((x) => x.id)]), data.dests.length]);
+  const sig = JSON.stringify([data.routes.map((r) => [
+    r.base.icao, r.dest.code, r.count,
+    r.flights.map((x) => [x.id, x.flight_number, x.date, x.reg, x.pilot]),
+  ]), data.dests.length]);
   if (sig !== LIVE_MAP.welcomeSig) {
     LIVE_MAP.welcomeSig = sig;
     LIVE_MAP.routesLayer.clearLayers();
@@ -13524,19 +13796,36 @@ function drawWelcomeRoutesMap() {
     const points = [];
     data.routes.forEach((r) => {
       const curve = welcomeRouteArc(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64);
-      const line = L.polyline(curve, {
-        color: '#ff2d2d', weight: Math.min(3.6, 1.8 + r.count * 0.24), opacity: Math.min(0.9, 0.42 + r.count * 0.09),
+      const baseStyle = {
+        // ElevateX-style neutral light arcs; airport dots stay SWISS red.
+        color: '#cfd4da', weight: Math.min(2.1, 1 + r.count * 0.15), opacity: Math.min(0.76, 0.4 + r.count * 0.08),
         lineCap: 'round', lineJoin: 'round', interactive: true,
-      }).addTo(LIVE_MAP.routesLayer);
-      line.bindTooltip(welcomeRouteTooltipHtml(r), {
-        sticky: true, direction: 'top', className: 'welcome-route-tip', opacity: 1, interactive: true,
+      };
+      const hoverStyle = {
+        color: '#ff2d2d', weight: Math.max(2.2, baseStyle.weight + 0.6), opacity: 1,
+        lineCap: 'round', lineJoin: 'round', interactive: true,
+      };
+      const line = L.polyline(curve, baseStyle).addTo(LIVE_MAP.routesLayer);
+      line.bindTooltip(welcomeRouteHoverHtml(r), {
+        sticky: true, direction: 'top', offset: [0, -10], className: 'welcome-route-hover-tip', opacity: 1, interactive: false,
+      });
+      line.on('mouseover', () => {
+        line.setStyle(hoverStyle);
+        try { line.bringToFront(); } catch { /* ignore */ }
+      });
+      line.on('mouseout', () => {
+        line.setStyle(baseStyle);
+      });
+      line.on('click', (ev) => {
+        if (ev && ev.originalEvent) L.DomEvent.stopPropagation(ev);
+        openWelcomeRouteModal(r);
       });
       curve.forEach((pt) => points.push(pt));
     });
     Object.entries(WELCOME_BASES).forEach(([icao, base]) => {
       const info = { code: icao, iata: base.code, name: base.name, city: base.city || '', role: 'SWISS home base', tz: 'Europe/Zurich', country: 'CH' };
       const marker = L.circleMarker([base.lat, base.lon], {
-        radius: 3.4, color: '#1a2230', weight: 1, fillColor: '#f2f6fb', fillOpacity: 1,
+        radius: 3.6, color: '#210708', weight: 0.8, fillColor: '#B40004', fillOpacity: 1,
       }).addTo(LIVE_MAP.markersLayer);
       bindAirportTooltip(marker, info);
     });
@@ -13551,7 +13840,7 @@ function drawWelcomeRoutesMap() {
         latestDate: dest.latestDate,
       };
       const marker = L.circleMarker([dest.lat, dest.lon], {
-        radius: 3.4, color: '#1a2230', weight: 1, fillColor: '#f2f6fb', fillOpacity: 1,
+        radius: 3.6, color: '#210708', weight: 0.8, fillColor: '#B40004', fillOpacity: 1,
       }).addTo(LIVE_MAP.markersLayer);
       bindAirportTooltip(marker, info);
     });
@@ -14660,7 +14949,16 @@ function initLiveMap() {
     closeMapMenu();
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') closeMapMenu();
+    if (ev.key === 'Escape') { closeMapMenu(); closeWelcomeRouteModal(); }
+  });
+  $('#welcome-route-close')?.addEventListener('click', closeWelcomeRouteModal);
+  $('#welcome-route-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) { closeWelcomeRouteModal(); return; }
+    const flightBtn = ev.target.closest('[data-welcome-flight]');
+    if (!flightBtn) return;
+    const fid = Number(flightBtn.dataset.welcomeFlight);
+    closeWelcomeRouteModal();
+    if (fid) openFlightRecap(fid, 'home');
   });
 
   root.addEventListener('click', (ev) => {
