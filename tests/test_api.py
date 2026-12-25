@@ -2620,3 +2620,46 @@ def test_follow_flight_endpoint_and_meta():
         assert cleared.json()["flight_id"] is None
         assert client.get("/api/meta").json()["follow_flight_id"] is None
         assert client.post("/api/follow", json={"flight_id": 999999}).status_code == 404
+
+
+def test_simulated_flight_desktop_phone_snapshot_compare():
+    """End-to-end simulated landing: desktop payload and phone snapshot must agree."""
+    import json as _json
+
+    from app.services import mobile as mobile_service
+
+    with TestClient(app) as client:
+        f = file_flight(client, flight_number="LX2100", block_min=70)
+        with session() as conn:
+            ac = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            landing_event = {
+                "eventType": "Landing",
+                "args": _json.dumps({
+                    "gforce": 1.0, "groundSpeed": 61.28, "verticalSpeed": -64,
+                    "latitude": 52.36, "longitude": 13.5,
+                }),
+            }
+            apply_state(conn, ac, TrackState(
+                reg="HB-IJL", callsign="SWR2100", flight_number="LX2100", status="in_block",
+                out_utc="2027-06-15T04:28:00Z", off_utc="2027-06-15T04:38:00Z",
+                on_utc="2027-06-15T05:28:00Z", in_utc="2027-06-15T05:32:00Z",
+                lat=52.36, lon=13.5, alt_ft=110, ground_speed_kt=118,
+                raw={"events": _json.dumps([landing_event])}, source="elevatex",
+            ), now=parse_iso("2027-06-15T05:35:00Z"))
+            conn.commit()
+        client.patch(f"/api/flights/{f['id']}?at=2027-06-15T05:35:00Z",
+                     json={"dep_gate": "A48", "arr_gate": "B12"})
+        listed = client.get("/api/flights?at=2027-06-15T05:36:00Z&track=false").json()["flights"]
+        desktop = next(x for x in listed if x["id"] == f["id"])
+        with session() as conn:
+            snap = mobile_service.build_snapshot(
+                conn, listed, None, parse_iso("2027-06-15T05:36:00Z"), []
+            )
+        phone = next(x for x in snap["flights"] if x["id"] == f["id"])
+        assert desktop["status"] == phone["status"] == "completed"
+        assert desktop["landing_fpm"] == phone["landing_fpm"] == -210
+        assert desktop["block_min"] == phone["block_min"] == 70
+        assert desktop["eta_utc"] == phone["eta_utc"]
+        assert desktop["gates"]["departure"] == phone["gates"]["departure"] == "A48"
+        assert desktop["gates"]["arrival"] == phone["gates"]["arrival"] == "B12"
+        assert phone["track"]["in_utc"] == desktop["track"]["in_utc"] == "2027-06-15T05:32:00Z"

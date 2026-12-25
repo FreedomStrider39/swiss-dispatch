@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1581" />
+  <link rel="stylesheet" href="/static/style.css?v=1582" />
 </head>
 <body>
   <header class="topbar">
@@ -581,21 +581,6 @@
           <small class="muted">Requires the Discord desktop app to be running on this PC. If Discord is running as administrator, approve the Windows administrator prompt so Dispatch can connect. Shows your live flight with phase, timing, gate and ETA plus a Volanta / ElevateX tracker badge; when idle it shows your next flight or rotating fun status lines.</small>
         </fieldset>
 
-        <fieldset id="mobile-fieldset">
-          <legend>Mobile companion · App</legend>
-          <small class="muted">Use the SWISS Dispatch phone app to monitor your flights and schedule, get push alerts before departure and at top of descent, and pause/resume MSFS at TOD. It uses your Supabase account and syncs through the relay while Dispatch is running.</small>
-          <div class="mobile-qr-row">
-            <div class="mobile-qr-text">
-              <span class="label-text">Automatic connection</span>
-              <small class="muted">Sign into the SWISS Dispatch phone app with the same pilot account as this desktop. The phone connects automatically as soon as you log in — no QR code or pairing code needed.</small>
-            </div>
-          </div>
-          <div class="mobile-actions">
-            <button type="button" id="mobile-test-push" class="btn tiny ghost">Send test notification</button>
-          </div>
-          <small id="mobile-pair-status" class="muted">Loading mobile companion status…</small>
-        </fieldset>
-
         <div id="settings-status" class="settings-status small"></div>
         <footer class="modal-actions">
           <button type="button" id="settings-cancel" class="btn ghost">Cancel</button>
@@ -744,6 +729,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1581"></script>
+  <script src="/static/app.js?v=1582"></script>
 </body>
 </html>

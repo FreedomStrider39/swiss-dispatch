@@ -6150,8 +6150,6 @@ body { padding-bottom: 50px; }
   word-break: break-all;
 }
 .mobile-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 6px 0 8px; }
-#mobile-pair-status.ok { color: var(--green, #2e8b3d); }
-#mobile-pair-status.error { color: var(--red, #E60005); }
 
 /* Turnaround / full stop prompt + full-stop turnaround card */
 .turn-choice-card { width: min(520px, 100%); }

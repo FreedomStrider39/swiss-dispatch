@@ -695,12 +695,13 @@
   }
 
   async function registerClientPresence(force = false) {
-    if (!state.session) return;
+    if (!state.session || state.presenceBusy) return;
     const uid = ownUid ? String(ownUid() || '').trim() : '';
     if (!uid) return;
     const now = Date.now();
     if (!force && now - Number(state.lastPresenceAt || 0) < 30000) return;
     state.lastPresenceAt = now;
+    state.presenceBusy = true;
     try {
       const device = deviceId();
       const tokenKey = uid;
@@ -714,13 +715,20 @@
         user_id: uid,
         updated_at: new Date().toISOString(),
       };
-      const existing = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id&limit=1`);
+      const existing = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id&limit=10`);
       if (Array.isArray(existing) && existing.length) {
         await rest(`flight_events?id=eq.${existing[0].id}`, { method: 'PATCH', body: { detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+        // Remove duplicate presence rows left by older versions / concurrent starts.
+        for (const extra of existing.slice(1)) {
+          if (extra && extra.id != null) {
+            try { await rest(`flight_events?id=eq.${extra.id}`, { method: 'DELETE' }); } catch { /* ignore */ }
+          }
+        }
       } else {
         await rest('flight_events', { method: 'POST', body: { kind, detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
       }
     } catch { /* presence is best effort */ }
+    finally { state.presenceBusy = false; }
   }
 
   function snapshotRenderKey(snap) {
@@ -755,9 +763,11 @@
       state.firstStateLoaded = true;
       const renderKey = snapshotRenderKey(snap);
       const changed = renderKey !== state.lastRenderKey;
-      if (changed) {
-        state.lastRenderKey = renderKey;
-        await fetchProfileDetail().catch(() => {});
+      const profileHash = String(snap.profile_hash || '');
+      const profileStale = Boolean(profileHash) && state.profileHash !== profileHash;
+      if (changed || profileStale) {
+        if (changed) state.lastRenderKey = renderKey;
+        if (profileStale) await fetchProfileDetail().catch(() => {});
         updateChrome();
         const typingSearch = document.activeElement && document.activeElement.id === 'flight-search';
         if (!typingSearch) render();
@@ -982,10 +992,14 @@
       if (Array.isArray(rows) && rows.length) {
         try {
           const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
-          if (detail && typeof detail === 'object') state.profileDetail = detail;
+          if (detail && typeof detail === 'object') {
+            state.profileDetail = detail;
+            // Only remember the hash once the matching profile row was actually read;
+            // if the desktop has not published it yet, retry on the next poll.
+            state.profileHash = hash;
+          }
         } catch { /* ignore malformed profile */ }
       }
-      state.profileHash = hash;
     } catch { /* profile photo is best effort */ }
   }
   function ownFlights() {

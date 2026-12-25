@@ -2221,6 +2221,17 @@ def flight_payload(
             from . import recap as recap_service
 
             landing_metrics = recap_service.tracker_landing_metrics(conn, pf["id"])
+            if landing_metrics.get("fpm") is None:
+                # Flights flown before ElevateX Landing events were stored: use the
+                # same touchdown slope estimate recap_stats shows so desktop and
+                # phone payloads agree instead of the phone alone showing an FPM.
+                pts = recap_service.track_points(conn, pf["id"])
+                on_ms = recap_service._parse_ms(
+                    pf.get("actual_on_utc") or pf.get("actual_in_utc")
+                )
+                fpm = recap_service._landing_fpm(pts, on_ms)
+                if fpm is not None:
+                    landing_metrics = {**landing_metrics, "fpm": fpm}
         except Exception:  # noqa: BLE001
             landing_metrics = {}
 

@@ -10712,26 +10712,6 @@ async function refreshMeta() {
   applyMetaToChrome();
 }
 
-async function loadMobileInfo() {
-  const statusEl = $('#mobile-pair-status');
-  if (!statusEl) return;
-  try {
-    const info = await api('/api/mobile/info');
-    const parts = [];
-    parts.push(info.configured
-      ? `Relay configured · phone connects automatically with your pilot account · ${info.devices || 0} connected device${info.devices === 1 ? '' : 's'}`
-      : 'Relay not configured: add SUPABASE_URL and SUPABASE_ANON_KEY in .env');
-    if (info.last_sync) parts.push(`last sync ${fmtZulu(info.last_sync)}`);
-    if (info.last_event) parts.push(info.last_event);
-    if (info.last_error) parts.push(`error: ${info.last_error}${String(info.last_error).includes("403") || String(info.last_error).includes("permission") ? " (run supabase/schema.sql for the mobile relay policies)" : ""}`);
-    statusEl.textContent = parts.join(' · ');
-    statusEl.classList.toggle('error', !info.configured || Boolean(info.last_error));
-  } catch (e) {
-    statusEl.textContent = e.message;
-    statusEl.classList.add('error');
-  }
-}
-
 async function openSettings() {
   const modal = $('#settings-modal');
   const form = $('#settings-form');
@@ -10775,7 +10755,6 @@ async function openSettings() {
     ? `env: ${env.volanta_username}` : 'your Volanta username';
   form.dataset.envVolanta = env.volanta_username ? '1' : '';
   toggleTrackerSettings();
-  loadMobileInfo();
   $$('[data-clear-secret]', form).forEach((btn) => btn.classList.add('hidden'));
 
   const updateStatus = $('#settings-update-status');
@@ -12322,27 +12301,6 @@ function bindEvents() {
   });
 
   $('#settings-open').addEventListener('click', openSettings);
-  $('#mobile-test-push')?.addEventListener('click', async () => {
-    const statusEl = $('#mobile-pair-status');
-    try {
-      const res = await api('/api/mobile/test-push', { method: 'POST' });
-      toast(res.detail || 'Test notification sent', res.ok ? 'ok' : 'error');
-      if (statusEl) statusEl.textContent = res.detail || '';
-      loadMobileInfo();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-  });
-  $('#mobile-reset-pair')?.addEventListener('click', async () => {
-    if (!window.confirm('Generate a new pairing code? Phones already paired will need to pair again.')) return;
-    try {
-      await api('/api/mobile/pair/reset', { method: 'POST' });
-      toast('New pairing code generated', 'ok');
-      loadMobileInfo();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-  });
   $('#settings-close').addEventListener('click', closeSettings);
   $('#settings-cancel').addEventListener('click', closeSettings);
   $('#settings-welcome-bg')?.addEventListener('change', async (ev) => {

@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1581" in html
+    assert "/static/style.css?v=1582" in html
     assert "var(--red)" not in seg
 
 
@@ -606,7 +606,8 @@ def test_automatic_account_relay_pairing():
     assert "auto_account" in py
     assert "Using your signed-in pilot account" in js
     assert "const uid = ownUid ? String(ownUid() || '').trim() : '';" in js
-    assert "phone connects automatically with your pilot account" in desktop_js
+    assert "mobile-fieldset" not in desktop_js
+    assert "loadMobileInfo" not in desktop_js
 
 
 def test_automatic_connect_no_qr_or_manual_code():
@@ -615,6 +616,8 @@ def test_automatic_connect_no_qr_or_manual_code():
     mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert 'id="mobile-pair-qr"' not in desktop
     assert 'id="mobile-pair-code"' not in desktop and 'id="mobile-pair-link"' not in desktop
+    assert 'id="mobile-fieldset"' not in desktop and 'Mobile companion' not in desktop
+    assert 'loadMobileInfo' not in mobile_js
     assert 'id="pair-scan-btn"' not in phone and 'id="pair-code"' not in phone
     assert "jsQR" not in phone
     assert "waiting for the desktop swiss dispatch app" in mobile_js.lower()
@@ -654,3 +657,29 @@ def test_phone_strict_account_isolation_and_device_presence():
     assert "mobile_client_" in js and "registerClientPresence" in js
     assert "ONLY the signed-in pilot's own account id" in js
     assert "Hard account isolation" in js and "owner !== mine" in js
+
+
+def test_device_count_dedupes_same_phone_and_presence_has_inflight_guard():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "active_devices: set[str]" in py and "count = len(active_devices)" in py
+    assert "presenceBusy" in js
+
+
+def test_phone_presence_cleans_duplicate_rows():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    seg = js.split("async function registerClientPresence")[1].split("function snapshotRenderKey")[0]
+    assert "select=id&limit=10" in seg
+    assert "Remove duplicate presence rows" in seg
+    assert "method: 'DELETE'" in seg
+
+
+def test_profile_photo_row_rekeys_to_account_and_phone_retries_until_read():
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert 'marker = f"{kind}|{profile_hash}"' in py
+    assert "set_setting(conn, PROFILE_HASH_KEY, marker)" in py
+    assert "profileStale" in js and "if (profileStale) await fetchProfileDetail()" in js
+    seg = js.split("async function fetchProfileDetail")[1].split("function ownFlights")[0]
+    assert "Only remember the hash once the matching profile row was actually read" in seg
+    assert "state.profileDetail = detail;\n            // Only remember" in seg

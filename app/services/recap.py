@@ -194,7 +194,68 @@ def _landing_fpm(points: list[dict], on_ms: float | None) -> int | None:
     return best[1] if best else None
 
 
-_LANDING_METRICS_CACHE: dict[int, dict] = {}
+# Keyed by (database file, flight_id) -> {"id", "raw", "metrics"}. A cache hit is
+# only trusted after re-reading the newest snapshot that contains a Landing event,
+# so refreshed/deleted snapshots, re-used flight ids across DBs (tests) and changed
+# landing events are always detected while steady-state polling stays cheap.
+_LANDING_METRICS_CACHE: dict[tuple[str, int], dict] = {}
+
+
+def _landing_cache_key(conn: sqlite3.Connection, flight_id: int) -> tuple[str, int]:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2]) if row and row[2] else ""
+    except sqlite3.Error:
+        db_file = ""
+    return (db_file, int(flight_id))
+
+
+def _parse_landing_raw(raw_text: str) -> dict:
+    try:
+        raw = json.loads(raw_text) if isinstance(raw_text, str) else raw_text
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    events = raw.get("events")
+    if isinstance(events, str):
+        try:
+            events = json.loads(events)
+        except ValueError:
+            events = []
+    if not isinstance(events, list):
+        return {}
+    found: dict = {}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("eventType") or event.get("type") or "").strip().lower()
+        if kind != "landing":
+            continue
+        args = event.get("args")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                continue
+        if not isinstance(args, dict):
+            continue
+        if args.get("verticleSpeed") is not None:
+            val = _float_or_none(args.get("verticleSpeed"))
+            if val is not None:
+                found["fpm"] = int(round(-abs(val)))
+        elif args.get("verticalSpeed") is not None:
+            val = _float_or_none(args.get("verticalSpeed"))
+            if val is not None:
+                found["fpm"] = int(round(-abs(val / 0.3048)))
+        g = _float_or_none(args.get("gforce"))
+        if g is not None:
+            found["g"] = round(abs(g), 2)
+        speed = _float_or_none(args.get("groundSpeed"))
+        if speed is not None:
+            # ElevateX event groundSpeed is m/s; convert to knots.
+            found["speed_kt"] = round(abs(speed) * 1.943844, 1)
+    return found
 
 
 def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
@@ -206,13 +267,28 @@ def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
     We use the same conversion so the recap FPM matches ElevateX, and also expose
     touchdown G and touchdown ground speed converted to knots.
     """
-    key = int(flight_id)
+    key = _landing_cache_key(conn, flight_id)
     cached = _LANDING_METRICS_CACHE.get(key)
-    if cached:
-        return dict(cached)
+    try:
+        latest = conn.execute(
+            "SELECT id, raw_json FROM track_snapshot WHERE flight_id = ? "
+            "AND raw_json IS NOT NULL AND raw_json LIKE '%Landing%' "
+            "ORDER BY id DESC LIMIT 1",
+            (flight_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        latest = None
+    if latest is not None:
+        snap_id, raw_text = latest[0], latest[1]
+        if cached and cached.get("id") == snap_id and cached.get("raw") == raw_text:
+            return dict(cached.get("metrics") or {})
+        found = _parse_landing_raw(raw_text)
+        if found:
+            _LANDING_METRICS_CACHE[key] = {"id": snap_id, "raw": raw_text, "metrics": dict(found)}
+            return found
     snapshots = rows(
         conn,
-        "SELECT raw_json FROM track_snapshot WHERE flight_id = ? AND raw_json IS NOT NULL "
+        "SELECT id, raw_json FROM track_snapshot WHERE flight_id = ? AND raw_json IS NOT NULL "
         "ORDER BY id DESC LIMIT 60",
         (flight_id,),
     )
@@ -220,53 +296,13 @@ def tracker_landing_metrics(conn: sqlite3.Connection, flight_id: int) -> dict:
         raw_text = item.get("raw_json")
         if not raw_text or "Landing" not in str(raw_text):
             continue
-        try:
-            raw = json.loads(raw_text) if isinstance(raw_text, str) else raw_text
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        events = raw.get("events")
-        if isinstance(events, str):
-            try:
-                events = json.loads(events)
-            except ValueError:
-                events = []
-        if not isinstance(events, list):
-            continue
-        found: dict = {}
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            kind = str(event.get("eventType") or event.get("type") or "").strip().lower()
-            if kind != "landing":
-                continue
-            args = event.get("args")
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except ValueError:
-                    continue
-            if not isinstance(args, dict):
-                continue
-            if args.get("verticleSpeed") is not None:
-                val = _float_or_none(args.get("verticleSpeed"))
-                if val is not None:
-                    found["fpm"] = int(round(-abs(val)))
-            elif args.get("verticalSpeed") is not None:
-                val = _float_or_none(args.get("verticalSpeed"))
-                if val is not None:
-                    found["fpm"] = int(round(-abs(val / 0.3048)))
-            g = _float_or_none(args.get("gforce"))
-            if g is not None:
-                found["g"] = round(abs(g), 2)
-            speed = _float_or_none(args.get("groundSpeed"))
-            if speed is not None:
-                # ElevateX event groundSpeed is m/s; convert to knots.
-                found["speed_kt"] = round(abs(speed) * 1.943844, 1)
+        found = _parse_landing_raw(raw_text)
         if found:
-            _LANDING_METRICS_CACHE[key] = dict(found)
+            _LANDING_METRICS_CACHE[key] = {
+                "id": item.get("id"), "raw": raw_text, "metrics": dict(found),
+            }
             return found
+    _LANDING_METRICS_CACHE.pop(key, None)
     return {}
 
 

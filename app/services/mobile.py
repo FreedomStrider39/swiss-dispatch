@@ -1517,14 +1517,18 @@ async def _publish_profile(
     profile_hash: str,
 ) -> None:
     """Keep the (potentially large) pilot photo in its own row, updated only on change."""
+    kind = f"mobile_profile_{token}"
+    # The stored marker includes the relay key (account id): if the desktop switches
+    # from a legacy pairing token to the pilot account, the existing row is re-keyed
+    # so phones reading mobile_profile_<account> find the photo immediately.
+    marker = f"{kind}|{profile_hash}"
     with session() as conn:
         old_hash = _setting(conn, PROFILE_HASH_KEY)
         raw_id = _setting(conn, PROFILE_ROW_KEY)
-        if old_hash == profile_hash and raw_id:
+        if old_hash == marker and raw_id:
             return
     detail = json.dumps(profile, separators=(",", ":"), ensure_ascii=False)
     row_id = int(raw_id) if raw_id.isdigit() else None
-    kind = f"mobile_profile_{token}"
     headers = {**_headers(), "Prefer": "return=representation"}
     now_iso = iso(now_utc())
     if row_id is not None:
@@ -1536,8 +1540,9 @@ async def _publish_profile(
         res.raise_for_status()
         if res.json():
             with session() as conn:
-                set_setting(conn, PROFILE_HASH_KEY, profile_hash)
+                set_setting(conn, PROFILE_HASH_KEY, marker)
             return
+        # Row was deleted remotely: fall through and create a fresh one.
     res = await client.post(
         _rest("flight_events"),
         headers=headers,
@@ -1548,7 +1553,7 @@ async def _publish_profile(
     if isinstance(created, list) and created and created[0].get("id") is not None:
         with session() as conn:
             set_setting(conn, PROFILE_ROW_KEY, str(created[0]["id"]))
-            set_setting(conn, PROFILE_HASH_KEY, profile_hash)
+            set_setting(conn, PROFILE_HASH_KEY, marker)
 
 
 async def _fetch_subscriptions(client: httpx.AsyncClient, token: str) -> list[dict]:
@@ -1624,7 +1629,7 @@ async def _fetch_client_count(client: httpx.AsyncClient, token: str) -> int:
     except Exception:  # noqa: BLE001
         return int(_runtime.get("clients") or 0)
     now = now_utc()
-    count = 0
+    active_devices: set[str] = set()
     for item in data if isinstance(data, list) else []:
         try:
             detail = json.loads(item.get("detail") or "{}")
@@ -1640,7 +1645,10 @@ async def _fetch_client_count(client: httpx.AsyncClient, token: str) -> int:
         except (TypeError, ValueError):
             seen = None
         if seen is not None and (now - seen).total_seconds() <= 120:
-            count += 1
+            device = str(detail.get("device_id") or item.get("kind") or item.get("id") or "").strip()
+            if device:
+                active_devices.add(device)
+    count = len(active_devices)
     _runtime["clients"] = count
     _runtime["devices"] = max(count, len(_subs if isinstance(_subs, list) else []))
     return count
