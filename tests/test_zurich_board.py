@@ -28,6 +28,16 @@ def _raw(day="2026-12-24"):
             "STD": f"{day}T07:00:00Z", "GAT": "B4", "statusTextEn": None, "statusCode": 90,
         },
         {
+            "id": "d3b", "flightType": "D", "FLC": "EDW", "FLN": "88", "airline": "Edelweiss",
+            "PDS": "PMI", "cityEn": "Palma", "SDT": day,
+            "STD": f"{day}T08:15:00Z", "GAT": "A12", "statusTextEn": "Scheduled",
+        },
+        {
+            "id": "d3c", "flightType": "D", "FLC": "OAW", "FLN": "702", "airline": "Helvetic Airways",
+            "PDS": "BSL", "cityEn": "Basel", "SDT": day,
+            "STD": f"{day}T08:25:00Z", "GAT": "B6", "statusTextEn": "Scheduled",
+        },
+        {
             "id": "d4", "flightType": "D", "FLC": "LH", "FLN": "1234", "airline": "Lufthansa",
             "PDS": "FRA", "cityEn": "Frankfurt", "SDT": day,
             "STD": f"{day}T07:30:00Z", "GAT": "A1", "statusTextEn": "Boarding",
@@ -66,7 +76,10 @@ def test_zurich_board_filters_carriers_and_normalizes(monkeypatch):
     assert payload["carriers"] == ["LX", "WK", "2L"]
     deps = payload["departures"]
     arrs = payload["arrivals"]
-    assert [r["flight_number"] for r in deps] == ["LX430", "2L701", "WK52"]
+    assert [r["flight_number"] for r in deps] == ["LX430", "2L701", "WK88", "2L702", "WK52"]
+    by_no = {r["flight_number"]: r for r in deps}
+    assert by_no["WK88"]["airline"] == "Edelweiss" and by_no["WK88"]["carrier_code"] == "WK"
+    assert by_no["2L702"]["airline"] == "Helvetic" and by_no["2L702"]["carrier_code"] == "2L"
     assert all(r["carrier_code"] in ("LX", "WK", "2L") for r in deps + arrs)
     lx = deps[0]
     assert lx["city"] == "London" and lx["airport_iata"] == "LGW"
@@ -113,7 +126,7 @@ def test_zurich_board_endpoint(monkeypatch):
     assert res.status_code == 200
     data = res.json()
     assert data["date"] == "2026-12-24"
-    assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK52"]
+    assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK88", "2L702", "WK52"]
     assert "departures" in data and "arrivals" in data
 
 

@@ -23,6 +23,7 @@ from .times import iso, now_utc, parse_iso
 
 ADSBDB_URL = "https://api.adsbdb.com/v0/aircraft"
 PLANESPOTTERS_URL = "https://api.planespotters.net/pub/photos/reg"
+PLANELOGGER_URL = "https://www.planelogger.com/Aircraft/Registration"
 # Planespotters asks API clients for a descriptive User-Agent with contact info.
 HTTP_USER_AGENT = (
     "SWISSDispatch/1.0 (personal SWISS virtual pilot dispatch app; "
@@ -525,11 +526,59 @@ async def _fetch_planespotters(client: httpx.AsyncClient, reg: str) -> dict | No
     }
 
 
-async def _live_enrich(reg: str) -> tuple[dict | None, dict | None, str | None]:
+def _planelogger_date(text: Any) -> str:
+    raw = _clean(text)
+    for fmt in ("%d.%m.%y", "%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+async def _fetch_planelogger(client: httpx.AsyncClient, reg: str) -> dict | None:
+    """PlaneLogger profile: first-flight date, construction serial, model and line number."""
+    try:
+        response = await client.get(
+            f"{PLANELOGGER_URL}/{quote(reg)}",
+            headers={"Accept": "text/html", "User-Agent": HTTP_USER_AGENT},
+        )
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    html = response.text or ""
+
+    def pick(element_id: str) -> str:
+        m = re.search(
+            r'id=["\']' + re.escape(element_id) + r'["\'][^>]*>(.*?)<',
+            html, re.I | re.S,
+        )
+        return _clean(re.sub(r"<[^>]+>", "", m.group(1))) if m else ""
+
+    out: dict[str, Any] = {}
+    first = _planelogger_date(pick("firstFlight"))
+    if first:
+        out["first_flight"] = first
+    serial = pick("serial")
+    if serial:
+        digits = re.sub(r"^0+(?=\d)", "", serial)
+        out["msn"] = digits if digits else serial
+    model = pick("modelLink")
+    if model:
+        out["model"] = model
+    line = pick("lineNumber")
+    if line:
+        out["line_number"] = line
+    return out or None
+
+
+async def _live_enrich(reg: str) -> tuple[dict | None, dict | None, dict | None, str | None]:
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC, follow_redirects=True) as client:
-        adsb_result, photo_result = await asyncio.gather(
+        adsb_result, photo_result, logger_result = await asyncio.gather(
             _fetch_adsbdb(client, reg),
             _fetch_planespotters(client, reg),
+            _fetch_planelogger(client, reg),
             return_exceptions=True,
         )
     adsb: dict | None = None
@@ -539,17 +588,18 @@ async def _live_enrich(reg: str) -> tuple[dict | None, dict | None, str | None]:
     else:
         adsb, error = adsb_result
     photo = photo_result if isinstance(photo_result, dict) else None
-    return adsb, photo, error
+    logger = logger_result if isinstance(logger_result, dict) else None
+    return adsb, photo, logger, error
 
 
-def _fresh_enough(item: dict | None, now: datetime) -> bool:
+def _fresh_enough(item: dict | None, now: datetime, days: float = ENRICH_TTL_DAYS) -> bool:
     if not item or not item.get("enriched_at"):
         return False
     try:
         enriched = parse_iso(item["enriched_at"])
     except (TypeError, ValueError):
         return False
-    return (now - enriched).total_seconds() < ENRICH_TTL_DAYS * 86400
+    return (now - enriched).total_seconds() < days * 86400
 
 
 async def lookup_airframe(
@@ -564,10 +614,22 @@ async def lookup_airframe(
     reg = validate_reg(reg)
     now = now or now_utc()
     local = row(conn, "SELECT * FROM airframe_db WHERE reg = ?", (reg,))
-    need_live = allow_live and (force or not _fresh_enough(local, now))
+    missing_first_flight = bool(local) and not _clean(local.get("first_flight"))
+    need_live = allow_live and (
+        force
+        or not _fresh_enough(local, now)
+        # Older cached profiles were enriched before first-flight data was available:
+        # retry them (at most once a day) so opening the profile fills the missing dates.
+        or (missing_first_flight and not _fresh_enough(local, now, 1))
+    )
 
     if need_live:
-        adsb, photo, adsb_error = await _live_enrich(reg)
+        live = await _live_enrich(reg)
+        if len(live) == 4:
+            adsb, photo, planelogger, adsb_error = live
+        else:  # backwards-compatible 3-tuple (older mocks/tests)
+            adsb, photo, adsb_error = live
+            planelogger = None
         updates: dict[str, Any] = {}
         tags: list[str] = []
         existing = local or {}
@@ -583,6 +645,14 @@ async def lookup_airframe(
                 for key in ("owner", "country"):
                     if adsb.get(key) and not existing.get(key):
                         updates[key] = adsb[key]
+        if planelogger:
+            filled = False
+            for key in ("first_flight", "msn", "model", "line_number"):
+                if planelogger.get(key) and not _clean(existing.get(key)):
+                    updates[key] = planelogger[key]
+                    filled = True
+            if filled:
+                tags.append("PlaneLogger")
         if photo:
             tags.append("Planespotters")
             updates.update(photo)

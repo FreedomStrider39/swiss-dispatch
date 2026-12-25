@@ -3904,17 +3904,14 @@ body { padding-bottom: 50px; }
 .airframe-specs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 8px 18px;
 }
 .airframe-spec {
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
+  padding: 2px 0;
 }
 .airframe-spec.wide { grid-column: span 2; }
 .airframe-spec span {
@@ -7073,6 +7070,11 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
 .zrh-status.status-bad { color: var(--red-dark, var(--red)); }
 .zrh-board-empty { padding: 22px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 .zrh-board-foot { margin-top: 7px; font-size: 10px; color: var(--muted-2); }
+.zrh-carrier-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.zrh-carrier-filter { appearance: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; background: var(--surface); color: var(--muted); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.zrh-carrier-filter span { margin-left: 2px; font-family: var(--mono); font-size: 10px; opacity: 0.7; }
+.zrh-carrier-filter:hover { border-color: var(--line-2); color: var(--ink); }
+.zrh-carrier-filter.active { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 @media (max-width: 900px) {
   .zrh-board-row { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 6px 12px; }
   .zrh-route { grid-column: 2; }

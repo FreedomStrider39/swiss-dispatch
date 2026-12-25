@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1582" in html
+    assert "/static/style.css?v=1583" in html
     assert "var(--red)" not in seg
 
 
@@ -742,3 +742,37 @@ def test_phone_empty_welcome_messages_and_lx_dispatch_brand():
     assert "File or import a flight on the desktop Flight Plan tab" not in js
     assert 'class="brand-dispatch"' in html and '<span class="brand-lx">LX</span>' in html
     assert ".brand-name .brand-dispatch" in css and "#E60005" in css and "0.78em" in css
+
+
+def test_live_timetable_includes_edelweiss_and_helvetic_with_carrier_filters():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    py = Path("app/services/zurich_board.py").read_text(encoding="utf-8")
+    assert 'id="zrh-carrier-filters"' in html
+    for needle in ["data-zrh-carrier", "carrierCounts", "'WK'", "'2L'", "zrhBoardCarrier"]:
+        assert needle in js, needle
+    assert ".zrh-carrier-filter" in css
+    assert "CARRIER_ALIASES" in py and '"EDW": "WK"' in py and '"OAW": "2L"' in py
+    assert 'CARRIER_DISPLAY' in py and '"2L": "Helvetic"' in py
+
+
+def test_fleet_page_top_stats_bubbles_removed_and_profile_bubbles_removed():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="fleet-summary"' not in html
+    assert "summaryEl" not in js and "fleetStats" not in js
+    assert "airframe-quick" not in js
+    assert "padding: 2px 0;" in css  # flat airframe spec grid, no bubble cards
+
+
+def test_airframe_profile_fills_first_flight_and_missing_details():
+    py = Path("app/services/airframes.py").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "PLANELOGGER_URL" in py and "_fetch_planelogger" in py
+    assert "_planelogger_date" in py
+    assert '"first_flight", "msn", "model", "line_number"' in py
+    assert "missing_first_flight" in py and "not _fresh_enough(local, now, 1)" in py
+    assert "function airframeNeedsHydration" in js
+    assert "airframeNeedsHydration(ac)" in js

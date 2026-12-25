@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -374,3 +375,30 @@ def test_airframe_min_gap_change_recalculates_chain_and_delete_is_blocked():
         blocked = client.delete("/api/aircraft/HB-IJL")
         assert blocked.status_code == 409
         assert "2 flights are filed" in blocked.json()["detail"]
+
+
+def test_planelogger_profile_parsing_and_date_format():
+    import httpx
+    html = (
+        '<td id="serial">055010</td>'
+        '<td id="lineNumber">1234</td>'
+        '<td id="firstFlight">28.04.17</td>'
+        '<a id="modelLink">A220-300</a>'
+    )
+
+    def handler(request):
+        return httpx.Response(200, text=html)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await airframes_service._fetch_planelogger(client, "HB-JCA")
+
+    data = asyncio.run(run())
+    assert data == {
+        "first_flight": "2017-04-28",
+        "msn": "55010",
+        "line_number": "1234",
+        "model": "A220-300",
+    }
+    assert airframes_service._planelogger_date("21.02.11") == "2011-02-21"
+    assert airframes_service._planelogger_date("bad") == ""

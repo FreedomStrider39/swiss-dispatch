@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1582" />
+  <link rel="stylesheet" href="/static/style.css?v=1583" />
 </head>
 <body>
   <header class="topbar">
@@ -215,6 +215,7 @@
                 <button type="button" class="zrh-board-tab active" data-zrh-view="departures" role="tab" aria-selected="true">Departures</button>
                 <button type="button" class="zrh-board-tab" data-zrh-view="arrivals" role="tab" aria-selected="false">Arrivals</button>
               </div>
+              <div id="zrh-carrier-filters" class="zrh-carrier-filters" role="group" aria-label="Filter timetable by airline"></div>
               <input type="search" id="zrh-flight-search" class="zrh-board-search" placeholder="Search flight, city, gate..." aria-label="Search Zurich flights" autocomplete="off" spellcheck="false" />
               <select id="zrh-time-filter" class="zrh-board-select" aria-label="Time filter">
                 <option value="all">All day</option>
@@ -419,8 +420,6 @@
             <button type="button" class="btn ghost" data-goto="flightplan">File flight plan</button>
           </div>
         </header>
-
-        <div id="fleet-summary" class="fleet-kpis"></div>
 
         <div class="fleet-toolbar">
           <div class="fleet-filter-groups">
@@ -729,6 +728,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1582"></script>
+  <script src="/static/app.js?v=1583"></script>
 </body>
 </html>

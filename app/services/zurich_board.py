@@ -25,6 +25,12 @@ BOARD_URL = "https://flightdata.flughafen-zuerich.ch/flights"
 ZURICH_TZ = ZoneInfo("Europe/Zurich")
 CARRIER_CODES = frozenset({"LX", "WK", "2L"})
 CARRIER_NAME_HINTS = ("swiss", "edelweiss", "helvetic")
+CARRIER_ALIASES = {
+    "LX": "LX", "SWR": "LX", "SWISS": "LX",
+    "WK": "WK", "EDW": "WK", "EDELWEISS": "WK",
+    "2L": "2L", "OAW": "2L", "HVL": "2L", "HELVETIC": "2L", "HELVETIC AIRWAYS": "2L",
+}
+CARRIER_DISPLAY = {"LX": "SWISS", "WK": "Edelweiss", "2L": "Helvetic"}
 CACHE_SECONDS = 45.0
 REQUEST_TIMEOUT = 12.0
 USER_AGENT = f"SWISSDispatch/{app_version()} (personal sim dispatch)"
@@ -84,12 +90,24 @@ def _local_time(value) -> str:
         return ""
 
 
-def _is_group_carrier(raw: dict) -> bool:
+def _canonical_carrier(raw: dict) -> str:
+    """Map any SWISS Group spelling (LX/SWR, WK/EDW, 2L/OAW/HVL or airline name)
+    to the canonical IATA code used by the live timetable."""
     code = str(raw.get("FLC") or "").strip().upper()
-    if code in CARRIER_CODES:
-        return True
+    if code in CARRIER_ALIASES:
+        return CARRIER_ALIASES[code]
     name = str(raw.get("airline") or "").strip().lower()
-    return any(hint in name for hint in CARRIER_NAME_HINTS)
+    if "edelweiss" in name:
+        return "WK"
+    if "helvetic" in name:
+        return "2L"
+    if "swiss" in name:
+        return "LX"
+    return ""
+
+
+def _is_group_carrier(raw: dict) -> bool:
+    return bool(_canonical_carrier(raw))
 
 
 def _flight_number(code: str, raw_number) -> str:
@@ -128,7 +146,7 @@ def _normalize(raw: dict, day: str) -> dict | None:
     direction = str(raw.get("flightType") or "").strip().upper()
     if direction not in ("D", "A"):
         return None
-    code = str(raw.get("FLC") or "").strip().upper()
+    code = _canonical_carrier(raw)
     if not code:
         return None
     if direction == "D":
@@ -150,7 +168,7 @@ def _normalize(raw: dict, day: str) -> dict | None:
         "type": direction,
         "flight_number": _flight_number(code, raw.get("FLN")),
         "carrier_code": code,
-        "airline": str(raw.get("airline") or "").strip(),
+        "airline": CARRIER_DISPLAY.get(code, str(raw.get("airline") or "").strip()),
         "codeshares": str(raw.get("codeShare") or "").strip(),
         "airport_iata": airport_iata,
         "city": str(raw.get("cityEn") or raw.get("cityDe") or "").strip(),

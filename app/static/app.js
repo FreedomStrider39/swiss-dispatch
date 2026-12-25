@@ -59,9 +59,10 @@ const ZRH_PREF = (() => {
       filter: ['all', 'now', 'time'].includes(raw.filter) ? raw.filter : 'all',
       time: typeof raw.time === 'string' ? raw.time : '',
       query: typeof raw.query === 'string' ? raw.query : '',
+      carrier: ['all', 'LX', 'WK', '2L'].includes(raw.carrier) ? raw.carrier : 'all',
     };
   } catch (e) {
-    return { view: 'departures', filter: 'all', time: '', query: '' };
+    return { view: 'departures', filter: 'all', time: '', query: '', carrier: 'all' };
   }
 })();
 function saveZrhPrefs() {
@@ -71,6 +72,7 @@ function saveZrhPrefs() {
       filter: state.zrhBoardTimeFilter,
       time: state.zrhBoardTimeValue || '',
       query: state.zrhBoardQuery || '',
+      carrier: state.zrhBoardCarrier || 'all',
     }));
   } catch (e) { /* storage blocked */ }
 }
@@ -289,6 +291,7 @@ const state = {
   zrhBoardTimeFilter: ZRH_PREF.filter,
   zrhBoardTimeValue: ZRH_PREF.time,
   zrhBoardQuery: ZRH_PREF.query || '',
+  zrhBoardCarrier: ZRH_PREF.carrier || 'all',
   newsFeed: null,
   newsLoading: false,
   newsError: '',
@@ -2974,13 +2977,31 @@ function renderZrhBoard() {
       return tokens.every((tok) => hay.includes(tok));
     });
   }
+  const carrierDefs = [
+    ['all', 'All airlines'], ['LX', 'SWISS'], ['WK', 'Edelweiss'], ['2L', 'Helvetic'],
+  ];
+  const carrierCounts = { all: rows.length, LX: 0, WK: 0, '2L': 0 };
+  rows.forEach((row) => {
+    const code = String(row.carrier_code || '').toUpperCase();
+    if (carrierCounts[code] !== undefined) carrierCounts[code] += 1;
+  });
+  const wantedCarrier = ['all', 'LX', 'WK', '2L'].includes(state.zrhBoardCarrier) ? state.zrhBoardCarrier : 'all';
+  const carrierEl = $('#zrh-carrier-filters');
+  if (carrierEl) {
+    carrierEl.innerHTML = carrierDefs.map(([key, label]) =>
+      `<button type="button" class="zrh-carrier-filter${wantedCarrier === key ? ' active' : ''}" data-zrh-carrier="${esc(key)}" aria-pressed="${wantedCarrier === key}">${esc(label)} <span>${carrierCounts[key] || 0}</span></button>`).join('');
+  }
+  if (wantedCarrier !== 'all') rows = rows.filter((row) => String(row.carrier_code || '').toUpperCase() === wantedCarrier);
+  const carrierLabel = (carrierDefs.find(([key]) => key === wantedCarrier) || carrierDefs[0])[1];
   const updated = data.updated_at ? fmtTime(data.updated_at, 'Europe/Zurich') : '';
-  const staleTxt = data.stale ? ' · Cached — airport feed temporarily unreachable' : '';
+  const staleTxt = data.stale ? ' · Cached · airport feed temporarily unreachable' : '';
   const filterTxt = fromTime ? ` · from ${fromTime} LT` : ' · all day';
   const searchTxt = query ? ` · search "${query}"` : '';
-  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${searchTxt}${staleTxt}`;
+  const carrierTxt = wantedCarrier !== 'all' ? ` · ${carrierLabel} only` : '';
+  metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${searchTxt}${carrierTxt}${staleTxt}`;
   if (!rows.length) {
-    listEl.innerHTML = `<div class="zrh-board-empty">No SWISS, Edelweiss or Helvetic ${esc(view)} flights match this filter/search.</div>`;
+    const what = wantedCarrier === 'all' ? 'SWISS, Edelweiss or Helvetic' : carrierLabel;
+    listEl.innerHTML = `<div class="zrh-board-empty">No ${esc(what)} ${esc(view)} flights match this filter/search.</div>`;
     return;
   }
   listEl.innerHTML = rows.map((row) => zrhBoardRowHtml(row, view)).join('');
@@ -9594,7 +9615,6 @@ function regFlightStats(regFlights) {
 
 function renderFleet() {
   const board = $('#fleet-board');
-  const summaryEl = $('#fleet-summary');
   const airlineFiltersEl = $('#fleet-airline-filters');
   const mapViewEl = $('#fleet-map-view');
   if (!board) return;
@@ -9614,7 +9634,6 @@ function renderFleet() {
 
   if (!fleet.length) {
     if (countEl) countEl.textContent = '0 aircraft — register your first airframe to get started';
-    if (summaryEl) summaryEl.innerHTML = '';
     if (airlineFiltersEl) airlineFiltersEl.innerHTML = '';
     setFleetViewState();
     if (view === 'map') renderFleetMap([], $('#fleet-map-side'));
@@ -9797,23 +9816,10 @@ function renderFleet() {
   airlines.forEach((al) => { airlineCounts[al.icao] = 0; });
   cards.forEach((c) => { airlineCounts[c.airlineIcao] = (airlineCounts[c.airlineIcao] || 0) + 1; });
 
-  const fleetStats = regFlightStats(flights);
   if (countEl) {
     const airlineParts = airlines.map((al) => `${airlineDisplayName(al)} ${airlineCounts[al.icao] || 0}`);
     countEl.textContent = `${fleet.length} aircraft · ${airlineParts.join(' · ')}`;
   }
-  if (summaryEl) {
-    summaryEl.innerHTML = `
-      <div class="fleet-kpi"><span>Fleet</span><strong class="mono">${fleet.length}</strong><small>aircraft</small></div>
-      <div class="fleet-kpi live"><span>In flight</span><strong class="mono">${liveCount}</strong><small>airborne</small></div>
-      <div class="fleet-kpi"><span>Scheduled</span><strong class="mono">${schedCount}</strong><small>next flights</small></div>
-      <div class="fleet-kpi"><span>On stand</span><strong class="mono">${groundCount}</strong><small>grounded</small></div>
-      <div class="fleet-kpi"><span>Idle</span><strong class="mono">${idleCount}</strong><small>no flights</small></div>
-      <div class="fleet-kpi total"><span>Total flight time</span><strong class="mono">${esc(fmtFlightMinutes(fleetStats.totalMin))}</strong><small>${flights.length} filed ${flights.length === 1 ? 'flight' : 'flights'}</small></div>
-      <div class="fleet-kpi total"><span>Total distance</span><strong class="mono">${esc(fmtNm(fleetStats.totalNm))}</strong><small>great-circle total</small></div>
-      <div class="fleet-kpi total"><span>Est. fuel burn</span><strong class="mono" title="Estimated from block time and typical fuel flow for each aircraft type — not a flight-plan figure.">${esc(fmtFuelKg(fleetStats.totalFuel))}</strong><small>block-time estimate</small></div>`;
-  }
-
   if (airlineFiltersEl) {
     const airlineDefs = [
       ['all', 'All airlines', fleet.length],
@@ -10046,19 +10052,13 @@ function renderAirframeProfile(ac) {
   const reg = ac.reg;
   const flights = (state.flights || []).filter((f) => f.aircraft.reg === reg);
   const status = airframeFleetStatus(flights);
-  const stats = regFlightStats(flights);
   const profileBases = new Set((state.homeBases || ['LSZH', 'LSGG']).map((b) => String(b).toUpperCase()));
   const profileReturn = [...flights]
     .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc))
     .find((f) => (f.status === 'live' || f.status === 'upcoming') && profileBases.has(String(f.dest?.icao || '').toUpperCase()));
   const category = String(ac.category || ac.suggested_category || 'medium').toLowerCase();
   const extra = OUTSTATION_EXTRA[category] || 10;
-  const ageText = ac.age_years != null ? `${ac.age_years} yrs` : 'N/A';
   const minTurn = ac.min_turn != null ? ac.min_turn : (ac.suggested_min_turn || 45);
-  const fuelFlow = Number(flights[0]?.fuel_flow_kg_h) || 0;
-  const fuelTitle = fuelFlow
-    ? `Estimated from block time × typical ${ac.type_icao || category} fuel flow (${fuelFlow} kg/h). Not a flight-plan figure.`
-    : 'Estimated from block time and typical fuel flow for this aircraft type. Not a flight-plan figure.';
   const opLine = [ac.operator, ac.country].filter(Boolean).join(' · ') || 'Operator not recorded';
   const links = airframeLinksHtml(ac);
   const source = ac.profile_source || 'Local fleet entry';
@@ -10084,14 +10084,6 @@ function renderAirframeProfile(ac) {
           </div>
           <p class="airframe-type-line">${esc(ac.type_name || ac.type_icao || 'Unknown aircraft')}</p>
           <p class="airframe-op-line">${esc(opLine)}</p>
-          <div class="airframe-quick">
-            <div><span>Age</span><strong>${esc(ageText)}</strong></div>
-            <div><span>Total time</span><strong>${esc(fmtFlightMinutes(stats.totalMin))}</strong></div>
-            <div><span>Distance</span><strong>${esc(fmtNm(stats.totalNm))}</strong></div>
-            <div><span>Fuel est.</span><strong title="${esc(fuelTitle)}">${esc(fmtFuelKg(stats.totalFuel))}</strong></div>
-            <div><span>Flights</span><strong>${flights.length}</strong></div>
-            <div><span>Min gap</span><strong>${esc(String(minTurn))}'</strong></div>
-          </div>
           <div class="airframe-links">${links || '<span class="muted small">No external profile links yet</span>'}</div>
         </div>
       </div>
@@ -10245,6 +10237,17 @@ function renderAircraftSchedule(ac) {
   body.innerHTML = html;
 }
 
+function airframeNeedsHydration(ac) {
+  if (!ac) return false;
+  if (!ac.profile_updated_at) return true;
+  // Older cached profiles can be missing first-flight / construction details;
+  // opening them retries the online lookup so the missing fields fill in.
+  return !String(ac.first_flight || '').trim()
+    || !String(ac.built || '').trim()
+    || !String(ac.msn || '').trim()
+    || !String(ac.model || '').trim();
+}
+
 function openAirframeProfile(reg) {
   const ac = findFleetAircraft(reg);
   if (!ac) {
@@ -10254,7 +10257,7 @@ function openAirframeProfile(reg) {
   state.profileReg = ac.reg;
   renderAirframeProfile(ac);
   $('#airframe-modal')?.classList.remove('hidden');
-  if (!ac.profile_updated_at && !state.profileHydrating) {
+  if (airframeNeedsHydration(ac) && !state.profileHydrating) {
     hydrateAirframeProfile(ac.reg, false);
   }
 }
@@ -11442,6 +11445,13 @@ function bindEvents() {
       saveZrhPrefs();
       renderZrhBoard();
     }
+  });
+  $('#zrh-carrier-filters')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-zrh-carrier]');
+    if (!btn) return;
+    state.zrhBoardCarrier = ['all', 'LX', 'WK', '2L'].includes(btn.dataset.zrhCarrier) ? btn.dataset.zrhCarrier : 'all';
+    saveZrhPrefs();
+    renderZrhBoard();
   });
   $('#zrh-flight-search')?.addEventListener('input', (ev) => {
     state.zrhBoardQuery = String(ev.target.value || '');
