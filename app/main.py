@@ -582,6 +582,11 @@ def meta() -> dict:
         "volanta_configured": volanta_configured,
         "auth": auth,
         "profile": profile,
+        "welcome_video_url": (
+            "/static/welcome-hero.mp4"
+            if (Path(__file__).resolve().parent / "static" / "welcome-hero.mp4").exists()
+            else ""
+        ),
         "version": app_version(),
         "follow_flight_id": follow_flight_id,
     }

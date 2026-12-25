@@ -434,7 +434,7 @@ def test_desktop_follow_button_map_lock_and_phone_follow_sync():
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     assert 'data-map-follow=' in js and 'toggleFollowFlight' in js
     assert 'Follow' in js and 'LOCK' not in js.split('function toggleFollowFlight')[1][:400].upper() or 'Following' in js
-    assert 'lock the selection and keep the camera centred' in js
+    assert 'LIVE_MAP.flights = [];' in js  # welcome map is static destination history, no live follow lock
     assert 'follow_flight_id' in mobile_py and 'follow_flight_id' in main_py
     assert 'followed_id' in mobile_py and 'Followed flights' in mobile_py
     assert 'syncDesktopFollow' in mobile_js and 'snap.follow_flight_id' in mobile_js
@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1583" in html
+    assert "/static/style.css?v=1586" in html
     assert "var(--red)" not in seg
 
 
@@ -776,3 +776,97 @@ def test_airframe_profile_fills_first_flight_and_missing_details():
     assert "missing_first_flight" in py and "not _fresh_enough(local, now, 1)" in py
     assert "function airframeNeedsHydration" in js
     assert "airframeNeedsHydration(ac)" in js
+
+
+def test_landing_g_integrated_in_desktop_and_phone_more_info():
+    desktop = Path("app/static/app.js").read_text(encoding="utf-8")
+    phone = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "landingG = null" in desktop and "LANDING G" in desktop
+    assert "mapMoreInfoHtml(f, ac, landingFpm, open.more === true, f.landing_g)" in desktop
+    assert "mapMoreInfoHtml(f, ac, landingFpm, LIVE_MAP.dropOpen?.more === true, f.landing_g)" in desktop
+    assert "landing_g" in phone and "LANDING G" in phone and "landToFixed" not in phone
+    assert 'sf["landing_g"] = metrics["g"]' in py
+    assert 'if metrics.get("fpm") is None:' in py
+
+
+def test_recap_chart_uses_full_flight_window_for_friends_and_own_flights():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    seg = js.split("function recapChartSvg")[1].split("function renderRecapPage")[0]
+    assert "domainStart" in seg and "domainEnd" in seg
+    assert "Math.min(domainStart, pts[0].ms)" in seg
+    assert "Math.max(domainEnd, pts[pts.length - 1].ms)" in seg
+    assert "too zoomed" in seg
+
+
+def test_next_update_welcome_cleanup_idle_animation_news_and_hero_panels():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert "hero-eyebrow" not in html
+    assert 'data-goto="flightplan">Import / file flight' not in html
+    assert 'data-goto="fleet">View fleet' not in html
+    assert "TODAY_IDLE_LINES" in js and "todayIdleHtml" in js and "Ready to fly? Time to go!" in js
+    assert "todayIdleCycle" in css and "today-idle-line" in css
+    assert "data-home-news-dot" in js and "function selectHomeNews" in js
+    assert "home-news-dot" in css and ".home-news { min-width: 0; max-width: 100%" in css
+    assert "state.heroCycleIndex = 1" in js and "clearInterval(state.heroCycleTimer)" in js
+
+
+def test_next_update_home_weather_section_clean_and_fades():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="home-weather-card"' in html and 'id="hw-city-tabs"' in html
+    assert "homeWeatherLine" in js and "Cold weather today! Make sure to grab a cup of hot chocolate" in js
+    assert "HOME_WEATHER_CITIES" in js and "LSZH" in js and "LSGG" in js
+    assert "setInterval" in js and "renderHomeWeather" in js
+    assert "hwFadeIn" in css and ".home-weather {" in css
+    seg = js.split("function renderHomeWeather")[1].split("\nfunction renderHome() {")[0]
+    assert "weatherBoardHtml" not in seg and "METAR via" not in seg and "raw" not in seg.lower()
+
+
+def test_next_update_welcome_destination_map_and_myflight_route_only():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert "Destination map" in html and "Where we have flown" in html
+    assert "data-map-layer=\"timezones\"" in html
+    for needle in ["welcomeRouteData", "WELCOME_BASES", "liveMapGreatCircle(r.base.lat", "#e60005", "drawWelcomeTimezoneGrid", "designWelcomeCityWeather"]:
+        if needle == "designWelcomeCityWeather":
+            continue
+        assert needle in js, needle
+    assert "drawWelcomeCityWeather" in js and "ensureWelcomeCityWeather" in js and "map-city-weather" in css and "map-tz-label" in css
+    assert "LIVE_MAP.flights = [];" in js
+    seg = js.split("function updateMyFlightRouteMap")[1].split("function loadFlightRecap")[0]
+    assert "drawMyFlightTrail(f)" not in seg
+    assert "ensureFlightMapTrail" not in seg
+    assert "MF_TRAIL_LAYER.clearLayers()" in seg
+
+
+def test_next_update_mobile_time_mode_and_desktop_identical_profile_card():
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    assert "timeMode" in js and "timeModeToggleHtml" in js and 'data-time-mode="zulu"' in js
+    assert "flightTimePair" in js and "Zulu (UTC)" in js
+    assert ".time-mode-row" in css
+    seg = js.split("function renderProfileModal")[1].split("function openProfileModal")[0]
+    for needle in ["id-card", "idf-head", "id-face id-front", "id-face id-back", "idf-mrz", "idb-mag", "SWISS pilot identity card"]:
+        assert needle in seg, needle
+    assert ".id-card {" in css and ".idf-deco" in css and "idb-mag" in css
+    assert "../assets/swiss-logo-official.svg" in seg and Path("docs/assets/swiss-logo-official.svg").exists()
+    assert Path("docs/assets/id-card-pattern.svg").exists()
+
+
+def test_next_update_video_fleet_profile_image_and_feature_idea_docs():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert 'id="hero-video"' in html and "welcome_video_url" in js and "welcome-hero.mp4" in Path("app/main.py").read_text(encoding="utf-8")
+    assert "initWelcomeVideo" in js and "heroKenBurns" in css
+    seg = js.split("function renderAirframeProfile")[1].split("function closeAirframeProfile")[0]
+    assert seg.index("${airframePhotoHtml(ac)}") < seg.index('<div class="airframe-profile-top">')
+    assert ".airframe-profile-body > .airframe-photo" in css and "object-fit: contain" in css
+    assert "newsReadMinutes" in js
+    assert Path("docs/FEATURE_IDEAS_BOARDING_PASS_FLIGHT_BIDS.md").exists()

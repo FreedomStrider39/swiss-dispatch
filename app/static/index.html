@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1583" />
+  <link rel="stylesheet" href="/static/style.css?v=1586" />
 </head>
 <body>
   <header class="topbar">
@@ -111,9 +111,9 @@
     <!-- ============================== HOME ============================== -->
     <section id="tab-home" class="tab-panel active" role="tabpanel" aria-labelledby="nav-home">
       <section class="hero" aria-label="Welcome">
+        <video class="hero-video" id="hero-video" autoplay muted loop playsinline preload="none" poster="/static/welcome-hero.jpg" aria-hidden="true"></video>
         <div class="hero-inner">
           <div class="hero-left">
-            <span class="hero-eyebrow">SWISS Operations Control · <span id="hero-home">LSZH</span></span>
             <div class="hero-cycle" id="hero-cycle" aria-live="polite" aria-label="Welcome and pilot stats"></div>
             <div class="hero-stats-period hero-cycle-period" id="hero-stats-period" role="tablist" aria-label="Pilot stats period">
               <button type="button" class="hero-period-btn" data-hero-period="today" role="tab" aria-selected="false">Today</button>
@@ -140,10 +140,6 @@
               <span class="today-eyebrow" id="today-label">Today</span>
               <h2 id="today-title">Today's flights</h2>
             </div>
-            <div class="today-actions">
-              <button type="button" class="btn primary" data-goto="flightplan">Import / file flight</button>
-              <button type="button" class="btn ghost" data-goto="fleet">View fleet</button>
-            </div>
           </div>
           <div id="home-summary" class="today-summary"></div>
           <div id="home-schedule-board" class="today-list"><div class="empty">Loading…</div></div>
@@ -162,12 +158,23 @@
           <div id="home-news-slider" class="home-news-slider"><div class="news-empty">Loading latest news…</div></div>
         </section>
 
+        <section class="home-weather" aria-labelledby="home-weather-title">
+          <div class="today-head">
+            <div>
+              <span class="today-eyebrow">Live airport weather</span>
+              <h2 id="home-weather-title">Weather</h2>
+            </div>
+            <div class="hw-city-tabs" id="hw-city-tabs" role="tablist" aria-label="Weather city"></div>
+          </div>
+          <div id="home-weather-card" class="home-weather-card" aria-live="polite"><div class="hw-loading">Loading weather?</div></div>
+        </section>
+
         <section class="home-map" id="home-live-map" aria-labelledby="live-map-title">
           <div class="today-head map-head">
             <div>
-              <span class="today-eyebrow">SWISS Dispatch &middot; Flight map</span>
-              <h2 id="live-map-title">Our flights map</h2>
-              <p class="map-sub" id="map-sub">Only your filed SWISS flights - each with its route and live position. Not real-world traffic. Click a flight on the map to see its route, times and progress.</p>
+              <span class="today-eyebrow">SWISS Dispatch &middot; Destination map</span>
+              <h2 id="live-map-title">Where we have flown</h2>
+              <p class="map-sub" id="map-sub">Every destination flown so far, with curved routes from our Zurich and Geneva bases. Updated automatically as flights are completed.</p>
             </div>
           </div>
           <div class="map-layout">
@@ -181,7 +188,7 @@
                   <span class="map-menu-label">Layers</span>
                   <div class="map-menu-row" role="group" aria-label="Map layers">
                     <button type="button" class="map-btn" id="map-weather-toggle" data-map-layer="weather" aria-pressed="false" title="Precipitation radar overlay (RainViewer)">Weather</button>
-                    
+                    <button type="button" class="map-btn active" id="map-timezones-toggle" data-map-layer="timezones" aria-pressed="true" title="Show UTC time-zone grid">Time zones</button>
                   </div>
                 </div>
                 <div class="map-menu-section" data-map-zoom-section>
@@ -196,7 +203,7 @@
               <div id="map-info-card" class="map-info-card hidden" aria-live="polite"></div>
             </div>
           </div>
-          <div class="map-foot">Your Dispatch flights only &middot; live positions from ElevateX / Volanta when tracking &middot; base map: Protomaps / OpenStreetMap (same source as the ElevateX map) &middot; layer: RainViewer radar</div>
+          <div class="map-foot">SWISS Dispatch flight history &middot; curved base-to-destination routes &middot; zoom in for city weather &middot; base map: Protomaps / OpenStreetMap &middot; layer: RainViewer radar</div>
         </section>
       </div>
     </section>
@@ -728,6 +735,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1583"></script>
+  <script src="/static/app.js?v=1586"></script>
 </body>
 </html>

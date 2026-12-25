@@ -1085,6 +1085,7 @@ def _profile_info(conn) -> dict:
         "email": _setting(conn, "cloud_email"),
         "simbrief_user": _setting(conn, "simbrief_user") or config.SIMBRIEF_USER,
         "date_of_birth": _setting(conn, "profile_dob"),
+        "home_bases": list(config.HOME_AIRPORTS),
         "photo": _setting(conn, "profile_photo"),
     }
 
@@ -1385,11 +1386,11 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
                     metrics = recap_service.tracker_landing_metrics(conn, int(f["id"]))
                 if metrics.get("fpm") is not None:
                     sf["landing_fpm"] = metrics["fpm"]
-                    if metrics.get("g") is not None:
-                        sf["landing_g"] = metrics["g"]
-                    if metrics.get("speed_kt") is not None:
-                        sf["landing_speed_kt"] = metrics["speed_kt"]
-                else:
+                if metrics.get("g") is not None:
+                    sf["landing_g"] = metrics["g"]
+                if metrics.get("speed_kt") is not None:
+                    sf["landing_speed_kt"] = metrics["speed_kt"]
+                if metrics.get("fpm") is None:
                     on_ms = _ms(track.get("on_utc") or track.get("in_utc"))
                     fpm = recap_service._landing_fpm(
                         pts, on_ms if math.isfinite(on_ms) else None

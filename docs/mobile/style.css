@@ -969,3 +969,305 @@ button.news-card { width: 100%; font: inherit; text-align: left; cursor: pointer
 .home-news-dots { display: flex; justify-content: center; gap: 6px; padding-top: 8px; }
 .home-news-dots span { width: 16px; height: 3px; background: var(--line); transition: background .3s ease; }
 .home-news-dots span.active { background: #e60005; }
+
+
+/* Pilot identity card on phone ? exact same card as desktop */
+.id-card {
+  position: relative;
+  flex: none;
+  container-type: inline-size;
+  perspective: 1500px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  filter: drop-shadow(0 16px 18px rgba(16, 16, 16, 0.26)) drop-shadow(0 2px 4px rgba(16, 16, 16, 0.16));
+}
+.id-card-inner {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 85.6 / 54;
+  transform-style: preserve-3d;
+  transition: transform 0.65s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.id-card.flipped .id-card-inner { transform: rotateY(180deg); }
+.id-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid #c7c1ba;
+  border-radius: 4.4cqw;
+  background-color: #fbfaf8;
+  background-image: url("../assets/id-card-pattern.svg");
+  background-size: 82% auto;
+  background-position: right -8% bottom -12%;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.8);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+.id-front { display: flex; flex-direction: column; padding: 3.9cqw 5cqw 0; }
+.id-back {
+  display: flex;
+  flex-direction: column;
+  transform: rotateY(180deg);
+  background-color: #f7f5f2;
+  background-position: left -10% top 30%;
+}
+
+/* front: SWISS red tailfin sweep, logo, crew card title */
+.idf-deco { position: absolute; top: 0; right: 0; width: 100%; height: 62%; z-index: 0; pointer-events: none; }
+.idf-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 3cqw;
+  margin-right: -5cqw;
+  padding-right: 4.6cqw;
+}
+.idf-logo { display: block; height: 4.9cqw; width: auto; margin-top: 0.7cqw; }
+.idf-head-right { display: flex; flex-direction: column; align-items: flex-end; gap: 0.3cqw; text-align: right; padding-top: 0.5cqw; }
+.idf-doc {
+  font-family: var(--head);
+  font-size: 2cqw;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fff;
+  white-space: nowrap;
+}
+.idf-doc-sub { font-size: 1.5cqw; font-weight: 600; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.92); white-space: nowrap; }
+
+.idf-body {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 18.2cqw minmax(0, 1fr);
+  gap: 3.6cqw;
+  align-items: start;
+  margin-top: 2.1cqw;
+}
+.idf-photo {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18.2cqw;
+  height: 23.2cqw;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 1.3cqw;
+  background: linear-gradient(155deg, #5a6672 0%, #232a32 100%);
+  box-shadow: 0 0 0 0.42cqw #ffffff, 0 0 0 0.6cqw #c7c1ba, 0 1.4cqw 2.6cqw -1.2cqw rgba(16, 16, 16, 0.55);
+}
+.idf-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.idf-photo-initials {
+  font-family: var(--head);
+  font-size: 6.8cqw;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+}
+.idf-holo {
+  position: absolute;
+  right: 1cqw;
+  bottom: 1cqw;
+  display: grid;
+  place-items: center;
+  width: 4.6cqw;
+  height: 4.6cqw;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, #dfe8ff, #ffd8ea, #fff1bd, #c8f1df, #d5ddff, #dfe8ff);
+  box-shadow: inset 0 0 0 0.22cqw rgba(255, 255, 255, 0.75), 0 0.4cqw 0.9cqw -0.3cqw rgba(0, 0, 0, 0.45);
+}
+.idf-holo svg { width: 2.2cqw; height: 2.2cqw; opacity: 0.9; }
+
+.idf-info { min-width: 0; display: flex; flex-direction: column; padding-top: 0.2cqw; }
+.idf-role {
+  font-size: 1.5cqw;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #6f6660;
+}
+.idf-name {
+  display: block;
+  margin: 0.4cqw 0 1.9cqw;
+  font-family: var(--head);
+  font-size: 4.2cqw;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: 0.008em;
+  text-transform: uppercase;
+  color: #101010;
+  overflow-wrap: anywhere;
+}
+.idf-name.is-long { font-size: 3.55cqw; }
+.idf-name.is-xlong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 2.95cqw;
+}
+.idf-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.45cqw 2.4cqw;
+  margin: 0;
+  padding-top: 1.6cqw;
+  border-top: 1px solid rgba(16, 16, 16, 0.16);
+}
+.idf-facts > div { min-width: 0; }
+.idf-facts dt {
+  font-size: 1.32cqw;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #666666;
+}
+.idf-facts dd {
+  margin: 0.25cqw 0 0;
+  font-size: 2.2cqw;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #101010;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.idf-foot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 2.6cqw;
+  margin-top: auto;
+  padding: 1.6cqw 0 1.45cqw;
+}
+.idf-barcode,
+.idb-barcode {
+  flex: none;
+  background: repeating-linear-gradient(90deg, #17191c 0 0.28cqw, transparent 0.28cqw 0.52cqw, #17191c 0.52cqw 0.95cqw, transparent 0.95cqw 1.14cqw, #17191c 1.14cqw 1.32cqw, transparent 1.32cqw 1.85cqw, #17191c 1.85cqw 2.02cqw, transparent 2.02cqw 2.6cqw);
+  opacity: 0.9;
+}
+.idf-barcode { width: 21cqw; height: 4cqw; }
+.idf-cardno { font-size: 2cqw; font-weight: 700; letter-spacing: 0.08em; color: #101010; }
+.idf-valid {
+  margin-left: auto;
+  font-size: 1.38cqw;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #666666;
+  white-space: nowrap;
+}
+.idf-valid b { margin-left: 0.5cqw; font-size: 1.85cqw; letter-spacing: 0.04em; color: #101010; }
+.idf-mrz {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35cqw;
+  margin: 0 -5cqw;
+  padding: 1.3cqw 5cqw 1.5cqw;
+  border-top: 1px solid rgba(16, 16, 16, 0.12);
+  background: rgba(237, 234, 229, 0.88);
+  font-family: var(--mono);
+  font-size: 1.7cqw;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.14em;
+  color: #46403b;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* back: magnetic stripe, signature strip, hologram, fine print, barcode */
+.idb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2.5cqw 5cqw 1.6cqw;
+  font-size: 1.42cqw;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #6f6660;
+}
+.idb-mag {
+  height: 8.6cqw;
+  background: linear-gradient(180deg, #2b2e32 0%, #131518 22%, #0b0d0f 70%, #1d2023 100%);
+  box-shadow: inset 0 0.3cqw 0.6cqw rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.idb-body { display: flex; flex: 1; flex-direction: column; gap: 2cqw; padding: 2.5cqw 5cqw 2.3cqw; min-height: 0; }
+.idb-sign-row { display: flex; align-items: flex-end; gap: 3.4cqw; }
+.idb-sign {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7cqw;
+  padding: 1cqw 2cqw 0.9cqw;
+  border-radius: 0.8cqw;
+  background: repeating-linear-gradient(180deg, #fbfaf8 0 2.1cqw, #eeeae4 2.1cqw 2.2cqw);
+  box-shadow: inset 0 0 0 1px rgba(16, 16, 16, 0.1);
+}
+.idb-sign-name {
+  font-family: "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
+  font-size: 3.6cqw;
+  line-height: 1.05;
+  color: #1b2a4a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.idb-sign-label { font-size: 1.26cqw; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #666666; }
+.idb-holo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 10.6cqw;
+  height: 7.2cqw;
+  border-radius: 1cqw;
+  background: conic-gradient(from 200deg, #e3ebff, #ffd9ec, #fff2be, #c9f2e0, #d7deff, #e3ebff);
+  box-shadow: inset 0 0 0 0.25cqw rgba(255, 255, 255, 0.7), 0 0.5cqw 1.2cqw -0.5cqw rgba(0, 0, 0, 0.4);
+}
+.idb-holo svg { width: 4.2cqw; height: 4.2cqw; opacity: 0.82; }
+.idb-fine { display: flex; flex-direction: column; gap: 0.5cqw; font-size: 1.42cqw; line-height: 1.4; color: #5c5651; }
+.idb-fine p { margin: 0; }
+.idb-fine b { color: #333333; font-weight: 700; }
+.idb-code-row {
+  display: flex;
+  align-items: center;
+  gap: 2.4cqw;
+  margin-top: auto;
+  padding-top: 1.6cqw;
+  border-top: 1px dashed rgba(16, 16, 16, 0.2);
+}
+.idb-barcode { width: 30cqw; height: 4.2cqw; }
+.idb-code {
+  font-size: 1.7cqw;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: #46403b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+
+#profile-content { width:100%; }
+#profile-content .id-card { width:100%; }
+
+
+/* Mobile Schedule/Flights: LT / Zulu time toggle */
+.time-mode-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 12px; }
+.time-mode-label { font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.segmented.mini { margin: 0; padding: 3px; width: auto; }
+.segmented.mini button { padding: 5px 10px; font-size: 11px; }
+.fr-times-row { flex-wrap: wrap; row-gap: 2px; }
+.time-alt { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+.fr-route-city { color: var(--muted); font-size: 11px; font-weight: 500; margin-left: 4px; }

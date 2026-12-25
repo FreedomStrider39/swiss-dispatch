@@ -299,6 +299,9 @@ const state = {
   newsAirline: 'swiss',
   newsArticleUrl: '',
   homeNewsIndex: 0,
+  homeWeatherIndex: 0,
+  homeWeatherTimer: null,
+  homeWeatherAt: 0,
   welcomeBgDraft: '',
   welcomeBgOriginal: '',
   heroStatsSig: '',
@@ -3058,13 +3061,19 @@ function newsItemMatchesAirline(item, key) {
   return false;
 }
 
+function newsReadMinutes(item) {
+  const text = `${item?.title || ''} ${item?.summary || ''}`.trim();
+  return Math.max(1, Math.round(text.split(/\s+/).filter(Boolean).length / 180));
+}
+
 function newsCardHtml(item, idx, { feature = false } = {}) {
   const img = /^https?:\/\//i.test(String(item.image || '')) ? item.image : '';
   const cats = Array.isArray(item.categories) ? item.categories.filter(Boolean) : [];
+  const readMin = newsReadMinutes(item);
   return `<button type="button" class="news-item${feature ? ' news-feature' : ''}${img ? '' : ' no-thumb'}" data-news-index="${idx}">
       ${img ? `<span class="news-item-thumb"><img src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></span>` : ''}
       <span class="news-item-body">
-        <span class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>\u00b7 ${esc(newsDateText(item.published))}</span>` : ''}${cats.length ? `<span>\u00b7 ${esc(cats[0])}</span>` : ''}</span>
+        <span class="news-item-meta"><b>${esc(item.source || 'SWISS Group')}</b>${newsDateText(item.published) ? `<span>\u00b7 ${esc(newsDateText(item.published))}</span>` : ''}${cats.length ? `<span>\u00b7 ${esc(cats[0])}</span>` : ''}<span>\u00b7 ${readMin} min read</span></span>
         <span class="news-item-title">${esc(item.title || '')}</span>
         ${item.summary ? `<span class="news-item-summary">${esc(item.summary)}</span>` : ''}
         <span class="news-item-read">Read in app \u2192</span>
@@ -3175,7 +3184,19 @@ function renderHomeNews() {
         </button>`;
       }).join('')}
     </div>
-    <div class="home-news-dots" aria-hidden="true">${slides.map((_, i) => `<span${i === active ? ' class="active"' : ''}></span>`).join('')}</div>`;
+    <div class="home-news-dots" role="tablist" aria-label="Latest news stories">${slides.map((item, i) => `<button type="button" class="home-news-dot${i === active ? ' active' : ''}" data-home-news-dot="${i}" role="tab" aria-label="Show news story ${i + 1}: ${esc(item.title || '')}" aria-selected="${i === active ? 'true' : 'false'}"></button>`).join('')}</div>`;
+}
+
+function selectHomeNews(index) {
+  const slides = $$('#home-news-slider .home-news-slide');
+  if (!slides.length) return;
+  const nextIdx = ((Number(index) % slides.length) + slides.length) % slides.length;
+  state.homeNewsIndex = nextIdx;
+  slides.forEach((el, i) => el.classList.toggle('active', i === nextIdx));
+  $$('#home-news-slider [data-home-news-dot]').forEach((dot, i) => {
+    dot.classList.toggle('active', i === nextIdx);
+    dot.setAttribute('aria-selected', i === nextIdx ? 'true' : 'false');
+  });
 }
 
 function cycleHomeNews() {
@@ -3183,10 +3204,7 @@ function cycleHomeNews() {
   const slides = $$('#home-news-slider .home-news-slide');
   if (slides.length < 2) return;
   const cur = Math.max(0, slides.findIndex((s) => s.classList.contains('active')));
-  const nextIdx = (cur + 1) % slides.length;
-  state.homeNewsIndex = nextIdx;
-  slides.forEach((el, i) => el.classList.toggle('active', i === nextIdx));
-  $$('#home-news-slider .home-news-dots span').forEach((dot, i) => dot.classList.toggle('active', i === nextIdx));
+  selectHomeNews((cur + 1) % slides.length);
 }
 
 async function loadNews(force = false) {
@@ -3280,6 +3298,115 @@ function maybePromptAutoComplete() {
   modal.classList.remove('hidden');
 }
 
+const TODAY_IDLE_LINES = [
+  'Ready to fly? Time to go!',
+  'The cockpit is ready — where are we heading, captain?',
+  'Coffee is ready. The sky is waiting.',
+  'Clear skies ahead — a perfect day to fly.',
+  'No flights on the board — where to next, captain?',
+  'Time to take off and make it a great flight.',
+];
+
+function todayIdleHtml(title) {
+  const n = TODAY_IDLE_LINES.length;
+  const lines = TODAY_IDLE_LINES.map((line, i) =>
+    `<span class="today-idle-line" style="animation-duration:${n * 4}s;animation-delay:${i * 4}s">${esc(line)}</span>`).join('');
+  return `<div class="today-empty today-idle">
+    <span class="today-empty-title">${esc(title)}</span>
+    <span class="today-idle-stage" aria-live="polite">${lines}</span>
+  </div>`;
+}
+
+const HOME_WEATHER_CITIES = [
+  { code: 'LSZH', iata: 'ZRH', city: 'Zurich', name: 'Zurich Airport' },
+  { code: 'LSGG', iata: 'GVA', city: 'Geneva', name: 'Geneva Airport' },
+];
+
+function homeWeatherLine(w) {
+  if (!w) return 'The sky is waiting ? have a great flight.';
+  const temp = Number(w.temperature_c);
+  const cond = String(w.condition || '').toLowerCase();
+  const label = String(w.label || '').toLowerCase();
+  const wet = ['rain', 'drizzle', 'thunderstorm', 'snow'].includes(cond);
+  if (cond === 'snow') {
+    return temp <= 0
+      ? 'Snowy and cold today ? a perfect excuse for a hot chocolate while the runway lights glow.'
+      : 'Snow is falling ? take it slow, stay warm and enjoy the winter view.';
+  }
+  if (cond === 'thunderstorm') return 'Thunderstorms around ? stay safe, keep dry and watch the storm roll by.';
+  if (wet) {
+    return temp <= 10
+      ? 'Rainy and chilly ? grab a warm coat and a cup of tea before heading out.'
+      : 'Rain is moving through ? take an umbrella and enjoy the sound of it on the windows.';
+  }
+  if (cond === 'fog' || cond === 'mist' || cond === 'haze') {
+    return 'Misty and calm ? visibility is low, so take your time and travel safely.';
+  }
+  if (Number.isFinite(temp)) {
+    if (temp <= -5) return 'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.';
+    if (temp <= 0) return 'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.';
+    if (temp <= 7) return 'Chilly out there ? a warm jacket and a hot drink before the flight are a good idea.';
+    if (temp <= 14) return 'Cool and crisp ? perfect flying weather with a light jacket.';
+    if (temp <= 22) return 'Mild and pleasant today ? ideal conditions for a smooth flight.';
+    if (temp <= 29) return 'Warm and sunny ? bring some water and enjoy the clear skies.';
+    return 'Hot day! Stay hydrated and keep cool before heading to the airport.';
+  }
+  if (cond === 'clear') return 'Clear skies today ? a gorgeous day for flying.';
+  if (cond === 'cloudy' || cond === 'overcast' || cond === 'partly_cloudy') return 'Soft clouds overhead ? calm skies and a great day to be in the air.';
+  return label ? `Today looks ${label} ? enjoy the view from the cockpit.` : 'A lovely day to be in the air.';
+}
+
+async function loadHomeWeather(force = false) {
+  const now = Date.now();
+  if (!force && state.homeWeatherAt && now - state.homeWeatherAt < 10 * 60000) return;
+  state.homeWeatherAt = now;
+  await Promise.all(HOME_WEATHER_CITIES.map(async (city) => {
+    try {
+      const data = await api(`/api/metar?station=${encodeURIComponent(city.code)}${force ? '&force=true' : ''}`, { timeout: 15000 });
+      state.metarData[city.code] = data;
+    } catch (e) {
+      state.metarData[city.code] = state.metarData[city.code] || { station: city.code, weather: null, error: e.message || 'unavailable' };
+    }
+  }));
+  renderHomeWeather();
+}
+
+function renderHomeWeather() {
+  const host = $('#home-weather-card');
+  if (!host) return;
+  const tabs = $('#hw-city-tabs');
+  const idx = ((state.homeWeatherIndex % HOME_WEATHER_CITIES.length) + HOME_WEATHER_CITIES.length) % HOME_WEATHER_CITIES.length;
+  const city = HOME_WEATHER_CITIES[idx];
+  if (tabs) {
+    tabs.innerHTML = HOME_WEATHER_CITIES.map((c, i) =>
+      `<button type="button" class="hw-city-tab${i === idx ? ' active' : ''}" data-hw-city="${i}" role="tab" aria-selected="${i === idx ? 'true' : 'false'}">${esc(c.city)}</button>`).join('');
+  }
+  const data = state.metarData[city.code];
+  const w = data && data.weather;
+  if (!w) {
+    host.innerHTML = `<div class="hw-loading">${data && data.error ? `Weather unavailable for ${esc(city.city)}.` : `Loading ${esc(city.city)} weather?`}</div>`;
+  } else {
+    const temp = weatherNumber(w.temperature_c, 0);
+    const tempTxt = temp != null ? `${temp}\u00b0C` : 'N/A';
+    const label = w.label || 'Current conditions';
+    host.innerHTML = `<div class="hw-inner" data-city="${esc(city.code)}">
+      <span class="hw-icon" aria-hidden="true">${weatherIcon(w.condition || 'unknown')}</span>
+      <div class="hw-copy">
+        <div class="hw-topline"><span class="hw-city">${esc(city.name)}</span><span class="hw-temp">${esc(tempTxt)}</span></div>
+        <div class="hw-cond">${esc(label)}</div>
+        <p class="hw-line">${esc(homeWeatherLine(w))}</p>
+      </div>
+    </div>`;
+  }
+  if (!state.homeWeatherTimer) {
+    state.homeWeatherTimer = setInterval(() => {
+      if (document.hidden || state.activeTab !== 'home') return;
+      state.homeWeatherIndex = (state.homeWeatherIndex + 1) % HOME_WEATHER_CITIES.length;
+      renderHomeWeather();
+    }, 7000);
+  }
+}
+
 function renderHome() {
   const meta = state.meta;
   if (!meta) return;
@@ -3296,6 +3423,8 @@ function renderHome() {
   const flights = (state.flights || []).map(withEffectiveStatus);
   renderHeroStats(flights);
   renderHomeNews();
+  renderHomeWeather();
+  loadHomeWeather().catch(() => {});
   const loc = locationSummary(flights);
   const heroLoc = $('#hero-location');
   if (heroLoc) heroLoc.textContent = loc.title;
@@ -3325,25 +3454,11 @@ function renderHome() {
   const board = $('#home-schedule-board');
   if (!board) return;
   if (!flights.length) {
-    board.innerHTML =
-      '<div class="today-empty">' +
-      '<span class="today-empty-title">No flight plans on file yet</span>' +
-      '<span>Import your latest SimBrief OFP on the Flight Plan tab — or file one manually.</span>' +
-      '</div>';
+    board.innerHTML = todayIdleHtml('No flight plans on file yet');
     return;
   }
   if (!todays.length) {
-    const next = [...flights]
-      .filter((f) => f.status === 'upcoming')
-      .sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc))[0];
-    const nextText = next
-      ? `Next up: <b>${esc(next.flight_number)}</b> ${esc(next.origin.iata || next.origin.icao)} → ${esc(next.dest.iata || next.dest.icao)} · ${esc(dateInTz(next.etd_utc, next.origin.tz || 'UTC'))} ${esc(next.etd_local)} ${esc(next.origin.iata || next.origin.icao)} LT.`
-      : 'Import or file a flight plan to fill your schedule.';
-    board.innerHTML =
-      '<div class="today-empty">' +
-      '<span class="today-empty-title">No flights scheduled for today</span>' +
-      `<span>${nextText}</span>` +
-      '</div>';
+    board.innerHTML = todayIdleHtml('No flights scheduled for today');
     return;
   }
   board.innerHTML = todays.map(renderTodayRow).join('');
@@ -8687,11 +8802,9 @@ function updateMyFlightRouteMap(f) {
     });
     addMyFlightRouteWaypoints(MF_ROUTE_LAYER, pts, { labels: MF_ROUTE_LABELS });
   }
-  const trackMf = f.track || {};
-  if (f.id && (f.status === 'live' || f.status === 'completed' || trackMf.off_utc || trackMf.on_utc)) {
-    ensureFlightMapTrail(f.id);
-  }
-  drawMyFlightTrail(f);
+  // My flight map is route-only: never draw live trail or aircraft position here.
+  if (MF_TRAIL_LAYER) MF_TRAIL_LAYER.clearLayers();
+  MF_TRAIL_SIG = '';
   if (!visible) return;
   const sizeKey = `${mapEl?.clientWidth || 0}x${mapEl?.clientHeight || 0}`;
   if (sizeKey !== MF_ROUTE_SIZE && mapEl?.clientWidth) {
@@ -8767,9 +8880,13 @@ function recapChartSvg(flight, points) {
       gs: Number.isFinite(Number(p.gs_kt)) && p.gs_kt !== null ? Number(p.gs_kt) : NaN,
     }))
     .filter((p) => Number.isFinite(p.ms));
+  let domainStart = null;
+  let domainEnd = null;
   if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
     const from = Math.min(startMs, endMs) - 5 * 60000;
     const to = Math.max(startMs, endMs) + 10 * 60000;
+    domainStart = from;
+    domainEnd = to;
     pts = pts.filter((p) => p.ms >= from && p.ms <= to);
   }
   pts.sort((a, b) => a.ms - b.ms);
@@ -8788,7 +8905,11 @@ function recapChartSvg(flight, points) {
   }
   const W = 920, H = 320, ml = 58, mr = 58, mt = 18, mb = 38;
   const plotW = W - ml - mr, plotH = H - mt - mb;
-  const tMin = pts[0].ms, tMax = pts[pts.length - 1].ms;
+  // Always chart the full off-blocks to in-block window (same de-zoomed scale for
+  // every flight). A friend's flight may only have a partial trail synced, which
+  // must not stretch that segment across the whole chart (too zoomed).
+  const tMin = domainStart != null ? Math.min(domainStart, pts[0].ms) : pts[0].ms;
+  const tMax = domainEnd != null ? Math.max(domainEnd, pts[pts.length - 1].ms) : pts[pts.length - 1].ms;
   const span = Math.max(1, tMax - tMin);
   const altMax = Math.max(1000, Math.ceil((Math.max(...altPts.map((p) => p.alt), 0) + 1) / 1000) * 1000);
   const gsMax = Math.max(100, Math.ceil((Math.max(...gsPts.map((p) => p.gs), 0) + 1) / 50) * 50);
@@ -9238,7 +9359,7 @@ function renderWatchFlightCard(f) {
         <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
       </div>`, open.data !== false)}
       ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), open.graph === true)}
-      ${mapMoreInfoHtml(f, ac, landingFpm, open.more === true)}
+      ${mapMoreInfoHtml(f, ac, landingFpm, open.more === true, f.landing_g)}
     </section>`;
 }
 
@@ -10073,8 +10194,8 @@ function renderAirframeProfile(ac) {
       <button type="button" class="btn ghost icon-btn" data-close-airframe aria-label="Close airframe profile">✕</button>
     </header>
     <div class="airframe-profile-body">
+      ${airframePhotoHtml(ac)}
       <div class="airframe-profile-top">
-        ${airframePhotoHtml(ac)}
         <div class="airframe-identity">
           <div class="airframe-badges">
             <span class="badge ${status.cls}">${status.label}</span>
@@ -11406,7 +11527,12 @@ function bindEvents() {
       const period = btn.dataset.heroPeriod;
       if (!['today', 'week', 'month'].includes(period)) return;
       state.heroStatsPeriod = period;
+      state.heroCycleIndex = 1; // jump straight back to this period's stats panel
       renderHeroStats((state.flights || []).map(withEffectiveStatus));
+      if (state.heroCycleTimer) {
+        clearInterval(state.heroCycleTimer);
+        state.heroCycleTimer = setInterval(cycleDesktopHero, 4200);
+      }
     });
   });
 
@@ -11483,7 +11609,18 @@ function bindEvents() {
       if (item) openNewsArticle(item);
     }
   });
+  $('#hw-city-tabs')?.addEventListener('click', (ev) => {
+    const tab = ev.target.closest('[data-hw-city]');
+    if (!tab) return;
+    state.homeWeatherIndex = Number(tab.dataset.hwCity) || 0;
+    renderHomeWeather();
+  });
   $('#home-news-slider')?.addEventListener('click', (ev) => {
+    const dot = ev.target.closest('[data-home-news-dot]');
+    if (dot) {
+      selectHomeNews(Number(dot.dataset.homeNewsDot));
+      return;
+    }
     const slide = ev.target.closest('[data-home-news]');
     if (!slide) return;
     const idx = Number(slide.dataset.newsIndex);
@@ -12500,6 +12637,12 @@ const LIVE_MAP = {
   weatherFetchedAt: 0,
   showWeather: false,
   showSatellite: false,
+  showTimezones: true,
+  timezoneLayer: null,
+  cityWeatherLayer: null,
+  welcomeDests: [],
+  welcomeSig: '',
+  welcomeWeatherPending: {},
   lastSize: '',
   routesLayer: null,
   markersLayer: null,
@@ -12893,7 +13036,11 @@ function ensureFlightMap() {
   LIVE_MAP.routesLayer = L.layerGroup().addTo(map);
   LIVE_MAP.markersLayer = L.layerGroup().addTo(map);
   LIVE_MAP.selectedLayer = L.layerGroup().addTo(map);
+  LIVE_MAP.timezoneLayer = L.layerGroup().addTo(map);
+  LIVE_MAP.cityWeatherLayer = L.layerGroup().addTo(map);
   map.on('zoomend', () => {
+    drawWelcomeTimezoneGrid(map);
+    drawWelcomeCityWeather(map);
     if (LIVE_MAP.selectedId) drawFlightMapSelection();
     else redrawFlightMapWaypoints();
     redrawFlightMap();
@@ -12974,6 +13121,15 @@ function applyFlightMapBase() {
 async function toggleFlightMapLayer(layer) {
   const map = LIVE_MAP.map;
   if (!map) return;
+  if (layer === 'timezones') {
+    LIVE_MAP.showTimezones = !LIVE_MAP.showTimezones;
+    if (LIVE_MAP.timezoneLayer) {
+      LIVE_MAP.timezoneLayer.clearLayers();
+      if (LIVE_MAP.showTimezones) drawWelcomeTimezoneGrid(map);
+    }
+    updateLiveMapChrome();
+    return;
+  }
   if (layer === 'weather') {
     if (LIVE_MAP.showWeather) {
       LIVE_MAP.showWeather = false;
@@ -12995,6 +13151,152 @@ async function toggleFlightMapLayer(layer) {
     }
     return;
   }
+}
+
+/* ---------- Welcome static destination map: curved base-to-destination routes ---------- */
+
+const WELCOME_BASES = {
+  LSZH: { lat: 47.4647, lon: 8.5492, code: 'ZRH', name: 'Zurich' },
+  LSGG: { lat: 46.2381, lon: 6.1089, code: 'GVA', name: 'Geneva' },
+};
+
+function welcomeBaseFor(flight) {
+  const o = flight.origin || {};
+  const icao = String(o.icao || '').toUpperCase();
+  if (WELCOME_BASES[icao]) return { icao, ...WELCOME_BASES[icao] };
+  const dLat = Number(o.lat), dLon = Number(o.lon);
+  if (Number.isFinite(dLat) && Number.isFinite(dLon)) {
+    let best = null, bestD = Infinity;
+    Object.entries(WELCOME_BASES).forEach(([key, base]) => {
+      const d = liveMapDistanceNm(dLat, dLon, base.lat, base.lon);
+      if (d < bestD) { bestD = d; best = { icao: key, ...base }; }
+    });
+    if (best && bestD < 350) return best;
+  }
+  return { icao: 'LSZH', ...WELCOME_BASES.LSZH };
+}
+
+function welcomeRouteData() {
+  const flights = (state.flights || []).map(withEffectiveStatus);
+  const routes = new Map();
+  const dests = new Map();
+  let flightCount = 0;
+  flights.forEach((f) => {
+    if (!f || f.status === 'cancelled') return;
+    const t = f.track || {};
+    const flown = f.status === 'completed' || t.on_utc || t.in_utc;
+    if (!flown) return;
+    const d = f.dest || {};
+    const dLat = Number(d.lat), dLon = Number(d.lon);
+    const code = String(d.icao || d.iata || '').toUpperCase();
+    if (!code || !Number.isFinite(dLat) || !Number.isFinite(dLon)) return;
+    const base = welcomeBaseFor(f);
+    const rkey = `${base.icao}>${code}`;
+    const route = routes.get(rkey) || { base, dest: { code, iata: d.iata || code, city: d.city || d.name || '', lat: dLat, lon: dLon }, count: 0 };
+    route.count += 1;
+    routes.set(rkey, route);
+    dests.set(code, route.dest);
+    flightCount += 1;
+  });
+  return { routes: [...routes.values()], dests: [...dests.values()], flightCount };
+}
+
+function drawWelcomeRoutesMap() {
+  const map = ensureFlightMap();
+  if (!map) return;
+  const data = welcomeRouteData();
+  LIVE_MAP.welcomeDests = data.dests;
+  const sig = JSON.stringify([data.routes.map((r) => [r.base.icao, r.dest.code, r.count]), data.dests.length]);
+  if (sig !== LIVE_MAP.welcomeSig) {
+    LIVE_MAP.welcomeSig = sig;
+    LIVE_MAP.routesLayer.clearLayers();
+    LIVE_MAP.markersLayer.clearLayers();
+    LIVE_MAP.selectedLayer.clearLayers();
+    const points = [];
+    data.routes.forEach((r) => {
+      const curve = liveMapGreatCircle(r.base.lat, r.base.lon, r.dest.lat, r.dest.lon, 64);
+      L.polyline(curve, {
+        color: '#e60005', weight: Math.min(3.2, 1.3 + r.count * 0.22), opacity: Math.min(0.78, 0.28 + r.count * 0.07),
+        lineCap: 'round', lineJoin: 'round', interactive: false,
+      }).addTo(LIVE_MAP.routesLayer);
+      curve.forEach((pt) => points.push(pt));
+    });
+    Object.entries(WELCOME_BASES).forEach(([icao, base]) => {
+      L.circleMarker([base.lat, base.lon], {
+        radius: 6.5, color: '#ffffff', weight: 2, fillColor: '#e60005', fillOpacity: 1,
+      }).addTo(LIVE_MAP.markersLayer).bindTooltip(`${base.name} (${base.code}) ? home base`, { direction: 'top', offset: [0, -7], className: 'fmap-tip', opacity: 1 });
+    });
+    data.dests.forEach((dest) => {
+      L.circleMarker([dest.lat, dest.lon], {
+        radius: 4.2, color: '#ffffff', weight: 1.4, fillColor: '#2f8fff', fillOpacity: 1,
+      }).addTo(LIVE_MAP.markersLayer).bindTooltip(`${dest.city || dest.code} (${dest.iata || dest.code})`, { direction: 'top', offset: [0, -5], className: 'fmap-tip', opacity: 1 });
+    });
+    if (points.length) {
+      const bounds = L.latLngBounds(points);
+      const same = Math.abs(bounds.getNorth() - bounds.getSouth()) < 0.2 && Math.abs(bounds.getEast() - bounds.getWest()) < 0.2;
+      try { if (same) map.setView(points[0], 5, { animate: false }); else map.fitBounds(bounds.pad(0.16), { maxZoom: 4, animate: false }); } catch { /* ignore */ }
+    } else {
+      map.setView([46.8, 8.2], 4, { animate: false });
+    }
+  }
+  drawWelcomeTimezoneGrid(map);
+  drawWelcomeCityWeather(map);
+}
+
+function drawWelcomeTimezoneGrid(map) {
+  if (!LIVE_MAP.timezoneLayer) return;
+  LIVE_MAP.timezoneLayer.clearLayers();
+  if (!LIVE_MAP.showTimezones) return;
+  for (let lon = -180; lon <= 180; lon += 15) {
+    const offset = Math.round(lon / 15);
+    const label = offset === 0 ? 'UTC' : `UTC${offset > 0 ? '+' : ''}${offset}`;
+    L.polyline([[-80, lon], [80, lon]], {
+      color: 'rgba(225,235,245,0.16)', weight: 1, dashArray: '4 6', interactive: false,
+    }).addTo(LIVE_MAP.timezoneLayer);
+    [0, 55].forEach((lat) => {
+      L.marker([lat, lon], {
+        icon: L.divIcon({ className: 'map-tz-label', html: `<span>${esc(label)}</span>`, iconSize: [48, 14], iconAnchor: [24, 7] }),
+        interactive: false, keyboard: false,
+      }).addTo(LIVE_MAP.timezoneLayer);
+    });
+  }
+}
+
+async function ensureWelcomeCityWeather(code) {
+  const c = String(code || '').toUpperCase();
+  if (!c || state.metarData[c] || LIVE_MAP.welcomeWeatherPending[c]) return;
+  LIVE_MAP.welcomeWeatherPending[c] = true;
+  try {
+    state.metarData[c] = await api(`/api/metar?station=${encodeURIComponent(c)}`, { timeout: 15000 });
+  } catch (e) {
+    state.metarData[c] = { station: c, weather: null, error: e.message || 'unavailable' };
+  } finally {
+    delete LIVE_MAP.welcomeWeatherPending[c];
+  }
+  if (state.activeTab === 'home' && LIVE_MAP.map) drawWelcomeCityWeather(LIVE_MAP.map);
+}
+
+function drawWelcomeCityWeather(map) {
+  if (!LIVE_MAP.cityWeatherLayer) return;
+  LIVE_MAP.cityWeatherLayer.clearLayers();
+  if (!map || map.getZoom() < 5) return;
+  const dests = LIVE_MAP.welcomeDests || [];
+  dests.slice(0, 40).forEach((dest) => {
+    const code = String(dest.code || '').toUpperCase();
+    const data = state.metarData[code];
+    const w = data && data.weather;
+    if (!w) { ensureWelcomeCityWeather(code); return; }
+    const temp = weatherNumber(w.temperature_c, 0);
+    const tempTxt = temp != null ? `${temp}\u00b0` : '';
+    L.marker([dest.lat, dest.lon], {
+      icon: L.divIcon({
+        className: 'map-city-weather',
+        html: `<span class="mcw-ico">${weatherIcon(w.condition || 'unknown')}</span><span class="mcw-txt">${esc(tempTxt)}</span>`,
+        iconSize: [54, 30], iconAnchor: [27, 30],
+      }),
+      interactive: true, keyboard: false, zIndexOffset: 800,
+    }).addTo(LIVE_MAP.cityWeatherLayer).bindTooltip(`${esc(dest.city || dest.code)} \u00b7 ${esc(tempTxt || 'N/A')}`, { direction: 'top', offset: [0, -4], className: 'fmap-tip', opacity: 1 });
+  });
 }
 
 function mapTipPair(a, b) {
@@ -13614,7 +13916,7 @@ function landingFpmFromPoints(points, onMs) {
   return best;
 }
 
-function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.more === true) {
+function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.more === true, landingG = null) {
   const flightNo = f.flight_number || f.callsign || '';
   const typeName = ac.type_name || ac.model || ac.type_icao || 'N/A';
   const typeSub = [ac.manufacturer, ac.type_icao].filter(Boolean).join(' \u00b7 ');
@@ -13626,6 +13928,8 @@ function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.mor
   const landed = Boolean(f.status === 'completed' || f.track?.on_utc || f.track?.in_utc);
   const fpmTxt = landingFpm != null && Number.isFinite(Number(landingFpm))
     ? `${Math.round(Number(landingFpm))} fpm` : 'N/A';
+  const gVal = landingG != null && Number.isFinite(Number(landingG)) ? Number(landingG) : null;
+  const gTxt = gVal != null ? `${gVal.toFixed(2)} G` : 'N/A';
   const mg = f.gates || {};
   const mgOrig = f.origin?.iata || f.origin?.icao || '';
   const mgDest = f.dest?.iata || f.dest?.icao || '';
@@ -13635,6 +13939,7 @@ function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.mor
   const body = `${gateRow}
       <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
       ${landed ? `<div class="fr-more-wide"><span>LANDING RATE</span><b>${esc(fpmTxt)}</b></div>` : ''}
+      ${landed ? `<div class="fr-more-wide"><span>LANDING G</span><b>${esc(gTxt)}</b></div>` : ''}
       <div class="fr-more-grid">
         <div><span>REGISTRATION</span><b class="mono">${esc(reg || 'N/A')}</b></div>
         <div><span>PILOT</span><b>${esc(pilot || 'N/A')}</b></div>
@@ -13817,7 +14122,7 @@ function renderLiveMapSelected() {
       <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
     </div>`, LIVE_MAP.dropOpen?.data !== false)}
     ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), LIVE_MAP.dropOpen?.graph === true)}
-    ${mapMoreInfoHtml(f, ac, landingFpm)}
+    ${mapMoreInfoHtml(f, ac, landingFpm, LIVE_MAP.dropOpen?.more === true, f.landing_g)}
     <div class="map-sel-actions">
       <button type="button" class="btn tiny ${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'primary' : 'ghost'}" data-map-follow="${f.id}">${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'Following \u2713 \u00b7 Stop' : 'Follow'}</button>
       <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight \u2192</button>
@@ -13835,9 +14140,10 @@ function renderLiveMapSide() {
 
 function updateLiveMapChrome() {
   const countEl = $('#map-count');
+  const routeData = welcomeRouteData();
   if (countEl) {
     countEl.textContent = LIVE_MAP.builtAt
-      ? `${LIVE_MAP.flights.length} active flight${LIVE_MAP.flights.length === 1 ? '' : 's'}`
+      ? `${routeData.dests.length} destination${routeData.dests.length === 1 ? '' : 's'}`
       : '';
   }
   const statusEl = $('#map-status');
@@ -13845,13 +14151,15 @@ function updateLiveMapChrome() {
     const t = LIVE_MAP.builtAt ? fmtZulu(new Date(LIVE_MAP.builtAt).toISOString()) : '';
     const activeLayers = [];
     if (LIVE_MAP.showWeather) activeLayers.push('Radar');
+    if (LIVE_MAP.showTimezones) activeLayers.push('Time zones');
     statusEl.textContent = LIVE_MAP.builtAt
-      ? `Updated ${t} \u00b7 ${LIVE_MAP.flights.length} filed flight${LIVE_MAP.flights.length === 1 ? '' : 's'} \u00b7 live positions from ElevateX / Volanta${activeLayers.length ? ` \u00b7 ${activeLayers.join(' + ')}` : ''}`
-      : 'Loading your flights\u2026';
+      ? `Updated ${t} \u00b7 ${routeData.flightCount} flown flight${routeData.flightCount === 1 ? '' : 's'} \u00b7 ${routeData.dests.length} destination${routeData.dests.length === 1 ? '' : 's'}${activeLayers.length ? ` \u00b7 ${activeLayers.join(' + ')}` : ''}`
+      : 'Loading flight history\u2026';
     statusEl.classList.remove('is-error');
   }
   const layerState = {
     weather: LIVE_MAP.showWeather,
+    timezones: LIVE_MAP.showTimezones,
   };
   $$('[data-map-layer]').forEach((btn) => {
     const on = Boolean(layerState[btn.dataset.mapLayer]);
@@ -13862,33 +14170,11 @@ function updateLiveMapChrome() {
 
 function refreshLiveMapAfterFlights() {
   const now = Date.now();
-  LIVE_MAP.flights = (state.flights || [])
-    .map(withEffectiveStatus)
-    .filter((f) => f && f.status === 'live')
-    .map((f) => liveMapRecordFromFlight(f, now))
-    .filter(Boolean);
+  // Welcome map is a static destination history map: curved base-to-destination
+  // routes only, no live aircraft positions.
+  LIVE_MAP.flights = [];
   LIVE_MAP.builtAt = now;
-  liveMapPrepareAnimation(LIVE_MAP.flights, now);
-  if (LIVE_MAP.selectedId && !LIVE_MAP.flights.some((a) => a.id === LIVE_MAP.selectedId)) {
-    LIVE_MAP.selectedId = null;
-  }
-  // Follow mode: lock the selection and keep the camera centred on the followed aircraft.
-  if (state.followFlightId != null) {
-    const followKey = `f:${state.followFlightId}`;
-    const followed = LIVE_MAP.flights.find((a) => a.id === followKey);
-    if (followed) {
-      LIVE_MAP.selectedId = followKey;
-      if (LIVE_MAP.map) {
-        const centerKey = `${Number(followed.lat).toFixed(4)},${Number(followed.lon).toFixed(4)}`;
-        if (LIVE_MAP.followCenterKey !== centerKey) {
-          LIVE_MAP.followCenterKey = centerKey;
-          LIVE_MAP.map.setView([followed.lat, followed.lon], Math.max(LIVE_MAP.map.getZoom(), 6), { animate: true, duration: 0.7 });
-        }
-      }
-    } else {
-      LIVE_MAP.followCenterKey = '';
-    }
-  }
+  LIVE_MAP.selectedId = null;
   const map = ensureFlightMap();
   if (map) {
     const el = $('#live-map');
@@ -13900,9 +14186,8 @@ function refreshLiveMapAfterFlights() {
     }
   }
   if (state.activeTab !== 'home') return;  // isolate map work to the visible Home tab
-  renderLiveMapSide();
+  drawWelcomeRoutesMap();
   updateLiveMapChrome();
-  redrawFlightMap();
   ensureLiveMapAnimation();
 }
 
@@ -13956,6 +14241,20 @@ function liveMapPick(id, { center = false } = {}) {
     // keep selected plane on top of the routes layer without rebuilding markers
     redrawFlightMap();
   }
+}
+
+function initWelcomeVideo() {
+  const video = document.getElementById('hero-video');
+  if (!video) return;
+  const url = String(state.meta?.welcome_video_url || '').trim();
+  if (!url) return;  // no video asset present: animated hero image fallback stays active
+  const show = () => { try { video.classList.add('is-ready'); } catch { /* ignore */ } };
+  const hide = () => { try { video.classList.remove('is-ready'); } catch { /* ignore */ } };
+  video.addEventListener('loadeddata', show);
+  video.addEventListener('canplay', show);
+  video.addEventListener('error', hide, true);
+  video.src = url;
+  try { video.load(); const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ }
 }
 
 function initLiveMap() {
@@ -14047,6 +14346,10 @@ function destroyHomeFlightMap() {
   LIVE_MAP.routesLayer = null;
   LIVE_MAP.markersLayer = null;
   LIVE_MAP.selectedLayer = null;
+  LIVE_MAP.timezoneLayer = null;
+  LIVE_MAP.cityWeatherLayer = null;
+  LIVE_MAP.welcomeSig = '';
+  LIVE_MAP.welcomeDests = [];
   LIVE_MAP.markerCache = null;
   LIVE_MAP.selectedMarker = null;
   LIVE_MAP.selectedMarkerFlight = null;
@@ -14100,6 +14403,7 @@ async function init() {
   populateStatic();
   updateFormMode();
   bindEvents();
+  initWelcomeVideo();
   try { initLiveMap(); } catch (e) { console.error('Map init failed', e); }
   syncSuspendedUi();
   updateClocks();

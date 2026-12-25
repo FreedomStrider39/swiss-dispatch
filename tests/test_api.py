@@ -2658,6 +2658,7 @@ def test_simulated_flight_desktop_phone_snapshot_compare():
         phone = next(x for x in snap["flights"] if x["id"] == f["id"])
         assert desktop["status"] == phone["status"] == "completed"
         assert desktop["landing_fpm"] == phone["landing_fpm"] == -210
+        assert desktop["landing_g"] == phone["landing_g"] == 1.0
         assert desktop["block_min"] == phone["block_min"] == 70
         assert desktop["eta_utc"] == phone["eta_utc"]
         assert desktop["gates"]["departure"] == phone["gates"]["departure"] == "A48"

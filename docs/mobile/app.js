@@ -108,6 +108,7 @@
     alertsPage: 'notifications',
     heroSlide: 0,
     theme: (() => { try { return localStorage.getItem('lx_mobile_theme_v1') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; } })(),
+    timeMode: (() => { try { return localStorage.getItem('lx_mobile_time_mode_v1') === 'zulu' ? 'zulu' : 'lt'; } catch { return 'lt'; } })(),
     nativePrefsSig: '',
     nativeSessionSig: '',
     weatherIndex: 0,
@@ -119,6 +120,7 @@
     installPrompt: null,
     profileDetail: null,
     profileHash: '',
+    profileCardFlipped: false,
     progressPrev: {},
     routePrev: null,
     pillShowStatus: false,
@@ -233,6 +235,25 @@
     try {
       return `${new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'UTC', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)} LT`;
     } catch { return fmtZ(iso); }
+  }
+  function mobileZuluTime() { return state.timeMode === 'zulu'; }
+  function setMobileTimeMode(mode) {
+    state.timeMode = mode === 'zulu' ? 'zulu' : 'lt';
+    try { localStorage.setItem('lx_mobile_time_mode_v1', state.timeMode); } catch { /* ignore */ }
+    render();
+  }
+  function timeModeToggleHtml() {
+    const z = mobileZuluTime();
+    return `<div class="time-mode-row"><span class="time-mode-label">Times</span><div class="segmented mini" role="tablist" aria-label="Time format">
+      <button type="button" role="tab" class="${!z ? 'active' : ''}" data-time-mode="lt" aria-selected="${!z}">Local time</button>
+      <button type="button" role="tab" class="${z ? 'active' : ''}" data-time-mode="zulu" aria-selected="${z}">Zulu (UTC)</button>
+    </div></div>`;
+  }
+  function flightTimePair(iso, tz) {
+    const z = mobileZuluTime();
+    const zulu = fmtZ(iso);
+    const local = fmtLocal(iso, tz);
+    return { primary: z ? zulu : local, alt: z ? local : zulu };
   }
   function fmtDuration(ms, { short = false } = {}) {
     const totalSec = Math.max(0, Math.round(ms / 1000));
@@ -978,30 +999,136 @@
       else avEl.textContent = initialsFor(prof.full_name || prof.name);
     }
   }
+  function profileInitialsFromName(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'P';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  function profileAge(dob) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dob || '').trim());
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const now = new Date();
+    let age = now.getFullYear() - y;
+    if (now.getMonth() + 1 < mo || (now.getMonth() + 1 === mo && now.getDate() < d)) age -= 1;
+    return age >= 0 && age < 130 ? age : null;
+  }
+  function profileDobLabel(dob) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dob || '').trim());
+    if (!m) return '';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${String(Number(m[3])).padStart(2, '0')} ${months[Number(m[2]) - 1] || m[2]} ${m[1]}`;
+  }
+  function idCardDigits(p) {
+    return String(p.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'LOCAL';
+  }
+  function idCardValidThru() {
+    const now = new Date();
+    return `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getFullYear() + 2).slice(-2)}`;
+  }
+  function mrzName(fullName) {
+    const parts = String(fullName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+      .replace(/[^A-Z ]/g, ' ').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'PILOT';
+    if (parts.length === 1) return parts[0];
+    return `${parts[parts.length - 1]}<<${parts.slice(0, -1).join('<')}`;
+  }
+  function mrzPad(text, length = 44) {
+    const clean = String(text || '').toUpperCase().replace(/[^A-Z0-9<]/g, '<');
+    return (clean + '<'.repeat(length)).slice(0, length);
+  }
   function renderProfileModal() {
     const prof = profileInfo();
+    const d = state.profileDetail || {};
+    const snapProf = (state.snap && state.snap.profile) || {};
     const photo = safePhoto(prof.photo);
-    const rows = [];
-    if (prof.email) rows.push(['Email', prof.email]);
-    if (prof.simbrief_user) rows.push(['SimBrief Pilot ID', prof.simbrief_user]);
-    if (prof.date_of_birth) rows.push(['Date of birth', prof.date_of_birth]);
+    const name = prof.full_name || prof.name || 'Pilot';
+    const email = prof.email || '';
+    const simbrief = prof.simbrief_user || '';
+    const dob = prof.date_of_birth || '';
+    const age = profileAge(dob);
+    const dobLabel = profileDobLabel(dob);
+    const bases = Array.isArray(d.home_bases) ? d.home_bases : (Array.isArray(snapProf.home_bases) ? snapProf.home_bases : ['LSZH', 'LSGG']);
+    const homeBases = bases.join(' / ') || 'LSZH / LSGG';
+    const uid = ownUid() || (state.session && state.session.user && state.session.user.id) || '';
+    const digits = idCardDigits({ id: uid });
+    const cardNo = `CH-${digits}`;
+    const validThru = idCardValidThru();
+    const dobDigits = String(dob || '').replace(/-/g, '').slice(2);
+    const mrzLine1 = mrzPad(`IDCHEDISPATCH<<${mrzName(name)}`);
+    const mrzLine2 = mrzPad(`${digits}<${simbrief ? `SIM${simbrief}` : ''}<<CH${dobDigits || ''}<<${validThru.replace('/', '')}`);
+    const nameClass = name.length > 34 ? ' is-xlong' : name.length > 21 ? ' is-long' : '';
+    const flipped = state.profileCardFlipped ? ' flipped' : '';
     const host = $('#profile-content');
     if (!host) return;
     host.innerHTML = `
-      <div class="pilot-card">
-        <div class="pc-top">
-          <div class="pc-photo">${photo ? `<img src="${photo}" alt="Pilot photo" />` : esc(initialsFor(prof.full_name))}</div>
-          <div class="pc-top-text">
-            <span class="eyebrow">SWISS VIRTUAL · PILOT IDENTITY CARD</span>
-            <h2 class="pc-name" id="profile-card-name">${esc(prof.full_name || prof.name)}</h2>
-            <div class="pc-role">SWISS Dispatch pilot · mobile companion</div>
+      <section class="id-card${flipped}" id="id-card" aria-label="SWISS pilot identity card" title="Click to flip the card">
+        <div class="id-card-inner">
+          <div class="id-face id-front">
+            <svg class="idf-deco" viewBox="0 0 520 330" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M226 -8 L548 -8 L548 204 C 432 170, 322 96, 226 -8 Z" fill="#E60005"/>
+              <path d="M312 -8 L548 -8 L548 128 C 472 102, 386 56, 312 -8 Z" fill="#990000" opacity="0.5"/>
+            </svg>
+            <header class="idf-head">
+              <img class="idf-logo" src="../assets/swiss-logo-official.svg" alt="SWISS" />
+              <div class="idf-head-right">
+                <span class="idf-doc">Crew identification card</span>
+                <span class="idf-doc-sub">Swiss International Air Lines Ltd</span>
+              </div>
+            </header>
+            <div class="idf-body">
+              <figure class="idf-photo${photo ? '' : ' is-empty'}">
+                ${photo ? `<img src="${photo}" alt="Pilot photo" />` : `<span class="idf-photo-initials" aria-hidden="true">${esc(profileInitialsFromName(name))}</span>`}
+                <span class="idf-holo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.85"/></svg></span>
+              </figure>
+              <div class="idf-info">
+                <span class="idf-role">Pilot ? Flight Dispatch</span>
+                <strong class="idf-name${nameClass}" id="profile-card-name" title="${esc(name)}">${esc(name)}</strong>
+                <dl class="idf-facts">
+                  <div><dt>Date of birth</dt><dd class="mono">${dobLabel ? esc(dobLabel.toUpperCase()) : 'N/A'}</dd></div>
+                  <div><dt>Age</dt><dd>${age != null ? `${age} years` : 'N/A'}</dd></div>
+                  <div><dt>Pilot ID ? SimBrief</dt><dd class="mono">${simbrief ? esc(simbrief) : 'Not set'}</dd></div>
+                  <div><dt>Home base</dt><dd>${esc(homeBases)}</dd></div>
+                </dl>
+              </div>
+            </div>
+            <footer class="idf-foot">
+              <span class="idf-barcode" aria-hidden="true"></span>
+              <span class="idf-cardno mono">${esc(cardNo)}</span>
+              <span class="idf-valid">Valid thru <b class="mono">${esc(validThru)}</b></span>
+            </footer>
+            <div class="idf-mrz" aria-hidden="true"><span>${esc(mrzLine1)}</span><span>${esc(mrzLine2)}</span></div>
+          </div>
+          <div class="id-face id-back" aria-hidden="true">
+            <div class="idb-top"><span>SWISS Dispatch ? Crew ID</span><span class="mono">${esc(cardNo)}</span></div>
+            <div class="idb-mag"></div>
+            <div class="idb-body">
+              <div class="idb-sign-row">
+                <div class="idb-sign">
+                  <span class="idb-sign-name">${esc(name)}</span>
+                  <span class="idb-sign-label">Pilot signature</span>
+                </div>
+                <div class="idb-holo"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.9"/></svg></div>
+              </div>
+              <div class="idb-fine">
+                <p>This card is the property of Swiss International Air Lines Ltd. and must be surrendered on request.</p>
+                <p>Issued by SWISS Dispatch ? Operations Control ? Zurich (LSZH) / Geneva (LSGG)</p>
+                <p>Pilot ID (SimBrief) <b class="mono">${simbrief ? esc(simbrief) : 'N/A'}</b> ? Home base <b>${esc(homeBases)}</b> ? Valid thru <b class="mono">${esc(validThru)}</b></p>
+                <p><b>For flight simulation use only</b> ? not valid for real-world travel or identification.</p>
+              </div>
+              <div class="idb-code-row">
+                <span class="idb-barcode" aria-hidden="true"></span>
+                <span class="idb-code mono">${esc(mrzLine2.slice(0, 22))}</span>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="pc-rows">
-          ${rows.length ? rows.map(([k, v]) => `<div class="pc-row"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') : '<div class="pc-row"><span>Profile</span><b>Local pilot</b></div>'}
-        </div>
-        <div class="pc-badge">Paired with Dispatch desktop</div>
-      </div>`;
+      </section>`;
+    $('#id-card', host)?.addEventListener('click', () => {
+      state.profileCardFlipped = !state.profileCardFlipped;
+      renderProfileModal();
+    });
   }
   function openProfileModal() {
     renderProfileModal();
@@ -2038,20 +2165,23 @@
     const gates = f.gates || {};
     const isSelected = state.selectedId != null && String(state.selectedId) === String(f.id);
     const isCancelled = f.status === 'cancelled';
-    const dep = fmtZ(f.etd_utc);
-    const arr = fmtZ(f.eta_utc);
+    const depPair = flightTimePair(f.etd_utc, (f.origin && f.origin.tz) || 'UTC');
+    const arrPair = flightTimePair(f.eta_utc, (f.dest && f.dest.tz) || 'UTC');
+    const filedPair = f.filed_etd_utc ? flightTimePair(f.filed_etd_utc, (f.origin && f.origin.tz) || 'UTC') : null;
     const filedEtdMs = Date.parse(f.filed_etd_utc || f.etd_utc || '');
     const etdMs = Date.parse(f.etd_utc || '');
     const etdChanged = Number.isFinite(filedEtdMs) && Number.isFinite(etdMs) && Math.abs(etdMs - filedEtdMs) >= 60000;
     const delayMin = Number(timing.delay_min || 0);
     const delayNote = etdChanged && delayMin > 0 && f.status !== 'completed' && !isCancelled
       ? `<span class="delay-note">Expected delay ${delayMin} min</span>` : '';
-    const actual = t.in_utc ? `AIBT ${fmtZ(t.in_utc)}` : (t.off_utc ? `ATOT ${fmtZ(t.off_utc)}` : '');
+    const actualTime = t.in_utc ? { label: 'AIBT', iso: t.in_utc, tz: (f.dest && f.dest.tz) || 'UTC' }
+      : (t.off_utc ? { label: 'ATOT', iso: t.off_utc, tz: (f.origin && f.origin.tz) || 'UTC' } : null);
+    const actual = actualTime ? `${actualTime.label} ${fmtZ(actualTime.iso)} ? ${fmtLocal(actualTime.iso, actualTime.tz)}` : '';
     return `<button type="button" class="flight-row timing-${isCancelled ? 'cancelled' : esc(timing.code || 'on_time')} ${f.status} ${activeNow ? 'active-now' : ''} ${isSelected ? 'selected' : ''}"${isCancelled ? ' disabled' : ` data-pick-flight="${esc(f.id)}"`}>
       <div class="fr-top"><b>${flightNoHtml(f.flight_number)}</b><span class="fr-top-chips">${flightStatusChip(f)}${statusTimingPill(f)}</span></div>
-      <div class="fr-route">${esc(iata(f.origin))} → ${esc(iata(f.dest))}</div>
-      <div class="fr-meta"><span class="mono">${esc(dep)}${etdChanged ? ` <s class="fr-old-etd">${esc(fmtZ(f.filed_etd_utc))}</s>` : ''} → ${esc(arr)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} → ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
-      <div class="fr-meta">${delayNote}${actual ? `<span class="mono">${esc(actual)}</span>` : ''}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
+      <div class="fr-route">${esc(iata(f.origin))} ? ${esc(iata(f.dest))}${airportName(f.dest) && airportName(f.dest) !== 'N/A' ? ` <small class="fr-route-city">${esc(airportName(f.dest))}</small>` : ''}</div>
+      <div class="fr-meta fr-times-row"><span class="mono">${esc(depPair.primary)}${etdChanged && filedPair ? ` <s class="fr-old-etd">${esc(filedPair.primary)}</s>` : ''} ? ${esc(arrPair.primary)}</span><span class="time-alt">${esc(depPair.alt)} ? ${esc(arrPair.alt)}</span><span>${esc((f.aircraft && f.aircraft.reg) || '')}</span>${gates.departure || gates.arrival ? `<span>Gate ${esc(gates.departure || 'N/A')} ? ${esc(gates.arrival || 'N/A')}</span>` : ''}</div>
+      <div class="fr-meta"><span class="time-alt">${esc(actual)}</span>${delayNote}${activeNow && f.status !== 'live' ? '<span class="chip live">ACTIVE</span>' : ''}</div>
     </button>`;
   }
   function dayHeading(iso) {
@@ -2105,13 +2235,13 @@
       if (live.length) body += `<div class="section-title">Live now <span class="count">${live.length}</span></div>${live.map((f) => flightRowHtml(f, { activeNow: true })).join('')}`;
       if (upcoming.length) body += `<div class="section-title">Upcoming <span class="count">${upcoming.length}</span></div>${groupUpcomingByDay(upcoming)}`;
       if (!body) body = `<div class="card empty-card"><b>No scheduled flights</b><br><span class="small">Flights that have been flown move automatically to <b>Completed flights</b>. File your next flight on the desktop app.</span></div>`;
-      return head + tabs + body;
+      return head + tabs + timeModeToggleHtml() + body;
     }
     let body = '';
     if (completed.length) body += `<div class="section-title">Completed flights <span class="count">${completed.length}</span></div>${completed.map((f) => flightRowHtml(f)).join('')}`;
     if (cancelled.length) body += `<div class="section-title">Cancelled flights <span class="count">${cancelled.length}</span></div>${cancelled.map((f) => flightRowHtml(f)).join('')}`;
     if (!body) body = `<div class="card empty-card"><b>No completed flights yet</b><br><span class="small">Flights appear here as soon as they have been flown.</span></div>`;
-    return head + tabs + body;
+    return head + tabs + timeModeToggleHtml() + body;
   }
 
   // ---------- Flights tab ----------
@@ -2145,6 +2275,7 @@
       ${pageHead('FLIGHT BOARD', 'Flights', 'Every flight known to Dispatch · search or filter by status', `${all.length} total`)}
       <div class="search-row"><input id="flight-search" type="search" placeholder="Search flight, route, registration or type" value="${esc(state.query)}" autocomplete="off" spellcheck="false" /></div>
       <div class="filter-row">${filters.map(([k, l]) => `<button type="button" class="filter-btn${state.flightFilter === k ? ' active' : ''}" data-ffilter="${k}">${l}</button>`).join('')}</div>
+      ${timeModeToggleHtml()}
       ${board}`;
   }
 
@@ -2975,9 +3106,12 @@
     const track = f.track || {};
     const landed = Boolean(f.status === 'completed' || track.on_utc || track.in_utc);
     const fpm = f.landing_fpm != null && Number.isFinite(Number(f.landing_fpm)) ? Number(f.landing_fpm) : null;
+    const landG = f.landing_g != null && Number.isFinite(Number(f.landing_g)) ? Number(f.landing_g) : null;
+    const landGTxt = landG != null ? `${landG.toFixed(2)} G` : 'N/A';
     const body = `
       <div class="fr-more-wide"><span>AIRCRAFT TYPE</span><b>${esc(typeName)}</b>${typeSub ? `<small>${esc(typeSub)}</small>` : ''}</div>
       ${landed ? `<div class="fr-more-wide"><span>LANDING RATE</span><b>${fpm != null ? `${esc(String(Math.round(fpm)))} fpm` : 'N/A'}</b></div>` : ''}
+      ${landed ? `<div class="fr-more-wide"><span>LANDING G</span><b>${esc(landGTxt)}</b></div>` : ''}
       <div class="fr-more-grid">
         <div><span>REGISTRATION</span><b class="mono">${esc(reg || 'N/A')}</b></div>
         <div><span>PILOT</span><b>${esc(pilot || 'N/A')}</b></div>
@@ -3105,8 +3239,8 @@ function mapCardHtml(f) {
         </div>
       </div>
       <div class="fr-times">
-        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT</small></div>
-        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT</small></div>
+        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT ? ${esc(fmtZ(depIso))}</small></div>
+        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT ? ${esc(fmtZ(schedArrIso))}</small></div>
         <div><span>Actual</span><b style="color:${timeColor}">${esc(actualDep)}</b><small>${esc(iata(orig))} LT</small></div>
         <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
       </div>
@@ -3421,6 +3555,9 @@ function mapCardHtml(f) {
     }
     $$('[data-ffilter]', view).forEach((btn) => {
       btn.addEventListener('click', () => { state.flightFilter = btn.dataset.ffilter; render(); });
+    });
+    $$('[data-time-mode]', view).forEach((btn) => {
+      btn.addEventListener('click', () => { if (state.timeMode !== btn.dataset.timeMode) setMobileTimeMode(btn.dataset.timeMode); });
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
     $('#theme-light-toggle', view)?.addEventListener('change', (ev) => setTheme(Boolean(ev.target.checked)));
