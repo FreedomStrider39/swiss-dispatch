@@ -909,7 +909,26 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "air_time_min": f.get("air_time_min"),
         "distance_nm": f.get("distance_nm"),
         "fuel_burn_kg": f.get("fuel_burn_kg"),
+        "fuel_flow_kg_h": f.get("fuel_flow_kg_h"),
         "pax": f.get("pax"),
+        # Compact SimBrief plan figures for the phone flight review (fuel, weights, distances).
+        "plan": {
+            "total_burn": briefing.get("total_burn"),
+            "route_distance_nm": briefing.get("route_distance_nm"),
+            "air_distance_nm": briefing.get("air_distance_nm"),
+            "gc_distance_nm": briefing.get("gc_distance_nm"),
+            "passengers": briefing.get("passengers"),
+            "pax_actual": briefing.get("pax_actual"),
+            "fuel": briefing.get("fuel") if isinstance(briefing.get("fuel"), dict) else {},
+            "weights": briefing.get("weights") if isinstance(briefing.get("weights"), dict) else {},
+            "times": briefing.get("times") if isinstance(briefing.get("times"), dict) else {},
+            "aircraft": {
+                "max_passengers": (
+                    (briefing.get("aircraft") or {}).get("max_passengers")
+                    if isinstance(briefing.get("aircraft"), dict) else None
+                ),
+            },
+        },
         "waypoints": [
             str(fix.get("id") or "").strip()
             for fix in (plan.get("fixes") if isinstance(plan.get("fixes"), list) else [])
@@ -2402,13 +2421,14 @@ def _event_for_flight(
                         "flight_id": fid,
                     }
             if "pushback" in phase or "push-back" in phase:
-                key = f"{fid}:pushback:{anchor}"
+                # Same dedupe key as the departure-card Gate closed status: one Gate closed alert.
+                key = f"{fid}:ops:gate_closed:{anchor}"
                 if not notified.get(key):
                     return key, {
-                        "kind": "boarding",
-                        "title": "Pushback started",
-                        "body": f"Flight {flt} from {origin} to {dest} - doors closed and pushback underway from gate {dep_gate or 'N/A'}. Next: take-off.",
-                        "tag": f"{fid}:pushback",
+                        "kind": "ops_gateclosed",
+                        "title": f"Gate closed - {flt}",
+                        "body": f"Flight {flt} from {origin} to {dest} - gate {dep_gate or 'N/A'} closed; doors closed and pushback is starting.",
+                        "tag": f"{fid}:gateclosed",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,
                     }
@@ -2427,7 +2447,7 @@ def _event_for_flight(
                 if not notified.get(key):
                     return key, payload
 
-    # 5) Take-off / airborne.
+    # 5) Flight departed (wheels up).
     if status == "live" and off_utc:
         key = f"{fid}:takeoff:{off_utc}"
         if not notified.get(key):
@@ -2435,7 +2455,7 @@ def _event_for_flight(
             tod_txt = f" - TOD {tod_z}" if tod_z != "N/A" else ""
             return key, {
                 "kind": "takeoff",
-                "title": "Airborne - wheels up",
+                "title": "Flight departed",
                 "body": f"Flight {flt} from {origin} to {dest} - ETA {eta_txt}{tod_txt}. Live tracking is active.",
                 "tag": f"{fid}:takeoff",
                 "url": f"./?flight={fid}",
@@ -2925,6 +2945,12 @@ async def _cycle(client: httpx.AsyncClient) -> None:
 
     # Notification rules -> Web Push to every subscribed device that wants this kind.
     notified_changed = False
+    follow_landing_pending = False
+    try:
+        with session() as conn:
+            _follow_raw = str(_setting(conn, "follow_flight_id") or "").strip()
+    except Exception:  # noqa: BLE001
+        _follow_raw = ""
     for key, payload in due:
         send_payload = {k: v for k, v in payload.items() if not k.startswith("_")}
         sent = await _broadcast(client, _subs, send_payload, private_pem)
@@ -2936,6 +2962,10 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                 notified[payload["_state_key"]] = payload.get("_state_val")
             notified_changed = True
             _runtime["last_event"] = f"{payload.get('title')} -> {sent} device(s)"
+        elif payload.get("kind") == "landing" and _follow_raw and str(payload.get("flight_id")) == _follow_raw:
+            # Keep following a completed friend's flight until its landing alert is delivered
+            # (phone offline / no subscribed device right now) so it is not silently lost.
+            follow_landing_pending = True
     if notified_changed or notified != notified_before:
         with session() as conn:
             _save_json(conn, NOTIFIED_KEY, notified)
@@ -2944,7 +2974,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     try:
         with session() as conn:
             follow_raw = _setting(conn, "follow_flight_id")
-            if follow_raw:
+            if follow_raw and not follow_landing_pending:
                 followed = next(
                     (x for x in (snapshot.get("flights") or []) if str(x.get("id")) == str(follow_raw)),
                     None,

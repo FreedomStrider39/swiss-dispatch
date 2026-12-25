@@ -1623,6 +1623,25 @@ function aircraftConflicts(reg, startMs, endMs, excludeId = null) {
   });
 }
 
+// Why an airframe cannot operate this flight (empty string = usable):
+// already booked in the time window, or not positioned at the departure airport.
+function aircraftUnavailableReason(reg, originIcao, startMs, endMs, excludeId = null) {
+  if (!reg) return '';
+  if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+    const conflicts = aircraftConflicts(reg, startMs, endMs, excludeId);
+    if (conflicts.length) {
+      const c = conflicts[0];
+      return `already booked · ${c.flight_number} ${utcSpanLabel(c)}`;
+    }
+  }
+  const origin = String(originIcao || '').trim().toUpperCase();
+  if (origin) {
+    const loc = aircraftCurrentLocation(reg, excludeId);
+    if (loc && String(loc).toUpperCase() !== origin) return `not at ${origin} · at ${loc}`;
+  }
+  return '';
+}
+
 function utcSpanLabel(f) {
   const iv = flightLockInterval(f);
   if (!iv) return '';
@@ -1696,23 +1715,23 @@ function updateAircraftAvailability() {
   const noteEl = $('#f-aircraft-lock');
   const win = candidateFlightWindow();
   const excludeId = state.editingId;
+  const originIcao = String($('#f-origin')?.value || '').trim().toUpperCase();
   const options = [...select.options].filter((o) => o.value);
   if (!options.length) return;
   const locked = new Map();
   options.forEach((opt) => {
     if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
-    if (!win) {
-      opt.disabled = false;
-      opt.textContent = opt.dataset.baseLabel;
-      return;
-    }
-    const conflicts = aircraftConflicts(opt.value, win.startMs, win.endMs, excludeId);
-    if (conflicts.length) {
-      const c = conflicts[0];
-      locked.set(opt.value, c);
+    const reason = aircraftUnavailableReason(
+      opt.value,
+      originIcao,
+      win ? win.startMs : NaN,
+      win ? win.endMs : NaN,
+      excludeId,
+    );
+    if (reason) {
+      locked.set(opt.value, reason);
       opt.disabled = true;
-      const span = utcSpanLabel(c);
-      opt.textContent = `${opt.dataset.baseLabel} · LOCKED by ${c.flight_number} ${span}`;
+      opt.textContent = `${opt.dataset.baseLabel} · ${reason}`;
     } else {
       opt.disabled = false;
       opt.textContent = opt.dataset.baseLabel;
@@ -1743,8 +1762,7 @@ function updateAircraftAvailability() {
   }
   const chosen = select.value;
   if (chosen && locked.has(chosen)) {
-    const c = locked.get(chosen);
-    noteEl.textContent = `${chosen} is locked by ${c.flight_number} (${utcSpanLabel(c)}).`;
+    noteEl.textContent = `${chosen} cannot be used: ${locked.get(chosen)}.`;
     noteEl.classList.add('error');
     return;
   }
@@ -2200,6 +2218,17 @@ function hideFilingOverlay() {
   $('#filing-overlay')?.classList.add('hidden');
 }
 
+function showFilingError(message) {
+  const modal = $('#filing-error-modal');
+  const body = $('#filing-error-body');
+  if (body) body.textContent = message || 'The flight plan could not be filed. Check the details and try again.';
+  modal?.classList.remove('hidden');
+}
+
+function hideFilingError() {
+  $('#filing-error-modal')?.classList.add('hidden');
+}
+
 async function submitFlight(ev) {
   ev.preventDefault();
   if (state.filingBusy) return;
@@ -2287,7 +2316,8 @@ async function submitFlight(ev) {
     startSimbriefAutoImport(flight.id);
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
-    toast(e.message, 'error');
+    showFilingError(e.message);
+    toast('Failed to file flight plan', 'error');
   } finally {
     state.filingBusy = false;
     btn.disabled = false;
@@ -2409,16 +2439,30 @@ function renderSimbriefPreview() {
     return;
   }
   const fleet = allFleetAircraft();
-  const matched = preview.aircraft?.fleet_reg;
-  const selectedReg = preferredPreviewAirframe(preview, fleet);
-  const options = fleet.map((ac) =>
-    `<option value="${esc(ac.reg)}"${ac.reg === selectedReg ? ' selected' : ''}>${esc(ac.reg)} · ${esc(ac.type_icao)} · ${esc(ac.airline_iata || ac.airline_icao || '')}</option>`).join('');
   const orig = preview.origin || {};
   const dest = preview.dest || {};
   const altn = preview.alternate;
   const issues = preview.issues || [];
   const warnings = preview.warnings || [];
-  const canFile = Boolean(preview.can_file && fleet.length);
+  const previewStartMs = Date.parse(preview.etd_utc || '');
+  const previewBlockMin = Number(preview.block_min);
+  const previewEndMs = Number.isFinite(previewStartMs)
+    ? previewStartMs + (Number.isFinite(previewBlockMin) && previewBlockMin > 0 ? previewBlockMin : 60) * 60000
+    : NaN;
+  const previewOrigin = String(orig.icao || '').toUpperCase();
+  const fleetRows = fleet.map((ac) => ({
+    ac,
+    reason: aircraftUnavailableReason(ac.reg, previewOrigin, previewStartMs, previewEndMs, null),
+  }));
+  let selectedReg = preferredPreviewAirframe(preview, fleet);
+  const selectedRow = fleetRows.find((r) => r.ac.reg === selectedReg);
+  if (!selectedRow || selectedRow.reason) {
+    const firstUsable = fleetRows.find((r) => !r.reason);
+    selectedReg = firstUsable ? firstUsable.ac.reg : (fleetRows[0]?.ac.reg || '');
+  }
+  const options = fleetRows.map(({ ac, reason }) =>
+    `<option value="${esc(ac.reg)}"${ac.reg === selectedReg ? ' selected' : ''}${reason ? ' disabled' : ''}>${esc(ac.reg)} · ${esc(ac.type_icao)} · ${esc(ac.airline_iata || ac.airline_icao || '')}${reason ? ` · ${esc(reason)}` : ''}</option>`).join('');
+  const canFile = Boolean(preview.can_file && fleetRows.some((r) => !r.reason));
   const origName = airportName(orig.icao, orig.name || '');
   const destName = airportName(dest.icao, dest.name || '');
   const altnName = altn ? airportName(altn.icao, altn.name || '') : '';
@@ -2505,7 +2549,8 @@ async function fileImportedPlan() {
     renderMyFlightPage();
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
-    toast(e.message);
+    showFilingError(e.message);
+    toast('Failed to file flight plan', 'error');
   } finally {
     if (btn) btn.disabled = false;
     hideFilingOverlay();
@@ -2925,7 +2970,7 @@ function zrhBoardRowHtml(row, view) {
   const status = row.status || '';
   return `<div class="zrh-board-row ${row.type === 'A' ? 'is-arr' : 'is-dep'}">
     <div class="zrh-time">${zrhBoardTimeHtml(row)}</div>
-    <div class="zrh-flight"><b>${flightNoHtml(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small></div>
+    <div class="zrh-flight"><b>${flightNoHtml(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small>${` · ATC ${esc(row.callsign || 'SOP')}`}</div>
     <div class="zrh-route"><b>${esc(routeCity)}</b><small>${esc(routeCode)}</small></div>
     <div class="zrh-info">${esc(info)}</div>
     <div class="zrh-status status-${zrhBoardStatusClass(status)}">${esc(status)}</div>
@@ -3625,7 +3670,20 @@ async function loadFlights({ force = false } = {}) {
   try {
     const params = qs.toString();
     const data = await api(`/api/flights${params ? `?${params}` : ''}`);
-    state.flights = data.flights || [];
+    const incomingFlights = data.flights || [];
+    const prevStatusById = new Map((state.flights || []).map((f) => [String(f.id), f.status]));
+    let completedNow = null;
+    if (state.flightsInitialized) {
+      for (const f of incomingFlights) {
+        if (!f || f.status !== 'completed' || !isMyFlight(f)) continue;
+        const prev = prevStatusById.get(String(f.id));
+        if (!prev || prev === 'completed' || prev === 'cancelled') continue;
+        if (state.completedRecapShown && state.completedRecapShown[f.id]) continue;
+        completedNow = f;
+      }
+    }
+    state.flights = incomingFlights;
+    state.flightsInitialized = true;
     state.tracker = data.tracker || {};
     if (Object.prototype.hasOwnProperty.call(data, 'follow_flight_id')) {
       const fid = data.follow_flight_id;
@@ -3669,6 +3727,16 @@ async function loadFlights({ force = false } = {}) {
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
       const schedAc = findFleetAircraft(state.scheduleReg);
       if (schedAc) renderAircraftSchedule(schedAc);
+    }
+    if (completedNow) {
+      // A flight that just finished closes from My flight and opens its Flight review.
+      if (!state.completedRecapShown) state.completedRecapShown = {};
+      state.completedRecapShown[completedNow.id] = true;
+      if (String(state.myFlightId || '') === String(completedNow.id)) state.myFlightId = null;
+      const mfHost = $('#myflight-page');
+      if (mfHost) mfHost.dataset.rendered = '0';
+      if (state.activeTab === 'myflight') renderMyFlightPage();
+      openFlightRecap(completedNow.id, state.activeTab);
     }
     if (state.appStarted) schedulePoll();
   } catch (e) {
@@ -6826,6 +6894,24 @@ function gsxGroundPhaseLabelFor(f) {
   return phase.toUpperCase();
 }
 
+// True while GSX is actively deboarding THIS pilot's flight at its destination stand.
+function gsxDeboardingLabelFor(f) {
+  if (!f || f.status === 'completed' || f.status === 'cancelled') return '';
+  const g = state.gsx;
+  if (!g || !g.available || !g.running) return '';
+  if (typeof isMyFlight === 'function' && !isMyFlight(f)) return '';
+  const ap = String(g.airport?.icao || '').trim().toUpperCase();
+  const dest = String(f.dest?.icao || '').trim().toUpperCase();
+  if (ap && dest && ap !== dest) return '';
+  const phase = String(g.phase || '').trim();
+  if (/deboard/i.test(phase)) return 'DEBOARDING';
+  const services = Array.isArray(g.services) ? g.services : [];
+  const deb = services.find((s) => String(s && s.id || '') === 'Deboarding');
+  const st = String(deb && deb.state || '').toLowerCase();
+  if (deb && (deb.active || ['requested', 'in progress', 'completing'].includes(st))) return 'DEBOARDING';
+  return '';
+}
+
 /* ---------- departure-card operational statuses (SWISS ground sequence) ----------
    Time-based go to gate -> GSX refueling / ground services -> SWISS boarding
    groups ordered by boarding time remaining -> last call -> gate closed.
@@ -7190,10 +7276,79 @@ function gsxKindForFlight(f) {
   return kind;
 }
 
+// Phase guard rails: once a sustained descent has started, never flicker back to CRUISE
+// or CLIMBING on a noisy/level V/S sample. The same hysteresis protects CLIMBING from
+// dropping back to CRUISE during a brief level-off below the published cruise level.
+function stabilizeAirbornePhase(f, phase, nowMs = Date.now()) {
+  const guarded = ['climbing', 'cruise', 'descent', 'approach'];
+  const id = String(f && f.id != null ? f.id : '');
+  if (!state.airPhaseMem) state.airPhaseMem = {};
+  if (!guarded.includes(phase) || !id) {
+    if (id) delete state.airPhaseMem[id];
+    return phase;
+  }
+  const mem = state.airPhaseMem[id];
+  if (!mem) {
+    state.airPhaseMem[id] = { phase, since: nowMs, pending: '', pendingSince: 0 };
+    return phase;
+  }
+  const prev = mem.phase;
+  const t = f.track || {};
+  const pos = t.position || {};
+  const trend = String(t.trend || '').toLowerCase();
+  const alt = Number(pos.alt_ft != null ? pos.alt_ft : pos.altitude_ft);
+  let cruiseAlt = Number(f?.ofp_plan?.briefing?.cruise_alt_ft);
+  const fl = /^FL\s*(\d{1,3})$/i.exec(String(f?.flight_level || '').trim());
+  if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
+  const hasCruiseAlt = Number.isFinite(cruiseAlt) && cruiseAlt > 0;
+  const atCruise = Number.isFinite(alt) && (hasCruiseAlt ? alt >= cruiseAlt - 400 : alt >= 11000);
+  let next = phase;
+  let holding = false;
+  if (prev === 'descent' || prev === 'approach') {
+    if (phase === 'approach') {
+      next = 'approach';
+    } else if (phase === 'cruise' || phase === 'climbing') {
+      // Only leave descent for a sustained climb (go-around / step climb), never for noise.
+      if (trend === 'climb') {
+        next = phase;
+      } else {
+        next = prev === 'approach' && phase === 'approach' ? 'approach' : prev;
+        holding = true;
+      }
+    } else {
+      next = phase;
+    }
+  } else if (prev === 'climbing' && phase === 'cruise') {
+    if (atCruise) {
+      next = 'cruise';
+    } else {
+      // Brief level-off below cruise: hold CLIMBING for 20 s before showing CRUISE.
+      if (mem.pending !== 'cruise') {
+        mem.pending = 'cruise';
+        mem.pendingSince = nowMs;
+        holding = true;
+      } else if (nowMs - mem.pendingSince < 20000) {
+        holding = true;
+      }
+      next = holding ? 'climbing' : 'cruise';
+    }
+  }
+  if (next !== prev) {
+    mem.phase = next;
+    mem.since = nowMs;
+    mem.pending = '';
+    mem.pendingSince = 0;
+  } else if (!holding) {
+    mem.pending = '';
+    mem.pendingSince = 0;
+  }
+  return next;
+}
+
 function flightPhaseFor(f, nowMs = Date.now()) {
   if (!f) return 'on_stand';
   const t = f.track || {};
-  return flightPhase({
+  const phase = flightPhase({
     status: f.status,
     trackStatus: t.status,
     outMs: t.out_utc ? Date.parse(t.out_utc) : NaN,
@@ -7205,6 +7360,7 @@ function flightPhaseFor(f, nowMs = Date.now()) {
     pos: t.position || {},
     flight: f,
   });
+  return stabilizeAirbornePhase(f, phase, nowMs);
 }
 
 function phaseLabel(key) {
@@ -7221,6 +7377,9 @@ function liveFlightStatusLabel(f, nowMs = Date.now()) {
   const current = f.status === 'live' || (mine && Number(mine.id) === Number(f.id));
   if (!current) return '';
   const phase = flightPhaseFor(f, nowMs);
+  if (phase === 'at_stand') {
+    return gsxDeboardingLabelFor(f) || 'AT STAND';
+  }
   if (phase === 'on_stand') {
     const ground = gsxGroundPhaseLabelFor(f);
     return ground || (f.status === 'live' ? 'ON STAND' : '');
@@ -7996,16 +8155,18 @@ function weatherBoardHtml(data, icao, name) {
   const temp = w.temperature_c == null ? '--°C' : `${Math.round(Number(w.temperature_c))}°C`;
   return `
       <div class="wx-board" data-wx-icao="${esc(icao)}">
-        <div class="wx-top">
-          <span class="wx-icon">${weatherIcon(w.condition || 'unknown')}</span>
-          <div class="wx-main">
+        <span class="wx-icon">${weatherIcon(w.condition || 'unknown')}</span>
+        <div class="wx-info">
+          <div class="wx-top">
             <div class="wx-temp">${esc(temp)}</div>
-            <div class="wx-cond"><b>${esc(icao)}</b>${name ? ` · ${esc(name)}` : ''} · ${esc(w.label || 'Weather')}</div>
+            <div class="wx-main">
+              <div class="wx-cond"><b>${esc(icao)}</b>${name ? ` · ${esc(name)}` : ''} · ${esc(w.label || 'Weather')}</div>
+            </div>
           </div>
+          <div class="wx-details">${details.map((d) => `<div class="wx-detail"><span>${esc(d.k)}</span><b>${esc(d.v)}</b></div>`).join('')}</div>
+          ${data.raw ? `<div class="wx-raw mono">${esc(data.raw)}</div>` : ''}
+          <div class="wx-obs muted small">${data.observed_at ? `Observed ${esc(fmtZulu(data.observed_at))}` : ''}${data.stale ? ' · cached' : ''} · METAR via aviationweather.gov</div>
         </div>
-        <div class="wx-details">${details.map((d) => `<div class="wx-detail"><span>${esc(d.k)}</span><b>${esc(d.v)}</b></div>`).join('')}</div>
-        ${data.raw ? `<div class="wx-raw mono">${esc(data.raw)}</div>` : ''}
-        <div class="wx-obs muted small">${data.observed_at ? `Observed ${esc(fmtZulu(data.observed_at))}` : ''}${data.stale ? ' · cached' : ''} · METAR via aviationweather.gov</div>
       </div>`;
 }
 
@@ -8063,7 +8224,6 @@ function myFlightWeatherCard(f, orig, destIata) {
       <section class="fcard wx-card" data-card="weather">
         <header class="fcard-head">
           <h4>Weather</h4>
-          <span class="fcard-meta">arrival ${esc(destIata)} ↔ departure ${esc(orig)} · auto-fades</span>
         </header>
         <div class="wx-stage">
           <div class="wx-pane${ws === 'arrival' ? ' is-active' : ''}" data-wx-pane="arrival">
@@ -8547,7 +8707,7 @@ function renderMyFlightPage() {
   const mine = myFlightsList();
   const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
   const selectedMine = state.myFlightId
-    ? mine.find((x) => String(x.id) === String(state.myFlightId))
+    ? mine.find((x) => String(x.id) === String(state.myFlightId) && x.status !== 'completed')
     : null;
   const pickedFlight = selectedMine || pickMyFlight();
   const f = pickedFlight ? withEffectiveStatus(pickedFlight) : null;
@@ -11735,6 +11895,11 @@ function bindEvents() {
   });
   $('#gate-suggest-ignore')?.addEventListener('click', closeGateSuggestion);
   $('#gate-suggest-close')?.addEventListener('click', closeGateSuggestion);
+  $('#filing-error-ok')?.addEventListener('click', hideFilingError);
+  $('#filing-error-close')?.addEventListener('click', hideFilingError);
+  $('#filing-error-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) hideFilingError();
+  });
   $('#gate-suggest-modal')?.addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) closeGateSuggestion();
   });
@@ -11860,6 +12025,20 @@ function bindEvents() {
   });
   /* ----- register airframe modal ----- */
   $('#register-close').addEventListener('click', closeRegisterModal);
+  $('#airframe-manual-btn')?.addEventListener('click', () => {
+    const raw = String($('#airframe-search-input')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
+    const looksLikeReg = raw.length >= 3 && raw.length <= 10
+      && (raw.includes('-') || /^HB[A-Z0-9]/.test(raw) || /^N\d/.test(raw));
+    const reg = looksLikeReg ? raw : '';
+    state.registerResults = [];
+    const resultsEl = $('#airframe-search-results');
+    if (resultsEl) resultsEl.innerHTML = '';
+    state.registerPreview = { notFound: true, reg };
+    state.registerManual = true;
+    setRegisterStatus('');
+    renderAirframePreview();
+    setTimeout(() => $('#register-manual-form [name="' + (reg ? 'type_icao' : 'reg') + '"]')?.focus(), 20);
+  });
   $('#register-search-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const input = $('#airframe-search-input');

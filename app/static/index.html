@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1590" />
+  <link rel="stylesheet" href="/static/style.css?v=1592" />
 </head>
 <body>
   <header class="topbar">
@@ -451,6 +451,22 @@
     </div>
   </footer>
 
+  <div id="filing-error-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="filing-error-title">
+    <div class="modal-card filing-error-card">
+      <header class="modal-head">
+        <div>
+          <span class="page-eyebrow">Flight plan</span>
+          <h2 id="filing-error-title">Failed to file flight plan</h2>
+        </div>
+        <button type="button" class="btn ghost icon-btn" id="filing-error-close" aria-label="Close">&times;</button>
+      </header>
+      <p id="filing-error-body" class="muted small" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" id="filing-error-ok">Back to flight planning</button>
+      </div>
+    </div>
+  </div>
+
   <div id="gate-suggest-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gate-suggest-title">
     <div class="modal-card gate-suggest-card">
       <header class="modal-head">
@@ -517,6 +533,11 @@
             <button type="button" id="settings-save-window-mode" class="btn ghost">Save window mode</button>
             <span id="settings-window-mode-status" class="muted small">Saves Fullscreen, Fullscreen no bar or Windowed for the desktop window.</span>
           </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Updates</legend>
+          <small class="muted">SWISS Dispatch checks GitHub for a newer desktop build. Downloading an update leaves your flight data untouched.</small>
           <div class="settings-update-row">
             <button type="button" id="settings-check-update" class="btn ghost">Check for updates</button>
             <button type="button" id="settings-install-update" class="btn primary hidden">Install update</button>
@@ -595,6 +616,7 @@
         <div class="airframe-search-row">
           <input id="airframe-search-input" type="search" placeholder="Registration, MSN, type or operator — e.g. HB-JLQ or 4673" aria-label="Search airframes" spellcheck="false" />
           <button type="submit" id="airframe-lookup-btn" class="btn primary">Look up</button>
+          <button type="button" id="airframe-manual-btn" class="btn ghost" title="Enter a registration and aircraft type yourself when it is not found">Register manually</button>
         </div>
         <p class="muted small airframe-search-hint">The local database answers instantly. Press Enter to look up a registration online for a photo and fresh operator data.</p>
       </form>
@@ -715,6 +737,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1590"></script>
+  <script src="/static/app.js?v=1592"></script>
 </body>
 </html>

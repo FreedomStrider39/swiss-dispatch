@@ -1101,13 +1101,8 @@ def parse_latest_ofp(
             f"Alternate {altn_icao} is not in Dispatch's airport database — "
             "it will be left blank when filed."
         )
-    if not fleet_match:
-        label = reg or type_icao or "aircraft"
-        suffix = f" ({type_name})" if type_name and type_name != label else ""
-        warnings.append(
-            f"SimBrief aircraft {label}{suffix} is not in your Dispatch fleet \u2014 "
-            "its registration is ignored; Dispatch uses one of your airframes below."
-        )
+    # SimBrief's aircraft registration is simply ignored when it is not in the Dispatch
+    # fleet (the pilot picks a Dispatch airframe); do not show a warning banner for it.
 
     return {
         "source": "simbrief",

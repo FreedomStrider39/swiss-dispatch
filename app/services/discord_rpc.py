@@ -753,12 +753,34 @@ def _location_label(f: dict) -> str:
     dest = f.get("dest") or {}
     return str(dest.get("city") or dest.get("name") or _iata(dest) or "").strip()
 
+def _is_flying(f: dict) -> bool:
+    """True when the flight is actually in the air / active, even if its DB status lags."""
+    if not isinstance(f, dict):
+        return False
+    status = str(f.get("status") or "").lower()
+    if status == "live":
+        return True
+    if status in ("completed", "cancelled", "diverted"):
+        return False
+    track = f.get("track") if isinstance(f.get("track"), dict) else {}
+    if track.get("off_utc") and not track.get("on_utc") and not track.get("in_utc"):
+        return True
+    if track.get("out_utc") and not track.get("in_utc"):
+        return True
+    pos = track.get("position") if isinstance(track.get("position"), dict) else {}
+    if pos.get("on_ground") in (False, 0, "0", "false", "False"):
+        return True
+    fc = f.get("forecast") if isinstance(f.get("forecast"), dict) else {}
+    return bool(fc.get("airborne"))
+
+
 def build_activity(flights: list[dict], now_ms: float | None = None,
                    tracker_name: str = "elevatex") -> dict:
     """Discord presence: live flight or next flight / idle lines."""
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
-    live = [f for f in flights if str(f.get("status") or "") == "live"]
-    live.sort(key=lambda f: str(f.get("etd_utc") or ""))
+    # NEVER show the idle lines while the pilot is flying: any active/airborne flight wins.
+    live = [f for f in (flights or []) if _is_flying(f)]
+    live.sort(key=lambda f: (str(f.get("status") or "") != "live", str(f.get("etd_utc") or "")))
     if not live:
         return idle_activity(now_ms, flights, tracker_name=tracker_name)
     f = live[0]
@@ -856,9 +878,18 @@ def _run() -> None:
                 enabled = runtime_settings.discord_rpc_enabled(conn)
                 if enabled:
                     cloud_uid = str(setting(conn, "cloud_user_id", "") or "").strip()
-                    flights = _own_flights_for_presence(
-                        flights_service.list_flights(conn, now), cloud_uid
-                    )
+                    all_flights = flights_service.list_flights(conn, now)
+                    flights = _own_flights_for_presence(all_flights, cloud_uid)
+                    follow_id = str(setting(conn, "follow_flight_id", "") or "").strip()
+                    if follow_id and not any(str(f.get("id")) == follow_id for f in flights):
+                        followed = next(
+                            (f for f in all_flights
+                             if str(f.get("id")) == follow_id
+                             and str(f.get("status") or "") != "cancelled"),
+                            None,
+                        )
+                        if followed:
+                            flights.append(followed)
                 else:
                     flights = []
                 if enabled:

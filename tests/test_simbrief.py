@@ -208,7 +208,8 @@ def test_parse_latest_ofp_flags_unknown_airport_and_foreign_aircraft():
     assert preview["can_file"] is False
     assert any("KJFK" in issue for issue in preview["issues"])
     assert preview["aircraft"]["in_fleet"] is False
-    assert any("N320SB" in warning for warning in preview["warnings"])
+    # The foreign SimBrief registration is silently ignored (no warning banner in filing).
+    assert not any("N320SB" in warning for warning in preview["warnings"])
 
 
 def test_normalize_fl():

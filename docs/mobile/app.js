@@ -56,8 +56,8 @@
     ]],
     ['Departure & take-off', 'Everything around leaving the gate and getting airborne.', [
       ['departure', 'Departure reminders', 'Remind you before scheduled ETD — choose how early below'],
-      ['boarding', 'Boarding & pushback', 'Boarding started, then pushback / taxi'],
-      ['takeoff', 'Take-off / airborne', 'When telemetry shows the aircraft is airborne'],
+      ['boarding', 'Boarding & gate closed', 'Boarding started, then gate closed and pushback / taxi'],
+      ['takeoff', 'Flight departed', 'When telemetry shows the aircraft is airborne'],
     ]],
     ['Departure statuses', 'Gate and boarding milestones from GSX or the schedule.', [
       ['ops_gate', 'Go to gate', 'Heads-up when it is time to head to the gate'],
@@ -299,6 +299,71 @@
     return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(a)));
   }
 
+  // Same hysteresis guard rails as the desktop: no CRUISE <-> DESCENT / CLIMBING flicker.
+  function stabilizeMobileAirPhase(f, phase, nowMs = Date.now()) {
+    const guarded = ['climbing', 'cruise', 'descent', 'approach'];
+    const id = String(f && f.id != null ? f.id : '');
+    if (!state.airPhaseMem) state.airPhaseMem = {};
+    if (!guarded.includes(phase) || !id) {
+      if (id) delete state.airPhaseMem[id];
+      return phase;
+    }
+    const mem = state.airPhaseMem[id];
+    if (!mem) {
+      state.airPhaseMem[id] = { phase, since: nowMs, pending: '', pendingSince: 0 };
+      return phase;
+    }
+    const prev = mem.phase;
+    const t = (f && f.track) || {};
+    const p = t.position || {};
+    const trend = String(t.trend || '').toLowerCase();
+    const alt = Number(p.alt_ft != null ? p.alt_ft : p.altitude_ft);
+    let cruiseAlt = Number(f && f.ofp_plan && f.ofp_plan.briefing && f.ofp_plan.briefing.cruise_alt_ft);
+    const fl = /^FL\s*(\d{1,3})$/i.exec(String((f && f.flight_level) || '').trim());
+    if (fl && Number.isFinite(Number(fl[1]))) cruiseAlt = Number(fl[1]) * 100;
+    const hasCruiseAlt = Number.isFinite(cruiseAlt) && cruiseAlt > 0;
+    const atCruise = Number.isFinite(alt) && (hasCruiseAlt ? alt >= cruiseAlt - 400 : alt >= 11000);
+    let next = phase;
+    let holding = false;
+    if (prev === 'descent' || prev === 'approach') {
+      if (phase === 'approach') {
+        next = 'approach';
+      } else if (phase === 'cruise' || phase === 'climbing') {
+        if (trend === 'climb') {
+          next = phase;
+        } else {
+          next = prev;
+          holding = true;
+        }
+      } else {
+        next = phase;
+      }
+    } else if (prev === 'climbing' && phase === 'cruise') {
+      if (atCruise) {
+        next = 'cruise';
+      } else {
+        if (mem.pending !== 'cruise') {
+          mem.pending = 'cruise';
+          mem.pendingSince = nowMs;
+          holding = true;
+        } else if (nowMs - mem.pendingSince < 20000) {
+          holding = true;
+        }
+        next = holding ? 'climbing' : 'cruise';
+      }
+    }
+    if (next !== prev) {
+      mem.phase = next;
+      mem.since = nowMs;
+      mem.pending = '';
+      mem.pendingSince = 0;
+    } else if (!holding) {
+      mem.pending = '';
+      mem.pendingSince = 0;
+    }
+    return next;
+  }
+
   function mobileFlightPhaseLabel(f, nowMs = Date.now()) {
     const status = String((f && f.status) || 'upcoming');
     if (status === 'completed') return 'COMPLETED';
@@ -381,8 +446,11 @@
         if (g !== 'stand') phase = (onGround && Number.isFinite(gs) && gs > 45) ? 'takeoff' : 'taxi_out';
       } else if (onGround && Number.isFinite(gs) && gs > 45) phase = 'takeoff';
     }
-    if (phase === 'on_stand') {
+    phase = stabilizeMobileAirPhase(f, phase, nowMs);
+    if (phase === 'on_stand' || phase === 'at_stand') {
+      if (mobileIsDeboarding(f)) return 'DEBOARDING';
       if (g === 'stand' && gsxRaw) return gsxRaw.toUpperCase();
+      if (phase === 'at_stand') return 'AT STAND';
       if (status === 'live') return 'ON STAND';
       return 'SCHEDULED';
     }
@@ -528,18 +596,19 @@
     const delay = Number(timing.delay_min || 0);
     const suffix = code === 'on_time' ? '' : (delay > 0 ? ` +${delay}'` : '');
     const timingText = `${timingLabel(timing)}${suffix}`;
-    const statusText = mobileFlightPhaseLabel(f);
+    const rawStatusText = mobileFlightPhaseLabel(f);
     if (status === 'cancelled') {
       return `<span class="st-pill st-status-cancelled st-timing-late" title="Flight cancelled"><span class="st-face">CANCELLED</span></span>`;
     }
-    const deboarding = mobileIsDeboarding(f) && ['AT STAND', 'ON STAND'].includes(statusText);
-    const statusAlt = deboarding ? 'DEBOARDING' : '';
+    const deboarding = mobileIsDeboarding(f) && ['DEBOARDING', 'AT STAND', 'ON STAND'].includes(rawStatusText);
+    const statusText = deboarding ? 'DEBOARDING' : rawStatusText;
+    const statusAlt = deboarding ? 'AT STAND' : '';
     const showStatus = deboarding || Boolean(state.pillShowStatus);
     const face = deboarding
       ? (state.pillPhaseAlt ? statusAlt : statusText)
       : (showStatus ? statusText : timingText);
-    const title = deboarding ? 'Status: AT STAND / DEBOARDING' : `Timing: ${timingText} · Status: ${statusText}`;
-    const aria = deboarding ? 'Status AT STAND / DEBOARDING' : `Timing ${timingText}, status ${statusText}`;
+    const title = deboarding ? 'Status: DEBOARDING / AT STAND' : `Timing: ${timingText} · Status: ${statusText}`;
+    const aria = deboarding ? 'Status DEBOARDING or AT STAND' : `Timing ${timingText}, status ${statusText}`;
     return `<span class="st-pill st-status-${esc(status)} st-timing-${esc(timingCls)}${showStatus ? ' show-status' : ''}" data-st-cycle="1" data-timing="${esc(timingText)}" data-status="${esc(statusText)}"${statusAlt ? ` data-status-alt="${esc(statusAlt)}"` : ''} title="${esc(title)}" aria-label="${esc(aria)}"><span class="st-face">${esc(face)}</span></span>`;
   }
   function cycleStatusPills() {
@@ -860,7 +929,12 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     clearInterval(state.weatherTimer);
-    state.pollTimer = setInterval(() => { if (!document.hidden) pollState({ quiet: true }); }, 2000);
+    state.pollTimer = setInterval(() => {
+      // Battery saver ON = stop background polling; OFF keeps syncing even when the app
+      // is not the active window (browsers may still throttle timers in the background).
+      if (document.hidden && state.prefs.battery_saver !== false) return;
+      pollState({ quiet: true });
+    }, 2000);
     state.weatherTimer = setInterval(toggleWeatherPane, 8000);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;
@@ -1307,7 +1381,27 @@
       return;
     }
     destroyMobileMap();
-    if (state.tab === 'home') view.innerHTML = renderHomeTab();
+    // Keep the welcome video element alive across Home re-renders (polling updates), otherwise
+    // replacing innerHTML reloads the <video> and restarts it from the beginning.
+    let keepHeroVideo = null;
+    if (state.tab === 'home') keepHeroVideo = view.querySelector('.hero-bg-video');
+    if (state.tab === 'home') {
+      view.innerHTML = renderHomeTab();
+      if (keepHeroVideo) {
+        const freshVideo = view.querySelector('.hero-bg-video');
+        if (freshVideo && freshVideo.parentNode) {
+          keepHeroVideo.muted = true;
+          try { keepHeroVideo.currentTime = Number(keepHeroVideo.currentTime) || 0; } catch { /* ignore */ }
+          freshVideo.replaceWith(keepHeroVideo);
+          if (keepHeroVideo.paused) {
+            try {
+              const playing = keepHeroVideo.play();
+              if (playing && playing.catch) playing.catch(() => {});
+            } catch { /* ignore */ }
+          }
+        }
+      }
+    }
     else if (state.tab === 'schedule') view.innerHTML = renderScheduleTab();
     else if (state.tab === 'flights') view.innerHTML = renderFlightsTab();
     else if (state.tab === 'news') view.innerHTML = renderNewsTab();
@@ -1766,7 +1860,6 @@
     const hdgRaw = Number(pos.hdg);
     const hdgTxt = Number.isFinite(hdgRaw) && pos.hdg != null
       ? `${String(((Math.round(hdgRaw) % 360) + 360) % 360).padStart(3, '0')}°` : 'N/A';
-    const gates = f.gates || {};
     const xpdr = pos.xpdr != null && String(pos.xpdr).trim() !== '' ? String(pos.xpdr).trim() : 'N/A';
     const gsTxt = Number.isFinite(gs) && pos.gs_kt != null ? `${Math.round(gs)} kt` : 'N/A';
     const tas = estimatedAirspeedKt(f);
@@ -1778,7 +1871,6 @@
       speedCell,
       `<div class="stat"><span>HDG</span><b class="txt">${esc(hdgTxt)}</b></div>`,
       `<div class="stat"><span>SQUAWK</span><b class="txt">${esc(xpdr)}</b></div>`,
-      `<div class="stat stat-gate"><span>GATE</span><b class="txt">${esc(`${gates.departure || 'N/A'} → ${gates.arrival || 'N/A'}`)}</b></div>`,
     ];
     return `<div class="stat-strip" data-gs="${esc(gsTxt)}" data-airspeed="${esc(aspTxt)}">${cells.join('')}</div>`;
   }
@@ -1987,22 +2079,23 @@
       .map((c) => `${c.cover || ''}${c.base_ft != null ? ` ${Math.round(Number(c.base_ft))} ft` : ''}`.trim())
       .filter(Boolean).join(' · ') || String(w.cloud_cover || 'N/A');
     return `<div class="wx-mobile-pane${idx === state.weatherIndex ? ' active' : ''}" data-wx-index="${idx}">
-      <div class="wx-mobile-top">
-        <div><span class="wx-mobile-city">${esc(name)}</span><b class="mono">${esc(station)}</b></div>
-        <span class="wx-cat wx-cat-${esc(cat.toLowerCase())}">${esc(cat)}</span>
-      </div>
-      <div class="wx-mobile-main">
+      <div class="wx-mobile-body">
         <div class="wx-mobile-icon">${s && s.raw ? weatherIconSvg(w) : '<span class="muted small">N/A</span>'}</div>
-        <div class="wx-mobile-temp"><b>${esc(tempTxt)}</b><span>${esc(w.label || (s && s.error) || 'Weather unavailable')}</span></div>
+        <div class="wx-mobile-info">
+          <div class="wx-mobile-top">
+            <div><span class="wx-mobile-city">${esc(name)}</span><b class="mono">${esc(station)}</b></div>
+            <span class="wx-cat wx-cat-${esc(cat.toLowerCase())}">${esc(cat)}</span>
+          </div>
+          <div class="wx-mobile-temp"><b>${esc(tempTxt)}</b><span>${esc(w.label || (s && s.error) || 'Weather unavailable')}</span></div>
+          <div class="wx-mobile-grid">
+            <div><span>WIND</span><b>${esc(windTxt)}</b></div>
+            <div><span>VISIBILITY</span><b>${esc(visTxt)}</b></div>
+            <div><span>QNH</span><b>${esc(w.qnh_hpa != null ? `${w.qnh_hpa} hPa` : 'N/A')}</b></div>
+            <div><span>HUMIDITY</span><b>${esc(w.humidity_pct != null ? `${w.humidity_pct}%` : 'N/A')}</b></div>
+          </div>
+          <div class="wx-mobile-clouds">CLOUDS · ${esc(cloudTxt)}</div>
+        </div>
       </div>
-      <div class="wx-mobile-grid">
-        <div><span>WIND</span><b>${esc(windTxt)}</b></div>
-        <div><span>VISIBILITY</span><b>${esc(visTxt)}</b></div>
-        <div><span>QNH</span><b>${esc(w.qnh_hpa != null ? `${w.qnh_hpa} hPa` : 'N/A')}</b></div>
-        <div><span>HUMIDITY</span><b>${esc(w.humidity_pct != null ? `${w.humidity_pct}%` : 'N/A')}</b></div>
-      </div>
-      <div class="wx-mobile-clouds">CLOUDS · ${esc(cloudTxt)}</div>
-      <details class="wx-mobile-raw"><summary>Decoded METAR &amp; raw report${s && s.observed_at ? ` · ${esc(fmtZ(s.observed_at))}` : ''}</summary><code>${esc((s && (s.raw || s.error)) || 'METAR unavailable')}</code></details>
     </div>`;
   }
   function weatherWidgetHtml() {
@@ -2153,6 +2246,9 @@
     const orig = f.origin || {};
     const dest = f.dest || {};
     const gates = f.gates || {};
+    const plan = f.plan || {};
+    const planFuel = plan.fuel || {};
+    const planWeights = plan.weights || {};
     const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
     const photoCredit = ac.photo_credit || '';
     const typeTxt = [ac.manufacturer, ac.type_name || ac.type_icao].filter(Boolean).join(' ') || 'N/A';
@@ -2173,9 +2269,62 @@
     const waypoints = Array.isArray(f.waypoints) ? f.waypoints.filter(Boolean) : [];
     const cell = (label, value, sub = '') => `<div class="rev-cell"><span>${esc(label)}</span><b>${value == null || value === '' ? 'N/A' : value}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
     const timeRow = (label, iso, tz) => `<div class="rev-time-row"><span>${esc(label)}</span><b class="mono">${esc(fmtReviewTime(iso, tz))}</b></div>`;
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
+    const intNum = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n) : null; };
+    const fmtInt = (n) => n == null ? 'N/A' : Number(n).toLocaleString('en-US');
     const pilotName = (f.pilot && f.pilot.name) || '';
     const dateIso = f.etd_utc || t.out_utc;
     const dateTxt = dateIso ? new Date(dateIso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A';
+
+    const paxRaw = f.pax != null ? num(f.pax) : (num(plan.pax_actual) ?? num(plan.passengers) ?? num(planWeights.pax_count));
+    const pax = paxRaw != null ? Math.max(0, Math.round(paxRaw)) : null;
+    const maxPax = num(plan.aircraft && plan.aircraft.max_passengers);
+    const seatFactor = pax != null && maxPax && maxPax > 0 ? Math.round((pax / maxPax) * 100) : null;
+
+    const flow = num(f.fuel_flow_kg_h);
+    let usedKg = intNum(f.fuel_burn_kg);
+    if (flow != null && flow > 0 && blockMin != null && blockMin > 0) usedKg = Math.round(flow * blockMin / 60);
+    const plannedTrip = intNum(planFuel.trip);
+    const plannedBurn = plannedTrip != null && plannedTrip > 0
+      ? plannedTrip
+      : (intNum(plan.total_burn) != null && intNum(plan.total_burn) > 0 ? intNum(plan.total_burn) : null);
+    const fuelDelta = usedKg != null && plannedBurn != null ? plannedBurn - usedKg : null;
+    const co2Used = usedKg != null ? Math.round(usedKg * 3.16) : null;
+    const co2Saved = fuelDelta != null && fuelDelta > 0 ? Math.round(fuelDelta * 3.16) : null;
+    const fuelPerPax = usedKg != null && pax != null && pax > 0 ? Math.round(usedKg / pax) : null;
+    const co2PerPax = co2Used != null && pax != null && pax > 0 ? Math.round(co2Used / pax) : null;
+
+    const distRaw = num(f.distance_nm);
+    const planDist = num(plan.route_distance_nm) ?? num(plan.air_distance_nm);
+    const distNm = distRaw != null && distRaw > 0 ? distRaw : (planDist != null && planDist > 0 ? planDist : null);
+    const distKm = distNm != null ? Math.round(distNm * 1.852) : null;
+    const distMiles = distNm != null ? Math.round(distNm * 1.150779) : null;
+    const avgSpeed = distNm != null && airMin != null && airMin > 0
+      ? Math.round(distNm / (airMin / 60))
+      : (avgGs != null ? Math.round(avgGs) : null);
+    const montBlancFt = 15781;
+    const altCompare = maxAlt != null && maxAlt > 0 ? Math.round((maxAlt / montBlancFt) * 10) / 10 : null;
+    const blockPlan = num(f.block_min);
+    const blockDelta = blockMin != null && blockPlan != null && blockPlan > 0 ? Math.round(blockMin - blockPlan) : null;
+
+    const leafSvg = '<svg class="rev-leaf" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4C10 4 4 10 4 19c9 0 15-6 16-15Z" fill="currentColor"/><path d="M6 18 14 10" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>';
+    let fuelSavedCell = cell('Fuel saved', 'N/A', 'SimBrief plan vs flight');
+    if (fuelDelta != null && fuelDelta > 0) {
+      fuelSavedCell = cell('Fuel saved', `<span class="rev-eco">${leafSvg}${fmtInt(fuelDelta)} kg</span>`, 'less than the SimBrief trip fuel');
+    } else if (fuelDelta != null && fuelDelta < 0) {
+      fuelSavedCell = cell('Fuel over plan', `${fmtInt(Math.abs(fuelDelta))} kg`, 'more than the SimBrief trip fuel');
+    } else if (fuelDelta === 0) {
+      fuelSavedCell = cell('Fuel saved', `<span class="rev-eco">${leafSvg}0 kg</span>`, 'spot on the SimBrief trip fuel');
+    }
+
+    const funFacts = [];
+    if (altCompare != null) funFacts.push(cell('Mont Blanc check', `${altCompare}\u00d7`, 'your highest altitude vs Mont Blanc (15,781 ft)'));
+    if (distKm != null) funFacts.push(cell('Distance in kilometres', `${fmtInt(distKm)} km`, distMiles != null ? `${fmtInt(distMiles)} miles flown` : ''));
+    if (seatFactor != null) funFacts.push(cell('Seat factor', `${seatFactor}%`, maxPax ? `${fmtInt(pax)} of ${fmtInt(Math.round(maxPax))} seats` : ''));
+    if (co2PerPax != null) funFacts.push(cell('CO\u2082 per passenger', `${fmtInt(co2PerPax)} kg`, 'estimated for this flight'));
+    if (avgSpeed != null) funFacts.push(cell('Average speed', `${fmtInt(avgSpeed)} kt`, `${fmtInt(Math.round(avgSpeed * 1.852))} km/h`));
+    if (blockDelta != null) funFacts.push(cell('Block time vs plan', blockDelta === 0 ? 'On plan' : `${blockDelta > 0 ? '+' : ''}${blockDelta} min`, blockDelta < 0 ? 'faster than the filed block time' : (blockDelta > 0 ? 'longer than the filed block time' : 'exactly the filed block time')));
+
     return `<div class="review-page">
       ${photo
         ? `<figure class="rev-photo"><img src="${esc(photo)}" alt="${esc(ac.reg || 'Aircraft')}" loading="lazy" referrerpolicy="no-referrer" />${photoCredit ? `<figcaption>${esc(photoCredit)}</figcaption>` : ''}</figure>`
@@ -2192,12 +2341,12 @@
         <div class="rev-grid">
           ${cell('Date', esc(dateTxt))}
           ${cell('Pilot', esc(pilotName || 'N/A'))}
-          ${cell('Aircraft', `<span class="mono">${esc(ac.reg || 'N/A')}</span>`, typeTxt)}
-          ${cell('Callsign', esc(f.callsign || 'N/A'))}
           ${cell('Airline', esc((f.airline && (f.airline.name || f.airline.iata)) || reviewAirlineLabel(f.flight_number)))}
+          ${cell('Callsign', esc(f.callsign || 'N/A'))}
+          ${cell('Aircraft', `<span class="mono">${esc(ac.reg || 'N/A')}</span>`, typeTxt)}
           ${cell('Flight level', esc(f.flight_level || 'N/A'))}
           ${cell('Alternate', esc(f.alternate || 'N/A'))}
-          ${cell('Passengers', f.pax != null ? esc(String(f.pax)) : 'N/A')}
+          ${cell('Passengers', pax != null ? esc(fmtInt(pax)) : 'N/A')}
           ${cell('Departure gate', `${esc(gates.departure || 'N/A')} \u00b7 ${esc(iata(orig))}`)}
           ${cell('Arrival gate', `${esc(gates.arrival || 'N/A')} \u00b7 ${esc(iata(dest))}`)}
         </div>
@@ -2210,29 +2359,52 @@
           ${timeRow('Landing \u00b7 ' + iata(dest), t.on_utc, dest.tz)}
           ${timeRow('In-block \u00b7 ' + iata(dest), t.in_utc, dest.tz)}
         </div>
-      </section>
-      <section class="rev-section">
-        <h2>Performance</h2>
-        <div class="rev-grid">
-          ${cell('Landing rate', esc(fpm))}
-          ${cell('Landing G', esc(landG))}
-          ${cell('Landing speed', esc(landSpd))}
+        <div class="rev-grid rev-grid-top">
           ${cell('Block time', esc(fmtMinutesShort(blockMin)))}
           ${cell('Air time', esc(fmtMinutesShort(airMin)))}
           ${cell('Taxi out', taxiOut != null ? `${taxiOut} min` : 'N/A')}
           ${cell('Taxi in', taxiIn != null ? `${taxiIn} min` : 'N/A')}
-          ${cell('Max altitude', maxAlt != null ? `${Math.round(maxAlt).toLocaleString('en-US')} ft` : 'N/A')}
-          ${cell('Average GS', avgGs != null ? `${Math.round(avgGs)} kt` : 'N/A')}
-          ${cell('Max GS', maxGs != null ? `${Math.round(maxGs)} kt` : 'N/A')}
-          ${cell('Distance', f.distance_nm != null && Number.isFinite(Number(f.distance_nm)) ? `${Math.round(Number(f.distance_nm)).toLocaleString('en-US')} NM` : 'N/A')}
-          ${cell('Fuel burned (est.)', f.fuel_burn_kg != null && Number.isFinite(Number(f.fuel_burn_kg)) ? `${Math.round(Number(f.fuel_burn_kg)).toLocaleString('en-US')} kg` : 'N/A')}
         </div>
       </section>
+      <section class="rev-section">
+        <h2>Landing &amp; performance</h2>
+        <div class="rev-grid">
+          ${cell('Landing rate', esc(fpm))}
+          ${cell('Landing G', esc(landG))}
+          ${cell('Landing speed', esc(landSpd))}
+          ${cell('Max altitude', maxAlt != null ? `${fmtInt(Math.round(maxAlt))} ft` : 'N/A', altCompare != null ? `${altCompare}\u00d7 Mont Blanc` : '')}
+          ${cell('Top ground speed', maxGs != null ? `${fmtInt(Math.round(maxGs))} kt` : 'N/A')}
+          ${cell('Average ground speed', avgGs != null ? `${fmtInt(Math.round(avgGs))} kt` : 'N/A')}
+          ${cell('Average speed', avgSpeed != null ? `${fmtInt(avgSpeed)} kt` : 'N/A', distNm != null && airMin != null && airMin > 0 ? 'distance \u00f7 air time' : '')}
+        </div>
+      </section>
+      <section class="rev-section">
+        <h2>Fuel &amp; efficiency</h2>
+        <div class="rev-grid">
+          ${cell('Fuel used (est.)', usedKg != null ? `${fmtInt(usedKg)} kg` : 'N/A', co2Used != null ? `~${fmtInt(co2Used)} kg CO\u2082` : '')}
+          ${cell('Planned trip fuel', plannedBurn != null ? `${fmtInt(plannedBurn)} kg` : 'N/A', plannedBurn != null ? 'SimBrief OFP' : '')}
+          ${fuelSavedCell}
+          ${cell('CO\u2082 saved', co2Saved != null ? `<span class="rev-eco">${leafSvg}${fmtInt(co2Saved)} kg</span>` : 'N/A', co2Saved != null ? 'vs the SimBrief plan' : '')}
+          ${cell('Fuel per passenger', fuelPerPax != null ? `${fmtInt(fuelPerPax)} kg` : 'N/A', pax != null && pax > 0 ? `${fmtInt(pax)} passengers` : '')}
+          ${cell('Average fuel flow', flow != null && flow > 0 ? `${fmtInt(Math.round(flow))} kg/h` : 'N/A', 'typ. cruise burn')}
+        </div>
+      </section>
+      ${funFacts.length ? `<section class="rev-section">
+        <h2>Fun facts</h2>
+        <div class="rev-grid">${funFacts.join('')}</div>
+      </section>` : ''}
       ${series.length > 1 ? `<section class="rev-section"><h2>Speed &amp; altitude</h2><div class="rev-graph">${frGraphSvg(series, orig.tz)}</div></section>` : ''}
-      ${routeText || waypoints.length ? `<section class="rev-section"><h2>Route</h2>${routeText ? `<p class="rev-route-text mono">${esc(routeText)}</p>` : ''}${waypoints.length ? `<div class="rev-waypoints">${waypoints.map((w) => `<span>${esc(w)}</span>`).join('')}</div>` : ''}</section>` : ''}
+      <section class="rev-section">
+        <h2>Route &amp; distance</h2>
+        <div class="rev-grid">
+          ${cell('Distance flown', distNm != null ? `${fmtInt(Math.round(distNm))} NM` : 'N/A', distKm != null ? `${fmtInt(distKm)} km \u00b7 ${fmtInt(distMiles)} mi` : '')}
+          ${cell('Planned distance', planDist != null && planDist > 0 ? `${fmtInt(Math.round(planDist))} NM` : 'N/A', planDist != null && planDist > 0 ? 'SimBrief OFP' : '')}
+        </div>
+        ${routeText ? `<p class="rev-route-text mono">${esc(routeText)}</p>` : ''}
+        ${waypoints.length ? `<div class="rev-waypoints">${waypoints.map((w) => `<span>${esc(w)}</span>`).join('')}</div>` : ''}
+      </section>
     </div>`;
   }
-
   const EMPTY_WELCOME_MESSAGES = [
     'Ready to fly? Time to go!',
     'The cockpit is ready — where are we heading, captain?',
@@ -2736,17 +2908,26 @@
           <label class="switch"><input type="checkbox" id="theme-light-toggle" ${lightOn ? 'checked' : ''} /><i></i></label>
         </div>
       </div>`;
+    const syncAtMs = Number(state.syncAt) || 0;
+    const desktopOnline = !state.syncError && syncAtMs > 0 && (Date.now() - syncAtMs) < 30000;
+    const desktopCard = `<div class="card desktop-conn-card">
+        <div class="card-head"><h3>Desktop connection</h3><span class="conn-status ${desktopOnline ? 'on' : 'off'}"><i></i>${desktopOnline ? 'Connected' : 'Offline'}</span></div>
+        <p class="muted small" style="margin:0 0 8px">${desktopOnline
+          ? 'SWISS Dispatch on your PC is connected and sending live flight data to this phone.'
+          : 'No live connection to SWISS Dispatch on your PC. Make sure the desktop app is open, signed in with this account and connected to the internet.'}</p>
+        <div class="pair-mini"><span class="muted small">Desktop last update</span><span class="small mono">${esc(state.snap && state.snap.updated_at ? fmtZ(state.snap.updated_at) : 'N/A')}</span></div>
+      </div>`;
     return `
       ${pageHead('SETTINGS', 'Settings', 'Appearance, app updates, battery, phone install, pairing and account')}
       ${themeCard}
       ${updateCard}
       ${batteryCard}
       ${installCard}
+      ${desktopCard}
       <div class="card">
         <div class="card-head"><h3>Companion</h3><span class="chip completed">Paired</span></div>
         <div class="pair-mini"><span class="muted small">Pairing code</span><code>${esc(state.pair)}</code></div>
         <div class="pair-mini" style="margin-top:8px"><span class="muted small">Pilot account</span><span class="small">${esc((state.session.user && state.session.user.email) || '')}</span></div>
-        <div class="pair-mini" style="margin-top:8px"><span class="muted small">Desktop sync</span><span class="small mono">${esc(state.snap && state.snap.updated_at ? fmtZ(state.snap.updated_at) : 'N/A')}</span></div>
         <div class="actions-row">
           <button type="button" id="repair-btn" class="btn ghost small">Change pairing code</button>
           <button type="button" id="signout-btn" class="btn danger small">Sign out</button>

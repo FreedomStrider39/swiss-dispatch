@@ -23,14 +23,14 @@ public class NotificationSettingsActivity extends Activity {
 
     private static final String[] LABELS = {
             "Daily Ops digest", "Idle reminder", "Departure reminders",
-            "Boarding & pushback", "Take-off / airborne", "Go to gate",
+            "Boarding & gate closed", "Flight departed", "Go to gate",
             "Last call", "Gate closed", "TOD heads-up",
             "Landing", "Gate assigned or changed", "Delays & schedule changes",
             "Aircraft delayed for my flight"
     };
     private static final String[] DESCS = {
             "Morning summary of today's flights", "Friendly nudge when there are no live or upcoming flights",
-            "Reminder before scheduled ETD", "Boarding started / pushback",
+            "Reminder before scheduled ETD", "Boarding started / gate closed",
             "Wheels up with ETA and TOD", "Time to head to the gate",
             "Final boarding call before the gate closes", "Gate closed, waiting for pushback",
             "Heads-up before top of descent", "Aircraft has landed",

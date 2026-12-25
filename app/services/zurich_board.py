@@ -163,10 +163,16 @@ def _normalize(raw: dict, day: str) -> dict | None:
     estimated_utc = _utc_text(estimated_raw)
     actual_utc = _utc_text(actual_raw)
     belt = raw.get("BDC")
+    # Only pass through a real callsign if the airport feed ever supplies one.
+    # Never invent one from the flight number; the UI shows SOP when unavailable.
+    callsign = str(
+        raw.get("callsign") or raw.get("callSign") or raw.get("CS") or raw.get("atcCallsign") or ""
+    ).strip()
     return {
         "id": str(raw.get("id") or ""),
         "type": direction,
         "flight_number": _flight_number(code, raw.get("FLN")),
+        "callsign": callsign,
         "carrier_code": code,
         "airline": CARRIER_DISPLAY.get(code, str(raw.get("airline") or "").strip()),
         "codeshares": str(raw.get("codeShare") or "").strip(),

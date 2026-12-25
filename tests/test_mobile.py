@@ -371,12 +371,12 @@ def test_mobile_extra_notification_kinds():
     assert ev4 is not None and ev4[1]["kind"] == "boarding" and ev4[1]["title"] == "Boarding started"
     assert ev4[1]["body"].startswith("Flight LX123 from ZRH to GVA")
     ev5 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Pushback", "airport": {"icao": "LSZH"}})
-    assert ev5 is not None and ev5[1]["title"] == "Pushback started"
+    assert ev5 is not None and ev5[1]["title"] == "Gate closed - LX123"
     assert ev5[1]["body"].startswith("Flight LX123 from ZRH to GVA")
 
-    # Takeoff.
+    # Takeoff -> Flight departed.
     ev6 = mobile._event_for_flight(snap, now, dict(base_seen))
-    assert ev6 is not None and ev6[1]["kind"] == "takeoff" and ev6[1]["title"].startswith("Airborne")
+    assert ev6 is not None and ev6[1]["kind"] == "takeoff" and ev6[1]["title"] == "Flight departed"
     assert ev6[1]["body"].startswith("Flight LX123 from ZRH to GVA")
 
     # No approach notification (even when TOD has passed and landing is close).

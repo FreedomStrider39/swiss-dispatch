@@ -15,6 +15,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.view.View;
 
 import org.json.JSONArray;
@@ -52,6 +53,7 @@ public class RelayService extends Service {
     private static volatile boolean lastOwnOnlyUpcoming = false;
     private ScheduledExecutorService executor;
     private boolean scheduled = false;
+    private PowerManager.WakeLock wakeLock = null;
 
     static boolean isRunning() {
         return running;
@@ -91,6 +93,19 @@ public class RelayService extends Service {
             scheduled = true;
             executor.scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS);
         }
+        // Keep the CPU awake while monitoring so locked-screen / doze does not stall the
+        // relay poller and drop landing or flight-follow notifications.
+        try {
+            if (wakeLock == null && (!batterySaverEnabled(this) || following)) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SWISSDispatch:relay");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire();
+                }
+            }
+        } catch (Exception ignored) {
+        }
         return START_STICKY;
     }
 
@@ -98,6 +113,11 @@ public class RelayService extends Service {
     public void onDestroy() {
         running = false;
         scheduled = false;
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {
+        }
+        wakeLock = null;
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -127,8 +147,8 @@ public class RelayService extends Service {
         if ("digest".equals(type)) return "Daily Ops digest";
         if ("idle".equals(type)) return "Idle reminder";
         if ("departure".equals(type)) return "Departure reminders";
-        if ("boarding".equals(type)) return "Boarding & pushback";
-        if ("takeoff".equals(type)) return "Take-off / airborne";
+        if ("boarding".equals(type)) return "Boarding & gate closed";
+        if ("takeoff".equals(type)) return "Flight departed";
         if ("ops_gate".equals(type)) return "Go to gate";
         if ("ops_lastcall".equals(type)) return "Last call";
         if ("ops_gateclosed".equals(type)) return "Gate closed";
@@ -343,6 +363,17 @@ public class RelayService extends Service {
         if (!followingNow && batterySaverEnabled(this) && !MainActivity.isAppVisible()) {
             stopSelf();
             return;
+        }
+        try {
+            if (wakeLock == null && (!batterySaverEnabled(this) || followingNow)) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SWISSDispatch:relay");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire();
+                }
+            }
+        } catch (Exception ignored) {
         }
         try {
             AppUpdater.backgroundCheck(this);
@@ -998,7 +1029,25 @@ public class RelayService extends Service {
             JSONObject f = flights.optJSONObject(i);
             if (f != null) allFlights.add(f);
         }
-        for (JSONObject f : own) {
+        // Own flights plus the followed flight (which may be another pilot's shared flight).
+        List<JSONObject> watchFlights = new ArrayList<>(own);
+        String followId = prefs.getString("follow_flight_id", "");
+        if (!followId.isEmpty()) {
+            boolean already = false;
+            for (JSONObject f : watchFlights) {
+                if (f != null && followId.equals(String.valueOf(f.opt("id")))) { already = true; break; }
+            }
+            if (!already) {
+                for (JSONObject f : allFlights) {
+                    if (f != null && followId.equals(String.valueOf(f.opt("id")))
+                            && !"cancelled".equals(jstr(f, "status"))) {
+                        watchFlights.add(f);
+                        break;
+                    }
+                }
+            }
+        }
+        for (JSONObject f : watchFlights) {
             try {
                 processFlight(f, gsx, prefs, ed, first, now, allFlights);
             } catch (Exception ignored) {
@@ -1253,7 +1302,9 @@ public class RelayService extends Service {
                 boolean recent = eventMs > 0 && now - eventMs <= 3L * 3600L * 1000L
                         && eventMs <= now + 10L * 60L * 1000L;
                 if (!prefs.getBoolean("fired:" + key, false) && !prefs.getBoolean("fired:" + legacyAltKey, false)) {
-                    if (!first && recent) {
+                    // Landing is a terminal event: send it even on the first poll after the
+                    // service restarts, as long as the touchdown is recent.
+                    if (recent) {
                         sendAlert(key, "Flight " + flt + " has landed", "Flight " + flt + " from " + origin + " to " + dest
                                 + " has landed, flight will park at gate " + (arrGate.isEmpty() ? "N/A" : arrGate) + ".", "landing");
                     }
@@ -1369,11 +1420,12 @@ public class RelayService extends Service {
                     }
                 }
                 if ((phase.contains("pushback") || phase.contains("push-back")) && !first) {
-                    String key = "pushback:" + fid + ":" + etdStr;
+                    // Same dedupe key as the departure-card Gate closed status: one Gate closed alert.
+                    String key = "ops:gate_closed:" + fid + ":" + etdStr;
                     if (!prefs.getBoolean("fired:" + key, false)) {
-                        sendAlert(key, "Pushback started", "Flight " + flt + " from " + origin + " to " + dest
-                                + " - doors closed and pushback underway from gate "
-                                + (depGate.isEmpty() ? "N/A" : depGate) + ". Next: take-off.", "boarding");
+                        sendAlert(key, "Gate closed - " + flt, "Flight " + flt + " from " + origin + " to " + dest
+                                + " - gate " + (depGate.isEmpty() ? "N/A" : depGate)
+                                + " closed; doors closed and pushback is starting.", "ops_gateclosed");
                         markFired(ed, key);
                     }
                 }
@@ -1417,14 +1469,14 @@ public class RelayService extends Service {
             }
         }
 
-        // 5) Take-off / airborne.
+        // 5) Flight departed (wheels up).
         if (prefEnabled(this, "takeoff") && "live".equals(status) && !offUtc.isEmpty()) {
             String key = "takeoff:" + fid + ":" + offUtc;
             if (!prefs.getBoolean("fired:" + key, false)) {
                 if (!first) {
                     String body = "Flight " + flt + " from " + origin + " to " + dest + " - ETA " + hhmmZ(etaMs)
                             + (todMs > 0 ? " - TOD " + hhmmZ(todMs) : "") + ". Live tracking is active.";
-                    sendAlert(key, "Airborne - wheels up", body, "takeoff");
+                    sendAlert(key, "Flight departed", body, "takeoff");
                 }
                 markFired(ed, key);
             }

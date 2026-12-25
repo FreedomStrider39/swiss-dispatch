@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1590" in html
+    assert "/static/style.css?v=1592" in html
     assert "var(--red)" not in seg
 
 
@@ -740,8 +740,11 @@ def test_phone_empty_welcome_messages_and_lx_dispatch_brand():
     css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
     assert "EMPTY_WELCOME_MESSAGES" in js and "Ready to fly? Time to go!" in js
     assert "File or import a flight on the desktop Flight Plan tab" not in js
-    assert 'class="brand-dispatch"' in html and '<span class="brand-lx">LX</span>' in html
-    assert ".brand-name .brand-dispatch" in css and "#E60005" in css and "0.78em" in css
+    # Phone top-left corner matches the PC top bar: official SWISS logo + Dispatch wordmark.
+    assert 'class="brand-logo"' in html and '../assets/swiss-logo-official.svg' in html
+    assert '<div class="brand-text"><h1>Dispatch</h1></div>' in html
+    assert ".topbar .brand-text" in css and ".topbar .brand h1" in css
+    assert "brand-dispatch" not in html
 
 
 def test_live_timetable_includes_edelweiss_and_helvetic_with_carrier_filters():
@@ -930,3 +933,123 @@ def test_phone_welcome_hero_uses_muted_video():
     assert '../assets/welcome-hero.mp4' in js
     assert ".welcome-hero .hero-bg-video" in css and "object-fit: cover" in css
     assert Path("docs/assets/welcome-hero.mp4").exists()
+
+def test_v0165_discord_weather_phone_deboarding_filing_and_review_batch():
+    import time
+    from app.services import discord_rpc
+
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    mobile_css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+
+    # 1) Discord never shows idle lines while an active/airborne flight exists.
+    flying = {
+        "id": 7, "flight_number": "LX1165", "status": "upcoming",
+        "etd_utc": "2026-12-22T11:30:00Z", "eta_utc": "2026-12-22T16:00:00Z",
+        "origin": {"icao": "EDDS", "iata": "STR"}, "dest": {"icao": "LSZH", "iata": "ZRH"},
+        "aircraft": {"reg": "HB-JCG"},
+        "track": {"status": "airborne", "off_utc": "2026-12-22T11:34:00Z",
+                  "position": {"on_ground": 0, "alt_ft": 30000}},
+        "ofp_plan": {"fixes": []},
+    }
+    act = discord_rpc.build_activity([flying], time.time() * 1000)
+    assert act["details"].startswith("LX1165")
+    assert act["state"] not in discord_rpc.IDLE_LINES
+    assert "At the terminal" not in act["details"]
+
+    # 2) Desktop + phone weather simplified: big icon left, info right, no auto-fade/METAR copy.
+    assert "arrival ${esc(destIata)}" not in js
+    assert "wx-info" in js and ".wx-icon { flex: 0 0 auto; width: 156px; height: 156px;" in css
+    assert "wx-mobile-body" in mobile_js and "Decoded METAR" not in mobile_js
+    assert ".wx-mobile-icon { width: 112px; height: 112px;" in mobile_css
+    # Phone welcome flight stats no longer duplicate the gates at the bottom.
+    stats_seg = mobile_js.split("function flightStats")[1].split("function pilotName")[0]
+    assert "stat-gate" not in stats_seg and "GATE" not in stats_seg
+
+    # 3) Deboarding is picked up as its own live status from GSX.
+    assert "function gsxDeboardingLabelFor" in js and "return 'DEBOARDING';" in js
+    assert "phase === 'at_stand'" in js and "gsxDeboardingLabelFor(f) || 'AT STAND'" in js
+    assert "if (mobileIsDeboarding(f)) return 'DEBOARDING';" in mobile_js
+
+    # 4) Phase guard rails avoid CRUISE <-> DESCENT / CLIMBING flicker.
+    assert "function stabilizeAirbornePhase" in js and "stabilizeAirbornePhase(f, phase, nowMs)" in js
+    assert "function stabilizeMobileAirPhase" in mobile_js and "stabilizeMobileAirPhase(f, phase, nowMs)" in mobile_js
+
+    # 5) Phone welcome video element survives polling re-renders (no restart).
+    assert "keepHeroVideo" in mobile_js and "freshVideo.replaceWith(keepHeroVideo)" in mobile_js
+
+    # 6) Phone settings desktop connection light; desktop Updates section detached from Windows.
+    assert "Desktop connection" in mobile_js and "conn-status" in mobile_css
+    assert "<legend>Updates</legend>" in html
+    app_sec = html.split("<legend>Application</legend>")[1].split("</fieldset>")[0]
+    assert "settings-check-update" not in app_sec and "settings-install-update" not in app_sec
+    updates_sec = html.split("<legend>Updates</legend>")[1].split("</fieldset>")[0]
+    assert "settings-check-update" in updates_sec and "settings-install-update" in updates_sec
+
+    # 7) Notification wording + background reliability.
+    assert "Pushback started" not in mobile_py and "Airborne - wheels up" not in mobile_py
+    assert 'title = f"Gate closed - {flt}"' in mobile_py and '"title": "Flight departed"' in mobile_py
+    assert '"Pushback started"' not in java and '"Airborne - wheels up"' not in java
+    assert 'sendAlert(key, "Gate closed - " + flt' in java and 'sendAlert(key, "Flight departed"' in java
+    assert "wakeLock" in java and "PARTIAL_WAKE_LOCK" in java
+    assert "watchFlights" in java and "followId" in java  # followed flight gets native alerts too
+    assert "!first && recent" not in java  # landing alert not swallowed after service restart
+    assert "if (document.hidden && state.prefs.battery_saver !== false) return;" in mobile_js
+
+    # 8) Manual airframe registration accessible from Fleet register modal.
+    assert 'id="airframe-manual-btn"' in html
+    assert "airframe-manual-btn" in js and "renderManualAirframeForm" in js
+
+    # 9) Aircraft greyed out when booked or not at the departure airport; failure popup.
+    assert "function aircraftUnavailableReason" in js and "already booked" in js and "not at ${origin}" in js
+    assert "aircraftUnavailableReason(" in js.split("function renderSimbriefPreview")[1][:1500]
+    assert 'id="filing-error-modal"' in html and "function showFilingError" in js
+    assert "showFilingError(e.message)" in js
+    sim = Path("app/services/simbrief.py").read_text(encoding="utf-8")
+    assert "is not in your Dispatch fleet" not in sim
+
+    # 10) Completed own flight closes from My flight and opens its review.
+    assert "completedNow" in js and "openFlightRecap(completedNow.id, state.activeTab)" in js
+    assert "x.status !== 'completed'" in js
+
+def test_v0165_phone_brand_review_sections_pills_and_thin_bottom_bar():
+    html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
+    css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    desk_css = Path("app/static/style.css").read_text(encoding="utf-8")
+    desk_html = Path("app/static/index.html").read_text(encoding="utf-8")
+
+    # Phone top-left brand copies the PC markup exactly.
+    assert desk_html.count('<span class="brand-logo">') >= 1
+    assert '<span class="brand-logo"><img src="../assets/swiss-logo-official.svg" alt="SWISS" /></span>' in html
+    assert '<div class="brand-text"><h1>Dispatch</h1></div>' in html
+    assert ".topbar .brand-logo img { display: block; height: 25px;" in css
+    assert ".topbar .brand h1" in css and "font-family: var(--head);" in css
+
+    # Review page reorganized into clear sections with fuel saved + leaf + fun facts.
+    review = js.split("function renderFlightReviewPage")[1].split("const EMPTY_WELCOME_MESSAGES")[0]
+    for heading in ["<h2>Flight</h2>", "<h2>Times</h2>", "<h2>Landing &amp; performance</h2>",
+                    "<h2>Fuel &amp; efficiency</h2>", "<h2>Fun facts</h2>", "<h2>Route &amp; distance</h2>"]:
+        assert heading in review, heading
+    assert "Fuel used (est.)" in review and "Fuel saved" in review
+    assert "rev-leaf" in review and ".rev-leaf" in css and ".rev-eco" in css
+    assert "CO\\u2082 saved" in review and "Seat factor" in review and "Mont Blanc check" in review
+    for needle in ['"plan": {', '"fuel_flow_kg_h": f.get("fuel_flow_kg_h")', '"route_distance_nm": briefing.get("route_distance_nm")']:
+        assert needle in mobile_py, needle
+
+    # Desktop rectangular labels/buttons are now oval pills.
+    assert "/* ---------- v0.16.5: desktop controls and status icons are oval pills ---------- */" in desk_css
+    tail = desk_css.split("desktop controls and status icons are oval pills")[1]
+    assert ".chip, .badge, .timing-chip, .st-pill" in tail and "border-radius: 999px !important;" in tail
+
+    # Phone bottom bar is thinner.
+    nav_seg = css.split(".bottom-nav {")[1].split("}")[0]
+    assert "padding: 3px 4px calc(3px + env(safe-area-inset-bottom))" in nav_seg
+    btn_seg = css.split(".nav-btn { display: flex;")[1].split("}")[0]
+    assert "padding: 4px 4px 3px" in btn_seg
+    assert ".nav-btn svg { width: 19px; height: 19px;" in css
