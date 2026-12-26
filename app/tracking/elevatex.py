@@ -8,7 +8,7 @@ import httpx
 
 from ..services import settings as runtime_settings
 from ..services.times import iso
-from .base import Tracker, TrackerError, TrackState
+from .base import Tracker, TrackerError, TrackState, callsign_matches
 
 # ELEVATEX public live feed (the data behind map.elevatex.app).
 #   GET https://api.elevatex.app/live/elvtx-traffic.json  -> JSON array of active flights
@@ -26,9 +26,10 @@ from .base import Tracker, TrackerError, TrackState
 #   position {latitude, longitude, altitude, altitudeCalibrated [metres],
 #             groundSpeed [m/s], heading, verticalSpeed [m/s], createdAt [epoch s]}
 #
-# Matching is by aircraft registration AND (when user_id is configured) by the
-# user's ElevateX ID or username, so other pilots flying the same registration
-# are ignored.
+# The ElevateX user ID/username identifies YOUR account, so other pilots flying the same
+# registration are ignored. Your sim registration may differ from the Dispatch aircraft
+# (livery): the state is then narrowed to the flight selected in Dispatch by callsign
+# (trailing-suffix tolerant, e.g. EDW215P == EDW215) or flight-number digits.
 GROUND_STATUSES = ("scheduled", "taxi", "landed", "in_block")
 M_TO_FT = 3.28084
 MPS_TO_KT = 1.943844
@@ -305,11 +306,12 @@ class ElevateXTracker(Tracker):
                 if not state.reg or str(state.reg).strip().upper() == ac_reg:
                     return True
                 cs = str(state.callsign or "").strip().upper()
-                digits = _digits(state.flight_number)
+                digits = _digits(state.flight_number) or _digits(cs)
                 for f in flights:
-                    if cs and cs == str(f.get("callsign") or "").strip().upper():
+                    if cs and callsign_matches(cs, f.get("callsign")):
                         return True
-                    if digits and digits == _digits(f.get("flight_number")):
+                    f_digits = _digits(f.get("flight_number")) or _digits(f.get("callsign"))
+                    if digits and f_digits and digits == f_digits:
                         return True
                 return False
 

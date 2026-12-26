@@ -13,7 +13,7 @@ from .. import config
 from ..db import row, rows
 from ..services import settings as runtime_settings
 from ..services.times import iso, parse_iso
-from .base import Tracker, TrackerError, TrackState
+from .base import Tracker, TrackerError, TrackState, callsign_matches
 
 # Volanta integration (public API behind https://fly.volanta.app):
 #
@@ -353,7 +353,7 @@ def select_states_for_aircraft(
             for candidate in candidates:
                 identity = (
                     bool(callsign)
-                    and (candidate.get("callsign") or "").strip().upper() == callsign
+                    and callsign_matches(candidate.get("callsign"), callsign)
                 ) or (
                     bool(digits)
                     and digits in _flight_number_digits(candidate.get("flight_number"))
@@ -526,14 +526,16 @@ class VolantaTracker(Tracker):
         if normalize_reg(aircraft_registration(item)) == normalize_reg(aircraft.get("reg")):
             return True
         callsign = str(item.get("callsign") or "").strip().upper()
-        digits = _flight_number_digits(item.get("flightNumber"))
+        digits = _flight_number_digits(item.get("flightNumber")) or _flight_number_digits(
+            callsign
+        )
         for candidate in candidates:
-            if callsign and callsign == str(candidate.get("callsign") or "").strip().upper():
+            if callsign and callsign_matches(candidate.get("callsign"), callsign):
                 return True
-            if (
-                digits
-                and digits == _flight_number_digits(candidate.get("flight_number"))
-            ):
+            cand_digits = _flight_number_digits(
+                candidate.get("flight_number")
+            ) or _flight_number_digits(candidate.get("callsign"))
+            if digits and cand_digits and digits == cand_digits:
                 return True
         return False
 

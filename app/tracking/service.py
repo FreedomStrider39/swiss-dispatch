@@ -11,7 +11,7 @@ from ..services import chain
 from ..services import settings as runtime_settings
 from ..services.times import iso, now_utc, parse_iso
 from . import gsx as gsx_service
-from .base import TrackState, TrackerError, get_tracker
+from .base import TrackState, TrackerError, callsign_matches, get_tracker
 
 TIME_FIELDS = (
     ("out_utc", "actual_out_utc"),
@@ -133,7 +133,7 @@ def _match_flight(
         hits = [
             c
             for c in candidates
-            if (c.get("callsign") or "").strip().upper() == wanted and compatible(c)
+            if callsign_matches(c.get("callsign"), wanted) and compatible(c)
         ]
         if hits:
             return _pick_candidate(hits, state_window, now)

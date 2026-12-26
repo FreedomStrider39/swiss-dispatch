@@ -2265,6 +2265,82 @@ def test_volanta_public_feed_matches_selected_dispatch_flight_ignoring_tracker_r
         volanta_public.clear_cache()
 
 
+def test_elevatex_tracker_follows_dispatch_selected_flight_ignoring_sim_reg():
+    """Own ElevateX flight: the pilot's user ID is the identity, so a different sim reg
+    (livery) and a trailing-suffix callsign still track the Dispatch-selected flight."""
+    from app.tracking import elevatex
+    from app.tracking.service import apply_state
+
+    payload = [{
+        "id": "elvx-1", "userId": "user-123",
+        "user": {"userId": "user-123", "username": "SierraEcho_"},
+        # Sim reg HB-IJN differs from Dispatch aircraft HB-IJL; callsign has a trailing
+        # letter suffix and the feed has no flightNumber at all.
+        "aircraftRegistration": "HB-IJN", "callsign": "SWR1022P", "flightNumber": None,
+        "origin": {"icao": "LSZH"}, "destination": {"icao": "EDDB"},
+        "aobt": "2027-06-15T04:28:00Z", "atot": "2027-06-15T04:38:00Z",
+        "position": {"latitude": 51.2, "longitude": 13.1, "altitude": 9753.6,
+                     "groundSpeed": 230.0, "heading": 100, "verticalSpeed": 0},
+        "updatedAt": "2027-06-15T04:45:00Z", "completed": False, "cancelled": False,
+    }, {
+        # Another pilot flying the same flight number/route way elsewhere must be ignored.
+        "id": "elvx-2", "userId": "user-999",
+        "user": {"userId": "user-999", "username": "someone_else"},
+        "aircraftRegistration": "HB-IHA", "callsign": "SWR1022", "flightNumber": "LX1022",
+        "origin": {"icao": "LSZH"}, "destination": {"icao": "EDDB"},
+        "aobt": "2027-06-15T04:30:00Z", "atot": "2027-06-15T04:40:00Z",
+        "position": {"latitude": 40.0, "longitude": 5.0, "altitude": 9000.0,
+                     "groundSpeed": 220.0, "heading": 90, "verticalSpeed": 0},
+        "updatedAt": "2027-06-15T04:45:00Z", "completed": False, "cancelled": False,
+    }]
+
+    class _Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return payload
+
+    class _Client:
+        is_closed = False
+
+        async def get(self, url, headers=None):
+            return _Resp()
+
+        async def aclose(self):
+            return None
+
+    with TestClient(app) as client:
+        flight = file_flight(client, callsign="SWR1022")
+        with session() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('elevatex_user_id', ?)",
+                ("SierraEcho_",),
+            )
+            conn.commit()
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            tracker = elevatex.ElevateXTracker()
+            tracker._client = _Client()
+            states = asyncio.run(
+                tracker.get_states(conn, aircraft, parse_iso("2027-06-15T04:45:00Z"))
+            )
+            assert len(states) == 1
+            assert states[0].reg == "HB-IJN" and states[0].callsign == "SWR1022P"
+            assert states[0].status == "airborne"
+            event = apply_state(
+                conn, aircraft, states[0], parse_iso("2027-06-15T04:45:00Z")
+            )
+            assert event and event["flight_id"] == flight["id"]
+            conn.commit()
+            got = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
+    assert got["track_source"] == "elevatex" and got["track_status"] == "airborne"
+    assert got["actual_out_utc"] == "2027-06-15T04:28:00Z"
+    assert got["actual_off_utc"] == "2027-06-15T04:38:00Z"
+    pos = json.loads(got["position_json"])
+    assert abs(pos["lat"] - 51.2) < 1e-6 and abs(pos["lon"] - 13.1) < 1e-6
+    assert pos["alt_ft"] == 32000
+
+
 def test_incremental_aircraft_pull_never_prunes_aircraft_or_flights():
     from app.services import cloud as cloud_service
 

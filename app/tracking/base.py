@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -7,6 +8,32 @@ from datetime import datetime
 
 class TrackerError(RuntimeError):
     """The live tracker failed or is not configured."""
+
+
+def _alnum(value) -> str:
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
+
+
+_CALLSIGN_RE = re.compile(r"^([A-Z]*)(\d+)([A-Z]*)$")
+
+
+def callsign_matches(a, b) -> bool:
+    """True when two callsigns identify the same flight.
+
+    Tolerates a trailing letter suffix on one side (e.g. EDW215P vs EDW215, SWR1022P vs
+    SWR1022, common in ElevateX/Volanta live feeds) and separators: the airline prefix
+    and digit group must both be equal; only trailing suffix letters may differ.
+    """
+    na, nb = _alnum(a), _alnum(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    pa = _CALLSIGN_RE.match(na)
+    pb = _CALLSIGN_RE.match(nb)
+    if not pa or not pb:
+        return False
+    return pa.group(1) == pb.group(1) and pa.group(2) == pb.group(2)
 
 
 @dataclass
