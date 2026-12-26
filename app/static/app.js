@@ -5753,6 +5753,10 @@ function flightForecast(f, nowMs = Date.now()) {
     }
     return done;
   }
+  // Anchor position-based ETA/TOD to when the tracker position was observed, so a stale
+  // feed counts down to a fixed arrival instead of re-adding the same remaining/GS forever.
+  const trackMs = Number.isFinite(Date.parse(t.updated_at || '')) ? Date.parse(t.updated_at) : NaN;
+  const anchorMs = Number.isFinite(trackMs) && trackMs <= nowMs ? trackMs : nowMs;
   if (fixes.length < 2) {
     // Friend / shared flights often arrive without a SimBrief navlog. Use the great-circle
     // origin->dest distance plus the live position (or elapsed time) so progress, remaining
@@ -5791,10 +5795,6 @@ function flightForecast(f, nowMs = Date.now()) {
     }
     let etaMs = etaPlannedMs;
     out.etaSource = 'plan';
-    // Anchor position-based ETA/TOD to when the tracker position was observed, so a stale
-    // feed counts down to a fixed arrival instead of re-adding the same remaining/GS forever.
-    const trackMs = Number.isFinite(Date.parse(t.updated_at || '')) ? Date.parse(t.updated_at) : NaN;
-    const anchorMs = Number.isFinite(trackMs) && trackMs <= nowMs ? trackMs : nowMs;
     if (airborne) {
       const elapsedMin = Number.isFinite(offMs) ? (nowMs - offMs) / 60000 : NaN;
       const initialClimb = Number.isFinite(elapsedMin) && (
@@ -6007,7 +6007,9 @@ function flightForecast(f, nowMs = Date.now()) {
     // extends; no planned-speed assumption is needed.
     if (Number.isFinite(liveEteS) && liveEteS > 0) remS = liveEteS;
     if (remS > 0 && remPlanS > 0) effectiveRatio = remPlanS / remS;
-    etaMs = nowMs + remS * 1000 + taxiInS * 1000;
+    // Anchor to the position observation time (not now): a stale tracker feed must not
+    // keep pushing the estimated on-blocks time later while the aircraft is not moving.
+    etaMs = anchorMs + remS * 1000 + taxiInS * 1000;
     out.etaSource = 'live';
     // Tracker EIBT/ELDT is only a fallback when no live position+GS distance estimate is
     // available, and only when it is still in the future (never past -> 0).
@@ -6030,7 +6032,7 @@ function flightForecast(f, nowMs = Date.now()) {
           ? _windAdjustedSeconds(fixes, alongNm, todDNm, windOpts)
           : remToTodS / cruiseScale;
         if (!(toTodS > 0) && remToTodS > 0) toTodS = remToTodS / cruiseScale;
-        todMs = nowMs + toTodS * 1000;
+        todMs = anchorMs + toTodS * 1000;
         todSource = 'live';
         todInMin = toTodS / 60;
       }

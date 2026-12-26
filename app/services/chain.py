@@ -265,6 +265,14 @@ def live_in_block_projection(
     if not (math.isfinite(lat) and math.isfinite(lon)):
         return None
     now = now or now_utc()
+    # The position was observed at track_updated_at. Anchor the projection to that instant
+    # so a stale feed counts down to a fixed arrival instead of sliding it later on every poll.
+    ref = now
+    if flight.get("track_updated_at"):
+        try:
+            ref = min(now, parse_iso(flight["track_updated_at"]))
+        except (TypeError, ValueError):
+            ref = now
     # Real-world EFB/FMS method: follow the SimBrief OFP navlog trajectory
     # (climb/cruise/descent leg times + live wind & performance) whenever the
     # flight has one. It naturally handles the slow initial climb without
@@ -274,7 +282,7 @@ def live_in_block_projection(
 
     plan = opsmeta.plan_from_params(flight.get("simbrief_params_json"))
     if plan:
-        projected = eta_service.project_in_block(plan, flight, pos, now)
+        projected = eta_service.project_in_block(plan, flight, pos, ref)
         if projected is not None:
             return projected, "projected_live"
     if not (math.isfinite(gs) and gs >= 40):
@@ -287,7 +295,7 @@ def live_in_block_projection(
     off_raw = flight.get("actual_off_utc")
     if off_raw:
         try:
-            elapsed_min = (now - parse_iso(off_raw)).total_seconds() / 60.0
+            elapsed_min = (ref - parse_iso(off_raw)).total_seconds() / 60.0
             alt_ft = _num(pos.get("alt_ft"))
             vs_fpm = _num(pos.get("vs_fpm"))
             still_climbing = elapsed_min < 20.0 and (
@@ -305,7 +313,7 @@ def live_in_block_projection(
     dist_nm = _haversine_nm(lat, lon, dlat, dlon)
     if not math.isfinite(dist_nm):
         return None
-    landing = now + timedelta(hours=dist_nm / gs)
+    landing = ref + timedelta(hours=dist_nm / gs)
     taxi_in = _airport_minutes(conn, flight.get("dest_id"), "max_taxi_in", 10)
     projected = landing + timedelta(minutes=taxi_in)
     secs = projected.second + projected.microsecond / 1_000_000

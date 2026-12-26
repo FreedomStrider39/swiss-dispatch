@@ -2455,6 +2455,29 @@ def test_timing_codes_thresholds_and_actuals():
     assert early_dep_late_arrival["basis"] == "actual_in"
 
 
+def test_delayed_turnaround_floor_never_overrides_actual_or_live_arrival():
+    # WK759 regression: the +30' coordinated turnaround shift is already inside the
+    # scheduled arrival (19:35Z). Actually landing in-block 16' EARLY vs that shifted
+    # schedule is ON TIME, not "DELAYED +31" from the departure/turnaround delay.
+    rec = {
+        "filed_etd_utc": "2026-12-23T18:25:00Z",
+        "etd_utc": "2026-12-23T18:55:00Z",
+        "eta_utc": "2026-12-23T19:35:00Z",
+        "block_min": 40,
+    }
+    on_time = flight_timing({**rec, "actual_in_utc": "2026-12-23T19:19:00Z"})
+    assert on_time["code"] == "on_time" and on_time["delay_min"] == 0
+    assert on_time["basis"] == "actual_in"
+    # Late arrival is still measured against the coordinated (shifted) scheduled arrival.
+    late = flight_timing({**rec, "actual_in_utc": "2026-12-23T19:50:00Z"})
+    assert late["code"] == "delayed" and late["delay_min"] == 15
+    assert late["basis"] == "actual_in"
+    # Before any actual/live data the coordinated turnaround delay is still reported.
+    pending = flight_timing(rec)
+    assert pending["code"] == "delayed" and pending["delay_min"] == 30
+    assert pending["basis"] == "turnaround"
+
+
 def test_palma_turnaround_and_thirty_minute_delay_light():
     with TestClient(app) as client:
         # Palma (LEPA) is an outstation: A220 light = 35' base + 10' = 45' turn.

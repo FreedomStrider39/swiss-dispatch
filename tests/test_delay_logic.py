@@ -55,6 +55,31 @@ def test_navlog_projection_during_initial_climb_uses_planned_climb_profile():
     assert abs((projected2 - (late_off + timedelta(minutes=50))).total_seconds()) <= 180
 
 
+def test_live_projection_anchors_to_track_observation_time():
+    # A stale tracker position must not keep sliding the estimate later on every poll:
+    # the projection is anchored to when the position was observed (track_updated_at).
+    pos = {
+        "lat": 51.00, "lon": 12.00, "alt_ft": 35000, "gs_kt": 420.0,
+        "vs_fpm": 0, "on_ground": 0, "wind_dir": 270, "wind_kt": 30, "oat_c": -50,
+    }
+    flight = {
+        **_flight(),
+        "position_json": json.dumps(pos),
+        "track_updated_at": "2027-06-15T10:35:00Z",
+    }
+    at_obs, basis = chain.live_in_block_projection(
+        None, flight, parse_iso("2027-06-15T10:35:00Z")
+    )
+    # Same stale observation evaluated 12 minutes later.
+    later, _ = chain.live_in_block_projection(
+        None, flight, parse_iso("2027-06-15T10:47:00Z")
+    )
+    target = parse_iso("2027-06-15T10:50:00Z")
+    assert basis == "projected_live"
+    assert abs((at_obs - target).total_seconds()) <= 180
+    assert later == at_obs
+
+
 def test_navlog_projection_still_uses_live_performance_in_cruise():
     plan = _plan()
     # In cruise at F4 (250 nm), 10:35Z is 35 min after takeoff (planned t=2100s).

@@ -1651,13 +1651,14 @@ def _timing(
         elif record.get("actual_out_utc"):
             departure_diff = minutes_between(filed, parse_iso(record["actual_out_utc"]))
             departure_basis = "actual_out"
-    if arrival_diff is not None and arrival_diff > delay:
-        delay, basis = arrival_diff, arrival_basis
+    if arrival_diff is not None and arrival_basis:
+        # The scheduled arrival already includes any coordinated turnaround shift, so once
+        # actual or live-projected arrival data exists it is authoritative: a late departure
+        # can make up time in the air and arrive on schedule (and never double-count the
+        # turnaround delay as a floor on top of the arrival estimate).
+        delay, basis = max(0, arrival_diff), arrival_basis
     elif departure_diff is not None and departure_diff > delay:
         delay, basis = departure_diff, departure_basis
-    elif arrival_diff is not None and arrival_basis:
-        # On time (or early, which is shown as ON TIME): report what the timing is based on.
-        basis = arrival_basis
     elif basis == "turnaround" and delay > 0 and conn is not None and record.get("aircraft_id"):
         # A coordinated turnaround delay only becomes real once the previous flight is
         # actually in flight / has live or actual data. Before that the next flight stays
