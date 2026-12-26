@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1613" in html
+    assert "/static/style.css?v=1614" in html
     assert "var(--red)" not in seg
 
 
@@ -1376,6 +1376,9 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert 'for idx, col, snap_col in ((21, "actual_out_utc", "out_utc"),' in cloud
     # Age label uses backend age_years / registered fallback and hydrates missing profiles.
     assert "function ensureAircraftAge(ac)" in js
+    # Home hero current location uses only the signed-in pilot's own flights.
+    assert "const ownFlights = flights.filter((f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true));" in js
+    assert "const loc = locationSummary(ownFlights);" in js
     assert "mapAgeLabel(ac.built || ac.first_flight || ac.registered || '')" in js
     assert "const ageYears = ac.age_years != null" in js
     airframes_py = Path("app/services/airframes.py").read_text(encoding="utf-8")

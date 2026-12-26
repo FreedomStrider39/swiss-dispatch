@@ -4139,7 +4139,10 @@ function renderHome() {
   renderHomeNews();
   renderHomeWeather();
   loadHomeWeather().catch(() => {});
-  const loc = locationSummary(flights);
+  // The hero "Current location" is the signed-in pilot's own location only. A friend's
+  // completed/live flight to another airport must never change MY current location.
+  const ownFlights = flights.filter((f) => (typeof isMyFlight === 'function' ? isMyFlight(f) : true));
+  const loc = locationSummary(ownFlights);
   const heroLoc = $('#hero-location');
   if (heroLoc) heroLoc.textContent = loc.title;
   const heroSub = $('#hero-location-sub');
