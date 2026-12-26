@@ -26,6 +26,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** LX Dispatch Android wrapper: hosts the mobile PWA and bridges its session to native monitoring. */
@@ -558,6 +559,22 @@ public class MainActivity extends Activity {
                     String key = RelayService.INT_PREF_KEYS[i];
                     if (o.has(key)) ed.putInt("pref_" + key, o.optInt(key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
+                if (o.has("preflight_times")) {
+                    StringBuilder csv = new StringBuilder();
+                    JSONArray arr = o.optJSONArray("preflight_times");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            int v = arr.optInt(i, 0);
+                            if (v <= 0) continue;
+                            if (csv.length() > 0) csv.append(',');
+                            csv.append(v);
+                        }
+                    } else {
+                        String raw = o.optString("preflight_times", "");
+                        if (!raw.isEmpty()) csv.append(raw);
+                    }
+                    ed.putString("pref_preflight_times", csv.toString());
+                }
                 if (o.has("auto_update")) ed.putBoolean("pref_auto_update", o.optBoolean("auto_update", false));
                 if (o.has("battery_saver")) ed.putBoolean("pref_battery_saver", o.optBoolean("battery_saver", true));
                 if (o.has("vibrate")) ed.putBoolean("pref_vibrate", o.optBoolean("vibrate", true));
@@ -602,6 +619,7 @@ public class MainActivity extends Activity {
                     String key = RelayService.INT_PREF_KEYS[i];
                     o.put(key, RelayService.intPref(MainActivity.this, key, RelayService.INT_PREF_DEFAULTS[i]));
                 }
+                o.put("preflight_times", RelayService.preflightTimesCsv(MainActivity.this));
                 o.put("auto_update", RelayApi.prefs(MainActivity.this).getBoolean("pref_auto_update", false));
                 o.put("battery_saver", RelayApi.prefs(MainActivity.this).getBoolean("pref_battery_saver", true));
                 o.put("vibrate", RelayService.vibrationEnabled(MainActivity.this));

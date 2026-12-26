@@ -164,7 +164,7 @@ def _normalize(raw: dict, day: str) -> dict | None:
     actual_utc = _utc_text(actual_raw)
     belt = raw.get("BDC")
     # Only pass through a real callsign if the airport feed ever supplies one.
-    # Never invent one from the flight number; the UI shows SOP when unavailable.
+    # Never invent one from the flight number; the board UI simply leaves it out.
     callsign = str(
         raw.get("callsign") or raw.get("callSign") or raw.get("CS") or raw.get("atcCallsign") or ""
     ).strip()

@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1597" in html
+    assert "/static/style.css?v=1598" in html
     assert "var(--red)" not in seg
 
 
@@ -1092,7 +1092,7 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     # one fading info line under temp, cozy sentence at bottom, current -> forecast cycling.
     pc_weather = js.split("function homeWeatherColumnHtml")[1].split("function renderHome() {")[0]
     assert "hw-info-line" in pc_weather and "hw-info-slot-" in pc_weather
-    assert 'class="hw-line"' in pc_weather and "homeWeatherLine(w, city.code)" in pc_weather
+    assert 'class="hw-line"' in pc_weather and "homeWeatherLine(w, city.code, state.homeWeatherLineVariant)" in pc_weather
     assert "hw-days" in pc_weather and "forecastDayLabel" in pc_weather
     assert "hw-columns" in pc_weather and "HOME_WEATHER_CITIES.map" in pc_weather
     assert "state.homeWeatherMode === 'now' ? 'forecast' : 'now'" in pc_weather
@@ -1114,19 +1114,71 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     assert ".wx-mobile-days {" in mobile_css and "wxSlideUp" in mobile_css
     assert "wx-mobile-grid" not in mob_weather and "wx-mobile-clouds" not in mob_weather
 
+def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    mob_css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    relay = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    receiver = Path("android/app/src/main/java/com/swissdispatch/mobile/AlarmReceiver.java").read_text(encoding="utf-8")
+    # Background picture option removed from Settings (old stored value no longer applied).
+    assert 'id="settings-welcome-bg"' not in html and "Welcome page background" not in html
+    assert "welcomeBgDraft" not in js and "applyWelcomeBg" not in js and "settings-welcome-bg" not in js
+    # Zurich live board no longer prints the meaningless ATC SOP fallback.
+    assert "ATC ${esc(row.callsign || 'SOP')}" not in js and "row.callsign || 'SOP'" not in js
+    # Larger weather layout with a flat (non-bubble) forecast and bigger current icon.
+    assert ".hw-col { display: flex; flex-direction: column; gap: 16px;" in css
+    assert "min-height: clamp(360px, 26vw, 460px)" in css
+    assert ".hw-icon svg { width: 180px; height: 180px; display: block; }" in css
+    assert ".hw-day { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;" in css
+    assert "border: 0; border-radius: 0; background: transparent;" in css
+    # Flights-page strips stay as they were; only Home airport-board strips + Fleet strips refreshed.
+    assert "Flight strips: cleaner time rail" not in css and ".leg-time .arr-time::before" not in css
+    assert ".today-flt {" in css and "Home airport-board strips" in css
+    assert "Fleet strips: calmer spacing" in css and ".fleet-row-actions .btn { border-radius: 999px; }" in css
+    # Weather sentence rotates and fades through weather-matched lines.
+    assert "function homeWeatherLine(w, seed = '', variant = 0)" in js
+    assert "function ensureHomeWeatherLineRotation()" in js and "hw-line-slot-" in js
+    assert "homeWeatherLine(w || first, city.code, state.homeWeatherLineVariant)" in js
+    assert "Fresh snow and freezing air" in js and ".hw-line.is-fading { opacity: 0; }" in css
+    # Manual filing: an aircraft at another airport stays selectable and moves Depart there.
+    assert "{ ignoreLocation: true }" in js
+    assert "const atOther = Boolean(originIcao && loc" in js
+    assert "const firstAvailable = available.find(" in js
+    # Phone pre-flight reminders: multiple dropdowns, SWISS-style wording, multi select filter.
+    assert "preflight_times: [60, 30, 10]" in mob_js and "PREFLIGHT_CHOICES" in mob_js
+    assert "function preflightSlotsHtml()" in mob_js and "data-preflight-slot" in mob_js
+    assert "Before your flight" in mob_js and ".preflight-slots {" in mob_css
+    assert "def _preflight_notification" in mobile_py and "PREFLIGHT_ALLOWED" in mobile_py
+    assert "Tap for more information on your upcoming flight." in mobile_py
+    assert "Please keep an eye on the information screens for the Gate number." in mobile_py
+    assert "buildPreflightNotification" in relay and "pref_preflight_times" in relay
+    assert "buildPreflightNotification" in receiver
+
+
 def test_v0168_desktop_memory_tuning():
     desktop = Path("desktop.py").read_text(encoding="utf-8")
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in desktop
     assert "--js-flags=--max-old-space-size=256" in desktop
     assert "--disk-cache-size=52428800" in desktop
-    # Welcome video: 30 fps + max 960x540 canvas and unload when not visible/on another tab.
+    # Welcome video: full 1280x720 canvas, ~30 fps copies, unloaded when not visible/on another tab.
     assert "const unloadVideo" in js and "const scheduleUnload" in js
-    assert "960 / boxW, 540 / boxH" in js and "nowMs - lastPaint >= 33" in js
+    assert "const cw = 1280, ch = 720;" in js and "nowMs - lastPaint >= 33" in js
     assert "video.removeAttribute('src')" in js and "dispatch:window-state" in js
     # Hidden heavy tab DOM is released and recap cache is capped.
     assert "Release heavy hidden-tab DOM" in js and "prevTab === 'fleet'" in js
     assert "recapKeys.slice(4)" in js
+    # Maps are released on tab change, scroll-away, minimise/hide and rebuilt only for the active page.
+    assert "function releaseAllMaps" in js and "function restoreActiveTabMaps" in js
+    assert "if (tab !== 'home') destroyHomeFlightMap();" in js
+    assert "if (tab !== 'myflight') destroyMyFlightRouteMap();" in js
+    assert "if (tab !== 'fleet') destroyFleetMap();" in js
+    assert "if (MF_ROUTE_MAP) destroyMyFlightRouteMap();" in js
+    assert "if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();" in js
+    assert "LIVE_MAP.mapObserver = io" in js and "if (uiSuspended()) releaseAllMaps();" in js
     # Hardware acceleration toggle in desktop Settings (applied on next restart).
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     main_py = Path("app/main.py").read_text(encoding="utf-8")

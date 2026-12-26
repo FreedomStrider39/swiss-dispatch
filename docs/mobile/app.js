@@ -17,7 +17,7 @@
     testPush: 'lx_mobile_test_push_seen_v1',
   };
   const DEFAULT_PREFS = {
-    departure: true, departure_min: 0, boarding: true, takeoff: true,
+    departure: true, departure_min: 0, preflight_times: [60, 30, 10], boarding: true, takeoff: true,
     ops_gate: true, ops_lastcall: true, ops_gateclosed: true,
     tod10: true, tod10_nm: 10, tod: true, landing: true,
     gate: true, delay: true, delay_min: 15, digest: true, digest_hour: 8,
@@ -46,6 +46,35 @@
       label: (v) => `+${v} min aircraft delay`,
     },
   };
+  const PREFLIGHT_CHOICES = [
+    [1440, '1 day (24 h)'], [720, '12 hours'], [480, '8 hours'], [360, '6 hours'],
+    [240, '4 hours'], [180, '3 hours'], [120, '2 hours'], [90, '1 h 30 min'],
+    [60, '1 hour'], [45, '45 minutes'], [30, '30 minutes'], [15, '15 minutes'],
+    [10, '10 minutes'], [5, '5 minutes'],
+  ];
+  const PREFLIGHT_ALLOWED = PREFLIGHT_CHOICES.map(([v]) => Number(v));
+  function normalizePreflightTimes(raw) {
+    let arr = [];
+    if (Array.isArray(raw)) arr = raw;
+    else if (typeof raw === 'string') arr = raw.replace(/;/g, ',').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (typeof raw === 'number') arr = [raw];
+    const out = [];
+    for (const item of arr) {
+      const n = Number(item);
+      if (Number.isFinite(n) && PREFLIGHT_ALLOWED.includes(n) && !out.includes(n)) out.push(n);
+    }
+    return out.sort((a, b) => b - a).slice(0, 4);
+  }
+  function preflightLeadLabel(v) {
+    const n = Number(v);
+    if (n === 1440) return '24 hours before';
+    if (n >= 60) {
+      const h = Math.floor(n / 60);
+      const m = n % 60;
+      return `${h} h${m ? ` ${m} min` : ''} before`;
+    }
+    return `${n} min before`;
+  }
   const PREF_GROUPS = [
     ['Daily briefing', 'Quiet daily summaries and friendly reminders.', [
       ['digest', 'Daily Ops digest', 'Morning summary of today’s flights at your chosen time'],
@@ -55,7 +84,7 @@
       ['news', 'Latest news', 'Notify when SWISS, Edelweiss or Helvetic publish a new story'],
     ]],
     ['Departure & take-off', 'Everything around leaving the gate and getting airborne.', [
-      ['departure', 'Departure reminders', 'Remind you before scheduled ETD — choose how early below'],
+      ['departure', 'Before your flight', 'SWISS-style reminder before departure - choose up to four lead times'],
       ['boarding', 'Boarding & gate closed', 'Boarding started, then gate closed and pushback / taxi'],
       ['takeoff', 'Flight departed', 'When telemetry shows the aircraft is airborne'],
     ]],
@@ -78,13 +107,23 @@
     ]],
   ];
   function sanitizePrefs(raw) {
-    const out = { ...DEFAULT_PREFS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    const rawObj = raw && typeof raw === 'object' ? raw : {};
+    const out = { ...DEFAULT_PREFS, ...rawObj };
     for (const k of ['approach', 'approach_min', 'ops_refuel', 'ops_services', 'ops_boarding']) delete out[k];
     for (const opt of Object.values(PREF_OPTIONS)) {
       const allowed = opt.values.map(Number);
       const n = Number(out[opt.key]);
       if (!allowed.includes(n)) out[opt.key] = opt.default;
     }
+    if (Object.prototype.hasOwnProperty.call(rawObj, 'preflight_times')) {
+      out.preflight_times = normalizePreflightTimes(rawObj.preflight_times);
+    } else {
+      const legacy = Number(rawObj.departure_min);
+      out.preflight_times = !Number.isFinite(legacy) || legacy === 0
+        ? [...DEFAULT_PREFS.preflight_times]
+        : normalizePreflightTimes([legacy]);
+    }
+    out.preflight_times = normalizePreflightTimes(out.preflight_times);
     if (out.puzzle_kind !== 'word' && out.puzzle_kind !== 'math') out.puzzle_kind = 'word';
     if (!['easy', 'medium', 'hard'].includes(out.puzzle_level)) out.puzzle_level = 'medium';
     if (![5, 10, 15, 20].includes(Number(out.snooze_min))) out.snooze_min = 5;
@@ -988,6 +1027,14 @@
             const n = Number(np[opt.key]);
             if (Number.isFinite(n) && opt.values.map(Number).includes(n) && state.prefs[opt.key] !== n) {
               state.prefs[opt.key] = n;
+              changed = true;
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(np, 'preflight_times')) {
+            const nativeTimes = normalizePreflightTimes(np.preflight_times);
+            const curTimes = normalizePreflightTimes(state.prefs.preflight_times);
+            if (JSON.stringify(nativeTimes) !== JSON.stringify(curTimes)) {
+              state.prefs.preflight_times = nativeTimes;
               changed = true;
             }
           }
@@ -2968,6 +3015,11 @@
     return opt.values.map(Number).includes(n) ? n : opt.default;
   }
   function prefOptionText(key) {
+    if (key === 'departure') {
+      const times = normalizePreflightTimes(state.prefs.preflight_times);
+      if (!times.length) return 'no reminders selected';
+      return times.map(preflightLeadLabel).join(' · ');
+    }
     const opt = PREF_OPTIONS[key];
     if (!opt) return '';
     return opt.label(prefOptionValue(key));
@@ -2981,9 +3033,24 @@
       return `<option value="${n}"${n === cur ? ' selected' : ''}>${esc(opt.label(n))}</option>`;
     }).join('')}</select>`;
   }
+  function preflightSlotsHtml() {
+    const times = normalizePreflightTimes(state.prefs.preflight_times);
+    const selects = [0, 1, 2, 3].map((i) => {
+      const cur = times[i] || 0;
+      const options = [`<option value="0"${cur === 0 ? ' selected' : ''}>Off</option>`, ...PREFLIGHT_CHOICES.map(([val, label]) => {
+        const n = Number(val);
+        return `<option value="${n}"${cur === n ? ' selected' : ''}>${esc(label)} before</option>`;
+      })].join('');
+      return `<label class="preflight-slot"><span>Reminder ${i + 1}</span><select class="pref-select" data-preflight-slot="${i}" aria-label="Pre-flight reminder ${i + 1}">${options}</select></label>`;
+    }).join('');
+    return `<div class="preflight-slots">${selects}</div>
+      <small class="preflight-note">Choose up to four reminders. Each message is worded like a SWISS passenger notification and adapts to how far ahead it is sent.</small>`;
+  }
   function toggleRowHtml(key, label, desc) {
-    return `<div class="toggle-row">
-      <div><b>${esc(label)}</b><small>${esc(desc)}</small>${prefOptionHtml(key)}</div>
+    const optionHtml = key === 'departure' ? preflightSlotsHtml() : prefOptionHtml(key);
+    const rowClass = key === 'departure' ? 'toggle-row preflight-row' : 'toggle-row';
+    return `<div class="${rowClass}">
+      <div><b>${esc(label)}</b><small>${esc(desc)}</small>${optionHtml}</div>
       <label class="switch"><input type="checkbox" data-pref="${esc(key)}" ${state.prefs[key] !== false ? 'checked' : ''} /><i></i></label>
     </div>`;
   }
@@ -4186,6 +4253,17 @@ function mapCardHtml(f) {
         const group = PREF_OPTIONS[select.dataset.prefOpt];
         if (!group) return;
         state.prefs[group.key] = Number(select.value);
+        savePrefs();
+        state.nativePrefsSig = JSON.stringify(state.prefs);
+        try { window.AndroidAlarm?.setPrefs?.(state.nativePrefsSig); } catch { /* ignore */ }
+        updatePrefsOnRelay().catch(() => {});
+        render();
+      });
+    });
+    $$('[data-preflight-slot]', view).forEach((select) => {
+      select.addEventListener('change', () => {
+        const picked = $$('[data-preflight-slot]', view).map((el) => Number(el.value));
+        state.prefs.preflight_times = normalizePreflightTimes(picked);
         savePrefs();
         state.nativePrefsSig = JSON.stringify(state.prefs);
         try { window.AndroidAlarm?.setPrefs?.(state.nativePrefsSig); } catch { /* ignore */ }

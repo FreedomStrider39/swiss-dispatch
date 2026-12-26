@@ -146,7 +146,7 @@ public class RelayService extends Service {
     static String soundTypeLabel(String type) {
         if ("digest".equals(type)) return "Daily Ops digest";
         if ("idle".equals(type)) return "Idle reminder";
-        if ("departure".equals(type)) return "Departure reminders";
+        if ("departure".equals(type)) return "Before your flight";
         if ("boarding".equals(type)) return "Boarding & gate closed";
         if ("takeoff".equals(type)) return "Flight departed";
         if ("ops_gate".equals(type)) return "Go to gate";
@@ -178,6 +178,135 @@ public class RelayService extends Service {
         int v = intPref(ctx, "departure_min", 0);
         for (int allowed : new int[]{0, 60, 45, 30, 20, 15, 10, 5}) if (v == allowed) return v;
         return 0;
+    }
+
+    static final int[] PREFLIGHT_ALLOWED = {1440, 720, 480, 360, 240, 180, 120, 90, 60, 45, 30, 15, 10, 5};
+
+    /** Selected pre-flight reminders in minutes before ETD, ascending (empty = none). */
+    static int[] preflightTimes(Context ctx) {
+        SharedPreferences sp = RelayApi.prefs(ctx);
+        if (!sp.contains("pref_preflight_times")) {
+            int legacy = departureMinute(ctx);
+            int[] vals = legacy == 0 ? new int[]{10, 30, 60} : new int[]{legacy};
+            java.util.Arrays.sort(vals);
+            return vals;
+        }
+        String raw = sp.getString("pref_preflight_times", "");
+        List<Integer> vals = new ArrayList<>();
+        if (!raw.isEmpty()) {
+            for (String part : raw.split(",")) {
+                try {
+                    int v = Integer.parseInt(part.trim());
+                    boolean allowed = false;
+                    for (int a : PREFLIGHT_ALLOWED) if (a == v) { allowed = true; break; }
+                    if (allowed && !vals.contains(v)) vals.add(v);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        java.util.Collections.sort(vals, java.util.Collections.reverseOrder());
+        int max = Math.min(4, vals.size());
+        int[] out = new int[max];
+        for (int i = 0; i < max; i++) out[i] = vals.get(max - 1 - i);
+        return out;
+    }
+
+    static String preflightTimesCsv(Context ctx) {
+        int[] times = preflightTimes(ctx);
+        StringBuilder sb = new StringBuilder();
+        for (int i = times.length - 1; i >= 0; i--) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(times[i]);
+        }
+        return sb.toString();
+    }
+
+    static String airportCity(JSONObject ap, String fallback) {
+        if (ap == null) return fallback;
+        for (String key : new String[]{"city", "name", "iata", "icao"}) {
+            String v = jstr(ap, key);
+            if (!v.isEmpty()) return v;
+        }
+        return fallback;
+    }
+
+    static String fmtPreflightWait(double minutes) {
+        int m = (int) Math.max(0, Math.round(minutes));
+        if (m < 1) return "in less than a minute";
+        if (m < 60) return "in " + m + (m == 1 ? " minute" : " minutes");
+        int h = m / 60;
+        int rem = m % 60;
+        String s = "in " + h + (h == 1 ? " hour" : " hours");
+        if (rem > 0) s += " " + rem + (rem == 1 ? " minute" : " minutes");
+        return s;
+    }
+
+    /** SWISS-style passenger pre-flight message; wording adapts to how far ahead it is. */
+    static String[] buildPreflightNotification(String flt, String originCity, String destCity,
+                                               String depGate, double remainingMin, int variantIndex) {
+        String bucket;
+        if (remainingMin >= 240) bucket = "far";
+        else if (remainingMin >= 90) bucket = "mid";
+        else if (remainingMin >= 30) bucket = "soon";
+        else bucket = "close";
+        String[] titles;
+        String[] bodies;
+        if ("far".equals(bucket)) {
+            titles = new String[]{"Your upcoming flight", "Your flight to " + destCity, "Coming up: " + flt};
+            bodies = new String[]{
+                "Your flight " + flt + " to " + destCity + " is scheduled to depart from " + originCity + " {when}. {gate} "
+                    + "We hope you have a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+                "Your upcoming flight " + flt + " to " + destCity + " is scheduled to depart from " + originCity + " {when}. {gate} "
+                    + "We look forward to welcoming you on board. Tap for more information on your upcoming flight.",
+                "Your flight " + flt + " to " + destCity + " leaves " + originCity + " {when}. {gate} "
+                    + "We wish you a pleasant journey with SWISS. Tap for more information on your upcoming flight."
+            };
+        } else if ("mid".equals(bucket)) {
+            titles = new String[]{"Your flight to " + destCity, "Your upcoming flight " + flt, "Flight " + flt + " is coming up"};
+            bodies = new String[]{
+                "Your flight to " + destCity + " is scheduled to depart from " + originCity + " {when}. {gate} "
+                    + "We hope you have a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+                "Your flight " + flt + " from " + originCity + " to " + destCity + " is scheduled to depart {when}. {gate} "
+                    + "We look forward to seeing you on board. Tap for more information on your upcoming flight.",
+                "Get ready for your flight to " + destCity + ": " + flt + " is scheduled to depart from " + originCity + " {when}. {gate} "
+                    + "We wish you a pleasant flight with SWISS. Tap for more information on your upcoming flight."
+            };
+        } else if ("soon".equals(bucket)) {
+            titles = new String[]{"Your flight departs soon", "Your flight to " + destCity + " is coming up", "Departure reminder"};
+            bodies = new String[]{
+                "Your flight to " + destCity + " is scheduled to depart from " + originCity + " {when}. {gate} "
+                    + "Please make your way to the airport. We hope you have a pleasant flight with SWISS. "
+                    + "Tap for more information on your upcoming flight.",
+                "Your flight " + flt + " from " + originCity + " to " + destCity + " departs {when}. {gate} "
+                    + "We look forward to welcoming you on board. Tap for more information on your upcoming flight.",
+                "Your flight to " + destCity + " departs {when}. {gate} "
+                    + "We wish you a pleasant flight with SWISS. Tap for more information on your upcoming flight."
+            };
+        } else {
+            titles = new String[]{"Your flight is departing soon", "Your flight to " + destCity + " departs soon", "Departure reminder"};
+            bodies = new String[]{
+                "Your flight to " + destCity + " is departing from " + originCity + " {when}. {gate} "
+                    + "Please make your way to the gate. We hope you have a pleasant flight with SWISS. "
+                    + "Tap for more information on your upcoming flight.",
+                "Your flight " + flt + " to " + destCity + " departs {when}. {gate} "
+                    + "Please have your boarding pass ready. We wish you a pleasant flight with SWISS. "
+                    + "Tap for more information on your upcoming flight.",
+                "Final reminder: your flight from " + originCity + " to " + destCity + " departs {when}. {gate} "
+                    + "We look forward to welcoming you on board. Tap for more information on your upcoming flight."
+            };
+        }
+        int idx = Math.floorMod(Math.max(0, variantIndex), bodies.length);
+        String gate = depGate == null ? "" : depGate.trim();
+        String gateLine;
+        if (gate.isEmpty()) {
+            gateLine = "Please keep an eye on the information screens for the Gate number.";
+        } else {
+            String[] gateLines = {"Departure gate " + gate + ".", "Gate " + gate + ".", "Please proceed to gate " + gate + "."};
+            gateLine = gateLines[idx % gateLines.length];
+        }
+        String when = fmtPreflightWait(remainingMin);
+        String body = bodies[idx].replace("{when}", when).replace("{gate}", gateLine).replaceAll("\\s+", " ").trim();
+        return new String[]{titles[idx % titles.length], body};
     }
 
     static int tod10Nm(Context ctx) {
@@ -1260,6 +1389,8 @@ public class RelayService extends Service {
         String flt = f.optString("flight_number", "Flight");
         String origin = airportCode(f.optJSONObject("origin"));
         String dest = airportCode(f.optJSONObject("dest"));
+        String originCity = airportCity(f.optJSONObject("origin"), origin);
+        String destCity = airportCity(f.optJSONObject("dest"), dest);
         String etdStr = jstr(f, "etd_utc");
         long etdMs = parseIso(etdStr);
         JSONObject track = f.optJSONObject("track");
@@ -1315,11 +1446,12 @@ public class RelayService extends Service {
             return;
         }
 
-        // 1) Future departure alarms (configurable lead time, or legacy 60/30/10).
+        // 1) Future pre-flight reminders (multiple selectable lead times before ETD).
         if (prefEnabled(this, "departure") && ("upcoming".equals(status) || "live".equals(status)) && offUtc.isEmpty() && etdMs > 0) {
-            int depOption = departureMinute(this);
-            int[] thresholds = depOption == 0 ? new int[]{10, 30, 60} : new int[]{depOption};
-            for (int t : thresholds) {
+            int[] thresholds = preflightTimes(this);
+            for (int i = 0; i < thresholds.length; i++) {
+                int t = thresholds[i];
+                int variantIndex = thresholds.length - 1 - i; // descending rank, matches desktop wording order
                 long at = etdMs - t * 60000L;
                 String schedKey = "sched:dep:" + fid + ":" + t + ":" + etdStr;
                 if (at > now + 5000L && !prefs.getBoolean(schedKey, false)) {
@@ -1329,9 +1461,12 @@ public class RelayService extends Service {
                     info.put("flight_id", f.opt("id"));
                     info.put("type", "departure");
                     info.put("threshold", t);
+                    info.put("variant_index", variantIndex);
                     info.put("flight_number", flt);
                     info.put("origin", origin);
                     info.put("dest", dest);
+                    info.put("origin_city", originCity);
+                    info.put("dest_city", destCity);
                     info.put("etd_ms", etdMs);
                     info.put("dep_gate", depGate);
                     scheduleAlarm(this, at, "departure", info);
@@ -1341,8 +1476,10 @@ public class RelayService extends Service {
             // Catch-up reminder when the service was offline at the threshold.
             double mins = (etdMs - now) / 60000.0;
             int chosen = 0;
-            for (int t : thresholds) {
-                if (mins >= 0 && mins <= t) { chosen = t; break; }
+            int chosenIdx = -1;
+            for (int i = 0; i < thresholds.length; i++) {
+                int t = thresholds[i];
+                if (mins >= 0 && mins <= t) { chosen = t; chosenIdx = i; break; }
             }
             if (chosen > 0) {
                 String firedKey = "dep:" + fid + ":" + chosen + ":" + etdStr;
@@ -1350,10 +1487,9 @@ public class RelayService extends Service {
                 // Only catch up if the exact alarm time was missed by more than ~90 seconds;
                 // otherwise the native alarm receiver handles it without duplication.
                 if (!first && now > alarmAt + 90000L && !prefs.getBoolean("fired:" + firedKey, false)) {
-                    String body = "Flight " + flt + " from " + origin + " to " + dest
-                            + " - ETD " + hhmmZ(etdMs)
-                            + (depGate.isEmpty() ? "" : " - Gate " + depGate);
-                    sendAlert(firedKey, "Departure in " + Math.max(0, Math.round(mins)) + " min", body, "departure");
+                    int variantIndex = thresholds.length - 1 - Math.max(0, chosenIdx);
+                    String[] msg = buildPreflightNotification(flt, originCity, destCity, depGate, mins, variantIndex);
+                    sendAlert(firedKey, msg[0], msg[1], "departure");
                     markFired(ed, firedKey);
                 }
             }

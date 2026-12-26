@@ -22,7 +22,7 @@ public class NotificationSettingsActivity extends Activity {
     private static final int REQ_SOUND_BASE = 5200;
 
     private static final String[] LABELS = {
-            "Daily Ops digest", "Idle reminder", "Departure reminders",
+            "Daily Ops digest", "Idle reminder", "Before your flight",
             "Boarding & gate closed", "Flight departed", "Go to gate",
             "Last call", "Gate closed", "TOD heads-up",
             "Landing", "Gate assigned or changed", "Delays & schedule changes",

@@ -303,9 +303,10 @@ const state = {
   homeWeatherMode: 'now',
   homeWeatherTimer: null,
   homeWeatherInfoTimer: null,
+  homeWeatherLineTimer: null,
+  homeWeatherLineVariant: 0,
+  homeWeatherLineSwapTimers: [],
   homeWeatherAt: 0,
-  welcomeBgDraft: '',
-  welcomeBgOriginal: '',
   heroStatsSig: '',
   gateSuggestion: null,
   gateSuggestionKey: '',
@@ -578,12 +579,41 @@ function resumeUiWork() {
   }
 }
 
+function releaseAllMaps() {
+  // Free every Leaflet/Protomaps map while the window is minimised or hidden.
+  destroyHomeFlightMap();
+  destroyMyFlightRouteMap();
+  destroyFleetMap();
+}
+
+function restoreActiveTabMaps() {
+  if (uiSuspended()) return;
+  const tab = state.activeTab;
+  if (tab === 'home') {
+    if (typeof LIVE_MAP.syncMapVisibility === 'function') LIVE_MAP.syncMapVisibility();
+  } else if (tab === 'myflight') {
+    if ((state.mfView || 'overview') !== 'overview') return;
+    const mine = myFlightsList();
+    const f = state.myFlightId
+      ? mine.find((x) => String(x.id) === String(state.myFlightId) && x.status !== 'completed')
+      : null;
+    const picked = f || pickMyFlight();
+    if (picked) updateMyFlightRouteMap(withEffectiveStatus(picked));
+  } else if (tab === 'fleet') {
+    if (state.fleetView === 'map') renderFleet();
+  }
+}
+
 function setWindowSuspended(suspended) {
   const next = Boolean(suspended);
   if (windowSuspended === next) return;
   windowSuspended = next;
   syncSuspendedUi();
-  if (!uiSuspended()) resumeUiWork();
+  if (uiSuspended()) releaseAllMaps();
+  else {
+    resumeUiWork();
+    restoreActiveTabMaps();
+  }
 }
 
 // The desktop shell (desktop.py / WebView2) sends this when the window is minimised/restored.
@@ -592,7 +622,12 @@ window.addEventListener('dispatch:window-state', (ev) => {
 });
 document.addEventListener('visibilitychange', () => {
   syncSuspendedUi();
-  if (!uiSuspended()) resumeUiWork();
+  if (uiSuspended()) {
+    releaseAllMaps();
+  } else {
+    resumeUiWork();
+    restoreActiveTabMaps();
+  }
 });
 
 const clockFormatters = new Map();
@@ -680,6 +715,9 @@ function setTab(tab, { push = true } = {}) {
     if (!state.newsLoading && Date.now() - (state.newsLastFetch || 0) > 60000) loadNews();
   }
   if (changed) window.scrollTo({ top: 0, behavior: 'auto' });
+  if (tab === 'home' && changed) {
+    try { if (typeof LIVE_MAP.syncMapVisibility === 'function') LIVE_MAP.syncMapVisibility(); } catch { /* ignore */ }
+  }
 }
 
 /* ---------- home-base weather tab ---------- */
@@ -1640,7 +1678,7 @@ function aircraftConflicts(reg, startMs, endMs, excludeId = null) {
 
 // Why an airframe cannot operate this flight (empty string = usable):
 // already booked in the time window, or not positioned at the departure airport.
-function aircraftUnavailableReason(reg, originIcao, startMs, endMs, excludeId = null) {
+function aircraftUnavailableReason(reg, originIcao, startMs, endMs, excludeId = null, { ignoreLocation = false } = {}) {
   if (!reg) return '';
   if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
     const conflicts = aircraftConflicts(reg, startMs, endMs, excludeId);
@@ -1649,6 +1687,7 @@ function aircraftUnavailableReason(reg, originIcao, startMs, endMs, excludeId = 
       return `already booked · ${c.flight_number} ${utcSpanLabel(c)}`;
     }
   }
+  if (ignoreLocation) return '';
   const origin = String(originIcao || '').trim().toUpperCase();
   if (origin) {
     const loc = aircraftCurrentLocation(reg, excludeId);
@@ -1736,30 +1775,39 @@ function updateAircraftAvailability() {
   const locked = new Map();
   options.forEach((opt) => {
     if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
+    // Location must not disable an aircraft in manual filing: selecting an aircraft that
+    // sits at another airport moves Depart to that airport (so return legs from outstations
+    // like LFPG are selectable). Only time conflicts lock an aircraft.
     const reason = aircraftUnavailableReason(
       opt.value,
       originIcao,
       win ? win.startMs : NaN,
       win ? win.endMs : NaN,
       excludeId,
+      { ignoreLocation: true },
     );
+    const loc = aircraftCurrentLocation(opt.value, excludeId);
+    const atOther = Boolean(originIcao && loc && String(loc).toUpperCase() !== String(originIcao).toUpperCase());
     if (reason) {
       locked.set(opt.value, reason);
       opt.disabled = true;
       opt.textContent = `${opt.dataset.baseLabel} · ${reason}`;
     } else {
       opt.disabled = false;
-      opt.textContent = opt.dataset.baseLabel;
+      opt.textContent = atOther ? `${opt.dataset.baseLabel} · at ${loc}` : opt.dataset.baseLabel;
     }
   });
   // Remove any previous no-aircraft placeholder now that options exist.
   [...select.options].filter((o) => o.dataset.noAvail === '1').forEach((o) => o.remove());
   const current = select.selectedOptions[0];
   if (!current || current.disabled || !select.value) {
-    const firstAvailable = [...select.options].find((o) => o.value && !o.disabled);
+    const available = [...select.options].filter((o) => o.value && !o.disabled);
+    const firstAvailable = available.find((o) => String(aircraftCurrentLocation(o.value, excludeId) || '').toUpperCase() === String(originIcao || '').toUpperCase())
+      || available[0];
     if (firstAvailable) {
       select.value = firstAvailable.value;
       updateTypeField();
+      applyAircraftOrigin({ force: true });
     } else if (win) {
       const placeholder = new Option('No aircraft available at this time', '', true, true);
       placeholder.disabled = true;
@@ -2459,7 +2507,6 @@ async function refreshSettingsCache() {
   } catch {
     state.settings = null;
   }
-  applyWelcomeBg();
   const input = $('#sb-pilot');
   if (input && state.settings) {
     input.value = state.settings.values?.simbrief_user || '';
@@ -3078,7 +3125,7 @@ function zrhBoardRowHtml(row, view) {
   const status = row.status || '';
   return `<div class="zrh-board-row ${row.type === 'A' ? 'is-arr' : 'is-dep'}">
     <div class="zrh-time">${zrhBoardTimeHtml(row)}</div>
-    <div class="zrh-flight"><b>${flightNoHtml(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small>${` · ATC ${esc(row.callsign || 'SOP')}`}</div>
+    <div class="zrh-flight"><b>${flightNoHtml(row.flight_number || '')}</b><small>${esc(airline)}${acTxt ? ` · ${esc(acTxt)}` : ''}</small></div>
     <div class="zrh-route"><b>${esc(routeCity)}</b><small>${esc(routeCode)}</small></div>
     <div class="zrh-info">${esc(info)}</div>
     <div class="zrh-status status-${zrhBoardStatusClass(status)}">${esc(status)}</div>
@@ -3481,93 +3528,143 @@ const HOME_WEATHER_LINE_SETS = {
     'Snowy and cold today \u2014 a perfect excuse for a hot chocolate while the runway lights glow.',
     'Snow is falling and the air is crisp \u2014 wrap up warm and enjoy the winter wonderland.',
     'Cold and snowy \u2014 take it slow on the roads and keep a warm drink close by.',
+    'Fresh snow and freezing air \u2014 the view is postcard-perfect, so dress in your warmest layers.',
+    'Bitterly cold with snow in the air \u2014 warm gloves and an extra scarf will make all the difference.',
+    'A proper winter day \u2014 snow on the ground, crisp air and a hot drink waiting when you land.',
   ],
   snow_mild: [
     'Snow is falling \u2014 take it slow, stay warm and enjoy the winter view.',
     'Light snow in the air \u2014 a beautiful day to watch the flakes drift past the window.',
+    'A dusting of snow today \u2014 keep warm and give yourself a little extra time to get to the airport.',
+    'Snowflakes in the air \u2014 the apron looks magical, just watch your step on the way out.',
+    'Gentle snow outside \u2014 perfect weather for a cozy jacket and a warm drink.',
+    'Winter is showing off today \u2014 enjoy the snowy scene and stay snug.',
   ],
   storm: [
     'Thunderstorms around \u2014 stay safe, keep dry and watch the storm roll by.',
     'Stormy skies today \u2014 maybe wait it out with a hot drink before heading out.',
     'Thunder is rumbling nearby \u2014 stay indoors if you can and enjoy the show from the window.',
+    'Heavy showers and thunder about \u2014 keep an eye on the radar and travel safely.',
+    'A proper storm is passing through \u2014 best enjoyed from a dry spot with a warm cup.',
+    'Lightning in the distance \u2014 stay weather-aware and give yourself extra time today.',
   ],
   rain_cold: [
     'Rainy and chilly \u2014 grab a warm coat and a cup of tea before heading out.',
     'Cold rain outside \u2014 perfect weather for a blanket, a book and something warm to drink.',
     'Wet and cool today \u2014 take an umbrella and give yourself extra time on the way to the airport.',
+    'Cold and rainy \u2014 a warm jacket and waterproof shoes are the order of the day.',
+    'Grey skies and steady rain \u2014 a hot drink on the way will brighten the journey.',
+    'Chilly rain is falling \u2014 stay dry, stay warm and take it easy on the roads.',
   ],
   rain_mild: [
     'Rain is moving through \u2014 take an umbrella and enjoy the sound of it on the windows.',
     'A little rain never stopped a good flight \u2014 keep dry and enjoy the fresh air.',
     'Showers on and off today \u2014 pack a light rain jacket just in case.',
+    'Damp and mild today \u2014 a light waterproof layer is all you need.',
+    'Passing showers today \u2014 the air smells fresh and the skies will clear in between.',
+    'Rainy spells on the way \u2014 take an umbrella and enjoy a cozy coffee stop.',
   ],
   mist: [
     'Misty and calm \u2014 visibility is low, so take your time and travel safely.',
     'Foggy start to the day \u2014 drive carefully and let the world wake up slowly.',
     'Soft mist in the air \u2014 a quiet, mysterious kind of morning.',
+    'Low cloud and mist today \u2014 allow a little extra time for the journey.',
+    'Gentle fog over the airfield \u2014 a calm, still day with a hushed atmosphere.',
+    'Hazy and peaceful today \u2014 take things slow and enjoy the quiet mood.',
   ],
   freezing: [
     'Freezing cold today! Wrap up warm, grab a hot chocolate and keep your gloves handy.',
     'Brr \u2014 it is properly freezing out there. Hat, scarf and a hot drink are essential!',
     'Very cold today \u2014 layer up and treat yourself to a warm drink before the flight.',
+    'Icy air today \u2014 watch out for slippery paths and keep warm from head to toe.',
+    'Freezing temperatures \u2014 a thermal coat and something hot in your hands are a must.',
+    'Crisp and icy outside \u2014 the sky is clear, but the cold means business today.',
   ],
   cold: [
     'Cold weather today! Make sure to grab a cup of hot chocolate and stay warm.',
     'Cold weather today! A warm scarf and a cup of hot chocolate sound like a great idea.',
     'Chilly and crisp \u2014 perfect weather for a hot drink and a cozy jacket.',
+    'Bundle up today \u2014 a warm coat will make the crisp air much more enjoyable.',
+    'A cold snap is here \u2014 keep your hands warm and enjoy a warm drink before departure.',
+    'Fresh and cold outside \u2014 a good scarf and a coffee on the go are a winning combo.',
   ],
   chilly: [
     'Chilly out there \u2014 a warm jacket and a hot drink before the flight are a good idea.',
     'A bit chilly today \u2014 grab a sweater and enjoy the crisp fresh air.',
     'Cool morning \u2014 a light jacket will keep you comfortable while you travel.',
+    'There is a nip in the air today \u2014 a warm layer will keep things cozy.',
+    'Brisk and fresh outside \u2014 perfect for a brisk walk and a warm coffee.',
+    'A chilly breeze is blowing \u2014 pack a jacket and enjoy the clean air.',
   ],
   cool: [
     'Cool and crisp \u2014 perfect flying weather with a light jacket.',
     'Fresh and cool today \u2014 great conditions for a smooth climb into clear skies.',
     'A crisp, cool day \u2014 the kind of weather that makes flying feel wonderful.',
+    'Pleasantly cool out there \u2014 ideal conditions for a calm, comfortable flight.',
+    'Cool air and nice visibility \u2014 a lovely day to be on the apron.',
+    'Refreshing and cool today \u2014 perfect weather to get moving.',
   ],
   mild: [
     'Mild and pleasant today \u2014 ideal conditions for a smooth flight.',
     'Lovely mild weather today \u2014 perfect for a walk on the apron before departure.',
     'Comfortable temperatures and calm skies \u2014 a great day to travel.',
+    'Gentle, mild air today \u2014 easy conditions and a great day to be out and about.',
+    'A balanced, pleasant day \u2014 light layers are all you need.',
+    'Calm and comfortable weather \u2014 a really nice day for flying.',
   ],
   warm: [
     'Warm and sunny \u2014 bring some water and enjoy the clear skies.',
     'Warm sunshine today \u2014 stay hydrated and enjoy the bright blue sky.',
     'A beautifully warm day \u2014 grab a cold drink and take in the view.',
+    'Sunny and warm \u2014 sunglasses and a bottle of water are a good idea today.',
+    'A gorgeous warm day \u2014 perfect conditions for a smooth, sunny flight.',
+    'Plenty of sunshine today \u2014 stay cool and enjoy the summer feel.',
   ],
   hot: [
     'Hot day! Stay hydrated and keep cool before heading to the airport.',
     'It is scorching today \u2014 plenty of water, shade and maybe an ice cream before the flight.',
     'Very hot outside \u2014 take it easy and stay cool until departure.',
+    'Summer heat is on \u2014 drink plenty of water and keep out of the midday sun.',
+    'A really hot one today \u2014 light clothes, cold drinks and slow steps.',
+    'The sun is blazing \u2014 stay cool and keep hydrated throughout the day.',
   ],
   clear: [
     'Clear skies today \u2014 a gorgeous day for flying.',
     'Blue skies all the way \u2014 visibility is fantastic and the views will be stunning.',
     'Not a cloud in sight \u2014 enjoy a beautiful day in the air.',
+    'Sunshine and blue skies \u2014 the cockpit views will be spectacular today.',
+    'Crystal-clear skies \u2014 perfect conditions for a smooth, scenic flight.',
+    'A bright, clear day \u2014 enjoy every minute of the view.',
   ],
   cloudy: [
     'Soft clouds overhead \u2014 calm skies and a great day to be in the air.',
     'Partly cloudy skies today \u2014 smooth conditions and pleasant temperatures for flying.',
     'A blanket of clouds overhead \u2014 cozy weather and a calm day ahead.',
+    'Clouds drifting by \u2014 calm and steady weather, with a soft grey sky.',
+    'Mostly cloudy today \u2014 a cool, even light and smooth conditions up above.',
+    'Cloudy but calm \u2014 a quiet day with good visibility between the layers.',
   ],
   default: [
     'A lovely day to be in the air.',
     'Blue skies and smooth flying ahead.',
     'The sky is waiting \u2014 enjoy your flight.',
+    'Whatever the weather, it is always a good day to fly.',
+    'Conditions look calm \u2014 have a great flight.',
   ],
 };
 
-function homeWeatherLine(w, seed = '') {
+function homeWeatherLine(w, seed = '', variant = 0) {
   if (!w) return 'The sky is waiting \u2014 have a great flight.';
-  // Stable per station / conditions / day so a background re-render never changes the line.
+  // Stable per station / conditions / day, then rotated by variant so the message
+  // changes from time to time while staying matched to the actual weather.
   const stamp = new Date().toISOString().slice(0, 10);
   const keyText = `${seed}|${stamp}|${w.condition || ''}|${w.temperature_c ?? ''}|${w.label || ''}`;
   let h = 0;
   for (let i = 0; i < keyText.length; i += 1) h = ((h * 31) + keyText.charCodeAt(i)) >>> 0;
+  const shift = Math.max(0, Math.floor(Number(variant) || 0));
   const pick = (key) => {
     const list = HOME_WEATHER_LINE_SETS[key] || HOME_WEATHER_LINE_SETS.default;
-    return list[h % list.length];
+    return list[(h + shift) % list.length];
   };
   const temp = Number(w.temperature_c);
   const cond = String(w.condition || '').toLowerCase();
@@ -3691,7 +3788,6 @@ function homeWeatherColumnHtml(city, data, mode) {
     return `<article class="hw-col" data-city="${esc(city.code)}">
       ${head}
       <div class="hw-inner hw-forecast">
-        <span class="hw-icon" aria-hidden="true">${weatherIcon(first.condition || (w && w.condition) || 'unknown')}</span>
         <div class="hw-copy">
           <div class="hw-days">${daily.slice(0, 4).map((d, i) => `
             <div class="hw-day">
@@ -3701,7 +3797,7 @@ function homeWeatherColumnHtml(city, data, mode) {
             </div>`).join('')}</div>
         </div>
       </div>
-      <p class="hw-line">${esc(homeWeatherLine(w || first, city.code))}</p>
+      <p class="hw-line" id="hw-line-slot-${esc(city.code)}">${esc(homeWeatherLine(w || first, city.code, state.homeWeatherLineVariant))}</p>
     </article>`;
   }
   if (!w) {
@@ -3721,8 +3817,38 @@ function homeWeatherColumnHtml(city, data, mode) {
         <div class="hw-info-line" id="hw-info-slot-${esc(city.code)}" aria-live="polite"><span class="hw-info-item">${esc(infoItems[0] || '')}</span></div>
       </div>
     </div>
-    <p class="hw-line">${esc(homeWeatherLine(w, city.code))}</p>
+    <p class="hw-line" id="hw-line-slot-${esc(city.code)}">${esc(homeWeatherLine(w, city.code, state.homeWeatherLineVariant))}</p>
   </article>`;
+}
+
+function ensureHomeWeatherLineRotation() {
+  if (state.homeWeatherLineTimer) return;
+  state.homeWeatherLineTimer = setInterval(() => {
+    if (document.hidden || state.activeTab !== 'home' || uiSuspended()) return;
+    state.homeWeatherLineVariant = (Number(state.homeWeatherLineVariant) || 0) + 1;
+    HOME_WEATHER_CITIES.forEach((city, cityIndex) => {
+      const fadeDelay = cityIndex * 900;
+      const fadeTimer = setTimeout(() => {
+        if (document.hidden || state.activeTab !== 'home' || uiSuspended()) return;
+        const data = state.metarData[city.code];
+        if (!data) return;
+        const el = document.getElementById(`hw-line-slot-${city.code}`);
+        if (!el) return;
+        const w = data.weather;
+        const daily = Array.isArray(data.daily) ? data.daily.filter((d) => d && d.condition) : [];
+        const first = daily[0] || {};
+        const text = homeWeatherLine(w || first, city.code, state.homeWeatherLineVariant);
+        el.classList.add('is-fading');
+        const swapTimer = setTimeout(() => {
+          if (document.getElementById(`hw-line-slot-${city.code}`) !== el) return;
+          el.textContent = text;
+          el.classList.remove('is-fading');
+        }, 460);
+        state.homeWeatherLineSwapTimers = [...(state.homeWeatherLineSwapTimers || []).slice(-9), swapTimer];
+      }, fadeDelay);
+      state.homeWeatherLineSwapTimers = [...(state.homeWeatherLineSwapTimers || []).slice(-9), fadeTimer];
+    });
+  }, 7000);
 }
 
 function renderHomeWeather() {
@@ -3775,6 +3901,8 @@ function renderHomeWeather() {
       state.homeWeatherInfoTimer = null;
     }
   }
+
+  ensureHomeWeatherLineRotation();
 
   const key = `${mode}|${anyForecast ? '1' : '0'}`;
   if (state.homeWeatherTimerKey !== key) {
@@ -9260,13 +9388,11 @@ function updateMyFlightRouteMap(f) {
   if (!wrap) return;
   if (!f || (state.mfView || 'overview') !== 'overview') {
     wrap.hidden = true;
-    if (!f) {
-      MF_ROUTE_SIG = '';
-      MF_TRAIL_SIG = '';
-      MF_ROUTE_FITTED = false;
-      if (MF_ROUTE_LAYER) MF_ROUTE_LAYER.clearLayers();
-      if (MF_TRAIL_LAYER) MF_TRAIL_LAYER.clearLayers();
-    }
+    // Release the route map when another My flight view is shown; it rebuilds on Overview.
+    if (MF_ROUTE_MAP) destroyMyFlightRouteMap();
+    MF_ROUTE_SIG = '';
+    MF_TRAIL_SIG = '';
+    MF_ROUTE_FITTED = false;
     return;
   }
   wrap.hidden = false;
@@ -10251,6 +10377,7 @@ function renderFleet() {
   const mapViewEl = $('#fleet-map-view');
   if (!board) return;
   const view = state.fleetView === 'map' ? 'map' : 'list';
+  if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();
   $$('[data-fleet-view]').forEach((btn) => {
     const on = btn.dataset.fleetView === view;
     btn.classList.toggle('active', on);
@@ -11377,10 +11504,6 @@ async function openSettings() {
     else drs.textContent = `Waiting for the Discord desktop app${st.last_error ? ` (${st.last_error})` : ''}.`;
   }
 
-  state.welcomeBgOriginal = values.welcome_bg || '';
-  state.welcomeBgDraft = state.welcomeBgOriginal;
-  refreshWelcomeBgPreview();
-
   f.elevatex_user_id.placeholder = env.elevatex_user_id
     ? `env: ${env.elevatex_user_id}` : 'your ElevateX username';
   f.volanta_username.placeholder = env.volanta_username
@@ -11404,21 +11527,6 @@ async function openSettings() {
   }).catch(() => {});
   if (f.tracker.value === 'volanta') f.volanta_username.focus();
   else f.elevatex_user_id.focus();
-}
-
-function refreshWelcomeBgPreview() {
-  const img = $('#settings-welcome-bg-preview');
-  const clearBtn = $('#settings-welcome-bg-clear');
-  const draft = state.welcomeBgDraft || '';
-  if (img) img.src = draft || '/static/welcome-hero.jpg';
-  if (clearBtn) clearBtn.disabled = !draft;
-}
-
-function applyWelcomeBg() {
-  const bg = state.settings?.values?.welcome_bg || '';
-  const root = document.documentElement;
-  if (bg) root.style.setProperty('--welcome-bg', `url("${bg}")`);
-  else root.style.removeProperty('--welcome-bg');
 }
 
 function toggleTrackerSettings() {
@@ -11482,10 +11590,6 @@ async function saveSettings(ev) {
     window_mode: normalizeWindowMode(f.window_mode ? f.window_mode.value : 'fullscreen'),
     hardware_acceleration: f.hardware_acceleration ? f.hardware_acceleration.checked : undefined,
   };
-  if ((state.welcomeBgDraft || '') !== (state.welcomeBgOriginal || '')) {
-    payload.welcome_bg = state.welcomeBgDraft || '';
-  }
-
   status.textContent = 'Saving...';
   status.classList.remove('error');
   try {
@@ -11499,7 +11603,6 @@ async function saveSettings(ev) {
   try {
     await refreshMeta();
     await refreshSettingsCache();
-    applyWelcomeBg();
     await applyWindowModeLive(normalizeWindowMode(payload.window_mode));
   } catch (e) {
     toast(e.message);
@@ -12995,32 +13098,6 @@ function bindEvents() {
   $('#settings-open').addEventListener('click', openSettings);
   $('#settings-close').addEventListener('click', closeSettings);
   $('#settings-cancel').addEventListener('click', closeSettings);
-  $('#settings-welcome-bg')?.addEventListener('change', async (ev) => {
-    const file = ev.target.files?.[0];
-    if (!file) return;
-    if (file.size > 3_000_000) {
-      toast('Choose an image under 3 MB', 'error');
-      ev.target.value = '';
-      return;
-    }
-    try {
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Could not read that image'));
-        reader.readAsDataURL(file);
-      });
-      state.welcomeBgDraft = data;
-      refreshWelcomeBgPreview();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
-    ev.target.value = '';
-  });
-  $('#settings-welcome-bg-clear')?.addEventListener('click', () => {
-    state.welcomeBgDraft = '';
-    refreshWelcomeBgPreview();
-  });
   $('#settings-form').addEventListener('submit', saveSettings);
   $('#settings-tracker')?.addEventListener('change', toggleTrackerSettings);
   $('#settings-form').addEventListener('click', (ev) => {
@@ -13172,6 +13249,7 @@ const LIVE_MAP = {
   query: '',
   dropOpen: { data: true, graph: false, more: false },
   fitted: false,
+  inView: false, // lazy: the Home map only exists while its section is near the viewport
   map: null,
   trailCache: {},
   trailPending: {},
@@ -13536,6 +13614,7 @@ function liveMapFiltered() {
 /* ---------- Leaflet + Protomaps map ----- */
 
 function ensureFlightMap() {
+  if (state.activeTab !== 'home' || !LIVE_MAP.inView || uiSuspended()) return LIVE_MAP.map;
   if (LIVE_MAP.map || !window.L) return LIVE_MAP.map;
   const el = $('#live-map');
   if (!el) return null;
@@ -14962,8 +15041,8 @@ function initWelcomeVideo() {
       }
     } catch { /* ignore */ }
   };
-  // 30 fps, max 960x540 canvas: the hero video is a moody background, so a full-resolution
-  // 60 fps software/GPU copy wastes memory and CPU for no visible gain.
+  // Full 1280x720 canvas so the hero stays as sharp as the source video. The video is
+  // 25 fps, so ~30 fps canvas copies lose no frames while avoiding redundant 60 Hz copies.
   const paint = (ts) => {
     raf = 0;
     const nowMs = typeof ts === 'number' ? ts : performance.now();
@@ -14979,9 +15058,7 @@ function initWelcomeVideo() {
           const sh = Math.min(vh, boxH / scale);
           const sx = (vw - sw) / 2;
           const sy = (vh - sh) * 0.42;
-          const outScale = Math.min(1, 960 / boxW, 540 / boxH);
-          const cw = Math.max(320, Math.round((boxW * outScale) / 2) * 2);
-          const ch = Math.max(180, Math.round((boxH * outScale) / 2) * 2);
+          const cw = 1280, ch = 720;
           if (canvas.width !== cw) canvas.width = cw;
           if (canvas.height !== ch) canvas.height = ch;
           ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
@@ -15133,7 +15210,44 @@ function initLiveMap() {
   });
 
 
-  ensureFlightMap();
+  // Lazy Home map: the map sits below the fold, so only build Leaflet/Protomaps
+  // canvases while its section is near the viewport, and release them again when
+  // scrolled far away, the window is hidden/minimised or another tab is open.
+  const syncMapVisibility = () => {
+    const onHome = state.activeTab === 'home';
+    if (!onHome || uiSuspended()) {
+      LIVE_MAP.inView = false;
+      if (LIVE_MAP.map) destroyHomeFlightMap();
+      return;
+    }
+    const rect = root.getBoundingClientRect();
+    const near = rect.bottom >= -320 && rect.top <= (window.innerHeight || 900) + 320;
+    LIVE_MAP.inView = near;
+    if (near) {
+      ensureFlightMap();
+      refreshLiveMapAfterFlights();
+    } else if (LIVE_MAP.map) {
+      destroyHomeFlightMap();
+    }
+  };
+  if ('IntersectionObserver' in window) {
+    try {
+      const io = new IntersectionObserver((entries) => {
+        const e = entries[0];
+        if (e && e.isIntersecting) {
+          syncMapVisibility();
+        } else {
+          LIVE_MAP.inView = false;
+          if (LIVE_MAP.map) destroyHomeFlightMap();
+        }
+      }, { rootMargin: '320px 0px' });
+      io.observe(root);
+      LIVE_MAP.mapObserver = io;
+    } catch { /* ignore */ }
+  }
+  window.addEventListener('scroll', () => { if (state.activeTab === 'home' && !uiSuspended()) syncMapVisibility(); }, { passive: true });
+  LIVE_MAP.syncMapVisibility = syncMapVisibility;
+  syncMapVisibility();
   refreshLiveMapAfterFlights();
 }
 

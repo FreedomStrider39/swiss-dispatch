@@ -1793,12 +1793,16 @@ def _sub_accepts(sub: dict, kind: str, payload: dict | None = None) -> bool:
     if kind in prefs and prefs.get(kind) is False:
         return False
     payload = payload if isinstance(payload, dict) else {}
+    if kind == "departure":
+        if payload.get("threshold") is not None:
+            try:
+                return int(payload.get("threshold")) in _preflight_times(prefs)
+            except (TypeError, ValueError):
+                return False
+        return True
     if kind in _PREF_OPTION_VALUES:
         selected = _pref_option(prefs, kind)
-        if kind == "departure":
-            wanted = (60, 30, 10) if selected == 0 else (selected,)
-        else:
-            wanted = (selected,)
+        wanted = (selected,)
         field = "hour" if kind == "digest" else "threshold"
         if payload.get(field) is not None:
             try:
@@ -1848,6 +1852,49 @@ def _pref_option(prefs: dict, kind: str) -> int:
     return value if value in allowed else default
 
 
+PREFLIGHT_ALLOWED = (1440, 720, 480, 360, 240, 180, 120, 90, 60, 45, 30, 15, 10, 5)
+PREFLIGHT_DEFAULT = (60, 30, 10)
+
+
+def _normalize_preflight_times(raw: Any) -> list[int] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        parts = list(raw)
+    else:
+        return []
+    out: list[int] = []
+    for item in parts:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value in PREFLIGHT_ALLOWED and value not in out:
+            out.append(value)
+    return sorted(out, reverse=True)[:4]
+
+
+def _preflight_times(prefs: dict) -> list[int]:
+    """Multi-select pre-flight reminder lead times (minutes before ETD)."""
+    prefs = prefs if isinstance(prefs, dict) else {}
+    if "preflight_times" in prefs:
+        times = _normalize_preflight_times(prefs.get("preflight_times"))
+        return times if times is not None else []
+    # Legacy single-choice departure_min fallback (0 meant 60 / 30 / 10).
+    raw = prefs.get("departure_min", 0)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    if value not in (0, 60, 45, 30, 20, 15, 10, 5):
+        value = 0
+    if value == 0:
+        return [60, 30, 10]
+    return [value]
+
+
 def _wanted_options() -> dict[str, list[int]]:
     """Timing options wanted by any subscribed Web Push device (safe defaults otherwise)."""
     subs = _subs if isinstance(_subs, list) else []
@@ -1855,6 +1902,20 @@ def _wanted_options() -> dict[str, list[int]]:
                 "delay": (15,), "digest": (8,), "aircraft": (15,)}
     out: dict[str, list[int]] = {}
     for kind, default_vals in defaults.items():
+        if kind == "departure":
+            if not subs:
+                out["departure"] = sorted(default_vals)
+                continue
+            dep_vals: set[int] = set()
+            for sub in subs:
+                if not isinstance(sub, dict):
+                    continue
+                prefs = sub.get("prefs") if isinstance(sub.get("prefs"), dict) else {}
+                if prefs.get("departure") is False:
+                    continue
+                dep_vals.update(_preflight_times(prefs))
+            out["departure"] = sorted(dep_vals)
+            continue
         vals: set[int] = set()
         for sub in subs:
             if not isinstance(sub, dict):
@@ -1863,10 +1924,7 @@ def _wanted_options() -> dict[str, list[int]]:
             if prefs.get(kind) is False:
                 continue
             value = _pref_option(prefs, kind)
-            if kind == "departure" and value == 0:
-                vals.update((60, 30, 10))
-            else:
-                vals.add(value)
+            vals.add(value)
         if not vals:
             vals.update(default_vals)
         out[kind] = sorted(vals)
@@ -2195,6 +2253,140 @@ def _gate_event(f: dict, notified: dict) -> tuple[str, dict] | None:
     return None
 
 
+_PREFLIGHT_TITLES = {
+    "far": (
+        "Your upcoming flight",
+        "Your flight to {dest}",
+        "Coming up: {flt}",
+    ),
+    "mid": (
+        "Your flight to {dest}",
+        "Your upcoming flight {flt}",
+        "Flight {flt} is coming up",
+    ),
+    "soon": (
+        "Your flight departs soon",
+        "Your flight to {dest} is coming up",
+        "Departure reminder",
+    ),
+    "close": (
+        "Your flight is departing soon",
+        "Your flight to {dest} departs soon",
+        "Departure reminder",
+    ),
+}
+
+_PREFLIGHT_BODIES = {
+    "far": (
+        "Your flight {flt} to {dest} is scheduled to depart from {origin} {when}. {gate} "
+        "We hope you have a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+        "Your upcoming flight {flt} to {dest} is scheduled to depart from {origin} {when}. {gate} "
+        "We look forward to welcoming you on board. Tap for more information on your upcoming flight.",
+        "Your flight {flt} to {dest} leaves {origin} {when}. {gate} "
+        "We wish you a pleasant journey with SWISS. Tap for more information on your upcoming flight.",
+    ),
+    "mid": (
+        "Your flight to {dest} is scheduled to depart from {origin} {when}. {gate} "
+        "We hope you have a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+        "Your flight {flt} from {origin} to {dest} is scheduled to depart {when}. {gate} "
+        "We look forward to seeing you on board. Tap for more information on your upcoming flight.",
+        "Get ready for your flight to {dest}: {flt} is scheduled to depart from {origin} {when}. {gate} "
+        "We wish you a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+    ),
+    "soon": (
+        "Your flight to {dest} is scheduled to depart from {origin} {when}. {gate} "
+        "Please make your way to the airport. We hope you have a pleasant flight with SWISS. "
+        "Tap for more information on your upcoming flight.",
+        "Your flight {flt} from {origin} to {dest} departs {when}. {gate} "
+        "We look forward to welcoming you on board. Tap for more information on your upcoming flight.",
+        "Your flight to {dest} departs {when}. {gate} "
+        "We wish you a pleasant flight with SWISS. Tap for more information on your upcoming flight.",
+    ),
+    "close": (
+        "Your flight to {dest} is departing from {origin} {when}. {gate} "
+        "Please make your way to the gate. We hope you have a pleasant flight with SWISS. "
+        "Tap for more information on your upcoming flight.",
+        "Your flight {flt} to {dest} departs {when}. {gate} "
+        "Please have your boarding pass ready. We wish you a pleasant flight with SWISS. "
+        "Tap for more information on your upcoming flight.",
+        "Final reminder: your flight from {origin} to {dest} departs {when}. {gate} "
+        "We look forward to welcoming you on board. Tap for more information on your upcoming flight.",
+    ),
+}
+
+_PREFLIGHT_GATE_LINES = (
+    "Departure gate {gate}.",
+    "Gate {gate}.",
+    "Please proceed to gate {gate}.",
+)
+
+_NO_GATE_LINE = "Please keep an eye on the information screens for the Gate number."
+
+
+def _fmt_preflight_wait(minutes: float) -> str:
+    m = max(0, int(round(minutes)))
+    if m < 1:
+        return "in less than a minute"
+    if m < 60:
+        return f"in {m} minute{'s' if m != 1 else ''}"
+    hours, rem = divmod(m, 60)
+    out = f"in {hours} hour{'s' if hours != 1 else ''}"
+    if rem:
+        out += f" {rem} minute{'s' if rem != 1 else ''}"
+    return out
+
+
+def _airport_city(airport: Any, fallback: str) -> str:
+    if not isinstance(airport, dict):
+        return fallback
+    for key in ("city", "name", "iata", "icao"):
+        value = str(airport.get(key) or "").strip()
+        if value:
+            return value
+    return fallback
+
+
+def _preflight_notification(
+    f: dict,
+    flt: str,
+    origin: str,
+    dest: str,
+    dep_gate: str,
+    remaining_min: float,
+    variant_index: int,
+) -> tuple[str, str]:
+    """SWISS-style passenger pre-flight message; wording adapts to how far ahead it is."""
+    origin_city = _airport_city(f.get("origin"), origin)
+    dest_city = _airport_city(f.get("dest"), dest)
+    mins = max(0.0, float(remaining_min))
+    if mins >= 240:
+        bucket = "far"
+    elif mins >= 90:
+        bucket = "mid"
+    elif mins >= 30:
+        bucket = "soon"
+    else:
+        bucket = "close"
+    titles = _PREFLIGHT_TITLES[bucket]
+    bodies = _PREFLIGHT_BODIES[bucket]
+    idx = max(0, int(variant_index)) % len(bodies)
+    gate = str(dep_gate or "").strip()
+    gate_line = (
+        _PREFLIGHT_GATE_LINES[idx % len(_PREFLIGHT_GATE_LINES)].format(gate=gate)
+        if gate else _NO_GATE_LINE
+    )
+    values = {
+        "flt": flt,
+        "origin": origin_city,
+        "dest": dest_city,
+        "when": _fmt_preflight_wait(mins),
+        "gate": gate_line,
+    }
+    title = titles[idx % len(titles)].format(**values)
+    body = bodies[idx].format(**values)
+    return title, " ".join(body.split())
+
+
 def _event_for_flight(
     f: dict,
     now_ms: float,
@@ -2205,7 +2397,8 @@ def _event_for_flight(
 ) -> tuple[str, dict] | None:
     """Return (dedupe-key, notification-payload) for the next alert due, if any."""
     opts = options or {}
-    dep_thresholds = sorted({int(x) for x in (opts.get("departure") or (10, 30, 60))})
+    dep_raw = opts.get("departure", (10, 30, 60))
+    dep_thresholds = sorted({int(x) for x in dep_raw}) if dep_raw is not None else [10, 30, 60]
     tod10_thresholds = sorted({int(x) for x in (opts.get("tod10") or (10,))})
     delay_thresholds = sorted({int(x) for x in (opts.get("delay") or (15,))})
     aircraft_thresholds = sorted({int(x) for x in (opts.get("aircraft") or (15,))})
@@ -2382,7 +2575,8 @@ def _event_for_flight(
                     "threshold": threshold,
                 }
 
-    # 3) Departure reminders: configurable lead time before ETD (or legacy 60/30/10).
+    # 3) Pre-flight reminders: configurable multiple lead times before ETD.
+    # SWISS-style passenger wording adapts to how far ahead the reminder is sent.
     if status in ("upcoming", "live") and not off_utc:
         etd_ms = _ms(f.get("etd_utc"))
         if math.isfinite(etd_ms):
@@ -2391,12 +2585,15 @@ def _event_for_flight(
             if threshold is not None:
                 key = f"{fid}:dep{threshold}:{iso(parse_iso(f.get('etd_utc')))}"
                 if not notified.get(key):
-                    when = _hhmm_z(f.get("etd_utc"))
-                    gate_txt = f" - Gate {dep_gate}" if dep_gate else ""
+                    desc = sorted(dep_thresholds, reverse=True)
+                    variant_index = desc.index(threshold) if threshold in desc else 0
+                    title, body = _preflight_notification(
+                        f, flt, origin, dest, dep_gate, max(0.0, mins), variant_index,
+                    )
                     return key, {
                         "kind": "departure",
-                        "title": f"Departure in {max(0, round(mins))} min",
-                        "body": f"Flight {flt} from {origin} to {dest} - ETD {when}{gate_txt}",
+                        "title": title,
+                        "body": body,
                         "tag": f"{fid}:dep{threshold}",
                         "url": f"./?flight={fid}",
                         "flight_id": fid,

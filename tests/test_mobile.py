@@ -118,8 +118,10 @@ def test_mobile_departure_reminders_thresholds():
     assert event is not None
     key, payload = event
     assert payload["kind"] == "departure" and payload["tag"].endswith(":dep30")
-    assert payload["title"] == "Departure in 25 min"
+    assert payload["title"] == "Your flight to Geneva departs soon"
+    assert "in 25 minutes" in payload["body"]
     assert "Gate A48" in payload["body"]
+    assert "Tap for more information on your upcoming flight." in payload["body"]
     # Already sent -> no duplicate departure reminder (a departure-status alert such as
     # a boarding group may be next, but never the same reminder again).
     again = mobile._event_for_flight(snap, now - 25 * 60_000, {**seen, key: "sent"})
@@ -582,6 +584,73 @@ def test_mobile_pairing_qr_endpoint():
         assert "<svg" in body and "<path" in body
         # The token is refreshed together with /api/mobile/info (no stale QR cache).
         assert "no-store" in res.headers.get("cache-control", "")
+
+
+def test_preflight_multi_reminders_adapt_wording_and_gate_fallback():
+    now = _ts("2026-12-21T10:00:00Z")
+    upcoming = _flight(
+        id=8,
+        status="upcoming",
+        gates={"departure": None, "arrival": None},
+        track={"status": "scheduled", "position": {}},
+        ofp_plan=None,
+    )
+    opts = {"departure": [360, 60, 5], "tod10": [], "delay": [], "aircraft": [], "digest": []}
+    seen = {"8:gate_seen:departure": None}
+
+    # 6 hours before departure: far-ahead wording, longer wait, no gate yet.
+    snap_far = mobile.mobile_flight(upcoming, now - 360 * 60_000)
+    ev_far = mobile._event_for_flight(snap_far, now - 360 * 60_000, dict(seen), options=opts)
+    assert ev_far is not None
+    key_far, far = ev_far
+    assert far["threshold"] == 360 and far["tag"].endswith(":dep360")
+    assert far["title"] == "Your upcoming flight"
+    assert "in 6 hours" in far["body"]
+    assert "from Zurich" in far["body"] and "Geneva" in far["body"]
+    assert "Please keep an eye on the information screens for the Gate number." in far["body"]
+    assert "Gate N/A" not in far["body"]
+    assert "Tap for more information on your upcoming flight." in far["body"]
+
+    # 1 hour before departure: different bucket and a different variant.
+    snap_hour = mobile.mobile_flight(upcoming, now - 60 * 60_000)
+    ev_hour = mobile._event_for_flight(snap_hour, now - 60 * 60_000, {**seen, key_far: "sent"}, options=opts)
+    assert ev_hour is not None
+    key_hour, hour = ev_hour
+    assert hour["threshold"] == 60 and hour["tag"].endswith(":dep60")
+    assert "in 1 hour" in hour["body"]
+    assert hour["body"] != far["body"] and hour["title"] != far["title"]
+    assert "information screens" in hour["body"]
+
+    # 5 minutes before departure: final-call wording and another variant.
+    snap_close = mobile.mobile_flight(upcoming, now - 5 * 60_000)
+    ev_close = mobile._event_for_flight(
+        snap_close, now - 5 * 60_000, {**seen, key_far: "sent", key_hour: "sent"}, options=opts,
+    )
+    assert ev_close is not None
+    _, close = ev_close
+    assert close["threshold"] == 5
+    assert "in 5 minutes" in close["body"]
+    assert close["body"] not in (far["body"], hour["body"])
+    assert "Tap for more information on your upcoming flight." in close["body"]
+
+    # Multi-select filtering: a device only receives the lead times it picked.
+    sub_multi = {"prefs": {"departure": True, "preflight_times": [360, 60]}}
+    assert mobile._sub_accepts(sub_multi, "departure", {"threshold": 360}) is True
+    assert mobile._sub_accepts(sub_multi, "departure", {"threshold": 60}) is True
+    assert mobile._sub_accepts(sub_multi, "departure", {"threshold": 15}) is False
+    assert mobile._sub_accepts({"prefs": {"departure": True, "preflight_times": []}}, "departure", {"threshold": 60}) is False
+    assert mobile._sub_accepts({"prefs": {"departure": False, "preflight_times": [360]}}, "departure", {"threshold": 360}) is False
+
+    # Wanted timing options aggregate the selected lead times of subscribed phones.
+    old_subs = mobile._subs
+    try:
+        mobile._subs = [
+            {"prefs": {"departure": True, "preflight_times": [360, 60]}},
+            {"prefs": {"departure": True, "preflight_times": [360, 15]}},
+        ]
+        assert mobile._wanted_options()["departure"] == [15, 60, 360]
+    finally:
+        mobile._subs = old_subs
 
 
 def test_mobile_configurable_notification_timings():

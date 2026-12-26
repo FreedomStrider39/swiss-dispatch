@@ -65,13 +65,19 @@ public class AlarmReceiver extends BroadcastReceiver {
                     RelayApi.prefs(ctx).edit().putBoolean("fired:" + firedKey, true).apply();
                 }
                 int t = info.optInt("threshold", 30);
+                int variantIndex = info.optInt("variant_index", 0);
                 String flt = info.optString("flight_number", "Flight");
                 String origin = info.optString("origin", "N/A");
                 String dest = info.optString("dest", "N/A");
+                String originCity = info.optString("origin_city", origin);
+                String destCity = info.optString("dest_city", dest);
                 long etdMs = info.optLong("etd_ms", 0L);
                 String gate = info.optString("dep_gate", "");
-                String body = flt + " " + origin + " -> " + dest + " - ETD " + RelayService.hhmmZ(etdMs)
-                        + (gate.isEmpty() ? "" : " - Gate " + gate);
+                double remainingMin = etdMs > 0 ? (etdMs - System.currentTimeMillis()) / 60000.0 : t;
+                String[] msg = RelayService.buildPreflightNotification(
+                        flt, originCity, destCity, gate, Math.max(0, remainingMin), variantIndex);
+                String title = msg[0];
+                String body = msg[1];
                 Intent open = new Intent(ctx, MainActivity.class);
                 open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent pi = PendingIntent.getActivity(ctx, 3, open,
@@ -79,7 +85,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 Notification n = new Notification.Builder(ctx, RelayService.channelForType(ctx, "departure"))
                         .setSmallIcon(R.drawable.ic_stat_swiss)
                         .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
-                        .setContentTitle("Departure in " + t + " min")
+                        .setContentTitle(title)
                         .setContentText(body)
                         .setStyle(new Notification.BigTextStyle().bigText(body))
                         .setAutoCancel(true)
