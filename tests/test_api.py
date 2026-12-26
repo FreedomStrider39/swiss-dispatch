@@ -2135,12 +2135,28 @@ def test_volanta_public_feed_freshens_friend_flight_only_when_strictly_matched(m
             volanta_public.clear_cache()
             with session() as conn:
                 stale = asyncio.run(
-                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:47:00Z"))
                 )
                 kept = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
             assert stale == 0
             assert kept["track_updated_at"] == "2027-06-15T04:45:00Z"
             assert json.loads(kept["position_json"])["lat"] == 51.2
+
+            # Friend's own PC is pushing fresh cloud updates (<90 s old): public feed is
+            # not fetched at all. It only activates after their shared track goes stale.
+            calls.clear()
+            monkeypatch.setattr(volanta_public.httpx, "get", fake_get)
+            volanta_public.clear_cache()
+            with session() as conn:
+                conn.execute(
+                    "UPDATE flight SET track_updated_at = ? WHERE id = ?",
+                    ("2027-06-15T04:44:30Z", flight["id"]),
+                )
+                conn.commit()
+                fresh = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                )
+            assert fresh == 0 and calls == []
     finally:
         volanta_public.clear_cache()
 

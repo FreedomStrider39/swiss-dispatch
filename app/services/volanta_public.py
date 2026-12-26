@@ -34,6 +34,9 @@ PUBLIC_FEED_URL = "https://api.volanta.app/api/v1/Flights/Volanta/Slim"
 FEED_TTL_SEC = 15.0
 FEED_TIMEOUT_SEC = 12.0
 FRESH_WINDOW_SEC = 15 * 60.0          # ignore feed positions older than this
+# Primary source is the friend's own PC push via cloud. Only activate the public fallback
+# when their shared track has not updated for this long (covers cloud pull cadence + jitter).
+PUBLIC_FALLBACK_AFTER = timedelta(seconds=90)
 LIVE_WINDOW_BEFORE = timedelta(hours=1)
 LIVE_WINDOW_AFTER = timedelta(hours=3)
 STALE_LIVE_MAX_AGE = timedelta(hours=12)
@@ -156,8 +159,12 @@ def _friend_candidates(conn: sqlite3.Connection, now: datetime) -> list[dict]:
     start_s = iso(now - LIVE_WINDOW_AFTER)
     end_s = iso(now + LIVE_WINDOW_BEFORE)
     stale_floor = iso(now - STALE_LIVE_MAX_AGE)
+    fallback_cutoff = iso(now - PUBLIC_FALLBACK_AFTER)
     owner_clause = "f.owner_id != ?" if own_uid else "1 = 1"
-    params: tuple = (own_uid, start_s, end_s, stale_floor) if own_uid else (start_s, end_s, stale_floor)
+    params: tuple = (
+        (own_uid, fallback_cutoff, start_s, end_s, stale_floor)
+        if own_uid else (fallback_cutoff, start_s, end_s, stale_floor)
+    )
     return rows(
         conn,
         f"""SELECT f.id, f.flight_number, f.callsign, f.owner_id, f.track_status,
@@ -173,6 +180,7 @@ def _friend_candidates(conn: sqlite3.Connection, now: datetime) -> list[dict]:
             WHERE f.actual_in_utc IS NULL
               AND COALESCE(f.owner_id, '') != ''
               AND {owner_clause}
+              AND (f.track_updated_at IS NULL OR f.track_updated_at < ?)
               AND (
                     (LOWER(COALESCE(f.track_status, '')) IN ('boarding', 'taxi', 'airborne', 'landed')
                      AND f.eta_utc >= ?)

@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1608" in html
+    assert "/static/style.css?v=1609" in html
     assert "var(--red)" not in seg
 
 
@@ -1323,8 +1323,11 @@ def test_volanta_public_friend_feed_fallback_is_bounded_and_strict():
     assert "f.owner_id != ?" in vp
     # Strict match: exact reg + route + flight/callsign digits; newer observation only.
     assert 'if not reg or entry.get("reg") != reg:' in vp
-    assert 'if entry.get("origin") != origin or entry.get("dest") != dest:' in vp
+    assert "if entry.get(\"origin\") != origin or entry.get(\"dest\") != dest:" in vp
     assert "if local_dt is not None and obs_dt <= local_dt:" in vp
+    # Public fallback only activates when the friend's shared track stopped updating.
+    assert "PUBLIC_FALLBACK_AFTER = timedelta(seconds=90)" in vp
+    assert "AND (f.track_updated_at IS NULL OR f.track_updated_at < ?)" in vp
     # Tracker columns only; no actual times/completion/release/cloud writes.
     assert "\"UPDATE flight SET track_status = ?, track_source = ?, track_updated_at = ?, \"" in vp
     assert "actual_on_utc" not in vp.split("def _apply_entries")[1]
