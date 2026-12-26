@@ -624,7 +624,7 @@
     if (!Number.isFinite(etdMs)) return '';
     const diff = etdMs - now;
     const late = diff < 0;
-    return `<div class="countdown-offblocks">${late ? 'Off-blocks overdue' : 'Off-blocks in'} <b class="mono">${esc(fmtDuration(Math.abs(diff)))}</b> &middot; ETD ${esc(fmtZ(f.etd_utc))}</div>`;
+    return `<div class="countdown-offblocks">${late ? 'Departure overdue' : 'Departure in'} <b class="mono">${esc(fmtDuration(Math.abs(diff)))}</b> &middot; ETD ${esc(fmtZ(f.etd_utc))}</div>`;
   }
 
   function flightStatusChip(f) {

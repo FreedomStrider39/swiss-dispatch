@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1599" in html
+    assert "/static/style.css?v=1600" in html
     assert "var(--red)" not in seg
 
 
@@ -1181,6 +1181,14 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     assert "function gsxDisplayPhase" in js
     assert "if (lower === 'services completed' || lower === 'gsx ready') return 'Pre-boarding';" in js
     assert "gsxLower === 'services completed' || gsxLower === 'gsx ready'" in mob_js
+    # Hero video pauses (never unloads) when scrolled out of view / hidden.
+    assert "Scrolling away from the hero, leaving Home or hiding the window pauses the video." in js
+    assert "unloadVideo" not in js and "scheduleUnload" not in js and "removeAttribute('src')" not in js
+    # Upcoming-flight countdown wording is Departure (not Off-blocks) on desktop and phone.
+    assert "'Departure overdue' : 'Departure in'" in js and "'Departure overdue' : 'Departure in'" in mob_js
+    assert "labelEl.textContent = 'DEPARTURE IN';" in js and "DEPARTURE OVERDUE" in js
+    assert "OFF-BLOCKS IN" not in js and "OFF-BLOCKS OVERDUE" not in js
+    assert "Off-blocks in" not in js and "Off-blocks in" not in mob_js
 
 
 def test_v0168_desktop_memory_tuning():
@@ -1189,10 +1197,12 @@ def test_v0168_desktop_memory_tuning():
     assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in desktop
     assert "--js-flags=--max-old-space-size=256" in desktop
     assert "--disk-cache-size=52428800" in desktop
-    # Welcome video: full 1280x720 canvas, ~30 fps copies, unloaded when not visible/on another tab.
-    assert "const unloadVideo" in js and "const scheduleUnload" in js
+    # Welcome video: full 1280x720 canvas, ~30 fps copies, paused (never unloaded) when
+    # scrolled away / hidden / on another tab.
+    assert "const syncPlayback" in js and "video.pause()" in js and "removeAttribute('src')" not in js
     assert "const cw = 1280, ch = 720;" in js and "nowMs - lastPaint >= 33" in js
-    assert "video.removeAttribute('src')" in js and "dispatch:window-state" in js
+    assert "heroVisible = Boolean(e && e.isIntersecting && e.intersectionRatio >= 0.08)" in js
+    assert "dispatch:window-state" in js and "lx-tab-change" in js
     # Hidden heavy tab DOM is released and recap cache is capped.
     assert "Release heavy hidden-tab DOM" in js and "prevTab === 'fleet'" in js
     assert "recapKeys.slice(4)" in js

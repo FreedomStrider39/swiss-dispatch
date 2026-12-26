@@ -7612,7 +7612,7 @@ function offBlocksCountdownHtml(f, nowMs) {
   const late = diff < 0;
   const orig = (f.origin && (f.origin.iata || f.origin.icao)) || '';
   const etdTxt = showTime(f.etd_utc, (f.origin && f.origin.tz) || 'UTC');
-  return `${late ? 'Off-blocks overdue' : 'Off-blocks in'} <b class="mono">${esc(fmtDur(Math.abs(diff)))}</b> · ETD ${esc(etdTxt)}${orig ? ` ${esc(orig)}` : ''}`;
+  return `${late ? 'Departure overdue' : 'Departure in'} <b class="mono">${esc(fmtDur(Math.abs(diff)))}</b> · ETD ${esc(etdTxt)}${orig ? ` ${esc(orig)}` : ''}`;
 }
 
 /* ---------- GSX live ground services for the turnaround cards ---------- */
@@ -8342,7 +8342,7 @@ function renderCountdownCard(f, { wide = false } = {}) {
   const card = `
       <div class="watch-cd timing-${watchTimingClass}" data-cd-flight="${f.id}">
         <div class="cd-main">
-          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : showFlightTimePrimary ? (airborneInit ? 'FLIGHT TIME REMAINING' : 'ESTIMATED FLIGHT TIME') : 'OFF-BLOCKS IN'}</span>
+          <span class="cd-label" data-cd-label>${isDone ? 'STATUS' : isCancelled ? 'FLIGHT' : showFlightTimePrimary ? (airborneInit ? 'FLIGHT TIME REMAINING' : 'ESTIMATED FLIGHT TIME') : 'DEPARTURE IN'}</span>
           <strong class="cd mono${isDone || isCancelled ? ' is-text' : ''}" data-countdown>${isDone ? 'COMPLETED' : isCancelled ? 'CANCELLED' : '--:--:--'}</strong>
           <div class="cd-offblocks" data-cd-offblocks${showOffBlocksLine ? '' : ' hidden'}>${showOffBlocksLine ? offBlocksCountdownHtml(f, nowMs) : ''}</div>
         </div>
@@ -10455,7 +10455,7 @@ function tickCountdowns() {
     // A completed flight stops counting up: the card reads STATUS / COMPLETED / PROGRESS / DONE.
     // A cancelled flight reads FLIGHT / CANCELLED. Once live/left blocks the big countdown is
     // FLIGHT TIME REMAINING (or ESTIMATED FLIGHT TIME on the ground); before departure it is
-    // the OFF-BLOCKS countdown. No scheduled arrival countdown is shown.
+    // the DEPARTURE countdown. No scheduled arrival countdown is shown.
     if (cdEl) {
       cdEl.classList.toggle('is-text', completed || cancelled);
       if (completed) cdEl.textContent = 'COMPLETED';
@@ -10468,8 +10468,8 @@ function tickCountdowns() {
       if (completed) labelEl.textContent = 'STATUS';
       else if (cancelled) labelEl.textContent = 'FLIGHT';
       else if (primaryIsFlightTime) labelEl.textContent = airborneNow ? 'FLIGHT TIME REMAINING' : 'ESTIMATED FLIGHT TIME';
-      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'OFF-BLOCKS IN';
-      else labelEl.textContent = 'OFF-BLOCKS OVERDUE';
+      else if (now < etd && !Number.isFinite(outUtc) && !Number.isFinite(offUtc)) labelEl.textContent = 'DEPARTURE IN';
+      else labelEl.textContent = 'DEPARTURE OVERDUE';
     }
 
     // Milestones are never struck out just because the clock passed them: the OFP one is
@@ -15252,7 +15252,6 @@ function initWelcomeVideo() {
   let heroVisible = true;
   let raf = 0;
   let lastPaint = 0;
-  let unloadTimer = 0;
   const host = video.parentElement;
   let canvas = document.getElementById('hero-video-canvas');
   if (!canvas) {
@@ -15264,25 +15263,8 @@ function initWelcomeVideo() {
   }
   const ctx = canvas.getContext('2d', { alpha: false });
   let windowFocused = true;
-  const clearUnload = () => {
-    if (unloadTimer) { clearTimeout(unloadTimer); unloadTimer = 0; }
-  };
   const hide = () => {
     try { canvas.classList.remove('is-ready'); host?.classList.remove('hero-video-active'); } catch { /* ignore */ }
-  };
-  const unloadVideo = () => {
-    unloadTimer = 0;
-    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
-    if (!loaded || shouldPlay) return;
-    try { if (!video.paused) video.pause(); } catch { /* ignore */ }
-    loaded = false;
-    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
-    hide();
-  };
-  const scheduleUnload = () => {
-    clearUnload();
-    if (!loaded) return;
-    unloadTimer = setTimeout(unloadVideo, 8000);
   };
   const show = () => {
     if (!loaded) return;
@@ -15296,20 +15278,21 @@ function initWelcomeVideo() {
     try { video.load(); } catch { /* ignore */ }
     if (video.readyState >= 2) show();
   };
+  // Scrolling away from the hero, leaving Home or hiding the window pauses the video.
+  // It stays loaded (src is never removed) so resuming is instant, and a paused video
+  // does no decode work while the canvas paint loop is stopped as well.
   const syncPlayback = () => {
     if (!started) return;
     const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
     try {
       if (shouldPlay) {
-        clearUnload();
         if (!loaded) loadVideo();
         if (video.paused) {
           const p = video.play();
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
-      } else {
-        if (!video.paused) video.pause();
-        scheduleUnload();
+      } else if (!video.paused) {
+        video.pause();
       }
     } catch { /* ignore */ }
   };
@@ -15365,10 +15348,7 @@ function initWelcomeVideo() {
   window.addEventListener('lx-tab-change', syncPlayback);
   window.addEventListener('dispatch:window-state', syncPlayback);
   window.addEventListener('pagehide', () => {
-    clearUnload();
     try { video.pause(); } catch { /* ignore */ }
-    loaded = false;
-    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
   });
   window.addEventListener('pageshow', syncPlayback);
 
