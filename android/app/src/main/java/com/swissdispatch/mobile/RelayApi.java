@@ -22,8 +22,15 @@ import java.util.TimeZone;
 /** Tiny Supabase REST/relay helper shared by the foreground service and alarm activity. */
 final class RelayApi {
     static final String PREFS = "lx_dispatch_native";
+    private static final String LEGACY_SUPABASE = "https://pzvdjaaayjvnwkmodrhf.supabase.co";
+    private static final String EDGE_RELAY = "https://swiss-dispatch-relay.swissdispatch.workers.dev";
 
     private RelayApi() {}
+
+    /** Existing paired installs keep the old Supabase URL in prefs; route them via the edge. */
+    private static String baseUrl(SharedPreferences p) {
+        return str(p, "supabaseUrl").replace(LEGACY_SUPABASE, EDGE_RELAY);
+    }
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -94,7 +101,7 @@ final class RelayApi {
     }
 
     private static boolean refresh(Context ctx, SharedPreferences p) {
-        String url = str(p, "supabaseUrl");
+        String url = baseUrl(p);
         String anon = str(p, "anonKey");
         String refresh = str(p, "refreshToken");
         if (url.isEmpty() || refresh.isEmpty()) return false;
@@ -128,7 +135,7 @@ final class RelayApi {
 
     static JSONObject fetchState(Context ctx) throws Exception {
         SharedPreferences p = prefs(ctx);
-        String url = str(p, "supabaseUrl");
+        String url = baseUrl(p);
         String anon = str(p, "anonKey");
         String pair = str(p, "pair");
         if (url.isEmpty() || pair.isEmpty()) return null;
@@ -172,7 +179,7 @@ final class RelayApi {
     static void sendCommand(Context ctx, String command, Object flightId) {
         try {
             SharedPreferences p = prefs(ctx);
-            String url = str(p, "supabaseUrl");
+            String url = baseUrl(p);
             String anon = str(p, "anonKey");
             String pair = str(p, "pair");
             if (url.isEmpty() || pair.isEmpty()) return;

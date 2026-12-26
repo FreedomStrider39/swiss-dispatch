@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1615" in html
+    assert "/static/style.css?v=1616" in html
     assert "var(--red)" not in seg
 
 
@@ -1399,6 +1399,17 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert "select=id,at_utc&order=id.desc&limit=1" in mob_js and "state.snapAt === atUtc" in mob_js
     assert "}, 10000);" in mob_js
     assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    # Cloudflare Worker edge relay: heavy flight_events traffic in D1, everything else proxied.
+    cfg_py = Path("app/config.py").read_text(encoding="utf-8")
+    assert "DISPATCH_EDGE_URL" in cfg_py and "swiss-dispatch-relay.swissdispatch.workers.dev" in cfg_py
+    assert "supabaseUrl: 'https://swiss-dispatch-relay.swissdispatch.workers.dev'" in Path("docs/mobile/config.js").read_text(encoding="utf-8")
+    relay_java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayApi.java").read_text(encoding="utf-8")
+    assert "EDGE_RELAY = \"https://swiss-dispatch-relay.swissdispatch.workers.dev\"" in relay_java
+    assert 'LEGACY_SUPABASE = "https://pzvdjaaayjvnwkmodrhf.supabase.co"' in relay_java
+    worker_js = Path("cloudflare/worker.js").read_text(encoding="utf-8")
+    assert 'if (url.pathname === "/rest/v1/flight_events")' in worker_js
+    assert "CREATE TABLE IF NOT EXISTS flight_events" in worker_js
+    assert "SUPABASE_ORIGIN = \"https://pzvdjaaayjvnwkmodrhf.supabase.co\"" in worker_js
 
 
 def test_v0168_desktop_memory_tuning():

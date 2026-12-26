@@ -65,9 +65,20 @@ SIMBRIEF_USER = os.getenv("SIMBRIEF_USER", "").strip()
 # Supabase pilot profiles + shared fleet. URL + anon key are public client
 # defaults for this project; the optional service_role key is only used by the
 # local backend to auto-confirm new sign-ups when supplied via .env/env.
-SUPABASE_URL = os.getenv(
-    "SUPABASE_URL", "https://pzvdjaaayjvnwkmodrhf.supabase.co"
+_SUPABASE_ORIGIN = os.getenv(
+    "SUPABASE_URL",
+    "https://pzvdjaaayjvnwkmodrhf.supabase.co",
 ).strip().rstrip("/")
+_EDGE_RELAY_URL = os.getenv(
+    "DISPATCH_EDGE_URL",
+    "https://swiss-dispatch-relay.swissdispatch.workers.dev",
+).strip().rstrip("/")
+if _EDGE_RELAY_URL.lower() in ("0", "off", "false", "no", "disabled"):
+    _EDGE_RELAY_URL = ""
+# All Supabase-compatible traffic goes through the Cloudflare Worker edge: heavy
+# flight_events relay rows live in D1 (zero Supabase egress), while Auth/other REST paths
+# are transparently proxied to Supabase. Tests set SUPABASE_URL="" to disable cloud.
+SUPABASE_URL = _EDGE_RELAY_URL if (_SUPABASE_ORIGIN and _EDGE_RELAY_URL) else _SUPABASE_ORIGIN
 SUPABASE_ANON_KEY = os.getenv(
     "SUPABASE_ANON_KEY",
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
