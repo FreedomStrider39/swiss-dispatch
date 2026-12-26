@@ -245,6 +245,51 @@ def test_stale_live_flight_only_slows_worker_cadence_not_status():
     assert mobile._worker_sleep_seconds({"flights": [stale]}, {}, now_ms) == mobile.WORKER_IDLE_SECONDS
 
 
+def test_stale_position_forecast_counts_down_to_fixed_landing_time():
+    """WK214A-style friend flight: last Volanta position is old but still airborne.
+
+    The remaining time must count down from the observation time (14:00 + 2h48 = 16:48),
+    not re-add 2h48 at every tick (which froze the display at 02:48:00 and pushed ETA later).
+    """
+    f = _flight(
+        ofp_plan=None,
+        origin={"icao": "LSZH", "iata": "ZRH", "lat": 47.4647, "lon": 8.5492},
+        dest={"icao": "GCTS", "iata": "TFS", "lat": 28.0445, "lon": -16.5725},
+        etd_utc="2026-12-26T12:50:00Z",
+        eta_utc="2026-12-26T17:05:00Z",
+        block_min=255,
+        track={
+            "status": "airborne",
+            "off_utc": "2026-12-26T13:05:02Z",
+            "updated_at": "2026-12-26T14:00:21Z",
+            "position": {
+                "lat": 43.86232259621559, "lon": 0.8159871962147806,
+                "alt_ft": 41000, "gs_kt": 452.1, "vs_fpm": 7, "on_ground": 0,
+            },
+        },
+    )
+    early_now = _ts("2026-12-26T14:00:21Z")
+    late_now = _ts("2026-12-26T15:30:21Z")
+    fc_early = mobile.flight_forecast(f, early_now)
+    fc_late = mobile.flight_forecast(f, late_now)
+    assert fc_early["etaSource"] == "live"
+    assert math.isclose(fc_early["etaMs"], fc_late["etaMs"], rel_tol=0, abs_tol=1000)
+    # 14:00:21 + 2h48 = 16:48:21 -> at 15:30:21 exactly 1h18 remains.
+    assert abs((fc_late["etaMs"] - late_now) / 60000.0 - 78.0) < 0.5
+    assert abs(fc_late["eteMin"] - 78.0) < 0.5
+    # TOD is anchored to the same observation time, so it does not slide either.
+    assert fc_early["todSource"] == "rule" and math.isfinite(fc_early["todMs"])
+    assert math.isclose(fc_early["todMs"], fc_late["todMs"], rel_tol=0, abs_tol=1000)
+    assert fc_late["todPassed"] is False
+    # A fresh position still uses the current time (minimal difference from observation time).
+    fresh_updated = {
+        **f,
+        "track": {**f["track"], "updated_at": "2026-12-26T15:30:21Z"},
+    }
+    fresh = mobile.flight_forecast(fresh_updated, late_now)
+    assert abs((fresh["etaMs"] - late_now) / 60000.0 - 168.0) < 0.5
+
+
 def test_mobile_departure_reminders_thresholds():
     seen = {"7:gate_seen:departure": "A48"}
     upcoming = _flight(

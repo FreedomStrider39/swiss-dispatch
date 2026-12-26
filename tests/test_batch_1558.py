@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1603" in html
+    assert "/static/style.css?v=1604" in html
     assert "var(--red)" not in seg
 
 

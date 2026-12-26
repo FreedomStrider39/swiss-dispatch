@@ -812,6 +812,8 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
         existing = row(
             conn,
             "SELECT id, released_at_utc, released_by, position_json, updated_at, "
+            "track_status, track_source, track_updated_at, "
+            "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, "
             "dep_gate, arr_gate, gate_source, gate_ref FROM flight WHERE cloud_id = ?",
             (cloud_id,),
         )
@@ -834,6 +836,16 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                 and local_ts is not None and remote_ts is not None and local_ts == remote_ts
                 and (existing.get("released_at_utc") or None) == (_norm_ts(item.get("released_at_utc")) or None)
                 and (existing.get("released_by") or None) == (_clean(item.get("released_by")) or None)
+                # Tracker updates do NOT bump the friend's flight.updated_at, so the fast
+                # position/status columns must also be identical before skipping a row.
+                and (existing.get("track_status") or None) == (_clean(item.get("track_status")) or None)
+                and (existing.get("track_source") or None) == (_clean(item.get("track_source")) or None)
+                and (existing.get("track_updated_at") or None) == (_norm_ts(item.get("track_updated_at")) or None)
+                and (existing.get("position_json") or None) == (item.get("position_json") or None)
+                and (existing.get("actual_out_utc") or None) == (_norm_ts(item.get("actual_out_utc")) or None)
+                and (existing.get("actual_off_utc") or None) == (_norm_ts(item.get("actual_off_utc")) or None)
+                and (existing.get("actual_on_utc") or None) == (_norm_ts(item.get("actual_on_utc")) or None)
+                and (existing.get("actual_in_utc") or None) == (_norm_ts(item.get("actual_in_utc")) or None)
                 and (existing.get("dep_gate") or None) == (_clean(item.get("dep_gate")) or None)
                 and (existing.get("arr_gate") or None) == (_clean(item.get("arr_gate")) or None)
                 and (existing.get("gate_source") or None) == (_clean(item.get("gate_source")) or None)

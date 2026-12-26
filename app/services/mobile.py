@@ -570,6 +570,13 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
 
         eta_ms = eta_planned_ms
         out["etaSource"] = "plan"
+        # Anchor position-based ETA/TOD to when the tracker position was observed. If the
+        # feed goes quiet, the countdown keeps counting down to a fixed arrival time instead
+        # of re-adding the same remaining distance/GS every tick (which froze 2h48 left).
+        track_ms = _ms(t.get("updated_at"))
+        anchor_ms = now_ms
+        if math.isfinite(track_ms) and track_ms <= now_ms:
+            anchor_ms = track_ms
         if airborne:
             vs_fpm = _num(pos.get("vs_fpm"))
             trend = str(t.get("trend") or "").lower()
@@ -589,9 +596,9 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                 and math.isfinite(gs_live) and gs_live > 80
             ):
                 rem_s = (rem_nm / gs_live) * 3600.0
-                eta_ms = now_ms + rem_s * 1000.0
+                eta_ms = anchor_ms + rem_s * 1000.0
                 out["etaSource"] = "live"
-                out["eteMin"] = rem_s / 60.0
+                out["eteMin"] = (eta_ms - now_ms) / 60000.0
             else:
                 tracker_eta = est_in_ms if math.isfinite(est_in_ms) else est_on_ms
                 if math.isfinite(tracker_eta) and tracker_eta > now_ms + 30000.0:
@@ -629,10 +636,11 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                     out["todInMin"] = 0.0
                 else:
                     tod_s = (dist_to_tod / gs_live) * 3600.0
-                    out["todMs"] = now_ms + tod_s * 1000.0
+                    tod_ms = anchor_ms + tod_s * 1000.0
+                    out["todMs"] = tod_ms
                     out["todSource"] = "rule"
                     out["distToTodNm"] = dist_to_tod
-                    out["todInMin"] = tod_s / 60.0
+                    out["todInMin"] = (tod_ms - now_ms) / 60000.0
         return out
 
     last = fixes[-1]

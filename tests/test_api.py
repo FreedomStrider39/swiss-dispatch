@@ -1991,6 +1991,58 @@ def test_list_flights_cache_returns_identical_response_and_invalidates_on_write(
         assert {f["id"] for f in fourth} == {flight["id"], other["id"]}
 
 
+def test_cloud_pull_updates_friend_tracker_fields_even_when_updated_at_is_unchanged():
+    """Tracker position updates do not bump the friend's flight.updated_at.
+
+    The unchanged-row skip optimization must compare the tracker columns too, otherwise a
+    friend's live flight stays frozen at its first shared position (WK214A stuck at 14:00Z).
+    """
+    from app.services import cloud as cloud_service
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        now_iso = "2026-12-26T12:36:38Z"
+        old_pos = '{"lat": 43.86, "lon": 0.81, "alt_ft": 41000, "gs_kt": 452.1, "on_ground": 0}'
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET cloud_id = ?, updated_at = ?, track_source = ?, "
+                "track_status = ?, track_updated_at = ?, position_json = ?, "
+                "actual_out_utc = ?, actual_off_utc = ? WHERE id = ?",
+                ("cloud-wk214a", now_iso, "volanta", "airborne",
+                 "2026-12-26T14:00:21Z", old_pos, None, "2026-12-26T13:05:02Z", flight["id"]),
+            )
+            conn.commit()
+        remote = {
+            "id": "cloud-wk214a",
+            "aircraft_reg": flight["aircraft"]["reg"],
+            "owner_id": "friend-uid",
+            "owner_name": "Gregory Martinelli",
+            "flight_number": "WK214A",
+            "callsign": "EDW215",
+            "origin_icao": "LSZH",
+            "dest_icao": "GCTS",
+            "block_min": 255,
+            "filed_etd_utc": "2026-12-26T12:50:00Z",
+            "etd_utc": "2026-12-26T12:50:00Z",
+            "eta_utc": "2026-12-26T17:05:00Z",
+            "actual_out_utc": "2026-12-26T12:52:16Z",
+            "actual_off_utc": "2026-12-26T13:05:02Z",
+            "track_source": "volanta",
+            "track_status": "airborne",
+            "track_updated_at": "2026-12-26T15:20:00Z",
+            "position_json": '{"lat": 38.5, "lon": -5.2, "alt_ft": 41000, "gs_kt": 450, "on_ground": 0}',
+            "updated_at": now_iso,
+            "created_at": "2026-12-26T12:30:00Z",
+        }
+        with session() as conn:
+            cloud_service._apply_remote_flights(conn, [remote])
+            conn.commit()
+            got = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
+        assert got["track_updated_at"] == "2026-12-26T15:20:00Z"
+        assert got["actual_off_utc"] == "2026-12-26T13:05:02Z"
+        assert json.loads(got["position_json"])["lat"] == 38.5
+
+
 def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):
     old = _simbrief_payload()
     old["params"]["time_generated"] = "1797800000"

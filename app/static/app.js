@@ -5752,6 +5752,10 @@ function flightForecast(f, nowMs = Date.now()) {
     }
     let etaMs = etaPlannedMs;
     out.etaSource = 'plan';
+    // Anchor position-based ETA/TOD to when the tracker position was observed, so a stale
+    // feed counts down to a fixed arrival instead of re-adding the same remaining/GS forever.
+    const trackMs = Number.isFinite(Date.parse(t.updated_at || '')) ? Date.parse(t.updated_at) : NaN;
+    const anchorMs = Number.isFinite(trackMs) && trackMs <= nowMs ? trackMs : nowMs;
     if (airborne) {
       const elapsedMin = Number.isFinite(offMs) ? (nowMs - offMs) / 60000 : NaN;
       const initialClimb = Number.isFinite(elapsedMin) && (
@@ -5759,9 +5763,9 @@ function flightForecast(f, nowMs = Date.now()) {
         || (elapsedMin < 12 && Number.isFinite(gsLive) && gsLive < 250));
       if (!initialClimb && Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {
         const remS = (remNm / gsLive) * 3600;
-        etaMs = nowMs + remS * 1000;
+        etaMs = anchorMs + remS * 1000;
         out.etaSource = 'live';
-        out.eteMin = remS / 60;
+        out.eteMin = (etaMs - nowMs) / 60000;
       } else {
         const trackerEta = Number.isFinite(estInMs) ? estInMs : estOnMs;
         if (Number.isFinite(trackerEta) && trackerEta > nowMs + 30000) {
@@ -5792,10 +5796,11 @@ function flightForecast(f, nowMs = Date.now()) {
           out.todInMin = 0;
         } else {
           const todS = (distToTod / gsLive) * 3600;
-          out.todMs = nowMs + todS * 1000;
+          const todMs = anchorMs + todS * 1000;
+          out.todMs = todMs;
           out.todSource = 'rule';
           out.distToTodNm = distToTod;
-          out.todInMin = todS / 60;
+          out.todInMin = (todMs - nowMs) / 60000;
         }
       }
     }
