@@ -65,6 +65,7 @@ TEXT_SETTING_KEYS = (
     "app_close_behavior",
     "window_mode",
     "welcome_bg",
+    "hardware_acceleration",
 )
 
 
@@ -174,6 +175,7 @@ class SettingsPatch(BaseModel):
     app_close_behavior: Literal["exit", "tray"] | None = None
     window_mode: Literal["fullscreen", "fullscreen_nobar", "windowed"] | None = None
     welcome_bg: str | None = None
+    hardware_acceleration: bool | None = None
 
 
 class AircraftCreate(BaseModel):
@@ -1333,6 +1335,9 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 set_setting(conn, key, str(value))
                 continue
             if key == "discord_rpc":
+                set_setting(conn, key, "1" if value else "0")
+                continue
+            if key == "hardware_acceleration":
                 set_setting(conn, key, "1" if value else "0")
                 continue
             if key == "app_close_behavior":

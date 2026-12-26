@@ -40,6 +40,16 @@ def file_flight(client: TestClient, **overrides) -> dict:
     return response.json()["flight"]
 
 
+def test_hardware_acceleration_toggle_setting():
+    with TestClient(app) as client:
+        off = client.patch("/api/settings", json={"hardware_acceleration": False})
+        assert off.status_code == 200, off.text
+        assert off.json()["values"]["hardware_acceleration"] == "0"
+        on = client.patch("/api/settings", json={"hardware_acceleration": True})
+        assert on.status_code == 200, on.text
+        assert on.json()["values"]["hardware_acceleration"] == "1"
+
+
 def test_meta_and_file_first_flight():
     with TestClient(app) as client:
         meta = client.get("/api/meta").json()

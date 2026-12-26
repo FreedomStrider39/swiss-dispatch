@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1595" in html
+    assert "/static/style.css?v=1597" in html
     assert "var(--red)" not in seg
 
 
@@ -1113,6 +1113,28 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     assert ".wx-info-line" in mobile_css and ".wx-mobile-cozy" in mobile_css
     assert ".wx-mobile-days {" in mobile_css and "wxSlideUp" in mobile_css
     assert "wx-mobile-grid" not in mob_weather and "wx-mobile-clouds" not in mob_weather
+
+def test_v0168_desktop_memory_tuning():
+    desktop = Path("desktop.py").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in desktop
+    assert "--js-flags=--max-old-space-size=256" in desktop
+    assert "--disk-cache-size=52428800" in desktop
+    # Welcome video: 30 fps + max 960x540 canvas and unload when not visible/on another tab.
+    assert "const unloadVideo" in js and "const scheduleUnload" in js
+    assert "960 / boxW, 540 / boxH" in js and "nowMs - lastPaint >= 33" in js
+    assert "video.removeAttribute('src')" in js and "dispatch:window-state" in js
+    # Hidden heavy tab DOM is released and recap cache is capped.
+    assert "Release heavy hidden-tab DOM" in js and "prevTab === 'fleet'" in js
+    assert "recapKeys.slice(4)" in js
+    # Hardware acceleration toggle in desktop Settings (applied on next restart).
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    assert 'id="settings-hardware-accel"' in html and "Hardware acceleration (GPU)" in html
+    assert "f.hardware_acceleration.checked" in js and "hardware_acceleration: f.hardware_acceleration" in js
+    assert 'if key == "hardware_acceleration":' in main_py
+    assert "def _hardware_acceleration_enabled" in desktop and '"--disable-gpu"' in desktop
+
 
 def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():
     js = Path("app/static/app.js").read_text(encoding="utf-8")

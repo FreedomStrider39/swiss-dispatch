@@ -620,7 +620,8 @@ function updateClocks() {
 
 function setTab(tab, { push = true } = {}) {
   if (!TAB_IDS.includes(tab)) tab = 'home';
-  const changed = state.activeTab !== tab;
+  const prevTab = state.activeTab;
+  const changed = prevTab !== tab;
   state.activeTab = tab;
   if (tab !== 'rotation') stopWatchCycle();
   if (tab !== 'rotation' && tab !== 'myflight') stopWeatherCycle();
@@ -639,6 +640,18 @@ function setTab(tab, { push = true } = {}) {
   if (tab !== 'home') destroyHomeFlightMap();
   if (tab !== 'myflight') destroyMyFlightRouteMap();
   if (tab !== 'fleet') destroyFleetMap();
+  if (changed) {
+    // Release heavy hidden-tab DOM/images/charts; each tab rebuilds from state when reopened.
+    if (prevTab === 'fleet') { const el = $('#fleet-board'); if (el) el.innerHTML = ''; }
+    if (prevTab === 'recap') { const el = $('#recap-page'); if (el) el.innerHTML = '<div class="empty">Select a completed flight from Flights or My schedule to view its recap.</div>'; }
+    if (prevTab === 'myflight') {
+      const el = $('#myflight-page'); if (el) { el.innerHTML = ''; el.dataset.rendered = '0'; }
+      const rw = $('#myflight-route-wrap'); if (rw) rw.hidden = true;
+    }
+    if (prevTab === 'rotation') { const el = $('#watch-body'); if (el) el.innerHTML = ''; }
+    if (prevTab === 'zrhboard') { const el = $('#zrh-board-list'); if (el) el.innerHTML = ''; }
+    if (prevTab === 'myschedule') { const el = $('#myschedule-page'); if (el) el.innerHTML = ''; }
+  }
   try { window.dispatchEvent(new Event('lx-tab-change')); } catch { /* ignore */ }
   if (tab === 'home') {
     renderHome();
@@ -9324,6 +9337,8 @@ async function loadFlightRecap(id, { force = false } = {}) {
   try {
     const data = await api(`/api/flights/${key}/recap`, { timeout: 20000 });
     state.recapCache[key] = { at: Date.now(), data, error: '' };
+    const recapKeys = Object.keys(state.recapCache).sort((a, b) => (state.recapCache[b].at || 0) - (state.recapCache[a].at || 0));
+    recapKeys.slice(4).forEach((k) => { delete state.recapCache[k]; });
     if (state.activeTab === 'recap' && Number(state.recapId) === Number(id)) renderRecapPage();
     return data;
   } catch (e) {
@@ -11349,6 +11364,10 @@ async function openSettings() {
       : (values.window_mode === 'fullscreen_nobar' ? 'fullscreen_nobar' : 'fullscreen');
     f.window_mode.value = wm;
   }
+  if (f.hardware_acceleration) {
+    const hw = values.hardware_acceleration;
+    f.hardware_acceleration.checked = !(hw === '0' || String(hw || '').toLowerCase() === 'false');
+  }
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
   const drs = $('#discord-rpc-status');
   if (drs) {
@@ -11461,6 +11480,7 @@ async function saveSettings(ev) {
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
     app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
     window_mode: normalizeWindowMode(f.window_mode ? f.window_mode.value : 'fullscreen'),
+    hardware_acceleration: f.hardware_acceleration ? f.hardware_acceleration.checked : undefined,
   };
   if ((state.welcomeBgDraft || '') !== (state.welcomeBgOriginal || '')) {
     payload.welcome_bg = state.welcomeBgDraft || '';
@@ -14876,8 +14896,12 @@ function initWelcomeVideo() {
   const video = document.getElementById('hero-video');
   if (!video) return;
   let started = false;
+  let loaded = false;
+  let videoUrl = '';
   let heroVisible = true;
   let raf = 0;
+  let lastPaint = 0;
+  let unloadTimer = 0;
   const host = video.parentElement;
   let canvas = document.getElementById('hero-video-canvas');
   if (!canvas) {
@@ -14887,55 +14911,95 @@ function initWelcomeVideo() {
     canvas.setAttribute('aria-hidden', 'true');
     video.insertAdjacentElement('afterend', canvas);
   }
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false });
   let windowFocused = true;
-  const syncPlayback = () => {
-    if (!started) return;
-    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home';
-    try {
-      if (shouldPlay) {
-        if (video.paused) {
-          const p = video.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        }
-      } else if (!video.paused) {
-        video.pause();
-      }
-    } catch { /* ignore */ }
-  };
-  const paint = () => {
-    raf = 0;
-    try {
-      if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-        const vw = video.videoWidth, vh = video.videoHeight;
-        // Cover the hero box without stretching the frame.
-        const boxW = host?.clientWidth || 1200, boxH = host?.clientHeight || 700;
-        const scale = Math.max(boxW / vw, boxH / vh);
-        const sw = Math.min(vw, boxW / scale);
-        const sh = Math.min(vh, boxH / scale);
-        const sx = (vw - sw) / 2;
-        const sy = (vh - sh) * 0.42;
-        const cw = 1280, ch = 720;
-        if (canvas.width !== cw) canvas.width = cw;
-        if (canvas.height !== ch) canvas.height = ch;
-        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
-        if (video.currentTime > 0.02) {
-          canvas.classList.add('is-ready');
-          host?.classList.add('hero-video-active');
-        }
-      }
-    } catch { /* ignore */ }
-    if (!video.paused && !video.ended) raf = requestAnimationFrame(paint);
-  };
-  const show = () => {
-    try { canvas.classList.add('is-ready'); host?.classList.add('hero-video-active'); } catch { /* ignore */ }
-    if (!raf) raf = requestAnimationFrame(paint);
+  const clearUnload = () => {
+    if (unloadTimer) { clearTimeout(unloadTimer); unloadTimer = 0; }
   };
   const hide = () => {
     try { canvas.classList.remove('is-ready'); host?.classList.remove('hero-video-active'); } catch { /* ignore */ }
   };
+  const unloadVideo = () => {
+    unloadTimer = 0;
+    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
+    if (!loaded || shouldPlay) return;
+    try { if (!video.paused) video.pause(); } catch { /* ignore */ }
+    loaded = false;
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    hide();
+  };
+  const scheduleUnload = () => {
+    clearUnload();
+    if (!loaded) return;
+    unloadTimer = setTimeout(unloadVideo, 8000);
+  };
+  const show = () => {
+    if (!loaded) return;
+    try { canvas.classList.add('is-ready'); host?.classList.add('hero-video-active'); } catch { /* ignore */ }
+    if (!raf) raf = requestAnimationFrame(paint);
+  };
+  const loadVideo = () => {
+    if (!videoUrl || loaded) return;
+    loaded = true;
+    video.src = videoUrl;
+    try { video.load(); } catch { /* ignore */ }
+    if (video.readyState >= 2) show();
+  };
+  const syncPlayback = () => {
+    if (!started) return;
+    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
+    try {
+      if (shouldPlay) {
+        clearUnload();
+        if (!loaded) loadVideo();
+        if (video.paused) {
+          const p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      } else {
+        if (!video.paused) video.pause();
+        scheduleUnload();
+      }
+    } catch { /* ignore */ }
+  };
+  // 30 fps, max 960x540 canvas: the hero video is a moody background, so a full-resolution
+  // 60 fps software/GPU copy wastes memory and CPU for no visible gain.
+  const paint = (ts) => {
+    raf = 0;
+    const nowMs = typeof ts === 'number' ? ts : performance.now();
+    if (nowMs - lastPaint >= 33) {
+      lastPaint = nowMs;
+      try {
+        if (loaded && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          const vw = video.videoWidth, vh = video.videoHeight;
+          const boxW = Math.max(1, host?.clientWidth || 1200);
+          const boxH = Math.max(1, host?.clientHeight || 700);
+          const scale = Math.max(boxW / vw, boxH / vh);
+          const sw = Math.min(vw, boxW / scale);
+          const sh = Math.min(vh, boxH / scale);
+          const sx = (vw - sw) / 2;
+          const sy = (vh - sh) * 0.42;
+          const outScale = Math.min(1, 960 / boxW, 540 / boxH);
+          const cw = Math.max(320, Math.round((boxW * outScale) / 2) * 2);
+          const ch = Math.max(180, Math.round((boxH * outScale) / 2) * 2);
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
+          if (video.currentTime > 0.02) {
+            canvas.classList.add('is-ready');
+            host?.classList.add('hero-video-active');
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (loaded && !video.paused && !video.ended) raf = requestAnimationFrame(paint);
+  };
   video.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(paint); });
-  video.addEventListener('pause', () => { /* rAF loop stops on next frame */ });
+  video.addEventListener('loadeddata', show);
+  video.addEventListener('canplay', () => { show(); syncPlayback(); });
+  video.addEventListener('playing', show);
+  video.addEventListener('timeupdate', () => { if (video.currentTime > 0.02) show(); });
+  video.addEventListener('error', hide, true);
   if ('IntersectionObserver' in window && host) {
     try {
       const io = new IntersectionObserver((entries) => {
@@ -14950,24 +15014,24 @@ function initWelcomeVideo() {
   window.addEventListener('focus', () => { windowFocused = true; syncPlayback(); });
   window.addEventListener('blur', () => { windowFocused = false; syncPlayback(); });
   window.addEventListener('lx-tab-change', syncPlayback);
-  window.addEventListener('pagehide', () => { try { video.pause(); } catch { /* ignore */ } });
+  window.addEventListener('dispatch:window-state', syncPlayback);
+  window.addEventListener('pagehide', () => {
+    clearUnload();
+    try { video.pause(); } catch { /* ignore */ }
+    loaded = false;
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+  });
   window.addEventListener('pageshow', syncPlayback);
 
   const start = (url) => {
     if (!url || started) return;
     started = true;
-    video.addEventListener('loadeddata', show);
-    video.addEventListener('canplay', show);
-    video.addEventListener('playing', show);
-    video.addEventListener('timeupdate', () => { if (video.currentTime > 0.02) show(); });
-    video.addEventListener('error', hide, true);
+    videoUrl = url;
     video.muted = true;
     video.defaultMuted = true;
     video.volume = 0;
     video.playsInline = true;
-    video.src = url;
-    try { video.load(); } catch { /* ignore */ }
-    if (video.readyState >= 2) show();
+    loadVideo();
     syncPlayback();
     setTimeout(() => { try { if (video.readyState >= 2) show(); } catch { /* ignore */ } }, 900);
   };

@@ -624,11 +624,64 @@ def _window_mode_setting() -> str:
         return "fullscreen"
 
 
+_WEBVIEW_MEMORY_ARGS = (
+    "--js-flags=--max-old-space-size=256",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-sync",
+    "--disable-extensions",
+    "--no-first-run",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions",
+    "--disable-gpu-shader-disk-cache",
+    "--disk-cache-size=52428800",
+    "--media-cache-size=16777216",
+)
+
+
+def _hardware_acceleration_enabled() -> bool:
+    """Desktop Settings toggle: hardware acceleration ON unless explicitly disabled in DB."""
+    try:
+        import sqlite3
+        from app import config
+
+        db_path = config.DB_PATH
+        if not os.path.isfile(db_path):
+            return True
+        conn = sqlite3.connect(f"file:{os.path.abspath(db_path).replace(os.sep, '/')}?mode=ro", uri=True, timeout=1.5)
+        try:
+            found = conn.execute(
+                "SELECT value FROM settings WHERE key = 'hardware_acceleration'"
+            ).fetchone()
+        finally:
+            conn.close()
+        if found and str(found[0]).strip().lower() in ("0", "false", "no", "off", "disabled"):
+            return False
+    except Exception:  # noqa: BLE001 - default to hardware acceleration
+        pass
+    return True
+
+
+def _webview_browser_args() -> list[str]:
+    args = list(_WEBVIEW_MEMORY_ARGS)
+    if not _hardware_acceleration_enabled():
+        args.append("--disable-gpu")
+    return args
+
+
+def _configure_webview_memory() -> None:
+    """Keep the embedded WebView2 / Chromium footprint lean without changing the UI."""
+    if os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip():
+        return
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(_webview_browser_args())
+
+
 def _open_native_window(url: str, icon: str | None = None) -> bool:
     """Show Dispatch in its own native window (WebView2 / EdgeChromium via pywebview).
 
     Blocks until the window is closed; returns True when the native window was used.
     """
+    _configure_webview_memory()
     try:
         import webview
     except Exception as exc:  # noqa: BLE001
@@ -743,6 +796,7 @@ def _open_app_mode_window(url: str) -> bool:
         "--window-size=1440,920",
         "--no-first-run",
         "--no-default-browser-check",
+        *_webview_browser_args(),
     ]
     if profile:
         args.append(f"--user-data-dir={profile}")

@@ -51,6 +51,7 @@ _RUNTIME_OVERRIDE_KEYS = (
     "window_mode",
     "welcome_bg",
     "follow_flight_id",
+    "hardware_acceleration",
     "mobile_news_seen",
 )
 _SEEDED_SETTINGS = {
