@@ -386,9 +386,10 @@ def test_phone_map_never_teleports_to_origin_when_trail_exists_and_fast_refresh(
     mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert "keep the plane at the" in mobile_js and "lastTrail" in mobile_js
     worker = Path("app/services/mobile.py").read_text(encoding="utf-8")
-    assert "mono - last_pull >= CLOUD_PULL_SECONDS" in worker
+    assert "pull_every = CLOUD_PULL_SECONDS" in worker
+    assert "cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC" in worker
     main = Path("app/main.py").read_text(encoding="utf-8")
-    assert "_LAST_CLOUD_PULL >= 30.0" in main
+    assert "LIVE_FRIEND_PULL_INTERVAL_SEC" in main and "has_live_friend_flight" in main
     cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
     assert "friend's flight \"live awaiting deboarding\"" in cloud or "live awaiting deboarding" in cloud
 
@@ -496,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1609" in html
+    assert "/static/style.css?v=1610" in html
     assert "var(--red)" not in seg
 
 
@@ -1266,7 +1267,10 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert "CLOUD_PULL_SECONDS = 20.0" in mobile_py
     assert "def _worker_sleep_seconds(" in mobile_py
     assert "return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)" in mobile_py
-    assert "if mono - last_pull >= CLOUD_PULL_SECONDS:" in mobile_py
+    assert "if mono - last_pull >= pull_every:" in mobile_py
+    assert "cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC" in mobile_py
+    assert "LIVE_FRIEND_PULL_INTERVAL_SEC = 10.0" in cloud_py
+    assert "def has_live_friend_flight(conn: sqlite3.Connection) -> bool:" in cloud_py
     # Heavy track history is cached per flight + newest snapshot instead of re-read each cycle.
     assert "_heavy_cache" in mobile_py
     assert "SELECT flight_id, MAX(id) AS max_id FROM track_snapshot" in mobile_py
@@ -1277,7 +1281,8 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert "flights_service.list_flights" not in poll_seg
     assert "FROM aircraft ac" in poll_seg and "JOIN flight f" in poll_seg
     # Cloud sync pulls slower and skips rewriting identical shared rows; /health returns 200.
-    assert "if at is not None or now_mono - _LAST_CLOUD_PULL >= 30.0:" in main_py
+    assert "if at is not None or now_mono - _LAST_CLOUD_PULL >= pull_every:" in main_py
+    assert "cloud_service.has_live_friend_flight(conn)" in main_py
     assert '@app.get("/health")' in main_py
     assert "Skip identical rows entirely" in cloud_py and "remote_updated" in cloud_py
     assert '_cache["ttl"] = 3.5 if active else 30.0' in gsx_py

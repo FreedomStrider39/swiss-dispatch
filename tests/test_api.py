@@ -1988,6 +1988,29 @@ def test_list_flights_cache_returns_identical_response_and_invalidates_on_write(
         assert {f["id"] for f in fourth} == {flight["id"], other["id"]}
 
 
+def test_live_friend_pull_interval_detection():
+    from app.services import cloud as cloud_service
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        with session() as conn:
+            assert cloud_service.has_live_friend_flight(conn) is False
+            conn.execute(
+                "UPDATE flight SET owner_id = ?, track_status = 'airborne', "
+                "actual_out_utc = ? WHERE id = ?",
+                ("friend-uid", "2027-06-15T04:30:00Z", flight["id"]),
+            )
+            conn.commit()
+            assert cloud_service.has_live_friend_flight(conn) is True
+            # Once the friend's flight has actual in-block, it no longer needs fast pulls.
+            conn.execute(
+                "UPDATE flight SET actual_in_utc = ? WHERE id = ?",
+                ("2027-06-15T05:40:00Z", flight["id"]),
+            )
+            conn.commit()
+            assert cloud_service.has_live_friend_flight(conn) is False
+
+
 def test_cloud_pull_updates_friend_tracker_fields_even_when_updated_at_is_unchanged():
     """Tracker position updates do not bump the friend's flight.updated_at.
 

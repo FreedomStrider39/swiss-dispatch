@@ -3255,7 +3255,14 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if cloud_service.configured():
             mono = time.monotonic()
             last_pull = float(_runtime.get("cloud_pull_at") or 0.0)
-            if mono - last_pull >= CLOUD_PULL_SECONDS:
+            pull_every = CLOUD_PULL_SECONDS
+            try:
+                with session() as live_conn:
+                    if cloud_service.has_live_friend_flight(live_conn):
+                        pull_every = cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC
+            except Exception:  # noqa: BLE001
+                pull_every = CLOUD_PULL_SECONDS
+            if mono - last_pull >= pull_every:
                 def _pull_shared() -> None:
                     with session() as pull_conn:
                         if cloud_service.authenticated(pull_conn):

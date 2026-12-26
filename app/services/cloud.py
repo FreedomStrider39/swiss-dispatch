@@ -34,6 +34,8 @@ SESSION_KEYS = (
 )
 HTTP_TIMEOUT = 20.0
 PAGE_SIZE = 1000
+# Faster cloud pull only while a shared/live friend flight exists; idle stays slow.
+LIVE_FRIEND_PULL_INTERVAL_SEC = 10.0
 
 _FLIGHT_CLOUD_COLUMNS = (
     "owner_id", "owner_name", "flight_number", "callsign", "block_min",
@@ -621,6 +623,29 @@ def rest(conn: sqlite3.Connection, method: str, path: str, *, params: dict | Non
             )
         raise CloudError(detail, 502 if response.status_code >= 500 else 400)
     return response
+
+
+def has_live_friend_flight(conn: sqlite3.Connection) -> bool:
+    """True when a shared flight belonging to another pilot is live/near-live locally."""
+    try:
+        own_uid = str((current_user(conn) or {}).get("id") or "")
+        floor = iso(now_utc() - timedelta(hours=12))
+        owner_clause = "owner_id != ? AND " if own_uid else ""
+        params: tuple = (own_uid, floor) if own_uid else (floor,)
+        found = row(
+            conn,
+            "SELECT 1 AS ok FROM flight "
+            "WHERE COALESCE(owner_id, '') != '' "
+            f"AND {owner_clause}"
+            "actual_in_utc IS NULL "
+            "AND (LOWER(COALESCE(track_status, '')) IN ('boarding', 'taxi', 'airborne', 'landed') "
+            "     OR (actual_out_utc IS NOT NULL AND actual_in_utc IS NULL)) "
+            "AND eta_utc >= ? LIMIT 1",
+            params,
+        )
+        return bool(found)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _select_all(conn: sqlite3.Connection, table: str, order: str) -> list[dict]:

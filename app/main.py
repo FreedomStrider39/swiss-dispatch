@@ -877,7 +877,11 @@ async def get_flights(
             # Off the event loop + short TTL: polling /api/flights must never freeze the
             # server on a slow Supabase request or rewrite the shared fleet on every poll.
             now_mono = time.monotonic()
-            if at is not None or now_mono - _LAST_CLOUD_PULL >= 30.0:
+            pull_every = (
+                cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC
+                if cloud_service.has_live_friend_flight(conn) else 30.0
+            )
+            if at is not None or now_mono - _LAST_CLOUD_PULL >= pull_every:
                 try:
                     def _pull_cloud() -> None:
                         with session() as cloud_conn:
