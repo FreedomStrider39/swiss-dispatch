@@ -1346,6 +1346,14 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert "else if (fc.completed && t.on_utc) onMs = Date.parse(t.on_utc);" in seg
     # Live ETA still appears as its own line under the unchanged scheduled time.
     assert "liveEtaActive" in js and "live ETA ${esc(_fcTime(forecast.etaMs, dTz))}" in js
+    # Phone map card actual departure comes from off-blocks first (not take-off 'now').
+    mob = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "const actualDepIso = track.out_utc || track.off_utc || '';" in mob
+    # Regression guard: real departure/take-off are earliest-observed-wins in tracker + cloud.
+    svc = Path("app/tracking/service.py").read_text(encoding="utf-8")
+    cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    assert 'if column in ("actual_out_utc", "actual_off_utc"):' in svc
+    assert 'for idx, col in ((21, "actual_out_utc"), (22, "actual_off_utc")):' in cloud
 
 
 def test_v0168_desktop_memory_tuning():

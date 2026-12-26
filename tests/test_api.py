@@ -2231,6 +2231,84 @@ def test_reconnect_never_moves_departure_later_and_earliest_snapshot_heals_actua
             volanta_public.clear_cache()
 
 
+def test_cloud_pull_never_moves_actual_departure_later_and_heals_from_snapshot():
+    """A later provisional remote departure/take-off must not replace the real one."""
+    from app.services import cloud as cloud_service
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        fid = flight["id"]
+        good_out, good_off = "2027-06-15T04:28:00Z", "2027-06-15T04:38:00Z"
+        bad_out, bad_off = "2027-06-15T07:55:00Z", "2027-06-15T07:55:00Z"
+        now_iso = "2027-06-15T08:00:00Z"
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET cloud_id = ?, actual_out_utc = ?, actual_off_utc = ?, "
+                "updated_at = ? WHERE id = ?",
+                ("cloud-late-dep", good_out, good_off, now_iso, fid),
+            )
+            conn.execute(
+                "INSERT INTO track_snapshot (aircraft_id, flight_id, source, observed_at, status, "
+                "out_utc, off_utc, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (1, fid, "volanta", good_out, "taxi", good_out, good_off),
+            )
+            conn.commit()
+        remote = {
+            "id": "cloud-late-dep",
+            "aircraft_reg": flight["aircraft"]["reg"],
+            "owner_id": "friend-uid",
+            "owner_name": "Friend Pilot",
+            "flight_number": "LX1022",
+            "callsign": "SWR1022",
+            "origin_icao": "LSZH",
+            "dest_icao": "EDDB",
+            "block_min": 70,
+            "filed_etd_utc": "2027-06-15T04:30:00Z",
+            "etd_utc": "2027-06-15T04:30:00Z",
+            "eta_utc": "2027-06-15T05:40:00Z",
+            "actual_out_utc": bad_out,
+            "actual_off_utc": bad_off,
+            "track_source": "volanta",
+            "track_status": "airborne",
+            "track_updated_at": "2027-06-15T07:55:00Z",
+            "position_json": '{"lat": 51.0, "lon": 10.0, "alt_ft": 32000, "gs_kt": 450, "on_ground": 0}',
+            "updated_at": now_iso,
+            "created_at": "2027-06-15T04:00:00Z",
+        }
+        with session() as conn:
+            cloud_service._apply_remote_flights(conn, [remote])
+            conn.commit()
+            got = row(conn, "SELECT actual_out_utc, actual_off_utc FROM flight WHERE id = ?", (fid,))
+        assert got["actual_out_utc"] == good_out
+        assert got["actual_off_utc"] == good_off
+
+
+def test_suffixed_flight_imports_numeric_only_simbrief_ofp(monkeypatch):
+    """WK214A-style: Dispatch prefill sends '214', SimBrief returns WK214; import must work."""
+    payload = _simbrief_payload()
+    payload["navlog"] = {
+        "fix": [
+            {"ident": "LSZH", "pos_lat": "47.4647", "pos_long": "8.5492", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.68", "pos_long": "9.02", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.5", "stage": "DES"},
+        ]
+    }
+
+    async def fake_fetch(pilot, static_id=None):
+        return payload
+
+    monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456"})
+        flight = file_flight(client, flight_number="LX1022A")
+        assert flight["flight_number"] == "LX1022A"
+        res = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
+        assert res.status_code == 200, res.text
+        updated = res.json()["flight"]
+        assert updated["route"] == "DEGES1S DEGES Z2 GVA"
+        assert updated["ofp_plan"]["fixes"][1]["id"] == "DEGES"
+
+
 def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):
     old = _simbrief_payload()
     old["params"]["time_generated"] = "1797800000"
