@@ -8379,13 +8379,13 @@ function countdownTimeChanges(f, nowMs = Date.now()) {
     // filed off-blocks and show the new estimated departure time.
     offMs = offBaseMs;
   }
+  const differs = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
+  // A live estimate updates the estimated ETA (shown as the live ETA line) but never
+  // strikes out the scheduled arrival time. The old scheduled time is only struck out
+  // once an actual touchdown/in-block time exists after landing and differs from it.
   let onMs = NaN;
   if (t.in_utc) onMs = Date.parse(t.in_utc);
   else if (fc.completed && t.on_utc) onMs = Date.parse(t.on_utc);
-  else if (!fc.completed && Number.isFinite(fc.etaMs) && (fc.etaSource === 'live' || fc.etaSource === 'tracker')) {
-    onMs = fc.etaMs;
-  }
-  const differs = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
   return {
     offMs: Number.isFinite(offMs) ? offMs : NaN,
     onMs: differs(onMs, etaMs) ? onMs : NaN,

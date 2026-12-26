@@ -818,6 +818,34 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
             (cloud_id,),
         )
         if existing:
+            # Actual times only move EARLIER (earliest observed wins): a tracker reconnect
+            # or a shared remote row with a later provisional time must not replace the real
+            # departure/arrival. Track snapshots provide the earliest known observation.
+            values_list = list(values)
+            for idx, col in ((21, "actual_out_utc"), (22, "actual_off_utc")):
+                cands = [values_list[idx], existing.get(col)]
+                try:
+                    snap = row(
+                        conn,
+                        f"SELECT MIN({col}) AS v FROM track_snapshot "
+                        f"WHERE flight_id = ? AND {col} IS NOT NULL",
+                        (existing["id"],),
+                    ) or {}
+                    if snap.get("v"):
+                        cands.append(snap["v"])
+                except Exception:  # noqa: BLE001
+                    pass
+                best = None
+                for cand in cands:
+                    if not cand:
+                        continue
+                    try:
+                        if best is None or parse_iso(str(cand)) < parse_iso(str(best)):
+                            best = cand
+                    except Exception:  # noqa: BLE001
+                        continue
+                values_list[idx] = best
+            values = tuple(values_list)
             # Never let a stale cloud copy overwrite a newer local edit (e.g. a cancellation
             # made while another poll pulled the old remote state at the same time).
             try:

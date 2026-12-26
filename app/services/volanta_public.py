@@ -162,6 +162,7 @@ def _friend_candidates(conn: sqlite3.Connection, now: datetime) -> list[dict]:
         conn,
         f"""SELECT f.id, f.flight_number, f.callsign, f.owner_id, f.track_status,
                    f.track_source, f.track_updated_at, f.position_json,
+                   f.actual_out_utc, f.actual_off_utc, f.actual_on_utc, f.actual_in_utc,
                    f.etd_utc, f.eta_utc, ac.reg AS ac_reg,
                    o.icao AS origin_icao, d.icao AS dest_icao,
                    d.lat AS dest_lat, d.lon AS dest_lon
@@ -276,14 +277,40 @@ def _apply_entries(
                 pos[key] = value
         pos["on_ground"] = 0 if best.get("on_ground") is False else 1
         phase = _phase_for(best, flight)
+        # Earliest observed actual times win; heal any later provisional time (e.g. a
+        # tracker reconnect mid-flight showing "now" as departure).
+        actuals = {
+            "actual_out_utc": flight.get("actual_out_utc"),
+            "actual_off_utc": flight.get("actual_off_utc"),
+        }
+        try:
+            snap = rows(
+                conn,
+                "SELECT MIN(out_utc) AS out_v, MIN(off_utc) AS off_v "
+                "FROM track_snapshot WHERE flight_id = ?",
+                (flight["id"],),
+            )
+            snap = snap[0] if snap else {}
+        except Exception:  # noqa: BLE001
+            snap = {}
+        for col, snap_key in (("actual_out_utc", "out_v"), ("actual_off_utc", "off_v")):
+            cur = actuals.get(col)
+            cand = snap.get(snap_key)
+            try:
+                if cand and (not cur or parse_iso(str(cand)) < parse_iso(str(cur))):
+                    actuals[col] = cand
+            except Exception:  # noqa: BLE001
+                pass
         conn.execute(
             "UPDATE flight SET track_status = ?, track_source = ?, track_updated_at = ?, "
-            "position_json = ? WHERE id = ?",
+            "position_json = ?, actual_out_utc = ?, actual_off_utc = ? WHERE id = ?",
             (
                 phase,
                 str(flight.get("track_source") or "").strip() or "volanta",
                 iso(best_dt),
                 json.dumps(pos, sort_keys=True),
+                actuals["actual_out_utc"],
+                actuals["actual_off_utc"],
                 flight["id"],
             ),
         )

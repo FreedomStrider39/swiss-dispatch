@@ -324,6 +324,29 @@ def normalize_flight_number(raw) -> str:
     return text
 
 
+def _flight_numbers_match(dispatch_number, sim_number) -> bool:
+    """Exact flight identity, allowing SimBrief's numeric-only prefill result.
+
+    Dispatch sends SimBrief only the numeric ``fltnum``, so a Dispatch flight like
+    ``WK214A`` legitimately comes back from SimBrief as ``WK214`` (same carrier + digits,
+    no suffix). A different carrier, different digits, or a different SimBrief suffix is
+    still rejected. A SimBrief suffix when Dispatch has none is also rejected.
+    """
+    a = normalize_flight_number(dispatch_number)
+    b = normalize_flight_number(sim_number)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    dispatch_parts = re.match(r"^([A-Z0-9]{2})(\d+)([A-Z]+)$", a)
+    sim_plain = re.match(r"^([A-Z0-9]{2})(\d+)$", b)
+    return bool(
+        dispatch_parts and sim_plain
+        and dispatch_parts.group(1) == sim_plain.group(1)
+        and dispatch_parts.group(2) == sim_plain.group(2)
+    )
+
+
 def _date_in_zone(dt: datetime, tz_name: str | None) -> str:
     try:
         if tz_name:
@@ -362,9 +385,7 @@ def ofp_matches_flight(
     aircraft = _dict(payload.get("aircraft"))
     atc = _dict(payload.get("atc"))
     sim_number, _airline = _flight_number(general, aircraft, atc)
-    if normalize_flight_number(sim_number) != normalize_flight_number(flight_number):
-        return False
-    if not normalize_flight_number(flight_number):
+    if not _flight_numbers_match(flight_number, sim_number):
         return False
 
     times = _dict(payload.get("times"))

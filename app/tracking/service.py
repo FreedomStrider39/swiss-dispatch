@@ -203,8 +203,31 @@ def apply_state(
     for attr, column in TIME_FIELDS:
         value = getattr(state, attr)
         if value:
-            if flight.get(column) != value:
-                updates[column] = value
+            existing = flight.get(column)
+            chosen = value
+            if column in ("actual_out_utc", "actual_off_utc"):
+                # Off-blocks/take-off are "first observed wins": a tracker reconnect
+                # mid-flight must never overwrite the real departure with "now". Heal a
+                # previously corrupted later value from the earliest track snapshot too.
+                candidates = [existing]
+                try:
+                    snap = conn.execute(
+                        f"SELECT MIN({column}) AS v FROM track_snapshot "
+                        f"WHERE flight_id = ? AND {column} IS NOT NULL",
+                        (flight["id"],),
+                    ).fetchone()
+                    if snap and snap["v"]:
+                        candidates.append(snap["v"])
+                except Exception:  # noqa: BLE001 - healing is best effort
+                    pass
+                try:
+                    for cand in candidates:
+                        if cand and parse_iso(str(cand)) < parse_iso(str(chosen)):
+                            chosen = cand
+                except Exception:  # noqa: BLE001
+                    pass
+            if existing != chosen:
+                updates[column] = chosen
         elif predeparture and flight.get(column):
             updates[column] = None
 

@@ -2148,6 +2148,89 @@ def test_volanta_public_feed_freshens_friend_flight_only_when_strictly_matched(m
         volanta_public.clear_cache()
 
 
+def test_reconnect_never_moves_departure_later_and_earliest_snapshot_heals_actuals():
+    """WK214A regression: a tracker reconnect mid-flight set actual off-blocks to 'now'."""
+    from app.services import volanta_public
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        fid = flight["id"]
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ? WHERE id = ?",
+                ("2027-06-15T04:28:00Z", "2027-06-15T04:38:00Z", fid),
+            )
+            conn.execute(
+                "INSERT INTO track_snapshot (aircraft_id, flight_id, source, observed_at, status, "
+                "out_utc, off_utc, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (1, fid, "volanta", "2027-06-15T04:28:01Z", "taxi",
+                 "2027-06-15T04:28:00Z", "2027-06-15T04:38:00Z"),
+            )
+            conn.commit()
+        # A fresh tracker observation later in the flight must not replace real departure times.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="airborne",
+                out_utc="2027-06-15T05:55:00Z", off_utc="2027-06-15T05:55:00Z",
+                lat=51.0, lon=10.0, alt_ft=32000, ground_speed_kt=450, on_ground=False,
+                source="volanta",
+            ), parse_iso("2027-06-15T05:55:00Z"))
+            conn.commit()
+            got = row(conn, "SELECT actual_out_utc, actual_off_utc FROM flight WHERE id = ?", (fid,))
+        assert got["actual_out_utc"] == "2027-06-15T04:28:00Z"
+        assert got["actual_off_utc"] == "2027-06-15T04:38:00Z"
+
+        # Simulate a corrupted later departure already stored, then public-feed overlay heals
+        # it from the earliest recorded track snapshot while updating the live position.
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return [{
+                    "callsign": "SWR1022", "flightNumber": "LX1022",
+                    "networkUserName": "friend_volanta", "aircraftRegistration": "HB-IJL",
+                    "originIcao": "LSZH", "destinationIcao": "EDDB",
+                    "position": {
+                        "latitude": 51.5, "longitude": 12.0, "altitude": 33000,
+                        "groundSpeed": 450, "onGround": False,
+                        "time": "2027-06-15T05:56:00Z",
+                    },
+                }]
+
+        monkeypatch_env = __import__("os").environ
+        old_env = monkeypatch_env.get("DISPATCH_VOLANTA_PUBLIC")
+        monkeypatch_env["DISPATCH_VOLANTA_PUBLIC"] = "1"
+        orig_get = volanta_public.httpx.get
+        volanta_public.httpx.get = lambda url, **kw: _Resp()
+        volanta_public.clear_cache()
+        try:
+            with session() as conn:
+                conn.execute(
+                    "UPDATE flight SET owner_id = ?, track_status = 'airborne', "
+                    "track_updated_at = ?, actual_out_utc = ?, actual_off_utc = ? WHERE id = ?",
+                    ("friend-uid", "2027-06-15T05:54:00Z",
+                     "2027-06-15T05:55:00Z", "2027-06-15T05:55:00Z", fid),
+                )
+                conn.commit()
+                updated = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T05:56:00Z"))
+                )
+                healed = row(conn, "SELECT actual_out_utc, actual_off_utc, track_updated_at "
+                                   "FROM flight WHERE id = ?", (fid,))
+            assert updated == 1
+            assert healed["actual_out_utc"] == "2027-06-15T04:28:00Z"
+            assert healed["actual_off_utc"] == "2027-06-15T04:38:00Z"
+            assert healed["track_updated_at"] == "2027-06-15T05:56:00Z"
+        finally:
+            volanta_public.httpx.get = orig_get
+            if old_env is None:
+                monkeypatch_env.pop("DISPATCH_VOLANTA_PUBLIC", None)
+            else:
+                monkeypatch_env["DISPATCH_VOLANTA_PUBLIC"] = old_env
+            volanta_public.clear_cache()
+
+
 def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):
     old = _simbrief_payload()
     old["params"]["time_generated"] = "1797800000"

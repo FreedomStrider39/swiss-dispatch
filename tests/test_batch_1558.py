@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1605" in html
+    assert "/static/style.css?v=1606" in html
     assert "var(--red)" not in seg
 
 
@@ -1328,10 +1328,24 @@ def test_volanta_public_friend_feed_fallback_is_bounded_and_strict():
     # Tracker columns only; no actual times/completion/release/cloud writes.
     assert "\"UPDATE flight SET track_status = ?, track_source = ?, track_updated_at = ?, \"" in vp
     assert "actual_on_utc" not in vp.split("def _apply_entries")[1]
+    assert "actual_in_utc" not in vp.split("def _apply_entries")[1]
+    # Actual departure/take-off are healed to the earliest observed snapshot value.
+    assert "actual_out_utc = ?, actual_off_utc = ? WHERE id = ?" in vp
     # Wired into both desktop /api/flights and the phone worker, disabled in tests by default.
     assert "await volanta_public.refresh_friend_flights(conn, clock)" in main_py
     assert "await volanta_public.refresh_friend_flights(conn, now)" in mobile_py
     assert 'os.environ["DISPATCH_VOLANTA_PUBLIC"] = "0"' in conftest
+
+
+def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    seg = js.split("function countdownTimeChanges")[1].split("function countdownTimeCellHtml")[0]
+    assert "else if (!fc.completed && Number.isFinite(fc.etaMs)" not in seg
+    assert "never\n  // strikes out the scheduled arrival time" in seg
+    assert "if (t.in_utc) onMs = Date.parse(t.in_utc);" in seg
+    assert "else if (fc.completed && t.on_utc) onMs = Date.parse(t.on_utc);" in seg
+    # Live ETA still appears as its own line under the unchanged scheduled time.
+    assert "liveEtaActive" in js and "live ETA ${esc(_fcTime(forecast.etaMs, dTz))}" in js
 
 
 def test_v0168_desktop_memory_tuning():

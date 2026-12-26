@@ -162,7 +162,7 @@ def test_ofp_matches_flight_requires_exact_identity_and_date():
         origin_tz="Europe/Zurich",
     )
     assert ofp_matches_flight(payload, **exact) is True
-    # Carrier aliases normalise; the suffix stays exact (LX214A != LX214).
+    # Carrier aliases normalise; the suffix stays exact (LX214A != LX214B).
     assert normalize_flight_number("SWR1022") == "LX1022"
     assert normalize_flight_number("EDW214A") == normalize_flight_number("WK214A") == "WK214A"
     assert normalize_flight_number("OAW214") == normalize_flight_number("HVL214") == "2L214"
@@ -176,7 +176,11 @@ def test_ofp_matches_flight_requires_exact_identity_and_date():
     # Another route or another suffix/number is rejected too.
     wrong_route = _sample_simbrief_payload(destination={"icao_code": "LSGG"})
     assert ofp_matches_flight(wrong_route, **exact) is False
-    assert ofp_matches_flight(payload, **{**exact, "flight_number": "LX1022A"}) is False
+    assert ofp_matches_flight(payload, **{**exact, "flight_number": "LX1022A"}) is True
+    # SimBrief suffix when Dispatch has none is a different flight; another suffix is rejected.
+    suffix_sim = _sample_simbrief_payload(general={"icao_airline": "SWR", "flight_number": "SWR1022B"})
+    assert ofp_matches_flight(suffix_sim, **{**exact, "flight_number": "LX1022A"}) is False
+    assert ofp_matches_flight(suffix_sim, **{**exact, "flight_number": "LX1022"}) is False
     assert ofp_matches_flight(payload, **{**exact, "flight_number": "WK1022"}) is False
     # Missing schedule data cannot be verified, so it is not loaded.
     no_times = _sample_simbrief_payload()
