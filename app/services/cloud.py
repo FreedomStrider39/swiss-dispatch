@@ -736,7 +736,13 @@ def _select_changed(
 # ---------------------------------------------------------------------------
 
 
-def _apply_remote_aircraft(conn: sqlite3.Connection, items: list[dict]) -> None:
+def _apply_remote_aircraft(
+    conn: sqlite3.Connection, items: list[dict], prune: bool = True
+) -> None:
+    # Incremental pulls only contain changed aircraft: never treat an empty incremental
+    # batch as "all remote aircraft were deleted" (that would cascade-delete every flight!).
+    if not items and not prune:
+        return
     airline_ids = {
         r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airline")
     }
@@ -776,11 +782,12 @@ def _apply_remote_aircraft(conn: sqlite3.Connection, items: list[dict]) -> None:
                 _clean(item.get("notes")) or None,
             ),
         )
-    if remote_regs:
-        marks = ",".join("?" for _ in remote_regs)
-        conn.execute(f"DELETE FROM aircraft WHERE reg NOT IN ({marks})", remote_regs)
-    else:
-        conn.execute("DELETE FROM aircraft")
+    if prune:
+        if remote_regs:
+            marks = ",".join("?" for _ in remote_regs)
+            conn.execute(f"DELETE FROM aircraft WHERE reg NOT IN ({marks})", remote_regs)
+        else:
+            conn.execute("DELETE FROM aircraft")
 
 
 def _record_remote_trail(conn: sqlite3.Connection, local_id: int, aircraft_id: int, item: dict) -> None:
@@ -1078,10 +1085,11 @@ def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
         return str(found["value"]) if found and found.get("value") else None
 
     pull_started = iso(now_utc())
+    aircraft_since = _since("cloud_aircraft_since")
     remote_aircraft = _select_changed(
-        conn, "aircraft", "reg.asc", _since("cloud_aircraft_since")
+        conn, "aircraft", "reg.asc", aircraft_since
     )
-    _apply_remote_aircraft(conn, remote_aircraft)
+    _apply_remote_aircraft(conn, remote_aircraft, prune=not aircraft_since)
     set_setting(conn, "cloud_aircraft_since", pull_started)
     counts: dict[str, Any] = {"aircraft": len(remote_aircraft)}
     if include_flights:

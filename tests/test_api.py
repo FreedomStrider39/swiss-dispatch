@@ -2184,6 +2184,22 @@ def test_volanta_public_feed_freshens_friend_flight_only_when_strictly_matched(m
         volanta_public.clear_cache()
 
 
+def test_incremental_aircraft_pull_never_prunes_aircraft_or_flights():
+    from app.services import cloud as cloud_service
+
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        with session() as conn:
+            before_aircraft = row(conn, "SELECT COUNT(*) AS n FROM aircraft")["n"]
+            before_flights = row(conn, "SELECT COUNT(*) AS n FROM flight")["n"]
+            # Empty incremental aircraft batch must not delete anything (cascades flights).
+            cloud_service._apply_remote_aircraft(conn, [], prune=False)
+            conn.commit()
+            assert row(conn, "SELECT COUNT(*) AS n FROM aircraft")["n"] == before_aircraft
+            assert row(conn, "SELECT COUNT(*) AS n FROM flight")["n"] == before_flights == 1
+            assert row(conn, "SELECT id FROM flight WHERE id = ?", (flight["id"],)) is not None
+
+
 def test_reconnect_never_moves_departure_later_and_earliest_snapshot_heals_actuals():
     """WK214A regression: a tracker reconnect mid-flight set actual off-blocks to 'now'."""
     from app.services import volanta_public
