@@ -1084,6 +1084,7 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "alternate": alternate,
         "flight_level": flight_level,
         "released": f.get("released"),
+        "delay_reason": f.get("delay_reason"),
         "pilot": f.get("pilot"),
         "airline": f.get("airline"),
         "simbrief_url": f.get("simbrief_url"),
@@ -2772,12 +2773,14 @@ def _event_for_flight(
                 if eta_msg == "N/A":
                     eta_msg = eta_txt
                 route = f"Flight {flt} from {origin} to {dest}"
+                reason = str(f.get("delay_reason") or "").strip().rstrip(".")
+                due = f" due to {reason}" if reason else ""
                 if severity == "late":
                     title = f"Flight {flt} late"
                     lead = (
-                        f"{route} is late by approximately {delay} minutes."
+                        f"{route} is late by approximately {delay} minutes{due}."
                         if off_utc else
-                        f"{route} will be late by approximately {delay} minutes."
+                        f"{route} will be late by approximately {delay} minutes{due}."
                     )
                     body = (
                         f"{lead} The new estimated time of arrival (ETA) is {eta_msg}. "
@@ -2788,9 +2791,9 @@ def _event_for_flight(
                 else:
                     title = f"Flight {flt} delayed"
                     lead = (
-                        f"{route} has a delay of approximately {delay} minutes."
+                        f"{route} has a delay of approximately {delay} minutes{due}."
                         if off_utc else
-                        f"{route} will have a delay of approximately {delay} minutes."
+                        f"{route} will have a delay of approximately {delay} minutes{due}."
                     )
                     body = (
                         f"{lead} The new estimated time of arrival (ETA) is {eta_msg}. "
@@ -2810,8 +2813,19 @@ def _event_for_flight(
                 }
 
     # 2b) Aircraft rotation: the earlier flight on the same registration is running late.
-    if rotation and status in ("upcoming", "live"):
-        prev = rotation
+    # Only an AIRBORNE live previous flight has a reliable enough ETA to warn about the
+    # next flight; scheduled/boarding/taxi/landed flights never trigger this alert.
+    prev = rotation if (rotation and status in ("upcoming", "live")) else None
+    if prev is not None:
+        prev_track = prev.get("track") if isinstance(prev.get("track"), dict) else {}
+        prev_live_airborne = (
+            prev.get("status") == "live"
+            and str(prev_track.get("status") or "").strip().lower() == "airborne"
+            and not prev_track.get("on_utc") and not prev_track.get("in_utc")
+        )
+        if not prev_live_airborne:
+            prev = None
+    if prev is not None:
         prev_timing = prev.get("timing") or {}
         prev_delay = _num(prev_timing.get("delay_min"))
         due_aircraft = [th for th in aircraft_thresholds if math.isfinite(prev_delay) and prev_delay >= th]
@@ -2863,11 +2877,16 @@ def _event_for_flight(
                         "threshold": threshold,
                     }
 
-    # 4) GSX boarding / pushback (ground operations at the origin).
-    if status in ("upcoming", "live") and not off_utc and gsx and gsx.get("available"):
+    # 4) GSX boarding / pushback (ground operations at the origin). Only for the LIVE
+    # flight (detected in the sim) whose origin/gate matches the GSX cockpit state, so a
+    # boarding phase can never be sent for another upcoming flight at the same airport.
+    if status == "live" and not off_utc and gsx and gsx.get("available"):
         phase = str(gsx.get("phase") or "").strip().lower()
         gsx_ap = str((gsx.get("airport") or {}).get("icao") or "").upper() if isinstance(gsx.get("airport"), dict) else ""
-        if not gsx_ap or not orig_icao or gsx_ap == orig_icao:
+        gsx_gate = re.sub(r"[^A-Z0-9]", "", str(gsx.get("gate") or "").upper())
+        dep_gate_norm = re.sub(r"[^A-Z0-9]", "", str(dep_gate or "").upper())
+        gate_ok = (not gsx_gate) or (not dep_gate_norm) or gsx_gate == dep_gate_norm
+        if (not gsx_ap or not orig_icao or gsx_ap == orig_icao) and gate_ok:
             anchor = f.get("etd_utc") or ""
             if "boarding" in phase:
                 key = f"{fid}:boarding:{anchor}"

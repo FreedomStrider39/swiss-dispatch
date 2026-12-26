@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -547,6 +548,24 @@ def tracker_health() -> dict:
         "last_states": int(rec.get("last_states") or 0),
         "error": rec.get("error"),
     }
+
+
+async def detect_live_flight(
+    conn: sqlite3.Connection, now: datetime | None = None
+) -> dict | None:
+    """Ask the selected tracker for the pilot's current sim flight (even if not filed).
+
+    Best-effort read-only detection used by the flight-plan form to offer autofill.
+    """
+    now = now or now_utc()
+    tracker = get_tracker(runtime_settings.tracker_name(conn))
+    detector = getattr(tracker, "detect_live", None)
+    if detector is None:
+        return None
+    try:
+        return await asyncio.wait_for(detector(conn, now), timeout=8.0)
+    except Exception:  # noqa: BLE001 - detection is best effort
+        return None
 
 
 async def poll_tracker(

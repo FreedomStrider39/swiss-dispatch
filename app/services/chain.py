@@ -30,6 +30,10 @@ LIVE_PROPAGATION_MARGIN_MIN = 5
 # into a completely separate flight.
 AUTO_RETURN_MAX_GAP_MIN = 240
 PROJECTED_BASES = frozenset({"projected_live", "projected_on", "projected_off", "projected_out"})
+# Only an airborne (or already landed/in-block) previous flight gives a reliable enough
+# ETA to delay or re-time the next flight. Boarding/taxi (projected_out from off-blocks) and
+# purely planned flights never propagate anything to the rest of the airframe's rotation.
+PROPAGATION_BASES = frozenset({"projected_live", "projected_on", "projected_off", "actual_in", "actual_on"})
 
 BASIS_LABELS = {
     "actual_in": "actual in-block",
@@ -434,10 +438,11 @@ def coordinate_chain(
         early_override = opsmeta.is_early_turn_override(flight.get("simbrief_params_json"))
         if previous is not None and not early_override:
             ready, _basis = in_block(conn, previous, now)
-            # Do not coordinate the next leg from the previous flight's scheduled ETA:
-            # wait until the previous flight is actually in flight / has live or actual
-            # data so the ETA and turnaround are based on real operations.
-            if _basis != "planned":
+            # Do not coordinate the next leg from the previous flight's scheduled ETA or
+            # from boarding/taxi off-blocks: wait until the previous flight is actually
+            # airborne (or landed/in-block) with a reliable ETA so the turnaround and ETD
+            # are based on real operations.
+            if _basis in PROPAGATION_BASES:
                 # The turnaround happens at the departure airport of this flight
                 # (normally the destination of the previous flight).
                 turn = turnaround_for(conn, aircraft, flight["origin_id"])
@@ -546,8 +551,9 @@ def turn_for(
     early_override = opsmeta.is_early_turn_override(flight.get("simbrief_params_json"))
     ready, basis = in_block(conn, previous, now)
     # Do not plan any turnaround for the next flight while the previous flight is still
-    # only scheduled: wait until it is actually in flight / has live or actual timing.
-    if basis == "planned":
+    # only scheduled, boarding or taxiing: wait until it is actually airborne (or landed /
+    # in-block) with a reliable ETA to base the turnaround and ETD on.
+    if basis not in PROPAGATION_BASES:
         return None
     auto_return_gap = None if (override or early_override) else return_turn_gap_min(previous, flight, conn)
     auto_return_turn = bool(auto_return_gap and int(turn["min_turn"]) <= auto_return_gap <= AUTO_RETURN_MAX_GAP_MIN)

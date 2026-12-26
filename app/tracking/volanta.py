@@ -570,6 +570,58 @@ class VolantaTracker(Tracker):
         times = {name: obs.get(name) for name in ("out_utc", "off_utc", "on_utc", "in_utc")}
         return normalize_live_item(item, phase=phase, observed_times=times)
 
+    async def detect_live(
+        self, conn: sqlite3.Connection, now: datetime
+    ) -> dict | None:
+        """The pilot's current sim flight from Volanta's live feed (not filed yet)."""
+        username = runtime_settings.volanta_username(conn)
+        if not username:
+            return None
+        token = runtime_settings.volanta_api_token(conn)
+        base = runtime_settings.volanta_api_url(conn)
+        try:
+            feed = await self._fetch_json(base, "/api/v1/Flights/Volanta/Slim", token)
+        except TrackerError:
+            return None
+        if not isinstance(feed, list):
+            return None
+        wanted = username.strip().lower()
+        best = None
+        best_key = None
+        for item in feed:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("networkUserName") or "").strip().lower() != wanted:
+                continue
+            origin = str(item.get("originIcao") or "").strip().upper()
+            dest = str(item.get("destinationIcao") or "").strip().upper()
+            if not (origin and dest):
+                continue
+            reg = str(aircraft_registration(item) or "").strip().upper()
+            cs = str(item.get("callsign") or "").strip().upper()
+            fn = str(item.get("flightNumber") or "").strip().upper()
+            if not (fn or cs or reg):
+                continue
+            position = item.get("position") if isinstance(item.get("position"), dict) else {}
+            on_ground = position.get("onGround")
+            observed = str(position.get("time") or item.get("updatedAt") or "")
+            key = (0 if on_ground is False else 1, observed)
+            if best_key is not None and key <= best_key:
+                continue
+            best_key = key
+            best = {
+                "source": "volanta",
+                "reg": reg,
+                "callsign": cs,
+                "flight_number": fn or cs or reg,
+                "origin": origin,
+                "dest": dest,
+                "status": "airborne" if on_ground is False else "scheduled",
+                "airborne": on_ground is False,
+                "observed_at": observed or iso(now),
+            }
+        return best
+
     async def get_states(
         self, conn: sqlite3.Connection, aircraft: dict, now: datetime
     ) -> list[TrackState]:

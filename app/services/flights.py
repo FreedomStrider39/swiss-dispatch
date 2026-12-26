@@ -129,6 +129,15 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
             if str(value).strip().lower() in ("1", "true", "yes", "on"):
                 cleaned[opsmeta.EARLY_TURN_KEY] = "1"
             continue
+        if name == opsmeta.DELAY_REASON_KEY:
+            text = " ".join(str(value or "").split())
+            if text:
+                if len(text) > opsmeta.MAX_DELAY_REASON_CHARS:
+                    raise ValueError(
+                        f"Delay reason must be at most {opsmeta.MAX_DELAY_REASON_CHARS} characters."
+                    )
+                cleaned[opsmeta.DELAY_REASON_KEY] = text
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -1671,8 +1680,26 @@ def _timing(
                 delay = 0
         except Exception:  # noqa: BLE001 - timing calculation must never fail
             pass
-    delay = max(0, int(delay))
     track_status = (record.get("track_status") or "").strip().lower()
+    # Scheduled departure time has passed and the flight has not been detected live yet:
+    # the delay grows with the waiting time (DELAYED from 15 min, LATE from 45 min).
+    has_operational_data = bool(
+        arrival_diff is not None or departure_diff is not None
+        or record.get("actual_in_utc") or record.get("actual_on_utc")
+        or record.get("actual_off_utc") or record.get("actual_out_utc")
+        or track_status in ("boarding", "taxi", "airborne", "landed", "in_block")
+    )
+    if not has_operational_data and track_status not in ("cancelled", "diverted"):
+        clock = now or now_utc()
+        try:
+            etd = parse_iso(record["etd_utc"])
+            if clock <= scheduled_arrival + STALE_LIVE_GRACE and clock > etd:
+                overdue = minutes_between(etd, clock)
+                if overdue > delay:
+                    delay, basis = overdue, "overdue"
+        except (TypeError, ValueError, KeyError):
+            pass
+    delay = max(0, int(delay))
     early_min = 0
     if opsmeta.is_cancelled(record.get("simbrief_params_json")) or track_status == "cancelled":
         return {
@@ -1790,9 +1817,14 @@ def _flight_status(now: datetime, record: dict) -> str:
     if now > eta + STALE_LIVE_GRACE:
         return "completed"
     track_status = str(record.get("track_status") or "").strip().lower()
+    track_source = str(record.get("track_source") or "").strip().lower()
     if record.get("actual_out_utc") or record.get("actual_off_utc") or record.get("actual_on_utc"):
         return "live"
     if track_status in ("boarding", "taxi", "airborne", "landed"):
+        return "live"
+    # The tracker sees this exact flight loaded in the sim on stand (predeparture state):
+    # once the aircraft is detected in-game the flight is LIVE immediately, before pushback.
+    if track_status == "scheduled" and track_source in ("elevatex", "volanta"):
         return "live"
     # Even before the first actual timestamp arrives, an airborne position or a takeoff
     # roll above 50 kt means the flight is already active.
@@ -1904,6 +1936,8 @@ def _is_live_flight(record: dict, now: datetime) -> bool:
             pass
     status = (record.get("track_status") or "").strip().lower()
     if status in LIVE_TRACK_STATUSES:
+        return True
+    if status == "scheduled" and str(record.get("track_source") or "").strip().lower() in ("elevatex", "volanta"):
         return True
     if status == "in_block":
         return not actual_in or now < parse_iso(actual_in)
@@ -2311,6 +2345,7 @@ def flight_payload(
         "full_stop": opsmeta.is_full_stop(simbrief_params),
         "early_turnaround": opsmeta.is_early_turn_override(simbrief_params),
         "turnaround_planned": opsmeta.is_turnaround_planned(simbrief_params),
+        "delay_reason": opsmeta.delay_reason_from_params(simbrief_params),
         "deboarding_required": bool(pf.get("deboarding_required")),
         "deboarding_done_utc": pf.get("deboarding_done_utc"),
         "release_signature": (
@@ -2400,6 +2435,10 @@ def create_flight(
 ) -> dict:
     now = now or now_utc()
     fields = _resolve_filing(conn, data)
+    if data.get("delay_reason") not in (None, ""):
+        fields["simbrief_params"] = opsmeta.params_with_delay_reason(
+            fields["simbrief_params"], data.get("delay_reason")
+        )
     _enforce_live_floor(conn, fields, now)
     _validate_aircraft_route(conn, fields)
     filed = parse_iso(fields["filed_etd_utc"])
@@ -2488,7 +2527,8 @@ def update_flight(
     # Past (completed) flights are read-only for amendments; only ops settings such as gates and
     # the ground-time after this flight remain editable (they never change the flown route).
     ops_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround") for k in patch
+        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround", "delay_reason")
+        for k in patch
     )
     if _flight_status(now, base) == "completed" and not ops_only_patch:
         raise ValueError("Completed flights cannot be amended.")
@@ -2516,11 +2556,17 @@ def update_flight(
             full_stop=bool(patch["full_stop"]) if "full_stop" in patch else None,
             turnaround=bool(patch["turnaround"]) if "turnaround" in patch else None,
         )
+    if "delay_reason" in patch:
+        fields["simbrief_params"] = opsmeta.params_with_delay_reason(
+            fields["simbrief_params"], patch.get("delay_reason")
+        )
     _enforce_live_floor(conn, fields, now, base)
-    # Gates, ground time and the cancel flag are ops settings: they never change the route,
-    # so they are not re-validated against the aircraft chain (and never void the release).
+    # Gates, ground time, delay reason and the cancel flag are ops settings: they never
+    # change the route, so they are not re-validated against the aircraft chain (and never
+    # void the release).
     gates_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround") for k in patch
+        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround", "delay_reason")
+        for k in patch
     )
     if not gates_only_patch:
         _validate_aircraft_route(conn, fields, exclude_flight_id=flight_id, base=base)
@@ -2764,6 +2810,29 @@ async def ensure_release_briefing_matches(conn: sqlite3.Connection, base: dict) 
         )
 
 
+def _aircraft_on_stand(record: dict) -> bool:
+    """True while the tracked aircraft is still parked at the gate (before pushback)."""
+    if record.get("actual_off_utc") or record.get("actual_on_utc") or record.get("actual_in_utc"):
+        return False
+    status = str(record.get("track_status") or "").strip().lower()
+    if status in ("taxi", "airborne", "landed", "in_block", "cancelled", "diverted"):
+        return False
+    try:
+        pos = json.loads(record.get("position_json") or "{}")
+    except (TypeError, ValueError):
+        pos = {}
+    if isinstance(pos, dict):
+        on_ground = pos.get("on_ground")
+        if on_ground in (False, 0, "0", "false", "False"):
+            return False
+        try:
+            if float(pos.get("gs_kt") or 0) > 50:
+                return False
+        except (TypeError, ValueError):
+            pass
+    return status in ("scheduled", "boarding")
+
+
 def sign_release(
     conn: sqlite3.Connection,
     flight_id: int,
@@ -2783,9 +2852,23 @@ def sign_release(
     base = _base_flight(conn, flight_id)
     # Record the PIC's canonical pilot name, not the raw typing/casing.
     signed_name, image = validate_release_request(base, signature, expected_pilot, signature_image)
-    if _flight_status(now, base) == "completed":
+    status = _flight_status(now, base)
+    if status == "completed":
         raise ValueError(
             "This flight is already completed - a flight release can no longer be signed."
+        )
+    # The release is signed at the gate: the aircraft must be detected LIVE on stand in the
+    # sim (tracker sees this flight). Upcoming (not in the sim yet) or already pushed back
+    # flights cannot be released.
+    if status != "live":
+        raise ValueError(
+            "Flight release can only be signed once the aircraft is detected LIVE on stand "
+            "in the sim (tracker active at the departure gate)."
+        )
+    if not _aircraft_on_stand(base):
+        raise ValueError(
+            "Flight release can only be signed while the aircraft is on stand - it has "
+            "already left the gate or is not parked yet."
         )
     conn.execute(
         "UPDATE flight SET released_at_utc = ?, released_by = ?, release_signature = ?, "

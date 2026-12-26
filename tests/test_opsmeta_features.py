@@ -29,6 +29,21 @@ def file_flight(client: TestClient, **overrides) -> dict:
     return response.json()["flight"]
 
 
+def mark_live_on_stand(fid: int, at: str = AT) -> None:
+    """Tracker sees this flight loaded in the sim on stand: LIVE at the departure gate."""
+    with session() as conn:
+        conn.execute(
+            "UPDATE flight SET track_status = 'scheduled', track_source = 'elevatex', "
+            "track_updated_at = ?, position_json = ? WHERE id = ?",
+            (
+                at,
+                json.dumps({"lat": 47.4647, "lon": 8.5492, "alt_ft": 1417, "gs_kt": 0, "on_ground": 1}),
+                fid,
+            ),
+        )
+        conn.commit()
+
+
 def _fake_ofp_payload():
     """Minimal SimBrief OFP JSON with a navlog: LSZH -> KJFK, TOD at 3/4 of the route."""
     fixes = [
@@ -139,6 +154,7 @@ def test_ground_time_override_drives_the_chain_and_never_voids_the_release():
         assert a["turn_min"] is None and a["arrival_briefing"]["turnaround"]["min_turn"] == 55
 
         # Sign A's release; a ground-time change is an ops setting and must not void it.
+        mark_live_on_stand(a["id"])
         signed = client.post(f"/api/flights/{a['id']}/release?at={AT}",
                              json={"signature": "Test Pilot", "signature_image": SIG_PNG})
         assert signed.status_code == 200, signed.text
@@ -235,6 +251,7 @@ def test_only_the_pilot_flying_a_flight_can_change_it(monkeypatch):
                             lambda conn: {"id": "owner-uid", "display_name": "Owner Pilot"})
         assert client.patch(f"/api/flights/{fid}", json={"dep_gate": "B12"}).status_code == 200
         assert client.patch(f"/api/flights/{fid}", json={"turn_min": 75}).status_code == 200
+        mark_live_on_stand(fid)
         signed = client.post(f"/api/flights/{fid}/release",
                              json={"signature": "Owner Pilot", "signature_image": SIG_PNG})
         assert signed.status_code == 200, signed.text
@@ -287,6 +304,7 @@ def test_ofp_plan_is_stored_fetched_and_preserved_on_edit(monkeypatch):
         # Release-material comparison ignores the Dispatch-only keys: signing then re-fetching
         # the plan does not void the release.
         assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        mark_live_on_stand(f["id"])
         signed = client.post(f"/api/flights/{f['id']}/release?at={AT}",
                              json={"signature": "Test Pilot", "signature_image": SIG_PNG})
         assert signed.status_code == 200 and signed.json()["flight"]["released"] is True
@@ -307,6 +325,7 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         # A has not flown yet: B stays as filed at 05:50Z and ON TIME.
         assert b["etd_utc"] == "2027-06-15T05:50:00Z"
         assert b["coordinated"] is False
+        mark_live_on_stand(a["id"])
         signed = client.post(f"/api/flights/{a['id']}/release?at={AT}",
                              json={"signature": "Test Pilot", "signature_image": SIG_PNG})
         assert signed.status_code == 200 and signed.json()["flight"]["released"] is True
@@ -354,7 +373,9 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         with session() as conn:
             cancelled_row = row(conn, "SELECT * FROM flight WHERE id = ?", (a["id"],))
             assert cancelled_row["actual_off_utc"] is None
-            assert cancelled_row["track_status"] is None
+            # The pre-cancel on-stand state remains, but the airborne state was not applied.
+            assert cancelled_row["track_status"] in (None, "scheduled")
+            assert cancelled_row["actual_out_utc"] is None
 
         # A cancelled flight cannot be released...
         blocked = client.post(f"/api/flights/{a['id']}/release?at={AT}",
@@ -370,8 +391,10 @@ def test_soft_cancel_skips_chain_locks_tracking_and_keeps_release(monkeypatch):
         flights = {f["flight_number"]: f for f in client.get(
             "/api/flights?at=2027-06-15T04:40:00Z&track=false").json()["flights"]}
         assert flights["LX1022"]["status"] == "cancelled"
-        assert flights["LX1023"]["etd_utc"] == "2027-06-15T06:40:00Z"
-        assert flights["LX1023"]["recalc_note"]
+        # The stray airborne state landed on LX1024 as off-blocks/taxi only (not airborne
+        # with a take-off time), so it never re-times the next flight LX1023.
+        assert flights["LX1023"]["etd_utc"] == flights["LX1023"]["filed_etd_utc"] == "2027-06-15T05:50:00Z"
+        assert flights["LX1023"]["recalc_note"] is None
 
 def test_aircraft_departure_rule_validates_origin_chain():
     with TestClient(app) as client:

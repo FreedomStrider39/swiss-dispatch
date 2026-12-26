@@ -245,6 +245,75 @@ class ElevateXTracker(Tracker):
             await self._client.aclose()
             self._client = None
 
+    async def detect_live(
+        self, conn: sqlite3.Connection, now: datetime
+    ) -> dict | None:
+        """The pilot's current sim flight from the live feed, even if not filed yet.
+
+        Used by the filing form to offer "Live flight detected - autofill?". The ElevateX
+        user ID identifies the pilot; nothing is applied to any flight here.
+        """
+        user_id = runtime_settings.elevatex_user_id(conn)
+        if not user_id:
+            return None
+        headers = {"Accept": "application/json"}
+        api_key = runtime_settings.elevatex_api_key(conn)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            response = await self._http().get(
+                runtime_settings.elevatex_url(conn), headers=headers
+            )
+        except httpx.HTTPError:
+            return None
+        if response.status_code >= 400:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        best = None
+        best_key = None
+        for item in _items(payload):
+            if not _matches_user(item, user_id):
+                continue
+            if item.get("completed") or item.get("cancelled"):
+                continue
+            origin = item.get("origin") if isinstance(item.get("origin"), dict) else {}
+            dest = item.get("destination") if isinstance(item.get("destination"), dict) else {}
+            o_icao = str(origin.get("icao") or "").strip().upper()
+            d_icao = str(dest.get("icao") or "").strip().upper()
+            aircraft_obj = item.get("aircraft") if isinstance(item.get("aircraft"), dict) else {}
+            reg = str(
+                item.get("aircraftRegistration") or aircraft_obj.get("registration") or ""
+            ).strip().upper()
+            cs = str(item.get("callsign") or "").strip().upper()
+            fn = str(item.get("flightNumber") or "").strip().upper()
+            if not (o_icao and d_icao and (fn or cs or reg)):
+                continue
+            out = _parse_time(item.get("aobt") or item.get("offBlocks"))
+            off = _parse_time(item.get("atot"))
+            on = _parse_time(item.get("aldt"))
+            inb = _parse_time(item.get("aibt") or item.get("onBlocks"))
+            status = _derive_status(item, out, off, on, inb)
+            updated = _parse_time(item.get("updatedAt")) or ""
+            key = (0 if (off or out) else 1, updated)
+            if best_key is not None and key <= best_key:
+                continue
+            best_key = key
+            best = {
+                "source": "elevatex",
+                "reg": reg,
+                "callsign": cs,
+                "flight_number": fn or cs or reg,
+                "origin": o_icao,
+                "dest": d_icao,
+                "status": status,
+                "airborne": bool(off) or status == "airborne",
+                "observed_at": updated or iso(now),
+            }
+        return best
+
     async def get_states(
         self, conn: sqlite3.Connection, aircraft: dict, now: datetime
     ) -> list[TrackState]:

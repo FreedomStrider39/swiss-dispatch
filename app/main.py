@@ -37,7 +37,13 @@ from .services import zurich_board as zurich_board_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
 from .tracking import gsx as gsx_service
 from .tracking.base import TrackerError, reset_trackers
-from .tracking.service import apply_gsx_in_block, poll_tracker, reset_tracker_health, tracker_health
+from .tracking.service import (
+    apply_gsx_in_block,
+    detect_live_flight,
+    poll_tracker,
+    reset_tracker_health,
+    tracker_health,
+)
 from .version import app_version
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -151,6 +157,7 @@ class FlightPatch(BaseModel):
     simbrief_params: dict | None = None
     dep_gate: str | None = None
     arr_gate: str | None = None
+    delay_reason: str | None = None
     # Per-flight minimum turnaround override in minutes (1 .. 10080 = 7 days); null clears it.
     turn_min: int | None = None
     full_stop: bool | None = None
@@ -158,6 +165,8 @@ class FlightPatch(BaseModel):
     # Soft cancel: the flight stays on file (shown in red) but leaves the aircraft's chain.
     cancelled: bool | None = None
     early_turnaround: bool | None = None
+    # Pilot-selected reason for a delayed/late flight (shown in the UI and phone notifications).
+    delay_reason: str | None = None
 
 
 class SettingsPatch(BaseModel):
@@ -859,6 +868,18 @@ async def mobile_pair_reset() -> dict:
 async def mobile_test_push() -> dict:
     """Send a test Web Push notification to every paired phone."""
     return await mobile_service.send_test_push()
+
+
+@app.get("/api/tracker/live-detect")
+async def tracker_live_detect(at: str | None = None) -> dict:
+    """Detect the pilot's current sim flight from the live tracker for filing autofill."""
+    clock = _clock(at)
+    try:
+        with session() as conn:
+            detected = await detect_live_flight(conn, clock)
+    except Exception:  # noqa: BLE001 - detection must never break the filing form
+        detected = None
+    return {"detected": bool(detected), "flight": detected}
 
 
 @app.get("/api/flights")

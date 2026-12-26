@@ -40,6 +40,21 @@ def file_flight(client: TestClient, **overrides) -> dict:
     return response.json()["flight"]
 
 
+def mark_live_on_stand(fid: int, at: str = AT) -> None:
+    """Tracker sees this flight loaded in the sim on stand: LIVE at the departure gate."""
+    with session() as conn:
+        conn.execute(
+            "UPDATE flight SET track_status = 'scheduled', track_source = 'elevatex', "
+            "track_updated_at = ?, position_json = ? WHERE id = ?",
+            (
+                at,
+                json.dumps({"lat": 47.4647, "lon": 8.5492, "alt_ft": 1417, "gs_kt": 0, "on_ground": 1}),
+                fid,
+            ),
+        )
+        conn.commit()
+
+
 def test_hardware_acceleration_is_permanently_on_and_not_a_setting():
     with TestClient(app) as client:
         settings = client.get("/api/settings").json()
@@ -170,9 +185,11 @@ def test_flight_only_shows_live_when_tracker_or_actuals_detect_it():
             "/api/flights?at=2027-06-15T05:00:00Z&track=false"
         ).json()["flights"]
         fl = next(x for x in mid if x["id"] == f["id"])
-        # Filed time has started but nothing is flying/detected: still scheduled, not LIVE.
+        # Filed time has started but nothing is flying/detected: still not LIVE (upcoming),
+        # and the passed departure time shows the growing delay (30 min -> DELAYED).
         assert fl["status"] == "upcoming"
-        assert fl["timing"]["code"] == "on_time"
+        assert fl["timing"]["code"] == "delayed" and fl["timing"]["basis"] == "overdue"
+        assert fl["timing"]["delay_min"] == 30
         # Same for another pilot's future flight (cloud-synced view).
         with session() as conn:
             conn.execute("UPDATE flight SET owner_id = ?, owner_name = ? WHERE id = ?",
@@ -849,6 +866,15 @@ def test_flight_release_signoff_void_on_amendment_and_completion():
                 json={"signature": "Etienne Pilot", "signature_image": bad_image},
             )
             assert rejected.status_code == 400
+
+        # Release signing requires the aircraft to be detected LIVE on stand in the sim.
+        blocked = client.post(
+            f"/api/flights/{fid}/release?at={AT}",
+            json={"signature": "Etienne Pilot", "signature_image": SIG_PNG},
+        )
+        assert blocked.status_code == 400
+        assert "detected LIVE on stand" in blocked.json()["detail"]
+        mark_live_on_stand(fid)
 
         # PIC signs the release (signature image stored; whitespace-normalized name, UTC time + event).
         signed_at = "2027-06-15T03:35:00Z"
@@ -1914,6 +1940,7 @@ def test_release_blocked_when_manual_flight_briefing_mismatches(monkeypatch):
     with TestClient(app) as client:
         client.patch("/api/settings", json={"simbrief_user": "123456", "pilot_name": "Test Pilot"})
         flight = file_flight(client)
+        mark_live_on_stand(flight["id"])
         release_body = {"signature": "Test Pilot", "signature_image": SIG_PNG}
 
         # Manual filing (no OFP filed directly): another carrier's same-number plan,
@@ -1958,6 +1985,7 @@ def test_release_blocked_when_manual_flight_briefing_mismatches(monkeypatch):
         # this flight's own OFP; a later unrelated SimBrief latest briefing cannot
         # block that release.
         direct = file_flight(client, flight_number="LX1022", aircraft="HB-IJN")
+        mark_live_on_stand(direct["id"])
         fetched = client.post(f"/api/flights/{direct['id']}/ofp-plan?at={AT}")
         assert fetched.status_code == 200, fetched.text
         assert fetched.json()["ofp_plan"]["fixes"][1]["id"] == "DEGES"
@@ -2341,6 +2369,63 @@ def test_elevatex_tracker_follows_dispatch_selected_flight_ignoring_sim_reg():
     assert pos["alt_ft"] == 32000
 
 
+def test_live_flight_detection_endpoint_for_filing_autofill(monkeypatch):
+    from app.tracking import elevatex
+    from app.tracking import service as tracking_service
+
+    payload = [{
+        "id": "live-1", "userId": "user-123",
+        "user": {"userId": "user-123", "username": "SierraEcho_"},
+        "aircraftRegistration": "HB-IHC", "callsign": "EDW215P", "flightNumber": "WK215",
+        "origin": {"icao": "GCTS"}, "destination": {"icao": "LSZH"},
+        "aobt": "2026-12-26T19:15:13Z", "atot": "2026-12-26T19:28:07Z",
+        "updatedAt": "2026-12-26T22:19:52Z", "completed": False, "cancelled": False,
+    }, {
+        # Another pilot flying a Dispatch-fleet registration must never be detected as mine.
+        "id": "other", "userId": "user-999",
+        "user": {"userId": "user-999", "username": "someone_else"},
+        "aircraftRegistration": "HB-IJL", "callsign": "SWR1022", "flightNumber": "LX1022",
+        "origin": {"icao": "LSZH"}, "destination": {"icao": "EDDB"},
+        "updatedAt": "2026-12-26T22:19:52Z", "completed": False, "cancelled": False,
+    }]
+
+    class _Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return payload
+
+    class _Client:
+        is_closed = False
+
+        async def get(self, url, headers=None):
+            return _Resp()
+
+        async def aclose(self):
+            return None
+
+    tracker = elevatex.ElevateXTracker()
+    tracker._client = _Client()
+    monkeypatch.setattr(tracking_service, "get_tracker", lambda name="elevatex": tracker)
+    with TestClient(app) as client:
+        with session() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('elevatex_user_id', ?)",
+                ("SierraEcho_",),
+            )
+            conn.commit()
+        res = client.get("/api/tracker/live-detect?at=2026-12-26T22:20:00Z")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["detected"] is True
+        det = body["flight"]
+        assert det["source"] == "elevatex"
+        assert det["reg"] == "HB-IHC" and det["flight_number"] == "WK215"
+        assert det["callsign"] == "EDW215P" and det["origin"] == "GCTS" and det["dest"] == "LSZH"
+        assert det["airborne"] is True and det["status"] == "airborne"
+
+
 def test_incremental_aircraft_pull_never_prunes_aircraft_or_flights():
     from app.services import cloud as cloud_service
 
@@ -2635,6 +2720,93 @@ def test_delayed_turnaround_floor_never_overrides_actual_or_live_arrival():
     assert pending["basis"] == "turnaround"
 
 
+def test_flight_detected_on_stand_is_live_and_release_only_on_stand():
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        f = file_flight(client)
+        fid = f["id"]
+        body = {"signature": "Test Pilot", "signature_image": SIG_PNG}
+        # Not loaded in the sim yet: scheduled only, release refused.
+        up = client.get(f"/api/flights/{fid}?at={AT}&track=false").json()
+        assert up["status"] == "upcoming" and up["released"] is False
+        early = client.post(f"/api/flights/{fid}/release?at={AT}", json=body)
+        assert early.status_code == 400
+        assert "detected LIVE on stand" in early.json()["detail"]
+        # Tracker sees the parked aircraft in the sim (predeparture state): LIVE immediately.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="scheduled",
+                lat=47.4647, lon=8.5492, alt_ft=1417, ground_speed_kt=0, on_ground=True,
+                source="elevatex",
+            ), parse_iso("2027-06-15T03:10:00Z"))
+        live = client.get(f"/api/flights/{fid}?at={AT}&track=false").json()
+        assert live["status"] == "live" and live["track"]["status"] == "scheduled"
+        signed = client.post(f"/api/flights/{fid}/release?at={AT}", json=body)
+        assert signed.status_code == 200, signed.text
+        assert signed.json()["flight"]["released"] is True
+        # Once pushback/taxi starts the release can no longer be signed.
+        assert client.delete(f"/api/flights/{fid}/release?at={AT}").status_code == 200
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="taxi",
+                out_utc="2027-06-15T04:35:00Z", lat=47.4647, lon=8.5492, alt_ft=1417,
+                ground_speed_kt=15, on_ground=True, source="elevatex",
+            ), parse_iso("2027-06-15T04:36:00Z"))
+        offstand = client.post(
+            f"/api/flights/{fid}/release?at=2027-06-15T04:36:00Z", json=body
+        )
+        assert offstand.status_code == 400
+        assert "on stand" in offstand.json()["detail"]
+
+
+def test_delay_reason_saved_without_voiding_release_and_used_in_phone_notifications():
+    from app.services import mobile as mobile_service
+
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        f = file_flight(client)
+        fid = f["id"]
+        mark_live_on_stand(fid)
+        signed = client.post(
+            f"/api/flights/{fid}/release?at={AT}",
+            json={"signature": "Test Pilot", "signature_image": SIG_PNG},
+        )
+        assert signed.status_code == 200, signed.text
+        saved = client.patch(
+            f"/api/flights/{fid}?at={AT}", json={"delay_reason": "  Late inbound aircraft "}
+        )
+        assert saved.status_code == 200, saved.text
+        body = saved.json()
+        assert body["release_voided"] is False
+        assert body["flight"]["released"] is True
+        assert body["flight"]["delay_reason"] == "Late inbound aircraft"
+
+        # The phone snapshot carries the reason and the delay alert says "due to ...".
+        now_ms = parse_iso("2027-06-15T04:50:00Z").timestamp() * 1000
+        snap = mobile_service.mobile_flight(body["flight"], now_ms)
+        assert snap["delay_reason"] == "Late inbound aircraft"
+        delayed = {
+            **snap, "status": "upcoming",
+            "timing": {"code": "delayed", "label": "DELAYED", "delay_min": 20, "basis": "overdue"},
+            "track": {"status": "scheduled", "position": {}},
+            "gates": {"departure": "A48", "arrival": None},
+        }
+        _key, payload = mobile_service._event_for_flight(
+            delayed, now_ms, {f"{snap['id']}:gate_seen:departure": "A48"}
+        )
+        assert payload["kind"] == "delay"
+        assert "due to Late inbound aircraft." in payload["body"]
+
+        # Clearing the reason removes it (still ops-only: no release void).
+        cleared = client.patch(
+            f"/api/flights/{fid}?at={AT}", json={"delay_reason": ""}
+        ).json()
+        assert cleared["release_voided"] is False
+        assert cleared["flight"]["delay_reason"] is None
+
+
 def test_palma_turnaround_and_thirty_minute_delay_light():
     with TestClient(app) as client:
         # Palma (LEPA) is an outstation: A220 light = 35' base + 10' = 45' turn.
@@ -2696,9 +2868,12 @@ def test_palma_turnaround_and_thirty_minute_delay_light():
         assert b_now["timing"]["code"] == "delayed" and b_now["timing"]["label"] == "DELAYED"
         assert b_now["timing"]["delay_min"] == 30 and b_now["timing"]["basis"] == "turnaround"
 
-        # Different aircraft: still filed at 12:25 LT, unchanged and on time.
+        # Different aircraft: still filed at 12:25 LT and unchanged. It has not been detected
+        # live and its 08:00Z departure has passed at 10:15Z -> schedule timing is overdue
+        # LATE; status stays upcoming and its ETD is not touched.
         assert o_now["etd_utc"] == "2027-06-15T08:00:00Z" and o_now["coordinated"] is False
-        assert o_now["turn"] is None and o_now["timing"]["code"] == "on_time"
+        assert o_now["turn"] is None and o_now["status"] == "upcoming"
+        assert o_now["timing"]["code"] == "late" and o_now["timing"]["basis"] == "overdue"
 
 
 def test_palma_medium_turnaround_and_late_threshold():
@@ -2866,7 +3041,8 @@ def test_projected_actuals_timing_matches_next_turnaround():
         assert b_now["turn"]["propagation_margin_min"] == 5
         assert b_now["timing"]["code"] == "late" and b_now["timing"]["delay_min"] == 65
 
-    # Off-blocks 30' late (05:00Z): projected in-block = 05:00 + 70' = 06:10Z.
+    # Off-blocks 30' late (05:00Z) but still taxiing: the next flight is NOT delayed yet.
+    # Only an airborne (or landed) previous flight with a reliable ETA re-times the chain.
     with TestClient(app) as client:
         clear(client)
         a, b = setup(client)
@@ -2887,9 +3063,12 @@ def test_projected_actuals_timing_matches_next_turnaround():
         a_now, b_now = out[a["id"]], out[b["id"]]
         assert a_now["timing"]["basis"] == "actual_out"
         assert a_now["timing"]["delay_min"] == 30 and a_now["timing"]["code"] == "delayed"
-        assert b_now["etd_utc"] == "2027-06-15T07:10:00Z"
-        assert b_now["turn"]["shift_min"] == 65
-        assert b_now["turn"]["propagation_margin_min"] == 5
+        # B stays exactly as filed, with the turnaround pending until A is airborne.
+        assert b_now["etd_utc"] == b_now["filed_etd_utc"] == "2027-06-15T06:05:00Z"
+        assert b_now["coordinated"] is False and b_now["turn"] is None
+        assert b_now["turn_pending_from"] == "LX1022"
+        assert b_now["recalc_note"] is None
+        assert b_now["timing"]["code"] == "on_time" and b_now["timing"]["delay_min"] == 0
 
 
 def test_live_position_updates_inflight_timing_and_next_flight_chain():
@@ -3198,6 +3377,7 @@ def test_flight_gates_are_manual_only():
         assert saved2.json()["release_voided"] is False
 
         # Gates are not release material: signing first, then changing a gate keeps the signature.
+        mark_live_on_stand(first["id"])
         signed = client.post(
             f"/api/flights/{first['id']}/release?at={AT}",
             json={"signature": "Test Pilot", "signature_image": SIG_PNG},
@@ -3432,6 +3612,7 @@ def test_confirmed_fast_turnaround_override_is_authorized_and_stays_at_filed_tim
 def test_turnaround_or_full_stop_choice_persists_without_voiding_release():
     with TestClient(app) as client:
         flight = file_flight(client)
+        mark_live_on_stand(flight["id"])
         # Sign a release so we can verify this planning choice is ops-only.
         signed = client.post(
             f"/api/flights/{flight['id']}/release?at={AT}",

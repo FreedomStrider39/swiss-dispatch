@@ -553,8 +553,8 @@ def test_mobile_extra_notification_kinds():
         "free rebookings will be available."
     )
 
-    # GSX boarding / pushback before off-blocks.
-    pre = mobile.mobile_flight(_flight(status="upcoming", track={"status": "scheduled", "position": {}}, ofp_plan=None), now)
+    # GSX boarding / pushback before off-blocks: only for the LIVE flight (detected on stand).
+    pre = mobile.mobile_flight(_flight(status="live", track={"status": "scheduled", "position": {}}, ofp_plan=None), now)
     ev4 = mobile._event_for_flight(pre, now, dict(base_seen), gsx={"available": True, "phase": "Boarding", "airport": {"icao": "LSZH"}})
     assert ev4 is not None and ev4[1]["kind"] == "boarding" and ev4[1]["title"] == "Boarding started"
     assert ev4[1]["body"].startswith("Flight LX123 from ZRH to GVA")
@@ -801,7 +801,8 @@ def test_gsx_boarding_only_notifies_the_active_flight_not_every_upcoming_one():
     live = upcoming(31, "LX647", "2026-12-26T08:45:00Z")
     live["status"] = "live"
     assert mobile._gsx_target_flight_id([live, *snaps], gsx, "u1", now) == 31
-    # Android receives the same scope: only one boarding notification is generated.
+    # Android receives the same scope: upcoming flights (not detected in the sim) never get
+    # GSX boarding notifications - only the LIVE flight does.
     from app.db import session
 
     opts = {"departure": [], "tod10": [], "delay": [], "aircraft": [], "digest": [], "idle": []}
@@ -811,10 +812,47 @@ def test_gsx_boarding_only_notifies_the_active_flight_not_every_upcoming_one():
         due, _ = mobile.due_notifications(conn, snaps, now, "u1", gsx=gsx, options=opts)
         conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
         conn.commit()
-    boarding = [p for _, p in due if p.get("kind") == "boarding"]
+    assert [p for _, p in due if p.get("kind") == "boarding"] == []
+
+    # With the aircraft detected live at the gate (own flight), boarding alerts only it.
+    live_snap = mobile.mobile_flight(
+        _flight(
+            id=31, flight_number="LX647", status="live", etd_utc="2026-12-26T08:45:00Z",
+            gates={"departure": "A48", "arrival": None},
+            track={"status": "scheduled", "position": {}}, ofp_plan=None,
+            pilot={"id": "u1", "name": "Pilot"},
+        ),
+        now,
+    )
+    gsx_live = {"available": True, "phase": "Boarding", "airport": {"icao": "LSZH"}, "gate": "A48"}
+    import json
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (mobile.NOTIFIED_KEY, json.dumps({"31:gate_seen:departure": "A48"})),
+        )
+        conn.commit()
+        due_live, _ = mobile.due_notifications(
+            conn, [live_snap, *snaps_gate], now, "u1", gsx=gsx_live, options=opts
+        )
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    boarding = [p for _, p in due_live if p.get("kind") == "boarding"]
     assert len(boarding) == 1, boarding
-    assert boarding[0]["flight_id"] == 12
+    assert boarding[0]["flight_id"] == 31
     assert boarding[0]["title"] == "Boarding started"
+    # A GSX boarding phase at a different gate must not alert that live flight either.
+    gsx_other_gate = {**gsx_live, "gate": "B12"}
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+        due_gate, _ = mobile.due_notifications(
+            conn, [live_snap], now, "u1", gsx=gsx_other_gate, options=opts
+        )
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    assert [p for _, p in due_gate if p.get("kind") == "boarding"] == []
 
 
 def test_mobile_pairing_qr_endpoint():
@@ -955,6 +993,57 @@ def test_mobile_tod_and_approach_custom_thresholds():
     now_app = now + 19 * 60_000
     ev_app = mobile._event_for_flight(snap_app, now_app, seen_app)
     assert ev_app is None or ev_app[1]["kind"] != "approach"
+
+
+def test_mobile_rotation_alert_only_when_previous_flight_airborne():
+    now = _ts("2026-12-21T10:20:00Z")
+
+    def pair(prev_track_status):
+        prev = _flight(
+            id=8, flight_number="LX2819", status="live",
+            etd_utc="2026-12-21T09:40:00Z", eta_utc="2026-12-21T10:50:00Z",
+            timing={"code": "delayed", "label": "DELAYED", "delay_min": 35},
+            track={"status": prev_track_status, "position": {}},
+            ofp_plan=None, pilot={"id": "pilot-a", "name": "Alice"},
+        )
+        prev["aircraft"] = {"reg": "HB-JLQ", "type_icao": "A320"}
+        nxt = _flight(
+            id=9, flight_number="LX2820", status="upcoming",
+            etd_utc="2026-12-21T12:00:00Z", eta_utc="2026-12-21T13:00:00Z",
+            timing={"code": "on_time", "label": "ON TIME", "delay_min": 0},
+            track={"status": "scheduled", "position": {}}, ofp_plan=None,
+            pilot={"id": "pilot-b", "name": "Bob"},
+        )
+        nxt["aircraft"] = {"reg": "HB-JLQ", "type_icao": "A320"}
+        snap_prev = {**mobile.mobile_flight(prev, now), "status": "live"}
+        snap_prev["track"]["status"] = prev_track_status
+        snap_prev["timing"] = {"code": "delayed", "label": "DELAYED", "delay_min": 35}
+        return snap_prev, mobile.mobile_flight(nxt, now)
+
+    opts = {"aircraft": [15], "departure": [], "delay": [999], "digest": []}
+    from app.db import session
+
+    for status in ("scheduled", "boarding", "taxi"):
+        snap_prev, snap_nxt = pair(status)
+        with session() as conn:
+            mobile._save_json(conn, mobile.NOTIFIED_KEY, {f"{snap_nxt['id']}:gate_seen:departure": "A48"})
+            conn.commit()
+            due, _ = mobile.due_notifications(
+                conn, [snap_prev, snap_nxt], now, "pilot-b", options=opts
+            )
+            conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+            conn.commit()
+        assert not [p for _, p in due if p.get("kind") == "aircraft"], status
+    snap_prev, snap_nxt = pair("airborne")
+    with session() as conn:
+        mobile._save_json(conn, mobile.NOTIFIED_KEY, {f"{snap_nxt['id']}:gate_seen:departure": "A48"})
+        conn.commit()
+        due_air, _ = mobile.due_notifications(
+            conn, [snap_prev, snap_nxt], now, "pilot-b", options=opts
+        )
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    assert [p for _, p in due_air if p.get("kind") == "aircraft"]
 
 
 def test_mobile_aircraft_rotation_delay_notifies_other_pilot():

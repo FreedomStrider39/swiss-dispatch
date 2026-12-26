@@ -701,7 +701,7 @@ function setTab(tab, { push = true } = {}) {
     refreshLiveMapAfterFlights();
     if (!state.newsLoading && Date.now() - (state.newsLastFetch || 0) > 60000) loadNews();
   }
-  if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); }
+  if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); checkLiveFlightAutofill(); }
   if (tab === 'rotation') { renderChain(); renderWatch(); }
   if (tab === 'myflight') renderMyFlightPage();
   if (tab === 'recap') {
@@ -1997,6 +1997,67 @@ function resetForm(prefill = null) {
   applyAircraftSimBriefInfo({ force: true });
   updateEtdHint();
   updateFormMode();
+}
+
+// Live-flight detection for the filing form: if the tracker sees the pilot's sim flight
+// (ElevateX/Volanta account) even before it is filed, offer to autofill the form.
+function applyLiveDetectionAutofill() {
+  const det = state.liveDetected;
+  const form = $('#flight-form');
+  if (!det || !form || state.editingId) return;
+  const f = form.elements;
+  const reg = String(det.reg || '').trim().toUpperCase();
+  const fleet = allFleetAircraft();
+  const acMatch = fleet.find((a) => String(a.reg || '').toUpperCase() === reg);
+  if (acMatch) {
+    refreshFleetSelects();
+    setSelectValue(f.aircraft, acMatch.reg);
+  }
+  const fn = String(det.flight_number || '').trim().toUpperCase();
+  if (fn && f.flight_number) f.flight_number.value = fn;
+  if (f.callsign) {
+    f.callsign.value = String(det.callsign || fn || '').trim().toUpperCase();
+    f.callsign.dataset.autoCallsign = '0';
+  }
+  if (det.origin) {
+    setAirportPicker('origin', det.origin, airportByIcao(det.origin) || { icao: det.origin, name: '' }, { desiredRunway: '' });
+  }
+  if (det.dest) {
+    setAirportPicker('dest', det.dest, airportByIcao(det.dest) || { icao: det.dest, name: '' }, { desiredRunway: '' });
+  }
+  try { updateTypeField(); applyAircraftSimBriefInfo({ force: false }); updateEtdHint(); } catch { /* ignore */ }
+  $('#live-detect-banner')?.classList.add('hidden');
+  toast(`Autofilled from live flight ${fn || det.callsign || ''} (${det.origin} → ${det.dest})`, 'ok');
+  try { $('#f-flight-number')?.focus(); } catch { /* ignore */ }
+}
+
+async function checkLiveFlightAutofill() {
+  const panel = $('#live-detect-banner');
+  if (!panel) return;
+  panel.classList.add('hidden');
+  if (state.editingId || state.liveDetectBusy) return;
+  state.liveDetectBusy = true;
+  try {
+    const res = await api('/api/tracker/live-detect', { timeout: 12000 });
+    const det = res?.flight;
+    if (!res?.detected || !det || !det.origin || !det.dest) { state.liveDetected = null; return; }
+    state.liveDetected = det;
+    const key = `${det.source}:${det.reg}:${det.flight_number}:${det.origin}:${det.dest}:${det.status}`;
+    state.liveDetectKey = key;
+    if (state.liveDetectDismissedKey === key || state.editingId) return;
+    panel.innerHTML = `<div class="live-detect-row">
+      <div class="live-detect-text"><b>Live flight detected</b>
+      <span class="muted small">${esc(det.flight_number || det.callsign || '')} · ${esc(det.reg || 'N/A')} · ${esc(det.origin)} → ${esc(det.dest)}${det.status ? ` · ${esc(det.status)}` : ''}</span></div>
+      <div class="live-detect-actions">
+        <button type="button" class="btn small primary" data-live-autofill>Autofill flight plan</button>
+        <button type="button" class="btn small ghost" data-live-dismiss>No, fill manually</button>
+      </div></div>`;
+    panel.classList.remove('hidden');
+  } catch (e) {
+    state.liveDetected = null;
+  } finally {
+    state.liveDetectBusy = false;
+  }
 }
 
 function fillForm(flight) {
@@ -4863,13 +4924,29 @@ function releaseDue(f) {
   return Date.now() >= ms;
 }
 
-// The flight release window only opens once the flight itself is active (LIVE /
-// boarding / ground ops / underway via tracker, GSX or actuals). A scheduled flight
-// days or hours before boarding never shows the release popup or signing button.
+// The release is signed at the gate: the aircraft must be detected LIVE in the sim
+// AND still on stand (predeparture tracker state, not taxi/airborne/landed).
+function aircraftOnStandLive(f) {
+  if (effectiveFlightStatus(f) !== 'live') return false;
+  const t = f?.track || {};
+  const ts = String(t.status || '').toLowerCase();
+  if (['taxi', 'airborne', 'landed', 'in_block'].includes(ts)) return false;
+  if (t.off_utc || t.on_utc || t.in_utc) return false;
+  const pos = t.position || {};
+  const og = pos.on_ground;
+  if (og === false || og === 0 || og === '0' || og === 'false') return false;
+  const gs = Number(pos.gs_kt);
+  if (Number.isFinite(gs) && gs > 50) return false;
+  return true;
+}
+
+// The flight release window only opens once the aircraft is detected LIVE on stand
+// (tracker sees the flight loaded in the sim at the gate, before pushback). Upcoming
+// flights and flights that already pushed back never show the signing button.
 function releaseWindowAllowed(f) {
   if (!f || f.status === 'cancelled') return false;
   if (f.status === 'completed') return Boolean(f.released); // view signed release after landing
-  return effectiveFlightStatus(f) === 'live';
+  return aircraftOnStandLive(f);
 }
 
 function dropChev() {
@@ -6420,6 +6497,7 @@ async function loadGsxStatus() {
     state.gsx = data;
     syncGateFromGsx().catch(() => {});
     maybeAutoOpenReleaseOnGsx();
+    maybeWarnPushbackWithoutRelease();
     if (sig !== state.gsxSig) {
       state.gsxSig = sig;
       refreshGsxSlot();
@@ -6462,6 +6540,26 @@ function maybeAutoOpenReleaseOnGsx() {
   if (state.gsxReleasePrompted === token) return;
   state.gsxReleasePrompted = token;
   showReviewModal(f.id, 'release');
+}
+
+// GSX pushback/taxi started for an own live flight that still has no signed release:
+// warn the pilot (the release must be signed at the gate before pushback).
+function maybeWarnPushbackWithoutRelease() {
+  const g = state.gsx;
+  const kind = typeof gsxPhaseKind === 'function' ? gsxPhaseKind() : '';
+  if (!g || !g.available || g.running === false || !['pushback', 'taxi'].includes(kind)) return;
+  const ap = String(g.airport?.icao || '').trim().toUpperCase();
+  const candidates = myFlightsList()
+    .map(withEffectiveStatus)
+    .filter((f) => f && f.status === 'live' && isMyFlight(f) && !f.released
+      && (!ap || String(f.origin?.icao || '').trim().toUpperCase() === ap));
+  if (!candidates.length) return;
+  candidates.sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
+  const f = candidates[0];
+  const token = `${f.id}:${kind}`;
+  if (state.gsxPushbackWarned === token) return;
+  state.gsxPushbackWarned = token;
+  toast(`Release not signed - ${f.flight_number} has started ${kind === 'pushback' ? 'pushback' : 'taxi'} without a signed flight release. The release must be signed on stand before pushback.`, 'error');
 }
 
 function renderEvents(f) {
@@ -8704,6 +8802,47 @@ function renderTimelineCard(f, forecast) {
 
 /* ---------- release card + OFP links (used on the My flight page) ---------- */
 
+const DELAY_REASON_OPTIONS = [
+  'Late inbound aircraft',
+  'Air traffic control',
+  'Weather',
+  'Technical',
+  'Ground handling',
+  'Crew',
+  'Airport congestion',
+  'Security',
+  'De-icing',
+  'Other',
+];
+
+function renderDelayReasonCard(f) {
+  if (!f || f.status === 'completed' || f.status === 'cancelled') return '';
+  const timing = f.timing || {};
+  const code = String(timing.code || '');
+  const isDelayed = code === 'delayed' || code === 'late';
+  const current = String(f.delay_reason || '').trim();
+  const options = [...DELAY_REASON_OPTIONS];
+  if (current && !options.includes(current)) options.push(current);
+  const delay = Number(timing.delay_min || 0);
+  const badge = isDelayed
+    ? `${String(timing.label || code).toUpperCase()}${delay > 0 ? ` +${delay}'` : ''}`
+    : 'Not delayed';
+  return `
+    <section class="fcard delay-reason-card" data-card="delay-reason">
+      <header class="fcard-head">
+        <h4>Delay reason</h4>
+        <span class="fcard-meta">${esc(badge)}</span>
+      </header>
+      <div class="delay-reason-row">
+        <label class="delay-reason-label" for="mf-delay-reason">Shown on the flight and in phone delay / late alerts</label>
+        <select id="mf-delay-reason" data-delay-reason="${f.id}" aria-label="Delay reason">
+          <option value="">Not specified</option>
+          ${options.map((o) => `<option value="${esc(o)}"${o === current ? ' selected' : ''}>${esc(o)}</option>`).join('')}
+        </select>
+      </div>
+    </section>`;
+}
+
 function renderReleaseCard(f) {
   const oTz = f.origin.tz || 'UTC';
   const releaseDueNow = !f.released && releaseDue(f) && f.status !== 'completed' && f.status !== 'cancelled';
@@ -8736,10 +8875,10 @@ function renderReleaseCard(f) {
     releaseBody = `<p class="release-text muted small">No flight release was signed for this flight.</p>`;
   } else if (!releaseWindowAllowed(f)) {
     releaseTag = '<span class="badge dim">PENDING</span>';
-    releaseMeta = 'Opens when the flight is live or boarding';
+    releaseMeta = 'Opens when the aircraft is LIVE on stand';
     releaseBody = `
       <div class="release-box">
-        <p class="release-text muted small">The flight release opens once this flight is live or boarding (tracked by the tracker, GSX or actual movement). It cannot be opened while the flight is only scheduled.</p>
+        <p class="release-text muted small">The flight release opens once the aircraft is detected LIVE on stand in the sim (tracker active with this flight loaded at the departure gate). It cannot be signed before detection or after pushback.</p>
       </div>`;
   } else {
     releaseTag = releaseDueNow ? '<span class="badge red">RELEASE DUE</span>' : '<span class="badge dim">PENDING</span>';
@@ -9364,21 +9503,25 @@ function closeSimbriefTools() {
   }
 }
 
+// Refresh OFP: ask SimBrief for the OFP matching this flight. When it matches, the WHOLE
+// OFP is reloaded (route, navlog plan, briefing, PERF/weights, gates/NOTAM data) without
+// opening SimBrief; if SimBrief has no matching OFP the current one is left untouched.
 async function refreshOfpPerf(fid) {
   if (!fid || state.planFetch[fid]) return;
   state.planFetch[fid] = true;
   try {
-    const data = await api(`/api/flights/${fid}/ofp-plan`, { method: 'POST' });
+    const data = await api(`/api/flights/${fid}/import-simbrief`, { method: 'POST' });
     if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
     await loadFlights();
     const host = $('#myflight-page');
     if (host) host.dataset.rendered = '0';
     renderMyFlightPage();
-    toast(data.preserved
-      ? 'SimBrief OFP does not match this flight - kept the previous OFP'
-      : 'SimBrief performance refreshed', data.preserved ? undefined : 'ok');
+    if (data.release_voided) {
+      toast('SimBrief OFP reloaded - the route changed, release voided: review and sign again');
+    }
+    toast('SimBrief OFP refreshed - whole OFP reloaded (route, navlog, briefing & PERF)', 'ok');
   } catch (e) {
-    toast(e.message, 'error');
+    toast(`SimBrief OFP refresh failed (kept the current OFP): ${e.message}`, 'error');
   } finally {
     delete state.planFetch[fid];
   }
@@ -9472,6 +9615,7 @@ function renderMyFlightPage() {
       ${renderOfpBriefingCard(f)}
       ${renderTimelineCard(f, forecast)}
       ${renderGatesSection(f, true)}
+      ${renderDelayReasonCard(f)}
       ${renderReleaseCard(f)}
       <div class="watch-links">${renderOfpLinks(f)}</div>
       ${renderEvents(f)}`;
@@ -13213,6 +13357,15 @@ function bindEvents() {
       setTab('flightplan');
       return;
     }
+    if (ev.target.closest('[data-live-autofill]')) {
+      applyLiveDetectionAutofill();
+      return;
+    }
+    if (ev.target.closest('[data-live-dismiss]')) {
+      state.liveDetectDismissedKey = state.liveDetectKey || '1';
+      $('#live-detect-banner')?.classList.add('hidden');
+      return;
+    }
     const openRecap = ev.target.closest('[data-open-recap]');
     if (openRecap) {
       openFlightRecap(Number(openRecap.dataset.openRecap), state.activeTab);
@@ -13345,6 +13498,28 @@ function bindEvents() {
       const form = ev.target.closest('#ground-time-form');
       saveGroundTime(Number(form?.dataset.flightId || state.selectedId), null);
     }
+  });
+
+  // Delay reason selector (My flight): saved as an ops-only field, never voids the release.
+  document.addEventListener('change', async (ev) => {
+    const sel = ev.target.closest?.('[data-delay-reason]');
+    if (!sel) return;
+    const fid = Number(sel.dataset.delayReason || 0);
+    if (!fid) return;
+    const value = sel.value || '';
+    try {
+      await api(`/api/flights/${fid}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ delay_reason: value || null }),
+      });
+      await loadFlights();
+      toast(value ? `Delay reason saved: ${value}` : 'Delay reason cleared', 'ok');
+    } catch (e) {
+      toast(`Could not save delay reason: ${e.message}`, 'error');
+    }
+    const host = $('#myflight-page');
+    if (host) host.dataset.rendered = '0';
+    refreshMyFlightIfVisible();
   });
 
   // Any pointer/keyboard interaction inside My flight briefly pauses full-page

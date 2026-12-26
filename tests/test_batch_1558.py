@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1620" in html
+    assert "/static/style.css?v=1621" in html
     assert "var(--red)" not in seg
 
 
@@ -1230,9 +1230,29 @@ def test_release_window_only_opens_when_flight_is_live_and_briefing_must_match()
     simbrief_py = Path("app/services/simbrief.py").read_text(encoding="utf-8")
     # UI: the release sign/popup is gated on the flight actually being active.
     assert "function releaseWindowAllowed(f)" in js
-    assert "return effectiveFlightStatus(f) === 'live';" in js
+    assert "return aircraftOnStandLive(f);" in js
+    assert "if (effectiveFlightStatus(f) !== 'live') return false;" in js
     assert "The flight release opens once the flight is live or boarding." in js
-    assert "Opens when the flight is live or boarding" in js
+    assert "Opens when the aircraft is LIVE on stand" in js
+    assert "function aircraftOnStandLive(f)" in js
+    assert "renderDelayReasonCard(f)" in js
+    assert "data-delay-reason" in js
+    assert "Flight release can only be signed once the aircraft is detected LIVE on stand" in Path("app/services/flights.py").read_text(encoding="utf-8")
+    # Refresh OFP reloads the whole matching OFP (route + navlog + briefing/PERF) via the
+    # import endpoint; no need to open SimBrief.
+    refresh_seg = js.split("async function refreshOfpPerf(fid)")[1].split("function renderOfpBriefingCard")[0]
+    assert "/import-simbrief" in refresh_seg
+    # Live-flight detection banner on the flight plan page + pushback-without-release warning.
+    assert 'id="live-detect-banner"' in Path("app/static/index.html").read_text(encoding="utf-8")
+    assert "function checkLiveFlightAutofill()" in js and "function applyLiveDetectionAutofill()" in js
+    assert "/api/tracker/live-detect" in js
+    assert "function maybeWarnPushbackWithoutRelease()" in js
+    assert '@app.get("/api/tracker/live-detect")' in Path("app/main.py").read_text(encoding="utf-8")
+    # Phone alerts: GSX boarding only for the live flight; rotation alert only from an airborne previous leg.
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert 'if status == "live" and not off_utc and gsx and gsx.get("available"):' in mobile_py
+    assert "prev_live_airborne = (" in mobile_py
+    assert '"delay_reason": f.get("delay_reason")' in mobile_py
     assert "&& isMyFlight(f) && !f.released\n      && (typeof releaseWindowAllowed !== 'function' || releaseWindowAllowed(f)));" in js
     assert "f.status !== 'completed' && releaseWindowAllowed(f) ? `<button type=\"button\" class=\"btn primary\" data-release-from-ofp=" in js
     # Backend: manual flights (no directly filed OFP plan) need an exact-matching
@@ -1464,7 +1484,7 @@ def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():
     assert "const ofpItem = items.find((item) => item.code === 'OFP');" in seg
     assert "item.code === 'OFP' || item.atMs >= ofpItem.atMs" in seg
     # The next flight has no turnaround planned at all until the previous flight is live.
-    assert "if basis == \"planned\":\n        return None" in py_chain
+    assert "if basis not in PROPAGATION_BASES:\n        return None" in py_chain
     assert '"turn_pending_from": turn_pending_from' in py_flights
     assert "No turnaround planned yet for" in js and "turn_pending_from" in js
 
@@ -1481,7 +1501,8 @@ def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():
     # Backend override flag + no planned-ETA coordination before previous flight is live.
     assert "EARLY_TURN_KEY" in py_ops and "is_early_turn_override" in py_ops
     assert "is_early_turn_override(flight.get(\"simbrief_params_json\"))" in py_chain
-    assert "_basis != \"planned\"" in py_chain
+    assert "_basis in PROPAGATION_BASES" in py_chain
+    assert "PROPAGATION_BASES = frozenset({\"projected_live\", \"projected_on\", \"projected_off\", \"actual_in\", \"actual_on\"})" in py_chain
     assert "early_turnaround" in Path("app/main.py").read_text(encoding="utf-8")
     assert '"early_turnaround": opsmeta.is_early_turn_override(simbrief_params)' in py_flights
     # Timing fallback: turnaround delay stays ON TIME while previous has only planned basis.

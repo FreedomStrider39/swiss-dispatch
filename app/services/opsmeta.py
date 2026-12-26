@@ -19,8 +19,10 @@ CANCELLED_KEY = "_cancelled"
 FULL_STOP_KEY = "_full_stop"
 TURNAROUND_KEY = "_turnaround"
 EARLY_TURN_KEY = "_early_turn"
-SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY)
+DELAY_REASON_KEY = "_delay_reason"
+SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY, DELAY_REASON_KEY)
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
+MAX_DELAY_REASON_CHARS = 120
 
 
 def parse_params(raw) -> dict:
@@ -125,6 +127,25 @@ def params_with_turnaround_choice(params, *, full_stop: bool | None = None, turn
         out.pop(FULL_STOP_KEY, None)
     elif turnaround is False:
         out.pop(TURNAROUND_KEY, None)
+    return out
+
+
+def delay_reason_from_params(params) -> str | None:
+    """Pilot-selected reason shown on delayed/late flights and phone notifications."""
+    data = parse_params(params)
+    text = " ".join(str(data.get(DELAY_REASON_KEY) or "").split())
+    return text[:MAX_DELAY_REASON_CHARS] if text else None
+
+
+def params_with_delay_reason(params, reason) -> dict:
+    out = parse_params(params)
+    text = " ".join(str(reason or "").split())
+    if not text:
+        out.pop(DELAY_REASON_KEY, None)
+        return out
+    if len(text) > MAX_DELAY_REASON_CHARS:
+        raise ValueError(f"Delay reason must be at most {MAX_DELAY_REASON_CHARS} characters.")
+    out[DELAY_REASON_KEY] = text
     return out
 
 
