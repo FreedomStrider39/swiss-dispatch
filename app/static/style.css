@@ -7804,18 +7804,21 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   content: "";
   position: absolute;
   inset: 0;
-  width: 0;
+  width: 100%;
   background: #990000;
   z-index: -1;
   pointer-events: none;
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
 }
 [data-cancel-flight][data-cancel="1"].is-holding::after {
   animation: holdCancelProgress 3s linear forwards;
 }
 [data-cancel-flight][data-cancel="1"].hold-done::after {
-  width: 100%;
+  transform: scaleX(1);
 }
 @keyframes holdCancelProgress {
-  from { width: 0; }
-  to { width: 100%; }
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }

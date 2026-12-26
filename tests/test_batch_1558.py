@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1610" in html
+    assert "/static/style.css?v=1611" in html
     assert "var(--red)" not in seg
 
 
@@ -1165,6 +1165,9 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     assert "function bindHoldCancelButtons()" in js and "holdCancelTimer = setTimeout" in js
     assert "holdCancelProgress 3s linear forwards" in css and "holdJustDone" in js
     assert "background: #990000;" in css and "[data-cancel-flight][data-cancel=\"1\"].is-holding::after" in css
+    assert "transform: scaleX(0);" in css and "transform: scaleX(1);" in css
+    assert "from { transform: scaleX(0); }" in css and "to { transform: scaleX(1); }" in css
+    assert "}, 3100);" in js
     assert "Press and hold for 3 seconds to cancel" in js
     # Zurich timetable autofill popup (LX / Edelweiss / Helvetic, aircraft excluded).
     assert 'id="autofill-suggest-modal"' in html and 'id="autofill-suggest-use"' in html

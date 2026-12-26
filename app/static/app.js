@@ -10089,7 +10089,9 @@ function bindHoldCancelButtons() {
       b.dataset.holdJustDone = '1';
       const id = Number(b.dataset.cancelFlight);
       if (id) cancelFlight(id, true);
-    }, 3000);
+      // Let the 3 s fill animation visibly finish across the whole button before
+      // the cancellation request fires (one short frame delay).
+    }, 3100);
   });
   ['pointerup', 'pointercancel'].forEach((name) => {
     document.addEventListener(name, () => { if (holdCancelButton) resetHoldCancel(); });
