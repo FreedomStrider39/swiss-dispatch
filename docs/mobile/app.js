@@ -4,6 +4,15 @@
 (() => {
   'use strict';
 
+  // Forecast numbers arrive as JSON numbers or null. Number(null) is 0 in JS, which
+  // would turn a missing forecast into a 1970 timestamp, 0 NM remaining or a 0m 01s
+  // countdown; treat null/empty/boolean as missing (NaN).
+  function fcNum(value) {
+    if (value == null || value === '' || typeof value === 'boolean') return NaN;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
   const CFG = window.LX_MOBILE_CONFIG || {};
   const SB_URL = String(CFG.supabaseUrl || '').replace(/\/+$/, '');
   const SB_ANON = String(CFG.supabaseAnonKey || '');
@@ -1737,11 +1746,11 @@
     const live = ownFlights().filter((f) => f.status === 'live');
     for (const f of live) {
       const fc = f.forecast || {};
-      if (!fc.airborne || !fc.todPassed || !Number.isFinite(Number(fc.todMs))) continue;
+      if (!fc.airborne || !fc.todPassed || !Number.isFinite(fcNum(fc.todMs))) continue;
       const key = `${f.id}:${(f.track || {}).off_utc || f.etd_utc || ''}`;
       if (state.todAlarmFired[key]) continue;
       state.todAlarmFired[key] = true;
-      const arrTxt = Number.isFinite(Number(fc.etaMs)) ? fmtMs(fc.etaMs) : fmtZ(f.eta_utc);
+      const arrTxt = Number.isFinite(fcNum(fc.etaMs)) ? fmtMs(fc.etaMs) : fmtZ(f.eta_utc);
       startAlarm({
         title: 'TOD reached - start descent',
         body: `Flight ${f.flight_number} from ${iata(f.origin)} to ${iata(f.dest)} - You will arrive at ${iata(f.dest)} at ${arrTxt}. At the TOD, tap to pause the flight.`,
@@ -1775,16 +1784,16 @@
       : (fc.etaSource === 'actual' ? 'actual' : (fc.etaSource === 'tracker' ? 'tracker forecast' : 'SimBrief plan'));
     const parts = [`Estimated on-blocks ${fmtMs(etaMs)}`, fmtMsLocal(etaMs, f.dest && f.dest.tz), src];
     if (fc.todPassed) parts.push('TOD passed');
-    const wd = Number(fc.windDeltaKt);
+    const wd = fcNum(fc.windDeltaKt);
     if (Number.isFinite(wd) && Math.abs(wd) >= 3) parts.push(`${wd > 0 ? 'tailwind' : 'headwind'} ${Math.abs(Math.round(wd))} kt vs plan`);
     return parts.join(' · ');
   }
   function countdownRemainingHtml(f, now, schedMs, { primary = false } = {}) {
     const t = f.track || {};
     const fc = f.forecast || {};
-    let etaMs = Number(fc.etaMs);
+    let etaMs = fcNum(fc.etaMs);
     if (!Number.isFinite(etaMs)) etaMs = schedMs;
-    let targetMs = Number(fc.landingMs);
+    let targetMs = fcNum(fc.landingMs);
     if (!Number.isFinite(targetMs)) targetMs = etaMs;
     const arrived = f.status === 'completed' || Boolean(t.on_utc) || Boolean(t.in_utc);
     const trackStatus = String(t.status || '').toLowerCase();
@@ -1828,7 +1837,7 @@
       return `<div class="countdown-label">${late ? 'ETD passed by' : 'Departure in'}</div><div class="countdown">${esc(fmtDuration(Math.abs(diff)))}</div><div class="countdown-sub">${esc(sub)} · ETD ${esc(fmtZ(f.etd_utc))} · ${esc(fmtLocal(f.etd_utc, f.origin && f.origin.tz))}</div>`;
     }
     const schedMs = Date.parse(f.eta_utc || '');
-    const fallbackMs = Number.isFinite(Number(fc.etaMs)) ? Number(fc.etaMs) : schedMs;
+    const fallbackMs = Number.isFinite(fcNum(fc.etaMs)) ? fcNum(fc.etaMs) : schedMs;
     return countdownRemainingHtml(f, now, fallbackMs, { primary: true });
   }
 
@@ -1873,13 +1882,13 @@
   function todCard(f) {
     const fc = f.forecast || {};
     const t = f.track || {};
-    const todMs = Number(fc.todMs);
+    const todMs = fcNum(fc.todMs);
     if ((f.status !== 'live' && f.status !== 'upcoming') || !Number.isFinite(todMs)) return '';
     const reached = f.status === 'live' && Boolean(fc.todPassed);
     const airborne = f.status === 'live' && Boolean(fc.airborne);
     const todEnabled = state.prefs.tod !== false && todNotificationsReady();
-    const dist = Number(fc.distToTodNm);
-    const mins = Number(fc.todInMin);
+    const dist = fcNum(fc.distToTodNm);
+    const mins = fcNum(fc.todInMin);
     let detail = '';
     if (reached) detail = 'Start descent now. Tap the pause button in the top bar if you want to hold at TOD.';
     else if (airborne) {
@@ -2037,9 +2046,9 @@
 
   function distanceRemainingHtml(f) {
     const fc = f.forecast || {};
-    let rem = Number(fc.remainingNm);
+    let rem = fcNum(fc.remainingNm);
     if (!Number.isFinite(rem)) {
-      const total = Number(fc.totalNm), flown = Number(fc.flownNm);
+      const total = fcNum(fc.totalNm), flown = fcNum(fc.flownNm);
       rem = Number.isFinite(total) && Number.isFinite(flown) ? Math.max(0, total - flown) : NaN;
     }
     if (!Number.isFinite(rem) || rem < 0) {
@@ -2439,8 +2448,8 @@
     const orig = f.origin || {};
     const dest = f.dest || {};
     const ac = f.aircraft || {};
-    const totalNm = Number(fc.totalNm);
-    const flownNm = Number(fc.flownNm);
+    const totalNm = fcNum(fc.totalNm);
+    const flownNm = fcNum(fc.flownNm);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
     const gates = f.gates || {};
     const depGate = gates.departure || 'N/A';
@@ -2711,8 +2720,8 @@
     }
     const t = f.track || {};
     const fc = f.forecast || {};
-    const totalNm = Number(fc.totalNm);
-    const flownNm = Number(fc.flownNm);
+    const totalNm = fcNum(fc.totalNm);
+    const flownNm = fcNum(fc.flownNm);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
     const timing = f.timing || {};
     const airborne = f.status === 'live' && Boolean(fc.airborne);
@@ -3006,7 +3015,7 @@
   // ---------- Alerts / settings tab ----------
   function nextAlarmSummary() {
     const mine = ownFlights();
-    const live = mine.find((f) => f.status === 'live' && f.forecast && f.forecast.airborne && Number.isFinite(Number(f.forecast.todMs)) && !f.forecast.todPassed);
+    const live = mine.find((f) => f.status === 'live' && f.forecast && f.forecast.airborne && Number.isFinite(fcNum(f.forecast.todMs)) && !f.forecast.todPassed);
     if (live) return `TOD wake-up alarm armed for <b>${esc(live.flight_number)}</b> at <b class="mono">${esc(fmtMs(live.forecast.todMs))}</b> (${esc(fmtMsLocal(live.forecast.todMs, live.dest && live.dest.tz))}).`;
     const up = sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0];
     if (up) return `Next departure reminder: <b>${esc(up.flight_number)}</b> at <b class="mono">${esc(fmtZ(up.etd_utc))}</b> (${esc(prefOptionText('departure'))}). TOD alarm arms automatically once airborne.`;
@@ -3807,13 +3816,13 @@ function mapCardHtml(f) {
     const timingCode = String(timing.code || 'on_time');
     const timeColor = timingColor(timingCode);
     const progress = Math.max(0, Math.min(100, Number(f.progress || 0) * 100));
-    const totalNm = Number(fc.totalNm);
-    const remainingNm = Number.isFinite(Number(fc.remainingNm))
-      ? Math.max(0, Number(fc.remainingNm))
+    const totalNm = fcNum(fc.totalNm);
+    const remainingNm = Number.isFinite(fcNum(fc.remainingNm))
+      ? Math.max(0, fcNum(fc.remainingNm))
       : (Number.isFinite(totalNm) ? totalNm * (1 - progress / 100) : NaN);
-    let remMin = Number(fc.eteMin);
+    let remMin = fcNum(fc.eteMin);
     if (!Number.isFinite(remMin)) {
-      const eta = Number(fc.etaMs);
+      const eta = fcNum(fc.etaMs);
       if (Number.isFinite(eta)) remMin = Math.max(0, (eta - Date.now()) / 60000);
     }
     const timingHtml = timing.label ? `<span class="chip ${esc(timingCode)}">${esc(timingLabel(timing))}</span>` : '';
@@ -3828,7 +3837,7 @@ function mapCardHtml(f) {
     const depIso = f.filed_etd_utc || f.etd_utc || '';
     const schedArrIso = mapScheduledArrivalIso(f);
     const actualDepIso = track.off_utc || track.out_utc || '';
-    const estIso = Number.isFinite(Number(fc.etaMs)) ? new Date(Number(fc.etaMs)).toISOString() : (f.eta_utc || '');
+    const estIso = Number.isFinite(fcNum(fc.etaMs)) ? new Date(fcNum(fc.etaMs)).toISOString() : (f.eta_utc || '');
     const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
       ? `${fmtDuration(Math.max(0, Date.now() - Date.parse(actualDepIso)), { short: true })} ago` : '';
     const airline = (f.airline && (f.airline.name || f.airline.icao)) || '';

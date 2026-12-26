@@ -55,7 +55,14 @@ TIMING_MARKS_KEY = "mobile_timing_marks"
 NOTIFIED_KEY = "mobile_notified"
 NEWS_SEEN_KEY = "mobile_news_seen"
 TEST_PUSH_KEY = "mobile_test_push"
-WORKER_SECONDS = 1.5
+WORKER_SECONDS = 1.5  # legacy minimum; the worker now adapts between live and idle
+WORKER_ACTIVE_SECONDS = 2.0
+WORKER_BUSY_SECONDS = 5.0
+WORKER_IDLE_SECONDS = 20.0
+CLOUD_PULL_SECONDS = 20.0
+# A live flight whose tracker track_updated_at is older than this is stale for CADENCE
+# purposes only (it still displays as live and can still complete normally).
+LIVE_TRACK_STALE_MS = 12 * 60 * 1000
 SUBS_REFRESH_SECONDS = 15.0
 TRACKER_INTERVAL = 1.0
 STATE_KIND_PREFIX = "mobile_state_"
@@ -84,6 +91,11 @@ _news: list[dict] = []
 _news_at: float = 0.0
 _news_fetched: str = ""
 _news_error: str = ""
+# Heavy per-flight track history (charts / map trail / landing metrics) is static for
+# completed or landed flights; cache it by flight + newest snapshot so an idle worker
+# does not re-read every track_snapshot raw_json row on each cycle.
+_heavy_cache: dict[str, tuple[tuple, dict]] = {}
+_media_cache: dict[str, dict] = {}
 
 
 _relay_auth = {"apikey": "", "bearer": ""}
@@ -455,7 +467,11 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     lat, lon = _num(pos.get("lat")), _num(pos.get("lon"))
     gs_live = _num(pos.get("gs_kt"))
     alt_ft = _num(pos.get("alt_ft"))
-    has_pos = math.isfinite(lat) and math.isfinite(lon)
+    has_pos = (
+        math.isfinite(lat) and math.isfinite(lon)
+        and abs(lat) <= 90 and abs(lon) <= 180
+        and not (abs(lat) < 1e-9 and abs(lon) < 1e-9)
+    )
     og_raw = pos.get("on_ground")
     on_ground_now = og_raw in (True, 1, "1", "true", "True")
     airborne = (not completed) and (not on_ground_now) and (
@@ -503,26 +519,120 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                     "totalNm": done_nm, "alongNm": done_nm,
                     "flownNm": done_nm, "remainingNm": 0.0,
                 })
+        else:
+            done_nm = _gc_route_nm(f)
+            if math.isfinite(done_nm) and done_nm > 0:
+                out.update({
+                    "totalNm": done_nm, "alongNm": done_nm,
+                    "flownNm": done_nm, "remainingNm": 0.0,
+                })
         return out
 
     if len(fixes) < 2:
-        out["etaMs"] = est_in_ms if (airborne and math.isfinite(est_in_ms)) else eta_planned_ms
-        out["etaSource"] = "tracker" if (airborne and math.isfinite(est_in_ms)) else "plan"
-        if airborne and math.isfinite(alt_ft) and math.isfinite(gs_live) and gs_live > 80:
+        # Friend / shared flights often have no SimBrief navlog yet (the OFP plan is not
+        # always synced). Fall back to the great-circle origin->dest route and the live
+        # position so progress, remaining distance, ETA and TOD still work. Never invent a
+        # TOD from altitude alone: TOD is where the remaining distance equals the descent
+        # distance, so a climb-out hours from destination can never fire "TOD reached".
+        total_nm = _gc_route_nm(f)
+        rem_nm = float("nan")
+        along_nm = float("nan")
+        if airborne and has_pos:
+            dest = f.get("dest") or {}
+            dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
+            if math.isfinite(dlat) and math.isfinite(dlon):
+                rem_nm = _nm_between(lat, lon, dlat, dlon)
+        if math.isfinite(total_nm) and total_nm > 0:
+            if math.isfinite(rem_nm):
+                along_nm = max(0.0, min(total_nm, total_nm - rem_nm))
+            elif airborne:
+                plan_dur_s = float("nan")
+                if math.isfinite(eta_planned_ms) and math.isfinite(off_ms) and eta_planned_ms > off_ms:
+                    plan_dur_s = (eta_planned_ms - off_ms) / 1000.0
+                else:
+                    block_min = _num(f.get("air_time_min"))
+                    if not (math.isfinite(block_min) and block_min > 0):
+                        block_min = _num(f.get("block_min"))
+                    if math.isfinite(block_min) and block_min > 0:
+                        plan_dur_s = block_min * 60.0
+                if math.isfinite(plan_dur_s) and plan_dur_s > 0 and math.isfinite(off_ms):
+                    frac = max(0.0, min(1.0, ((now_ms - off_ms) / 1000.0) / plan_dur_s))
+                    along_nm = total_nm * frac
+            else:
+                along_nm = 0.0
+        if math.isfinite(total_nm) and total_nm > 0 and math.isfinite(along_nm):
+            out.update({
+                "totalNm": total_nm,
+                "alongNm": along_nm,
+                "flownNm": along_nm,
+                "remainingNm": max(0.0, total_nm - along_nm),
+            })
+
+        eta_ms = eta_planned_ms
+        out["etaSource"] = "plan"
+        if airborne:
+            vs_fpm = _num(pos.get("vs_fpm"))
+            trend = str(t.get("trend") or "").lower()
+            climbing = (math.isfinite(vs_fpm) and vs_fpm > 400) or trend == "climb"
+            elapsed_min = (now_ms - off_ms) / 60000.0 if math.isfinite(off_ms) else float("nan")
+            initial_climb = (
+                math.isfinite(elapsed_min) and (
+                    (elapsed_min < 20.0 and (
+                        (math.isfinite(alt_ft) and alt_ft < 15000.0)
+                        or (math.isfinite(vs_fpm) and vs_fpm > 600.0)
+                    ))
+                    or (elapsed_min < 12.0 and math.isfinite(gs_live) and gs_live < 250.0)
+                )
+            )
+            if (
+                not initial_climb and math.isfinite(rem_nm) and rem_nm >= 0
+                and math.isfinite(gs_live) and gs_live > 80
+            ):
+                rem_s = (rem_nm / gs_live) * 3600.0
+                eta_ms = now_ms + rem_s * 1000.0
+                out["etaSource"] = "live"
+                out["eteMin"] = rem_s / 60.0
+            else:
+                tracker_eta = est_in_ms if math.isfinite(est_in_ms) else est_on_ms
+                if math.isfinite(tracker_eta) and tracker_eta > now_ms + 30000.0:
+                    eta_ms = tracker_eta
+                    out["etaSource"] = "tracker"
+                if math.isfinite(eta_ms) and eta_ms > now_ms:
+                    out["eteMin"] = (eta_ms - now_ms) / 60000.0
+        out["etaMs"] = eta_ms
+        out["landingMs"] = eta_ms
+
+        # Rule-based TOD only when the live position and altitude are valid, the climb is
+        # over, and the remaining distance has actually closed to the descent distance.
+        if (
+            airborne and has_pos and not climbing
+            and math.isfinite(rem_nm) and rem_nm >= 0 and math.isfinite(alt_ft)
+            and math.isfinite(gs_live) and gs_live > 80
+        ):
             elev = _num(((f.get("arrival_briefing") or {}).get("airport") or {}).get("elevation_ft"))
+            if not math.isfinite(elev):
+                elev = _num((f.get("dest") or {}).get("elevation_ft"))
             dest_elev = elev if math.isfinite(elev) else 0.0
-            to_descend = max(0.0, alt_ft - dest_elev)
-            dist = max(20.0, (to_descend / 1000.0) * 3.0 + 8.0)
+            to_descend = alt_ft - dest_elev
             if to_descend > 4000:
-                out["todMs"] = now_ms + (dist / gs_live) * 3600000.0
-                out["todSource"] = "rule"
-                out["todDistNm"] = dist
-                out["distToTodNm"] = dist
-                if now_ms >= out["todMs"]:
-                    out["todPassed"] = True
+                descent_nm = max(20.0, (to_descend / 1000.0) * 3.0 + 8.0)
+                if alt_ft < 30000:
+                    descent_nm = max(descent_nm, 80.0)
+                dist_to_tod = rem_nm - descent_nm
+                if math.isfinite(total_nm):
+                    out["todDistNm"] = max(0.0, total_nm - descent_nm)
+                if dist_to_tod <= 0.5:
                     out["todMs"] = now_ms
                     out["todSource"] = "passed"
+                    out["todPassed"] = True
                     out["distToTodNm"] = 0.0
+                    out["todInMin"] = 0.0
+                else:
+                    tod_s = (dist_to_tod / gs_live) * 3600.0
+                    out["todMs"] = now_ms + tod_s * 1000.0
+                    out["todSource"] = "rule"
+                    out["distToTodNm"] = dist_to_tod
+                    out["todInMin"] = tod_s / 60.0
         return out
 
     last = fixes[-1]
@@ -791,6 +901,23 @@ def _nm_between(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dp, dl = (lat2 - lat1) * to_rad, (lon2 - lon1) * to_rad
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * radius_nm * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _gc_route_nm(f: dict) -> float:
+    """Great-circle origin -> destination distance in NM, or NaN when coordinates are missing."""
+    o = f.get("origin") or {}
+    d = f.get("dest") or {}
+    olat, olon = _num(o.get("lat")), _num(o.get("lon"))
+    dlat, dlon = _num(d.get("lat")), _num(d.get("lon"))
+    if not all(math.isfinite(v) for v in (olat, olon, dlat, dlon)):
+        return float("nan")
+    if abs(olat) > 90 or abs(dlat) > 90 or abs(olon) > 180 or abs(dlon) > 180:
+        return float("nan")
+    if abs(olat) < 1e-9 and abs(olon) < 1e-9:
+        return float("nan")
+    if abs(dlat) < 1e-9 and abs(dlon) < 1e-9:
+        return float("nan")
+    return _nm_between(olat, olon, dlat, dlon)
 
 
 def _flight_curve(f: dict) -> list[list[float]]:
@@ -1171,6 +1298,9 @@ def _airframe_media(conn, reg: Any) -> dict:
     code = str(reg or "").strip().upper()
     if not code:
         return {}
+    cached = _media_cache.get(code)
+    if cached is not None:
+        return dict(cached)
     try:
         found = row(
             conn,
@@ -1182,6 +1312,7 @@ def _airframe_media(conn, reg: Any) -> dict:
     except Exception:  # noqa: BLE001 - airframe_db may not exist in a minimal DB
         return {}
     if not found:
+        _media_cache[code] = {}
         return {}
     keys = (
         "photo_url", "photo_thumb_url", "photo_credit", "photo_page_url",
@@ -1189,7 +1320,11 @@ def _airframe_media(conn, reg: Any) -> dict:
         "built", "first_flight", "registered", "operator_icao", "owner",
         "country", "aircraft_type",
     )
-    return {k: found.get(k) for k in keys if found.get(k)}
+    media = {k: found.get(k) for k in keys if found.get(k)}
+    if len(_media_cache) > 512:
+        _media_cache.clear()
+    _media_cache[code] = media
+    return dict(media)
 
 
 def _track_chart_series(
@@ -1425,6 +1560,16 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
             sf["aircraft"] = {**ac, **media}
         flight_snaps.append(sf)
     _promote_gsx_stand_flight(flight_snaps, gsx, desktop_uid)
+    latest_snap: dict[str, int] = {}
+    try:
+        for tr in rows(
+            conn,
+            "SELECT flight_id, MAX(id) AS max_id FROM track_snapshot "
+            "WHERE flight_id IS NOT NULL GROUP BY flight_id",
+        ):
+            latest_snap[str(tr.get("flight_id"))] = int(tr.get("max_id") or 0)
+    except Exception:  # noqa: BLE001 - cache is best effort
+        latest_snap = {}
     for f, sf in zip(items, flight_snaps):
         track = sf.get("track") if isinstance(sf.get("track"), dict) else {}
         landed = bool(
@@ -1432,18 +1577,39 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
             or track.get("on_utc") or track.get("in_utc")
         )
         needs_points = sf.get("status") == "live" or landed
+        if not needs_points or f.get("id") is None:
+            continue
+        fid = str(f.get("id"))
+        cache_key = (
+            fid,
+            str(f.get("updated_at") or ""),
+            str(f.get("created_at") or ""),
+            str(f.get("etd_utc") or ""),
+            str(f.get("eta_utc") or ""),
+            str(f.get("flight_number") or ""),
+            latest_snap.get(fid, 0),
+            str(sf.get("status") or ""),
+            bool(landed),
+            str(track.get("on_utc") or ""),
+            str(track.get("in_utc") or ""),
+        )
+        cached = _heavy_cache.get(fid)
+        if cached and cached[0] == cache_key:
+            for key, value in cached[1].items():
+                sf[key] = value
+            continue
         pts = None
-        if needs_points and f.get("id") is not None:
-            try:
-                from . import recap as recap_service
+        try:
+            from . import recap as recap_service
 
-                pts = recap_service.track_points(conn, int(f["id"]), limit=5000)
-            except Exception:  # noqa: BLE001
-                pts = None
+            pts = recap_service.track_points(conn, int(f["id"]), limit=5000)
+        except Exception:  # noqa: BLE001
+            pts = None
+        heavy: dict = {}
         if sf.get("status") == "live" or landed:
             chart_series = _track_chart_series(conn, f.get("id"), points=pts)
             if chart_series:
-                sf["track_series"] = chart_series
+                heavy["track_series"] = chart_series
         if sf.get("status") == "live":
             # Actual flown path (lat/lon/altitude) for the altitude-coloured map trail.
             # Only live flights need the large trail; completed reviews use track_series.
@@ -1456,7 +1622,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
                     if len(trail_pts) > 500:
                         step = (len(trail_pts) - 1) / 499.0
                         trail_pts = [trail_pts[int(round(i * step))] for i in range(500)]
-                    sf["trail"] = [
+                    heavy["trail"] = [
                         {
                             "lat": round(float(p["lat"]), 5),
                             "lon": round(float(p["lon"]), 5),
@@ -1471,26 +1637,28 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
                     pass
         if landed and pts:
             try:
-                from . import recap as recap_service
-
-                metrics = {}
-                if f.get("id") is not None:
-                    metrics = recap_service.tracker_landing_metrics(conn, int(f["id"]))
+                metrics = recap_service.tracker_landing_metrics(conn, int(f["id"]))
                 if metrics.get("fpm") is not None:
-                    sf["landing_fpm"] = metrics["fpm"]
+                    heavy["landing_fpm"] = metrics["fpm"]
                 if metrics.get("g") is not None:
-                    sf["landing_g"] = metrics["g"]
+                    heavy["landing_g"] = metrics["g"]
                 if metrics.get("speed_kt") is not None:
-                    sf["landing_speed_kt"] = metrics["speed_kt"]
+                    heavy["landing_speed_kt"] = metrics["speed_kt"]
                 if metrics.get("fpm") is None:
                     on_ms = _ms(track.get("on_utc") or track.get("in_utc"))
                     fpm = recap_service._landing_fpm(
                         pts, on_ms if math.isfinite(on_ms) else None
                     )
                     if fpm is not None:
-                        sf["landing_fpm"] = fpm
+                        heavy["landing_fpm"] = fpm
             except Exception:  # noqa: BLE001
                 pass
+        for key, value in heavy.items():
+            sf[key] = value
+        if len(_heavy_cache) > 96:
+            for old_key in list(_heavy_cache.keys())[:-64]:
+                _heavy_cache.pop(old_key, None)
+        _heavy_cache[fid] = (cache_key, heavy)
     test_push = _setting_json(conn, TEST_PUSH_KEY, None)
     if isinstance(test_push, dict):
         # Test pushes are one-shot signals: keep them in the snapshot for 10 minutes
@@ -2722,14 +2890,17 @@ def _event_for_flight(
                 "flight_id": fid,
             }
 
-    # 6) TOD alerts only once airborne during a live flight.
+    # 6) TOD alerts only once airborne during a live flight, with a real route distance
+    #    (never from the old altitude-only timer that fired minutes after climb-out).
     if status == "live" and fc.get("airborne") and not fc.get("completed"):
         tod_ms = _num(fc.get("todMs"))
         dist = _num(fc.get("distToTodNm"))
         passed = bool(fc.get("todPassed"))
+        total_nm = _num(fc.get("totalNm"))
+        has_route = math.isfinite(total_nm) and total_nm > 0
         anchor = off_utc or f.get("etd_utc") or ""
         arrival_txt = _hhmm_z_ms(eta_ms) if math.isfinite(eta_ms) else eta_txt
-        if passed or (math.isfinite(dist) and dist <= 0.5 and math.isfinite(tod_ms)):
+        if has_route and math.isfinite(tod_ms) and (passed or (math.isfinite(dist) and dist <= 0.5)):
             key = f"{fid}:tod:{anchor}"
             if not notified.get(key):
                 return key, {
@@ -2741,7 +2912,7 @@ def _event_for_flight(
                     "flight_id": fid,
                     "requireInteraction": True,
                 }
-        elif math.isfinite(dist) and math.isfinite(tod_ms):
+        elif has_route and math.isfinite(dist) and math.isfinite(tod_ms):
             tod_th = next((t for t in tod10_thresholds if 0.5 < dist <= t), None)
             if tod_th is not None:
                 key = f"{fid}:tod10:{anchor}:{tod_th}"
@@ -2943,23 +3114,47 @@ async def _tracker_targets(conn, now: datetime) -> list[dict]:
 async def _poll_live_trackers(conn, now: datetime) -> list[dict]:
     now_ms = now.timestamp() * 1000.0
     events: list[dict] = []
-    items = flights_service.list_flights(conn, now)
+    # Lightweight candidate query: do not build 24 full flight payloads twice per cycle
+    # just to find which aircraft the tracker should poll.
+    candidates = rows(
+        conn,
+        """SELECT ac.*, f.etd_utc, f.track_status, f.actual_out_utc, f.actual_off_utc,
+                  f.actual_on_utc, f.actual_in_utc, f.position_json,
+                  f.deboarding_required, f.deboarding_done_utc
+           FROM aircraft ac
+           JOIN flight f ON f.aircraft_id = ac.id
+           WHERE LOWER(COALESCE(f.track_status, '')) NOT IN ('cancelled', 'diverted')""",
+    )
     by_reg: dict[str, dict] = {}
-    for f in items:
-        status = f.get("status")
-        if status in ("completed", "cancelled"):
-            continue
-        etd_ms = _ms(f.get("etd_utc"))
+    for item in candidates:
+        status = str(item.get("track_status") or "").strip().lower()
+        etd_ms = _ms(item.get("etd_utc"))
         near = math.isfinite(etd_ms) and (now_ms >= etd_ms - 25 * 60000 and now_ms <= etd_ms + 90 * 60000)
-        gsx_busy = False
-        if status == "live" or near or gsx_busy:
-            reg = (f.get("aircraft") or {}).get("reg")
+        deboarding = bool(item.get("deboarding_required")) and not item.get("deboarding_done_utc")
+        active = (
+            (status in ("airborne", "taxi", "landed", "boarding") and (not item.get("actual_in_utc") or deboarding))
+            or bool(item.get("actual_out_utc") or item.get("actual_off_utc") or item.get("actual_on_utc"))
+            or deboarding
+        )
+        if not active and not near:
+            try:
+                pos = json.loads(item.get("position_json") or "{}")
+            except (TypeError, ValueError):
+                pos = {}
+            if isinstance(pos, dict):
+                og = pos.get("on_ground")
+                if og in (False, 0, "0", "false", "False"):
+                    active = True
+                else:
+                    try:
+                        active = og in (True, 1, "1", "true", "True") and float(pos.get("gs_kt") or 0) > 50
+                    except (TypeError, ValueError):
+                        active = False
+        if active or near:
+            reg = str(item.get("reg") or "").strip()
             if reg:
-                by_reg[reg] = f
-    for reg, f in by_reg.items():
-        ac = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
-        if not ac:
-            continue
+                by_reg[reg] = item
+    for reg, ac in by_reg.items():
         mono = time.monotonic()
         if mono - _track_at.get(str(ac["id"]), 0.0) < TRACKER_INTERVAL:
             continue
@@ -3051,7 +3246,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if cloud_service.configured():
             mono = time.monotonic()
             last_pull = float(_runtime.get("cloud_pull_at") or 0.0)
-            if mono - last_pull >= 3.5:
+            if mono - last_pull >= CLOUD_PULL_SECONDS:
                 def _pull_shared() -> None:
                     with session() as pull_conn:
                         if cloud_service.authenticated(pull_conn):
@@ -3247,21 +3442,71 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                     conn.commit()
     except Exception:  # noqa: BLE001
         pass
+    return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)
+
+
+_GSX_ACTIVE_PHASES = frozenset({
+    "boarding", "deboarding", "refueling", "catering", "cleaning", "lavatory",
+    "water", "de-icing", "pushback", "push-back", "taxiing", "taxi", "airborne",
+    "departing", "cruising", "landing", "on blocks", "pre-boarding",
+    "services completed", "gsx ready", "gpu", "jetway", "stairs",
+})
+
+
+def _worker_sleep_seconds(snapshot: dict | None, gsx: dict | None, now_ms: float) -> float:
+    """Adaptive worker cadence: fast only while flying / boarding, slow when idle."""
+    flights = (snapshot or {}).get("flights") or []
+    live_active = False
+    busy = False
+    for f in flights:
+        status = str(f.get("status") or "")
+        if status == "live":
+            track = f.get("track") or {}
+            # Cadence-only stale guard: a live flight with no fresh tracker update must
+            # not pin the worker to the 2 s active loop forever (display/completion logic
+            # is untouched). New tracker/GSX updates immediately restore the fast cadence.
+            updated_ms = _ms(track.get("updated_at"))
+            fresh_track = math.isfinite(updated_ms) and (now_ms - updated_ms) <= LIVE_TRACK_STALE_MS
+            if not fresh_track:
+                continue
+            tstatus = str(track.get("status") or "").lower()
+            if track.get("on_utc") or track.get("in_utc") or tstatus in ("landed", "in_block"):
+                busy = True
+            else:
+                live_active = True
+        elif status == "upcoming":
+            etd = _ms(f.get("etd_utc"))
+            if math.isfinite(etd) and abs(now_ms - etd) <= 20 * 60000:
+                busy = True
+    g = gsx or {}
+    phase = str(g.get("phase") or "").strip().lower()
+    services = g.get("services") if isinstance(g.get("services"), list) else []
+    if phase in _GSX_ACTIVE_PHASES or any(isinstance(s, dict) and s.get("active") for s in services):
+        live_active = True
+    if live_active:
+        return WORKER_ACTIVE_SECONDS
+    if busy:
+        return WORKER_BUSY_SECONDS
+    return WORKER_IDLE_SECONDS
 
 
 async def _worker_loop() -> None:
     await asyncio.sleep(1.5)
+    interval = WORKER_IDLE_SECONDS
     async with httpx.AsyncClient(timeout=20.0) as client:
         while True:
             try:
-                await _cycle(client)
+                next_interval = await _cycle(client)
+                if isinstance(next_interval, (int, float)) and next_interval > 0:
+                    interval = float(next_interval)
                 _runtime["last_sync"] = iso(now_utc())
                 _runtime["last_error"] = ""
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 _runtime["last_error"] = f"{type(exc).__name__}: {exc}"[:240]
-            await asyncio.sleep(WORKER_SECONDS)
+                interval = WORKER_BUSY_SECONDS
+            await asyncio.sleep(interval)
 
 
 def start_background() -> bool:

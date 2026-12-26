@@ -6,6 +6,7 @@ visibility, QNH, dew point, clouds, flight category).
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import time
@@ -18,7 +19,9 @@ from .times import iso, now_utc, parse_iso
 
 METAR_URL = "https://aviationweather.gov/api/data/metar"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-CACHE_TTL_SEC = 300
+CACHE_TTL_SEC = 600          # fresh for 10 minutes
+METAR_REFRESH_MIN_SEC = 30.0  # after a failed background refresh, wait before retrying
+HTTP_TIMEOUT_SEC = 5.0
 SOURCE = "aviationweather.gov"
 FORECAST_SOURCE = "open-meteo.com"
 
@@ -40,6 +43,8 @@ _WMO_CONDITIONS = {
 }
 
 _cache: dict[str, tuple[float, dict]] = {}
+_refreshing: set[str] = set()
+_last_attempt: dict[str, float] = {}
 
 _STATUTE_MILE_KM = 1.609344
 
@@ -407,7 +412,7 @@ async def fetch_daily_forecast(station: str) -> list[dict]:
         return []
     lat, lon = coords
     try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC, follow_redirects=True) as client:
             response = await client.get(
                 FORECAST_URL,
                 params={
@@ -458,14 +463,8 @@ async def fetch_daily_forecast(station: str) -> list[dict]:
         return []
 
 
-async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
-    """Latest METAR + daily forecast for one station; cached for five minutes, stale-on-error."""
-    station = (station or "LSZH").strip().upper()
-    now_mono = time.monotonic()
-    cached = _cache.get(station)
-    if cached and not force and now_mono - cached[0] < CACHE_TTL_SEC:
-        return cached[1]
-
+async def _load_metar_remote(station: str, cached_data: dict | None) -> dict:
+    """Fetch METAR + forecast live; cache on success and fall back to stale on error."""
     # Fetch the forecast first so the METAR request stays the last HTTP call (keeps the
     # existing provider/params diagnostics and test expectations stable).
     try:
@@ -474,7 +473,7 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
         daily = []
 
     try:
-        async with httpx.AsyncClient(timeout=12, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC, follow_redirects=True) as client:
             response = await client.get(
                 METAR_URL,
                 params={"ids": station, "format": "json", "taf": "false", "hours": "3"},
@@ -491,11 +490,11 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
         result = _from_item(payload[0], station)
         result["daily"] = daily
         result["forecast_source"] = FORECAST_SOURCE
-        _cache[station] = (now_mono, result)
+        _cache[station] = (time.monotonic(), result)
         return result
     except (httpx.HTTPError, MetarError) as exc:
-        if cached:
-            return {**cached[1], "stale": True, "error": f"METAR refresh failed: {exc}"}
+        if cached_data:
+            return {**cached_data, "stale": True, "error": f"METAR refresh failed: {exc}"}
         return {
             "station": station,
             "raw": None,
@@ -509,3 +508,43 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
             "stale": False,
             "error": f"METAR unavailable: {exc}",
         }
+
+
+async def _refresh_metar_background(station: str) -> None:
+    try:
+        cached = _cache.get(station)
+        await _load_metar_remote(station, cached[1] if cached else None)
+    except Exception:  # noqa: BLE001 - background refresh is best effort
+        pass
+    finally:
+        _refreshing.discard(station)
+
+
+def _schedule_metar_refresh(station: str) -> None:
+    """Refresh an expired cached station without making the HTTP request wait."""
+    if station in _refreshing:
+        return
+    now_mono = time.monotonic()
+    if now_mono - _last_attempt.get(station, 0.0) < METAR_REFRESH_MIN_SEC:
+        return
+    _last_attempt[station] = now_mono
+    _refreshing.add(station)
+    try:
+        asyncio.get_running_loop().create_task(_refresh_metar_background(station))
+    except RuntimeError:
+        _refreshing.discard(station)
+
+
+async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
+    """Latest METAR + daily forecast; fresh 10 min, stale-while-revalidate afterwards."""
+    station = (station or "LSZH").strip().upper()
+    now_mono = time.monotonic()
+    cached = _cache.get(station)
+    if cached and not force and now_mono - cached[0] < CACHE_TTL_SEC:
+        return cached[1]
+    if cached and not force:
+        # Serve last-known weather immediately and refresh in the background (single-flight).
+        _schedule_metar_refresh(station)
+        return cached[1]
+    _last_attempt[station] = now_mono
+    return await _load_metar_remote(station, cached[1] if cached else None)

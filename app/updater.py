@@ -244,19 +244,8 @@ def download_exe(info: dict) -> dict:
     return pending
 
 
-def check_for_update(download: bool = True) -> dict:
-    """Check the feed; when a newer version exists download it in the background state."""
-    base = feed_base()
-    if not base:
-        return status()
-    stale = pending_update()
-    if stale and not is_newer(stale.get("version"), app_version()):
-        clear_pending()   # e.g. the download that installed this very build
-    with _lock:
-        if _state["checking"] or _state["downloading"]:
-            return status()
-        _state["checking"] = True
-        _state["error"] = None
+def _run_update_check(base: str, download: bool) -> None:
+    """Perform a feed check/download after ``_state['checking']`` has been set."""
     try:
         info = fetch_latest()
         newer = is_newer(info["version"], app_version())
@@ -268,7 +257,7 @@ def check_for_update(download: bool = True) -> dict:
         if newer and download:
             ready = active_pending()
             if ready and ready.get("version") == info["version"]:
-                return status()
+                return
             with _lock:
                 _state["downloading"] = True
             try:
@@ -287,6 +276,46 @@ def check_for_update(download: bool = True) -> dict:
     finally:
         with _lock:
             _state["checking"] = False
+
+
+def _begin_update_check() -> str | None:
+    """Common start gate; returns the feed base when this caller owns the check."""
+    base = feed_base()
+    if not base:
+        return None
+    stale = pending_update()
+    if stale and not is_newer(stale.get("version"), app_version()):
+        clear_pending()   # e.g. the download that installed this very build
+    with _lock:
+        if _state["checking"] or _state["downloading"]:
+            return None
+        _state["checking"] = True
+        _state["error"] = None
+    return base
+
+
+def check_for_update(download: bool = True) -> dict:
+    """Check the feed; when a newer version exists download it in the background state."""
+    base = _begin_update_check()
+    if base is None:
+        return status()
+    _run_update_check(base, download)
+    return status()
+
+
+def start_check_for_update(download: bool = True) -> dict:
+    """Start a check/download in a background thread and return the current state.
+
+    The HTTP endpoint used to block for the whole GitHub fetch + exe download; the
+    UI already polls ``GET /api/update`` while ``checking``/``downloading`` is true.
+    """
+    base = _begin_update_check()
+    if base is None:
+        return status()
+    threading.Thread(
+        target=_run_update_check, args=(base, download),
+        name="dispatch-update-check", daemon=True,
+    ).start()
     return status()
 
 
@@ -344,6 +373,15 @@ def cleanup_old_exe() -> None:
             leftover.unlink()
         except OSError:
             pass
+    # Failed/interrupted update downloads leave large .part files behind; clean them.
+    try:
+        for part in updates_dir().glob("SWISS Dispatch *.exe.part"):
+            try:
+                part.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def swap_in_update(exe_path: str | Path, source_path: str | Path) -> bool:

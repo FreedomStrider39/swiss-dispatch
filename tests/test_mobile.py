@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -102,6 +103,146 @@ def test_mobile_forecast_tod_and_notifications():
     # Completed flights produce no alerts.
     done = mobile.mobile_flight(_flight(status="completed"), now_after_tod)
     assert mobile._event_for_flight(done, now_after_tod, {}) is None
+
+
+def test_planless_friend_flight_progress_eta_and_tod_from_live_position():
+    """Friend/shared (e.g. Volanta) flights without an OFP navlog used to report 0%
+    progress, 0 NM remaining and a TOD alert minutes after climb-out. The planless
+    forecast must use the great-circle route and live position, and TOD must only
+    trigger when the remaining distance has closed to the descent distance."""
+    lat_zh, lon_zh = 47.4647, 8.5492
+    lat_tfs, lon_tfs = 28.0445, -16.5725
+    f = _flight(
+        ofp_plan=None,
+        origin={"icao": "LSZH", "iata": "ZRH", "city": "Zurich", "tz": "Europe/Zurich", "lat": lat_zh, "lon": lon_zh},
+        dest={"icao": "GCTS", "iata": "TFS", "city": "Tenerife", "tz": "Atlantic/Canary", "lat": lat_tfs, "lon": lon_tfs},
+        etd_utc="2026-12-26T12:50:00Z",
+        eta_utc="2026-12-26T17:05:00Z",
+        block_min=255,
+        track={
+            "status": "airborne",
+            "off_utc": "2026-12-26T13:05:02Z",
+            "position": {
+                "lat": 43.86232259621559, "lon": 0.8159871962147806,
+                "alt_ft": 41000, "gs_kt": 452.1, "vs_fpm": 7, "on_ground": 0,
+            },
+        },
+    )
+    now = _ts("2026-12-26T14:00:21Z")
+    total_nm = mobile._gc_route_nm(f)
+    assert 1500 < total_nm < 1800
+    fc = mobile.flight_forecast(f, now)
+    assert fc["hasPlan"] is False and fc["airborne"] is True
+    assert 0.15 < fc["alongNm"] / fc["totalNm"] < 0.35
+    assert 1000 < fc["remainingNm"] < 1500
+    assert fc["etaSource"] == "live"
+    assert now + 60 * 60_000 < fc["etaMs"] < _ts("2026-12-26T17:05:00Z")
+    assert fc["landingMs"] == fc["etaMs"]
+    # Still hours from Tenerife: TOD is far ahead, never "passed" after climb-out.
+    assert fc["todPassed"] is False and fc["todSource"] == "rule"
+    assert fc["todMs"] > now + 60 * 60_000
+    assert fc["distToTodNm"] > 500 and fc["todInMin"] > 60
+
+    snap = mobile.mobile_flight(f, now)
+    assert 0.15 < snap["progress"] < 0.35
+    assert snap["forecast"]["remainingNm"] > 1000
+    assert snap["forecast"]["landingMs"] is not None
+    seen = {
+        "7:gate_seen:departure": "A48",
+        "7:takeoff:2026-12-26T13:05:02Z": "sent",
+    }
+    event = mobile._event_for_flight(snap, now, dict(seen))
+    assert event is None or event[1].get("kind") not in ("tod", "tod10")
+
+    # Near destination at low altitude: the remaining distance has closed to the
+    # descent distance, so TOD is genuinely reached and the alert fires.
+    near = {
+        **f,
+        "track": {
+            "status": "airborne",
+            "off_utc": "2026-12-26T13:05:02Z",
+            "trend": "descent",
+            "position": {
+                "lat": lat_tfs + 0.3, "lon": lon_tfs,
+                "alt_ft": 8000, "gs_kt": 180, "vs_fpm": -700, "on_ground": 0,
+            },
+        },
+    }
+    near_now = _ts("2026-12-26T16:40:00Z")
+    near_snap = mobile.mobile_flight(near, near_now)
+    assert near_snap["forecast"]["todPassed"] is True
+    near_ev = mobile._event_for_flight(near_snap, near_now, dict(seen))
+    assert near_ev is not None and near_ev[1]["kind"] == "tod"
+    assert near_ev[1]["title"].startswith("TOD reached")
+
+    # Climbing out near the airport must not be mistaken for TOD.
+    climb = {
+        **f,
+        "track": {
+            "status": "airborne",
+            "off_utc": "2026-12-26T13:05:02Z",
+            "position": {
+                "lat": lat_zh + 0.2, "lon": lon_zh + 0.2,
+                "alt_ft": 6000, "gs_kt": 200, "vs_fpm": 1800, "on_ground": 0,
+            },
+        },
+    }
+    climb_fc = mobile.flight_forecast(climb, _ts("2026-12-26T13:09:00Z"))
+    assert climb_fc["todPassed"] is False
+    assert not math.isfinite(climb_fc["todMs"])
+
+
+def test_stale_live_flight_only_slows_worker_cadence_not_status():
+    now = datetime(2026, 12, 26, 15, 30, tzinfo=timezone.utc)
+    now_ms = now.timestamp() * 1000.0
+
+    def stamp(minutes_ago: float) -> str:
+        return datetime.fromtimestamp(
+            now.timestamp() - minutes_ago * 60, tz=timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    fresh = {
+        "status": "live",
+        "etd_utc": "2026-12-26T13:00:00Z",
+        "track": {"status": "airborne", "updated_at": stamp(1)},
+    }
+    stale = {
+        "status": "live",
+        "etd_utc": "2026-12-26T13:00:00Z",
+        "track": {"status": "airborne", "updated_at": stamp(90)},
+    }
+    # Fresh live flight -> 2 s active cadence; stale live flight -> idle 20 s.
+    assert mobile._worker_sleep_seconds({"flights": [fresh]}, {}, now_ms) == mobile.WORKER_ACTIVE_SECONDS
+    assert mobile._worker_sleep_seconds({"flights": [stale]}, {}, now_ms) == mobile.WORKER_IDLE_SECONDS
+    # The stale flight is still live in the snapshot/status; only cadence changed.
+    assert stale["status"] == "live"
+    # Fresh landed/on-block live flight is busy (5 s); once stale it falls back to idle too.
+    landed_fresh = {
+        "status": "live",
+        "track": {"status": "landed", "on_utc": stamp(2), "updated_at": stamp(1)},
+    }
+    landed_stale = {
+        "status": "live",
+        "track": {"status": "landed", "on_utc": stamp(90), "updated_at": stamp(90)},
+    }
+    assert mobile._worker_sleep_seconds({"flights": [landed_fresh]}, {}, now_ms) == mobile.WORKER_BUSY_SECONDS
+    assert mobile._worker_sleep_seconds({"flights": [landed_stale]}, {}, now_ms) == mobile.WORKER_IDLE_SECONDS
+    # A new tracker update immediately restores the fast cadence.
+    refreshed = {**stale, "track": {"status": "airborne", "updated_at": stamp(0)}}
+    assert mobile._worker_sleep_seconds({"flights": [refreshed]}, {}, now_ms) == mobile.WORKER_ACTIVE_SECONDS
+    # Active GSX still keeps the fast cadence even when the tracker flight is stale.
+    assert mobile._worker_sleep_seconds(
+        {"flights": [stale]}, {"available": True, "phase": "Boarding"}, now_ms
+    ) == mobile.WORKER_ACTIVE_SECONDS
+    # Scheduled flights near ETD stay on the 5 s busy cadence (unchanged).
+    near_upcoming = {
+        "status": "upcoming",
+        "etd_utc": "2026-12-26T15:35:00Z",
+        "track": {"status": "scheduled", "updated_at": stamp(5)},
+    }
+    assert mobile._worker_sleep_seconds({"flights": [near_upcoming]}, {}, now_ms) == mobile.WORKER_BUSY_SECONDS
+    # Staleness never marks a flight completed/cancelled.
+    assert mobile._worker_sleep_seconds({"flights": [stale]}, {}, now_ms) == mobile.WORKER_IDLE_SECONDS
 
 
 def test_mobile_departure_reminders_thresholds():

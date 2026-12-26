@@ -40,14 +40,14 @@ def file_flight(client: TestClient, **overrides) -> dict:
     return response.json()["flight"]
 
 
-def test_hardware_acceleration_toggle_setting():
+def test_hardware_acceleration_is_permanently_on_and_not_a_setting():
     with TestClient(app) as client:
-        off = client.patch("/api/settings", json={"hardware_acceleration": False})
-        assert off.status_code == 200, off.text
-        assert off.json()["values"]["hardware_acceleration"] == "0"
-        on = client.patch("/api/settings", json={"hardware_acceleration": True})
-        assert on.status_code == 200, on.text
-        assert on.json()["values"]["hardware_acceleration"] == "1"
+        settings = client.get("/api/settings").json()
+        assert "hardware_acceleration" not in settings["values"]
+        # A stray/old request cannot persist or expose a GPU-off override.
+        res = client.patch("/api/settings", json={"hardware_acceleration": False})
+        assert res.status_code == 200, res.text
+        assert "hardware_acceleration" not in res.json()["values"]
 
 
 def test_meta_and_file_first_flight():
@@ -80,6 +80,8 @@ def test_meta_and_file_first_flight():
         # No timetable-source settings survived the pivot to manual filing.
         assert "source" not in meta and "sources" not in meta
         assert client.get("/api/health").json()["tracker"] == "elevatex"
+        assert client.get("/health").status_code == 200
+        assert client.get("/health").json()["ok"] is True
 
         flight = file_flight(client)
         assert flight["flight_number"] == "LX1022"
@@ -1815,6 +1817,178 @@ def test_simbrief_import_endpoint_files_plan_fields(monkeypatch):
                 assert res.status_code in (400, 422), (bad, res.text)
         finally:
             client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_ofp_plan_rejects_mismatched_simbrief_and_keeps_previous(monkeypatch):
+    good = _simbrief_payload()
+    good["navlog"] = {
+        "fix": [
+            {"ident": "LSZH", "pos_lat": "47.4647", "pos_long": "8.5492", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.68", "pos_long": "9.02", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.5", "stage": "DES"},
+        ]
+    }
+    async def fake_fetch(pilot, static_id=None):
+        return good
+
+    monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456"})
+        flight = file_flight(client)
+        try:
+            first = client.post(f"/api/flights/{flight['id']}/ofp-plan?at={AT}")
+            assert first.status_code == 200, first.text
+            previous = first.json()["ofp_plan"]
+            previous_route = first.json()["flight"]["route"]
+            assert previous["fixes"][1]["id"] == "DEGES"
+
+            # Latest SimBrief plan is now another SWISS Group carrier with the same
+            # digits/route/date (EDW1022): it must not replace LX1022's OFP.
+            wrong = _simbrief_payload()
+            wrong["general"]["icao_airline"] = "EDW"
+            wrong["general"]["flight_number"] = "1022"
+            wrong["general"]["route"] = "WRONG1 DCT WRONG2"
+            wrong["atc"]["callsign"] = "EDW1022"
+            wrong["navlog"] = {
+                "fix": [
+                    {"ident": "LSZH", "pos_lat": "47.4647", "pos_long": "8.5492", "stage": "ORI"},
+                    {"ident": "WRONG", "pos_lat": "50.0", "pos_long": "10.0", "stage": "CRZ"},
+                    {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.5", "stage": "DES"},
+                ]
+            }
+
+            async def wrong_fetch(pilot, static_id=None):
+                return wrong
+
+            monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", wrong_fetch)
+            kept = client.post(f"/api/flights/{flight['id']}/ofp-plan?at={AT}")
+            assert kept.status_code == 200, kept.text
+            body = kept.json()
+            assert body["preserved"] is True
+            assert body["ofp_plan"] == previous
+            assert body["flight"]["ofp_plan"] == previous
+            assert body["flight"]["route"] == previous_route
+
+            # Explicit import of the mismatched plan is rejected and leaves everything as-is.
+            bad_import = client.post(f"/api/flights/{flight['id']}/import-simbrief?at={AT}")
+            assert bad_import.status_code == 400, bad_import.text
+            assert "no OFP matching" in bad_import.json()["detail"]
+            after = next(
+                x for x in client.get("/api/flights?track=false").json()["flights"]
+                if x["id"] == flight["id"]
+            )
+            assert after["route"] == previous_route
+            assert after["ofp_plan"] == previous
+
+            # Same flight number/route but the next day's SimBrief OFP also must not load.
+            next_day = _simbrief_payload()
+            next_day["navlog"] = wrong["navlog"]
+            next_day["times"]["sched_out"] = "1813120200"
+            next_day["times"]["est_out"] = "1813120200"
+
+            async def next_day_fetch(pilot, static_id=None):
+                return next_day
+
+            monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", next_day_fetch)
+            stale = client.post(f"/api/flights/{flight['id']}/ofp-plan?at={AT}")
+            assert stale.status_code == 200 and stale.json()["preserved"] is True
+            assert stale.json()["ofp_plan"] == previous
+        finally:
+            client.delete(f"/api/flights/{flight['id']}")
+
+
+def test_release_blocked_when_manual_flight_briefing_mismatches(monkeypatch):
+    payload = _simbrief_payload()
+    payload["navlog"] = {
+        "fix": [
+            {"ident": "LSZH", "pos_lat": "47.4647", "pos_long": "8.5492", "stage": "ORI"},
+            {"ident": "DEGES", "pos_lat": "47.68", "pos_long": "9.02", "stage": "CLB"},
+            {"ident": "EDDB", "pos_lat": "52.36", "pos_long": "13.5", "stage": "DES"},
+        ]
+    }
+    payload["files"] = {
+        "directory": "https://www.simbrief.com/ofp/flightplans/",
+        "pdf": {"link": "LSZHEDDB_PDF_1.pdf"},
+    }
+
+    async def matching_fetch(pilot, static_id=None):
+        return payload
+
+    with TestClient(app) as client:
+        client.patch("/api/settings", json={"simbrief_user": "123456", "pilot_name": "Test Pilot"})
+        flight = file_flight(client)
+        release_body = {"signature": "Test Pilot", "signature_image": SIG_PNG}
+
+        # Manual filing (no OFP filed directly): another carrier's same-number plan,
+        # same route/date is a mismatched briefing -> NO RELEASE.
+        wrong = _simbrief_payload()
+        wrong["general"]["icao_airline"] = "EDW"
+        wrong["general"]["flight_number"] = "1022"
+        wrong["atc"]["callsign"] = "EDW1022"
+        wrong["files"] = payload["files"]
+
+        async def wrong_fetch(pilot, static_id=None):
+            return wrong
+
+        monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", wrong_fetch)
+        blocked = client.post(f"/api/flights/{flight['id']}/release?at={AT}", json=release_body)
+        assert blocked.status_code == 400, blocked.text
+        assert "Flight release blocked" in blocked.json()["detail"]
+        still = client.get(f"/api/flights/{flight['id']}?at={AT}&track=false").json()
+        assert still["released"] is False and still["released_at_utc"] is None
+
+        # Another departure date for the same flight number/route is also a mismatch.
+        next_day = _simbrief_payload()
+        next_day["times"]["sched_out"] = "1813120200"
+        next_day["times"]["est_out"] = "1813120200"
+        next_day["files"] = payload["files"]
+
+        async def next_day_fetch(pilot, static_id=None):
+            return next_day
+
+        monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", next_day_fetch)
+        blocked_day = client.post(f"/api/flights/{flight['id']}/release?at={AT}", json=release_body)
+        assert blocked_day.status_code == 400, blocked_day.text
+        assert "Flight release blocked" in blocked_day.json()["detail"]
+
+        # A briefing that matches the exact flight allows the release.
+        monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", matching_fetch)
+        ok = client.post(f"/api/flights/{flight['id']}/release?at={AT}", json=release_body)
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["flight"]["released"] is True
+
+        # With an OFP filed directly on the flight, the stored exact-matched plan is
+        # this flight's own OFP; a later unrelated SimBrief latest briefing cannot
+        # block that release.
+        direct = file_flight(client, flight_number="LX1022", aircraft="HB-IJN")
+        fetched = client.post(f"/api/flights/{direct['id']}/ofp-plan?at={AT}")
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["ofp_plan"]["fixes"][1]["id"] == "DEGES"
+        monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", wrong_fetch)
+        direct_ok = client.post(f"/api/flights/{direct['id']}/release?at={AT}", json=release_body)
+        assert direct_ok.status_code == 200, direct_ok.text
+        assert direct_ok.json()["flight"]["released"] is True
+
+
+def test_list_flights_cache_returns_identical_response_and_invalidates_on_write():
+    with TestClient(app) as client:
+        flight = file_flight(client)
+        # Same explicit clock -> cached identical payload.
+        first = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        second = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        assert second == first
+        assert len(first) == 1 and first[0]["id"] == flight["id"]
+        # Any write invalidates the cache even within the same clock second.
+        patched = client.patch(
+            f"/api/flights/{flight['id']}?at={AT}", json={"notes": "cache bust"}
+        )
+        assert patched.status_code == 200, patched.text
+        third = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        assert third[0]["notes"] == "cache bust"
+        # A new tracked flight also appears immediately.
+        other = file_flight(client, aircraft="HB-IJN", flight_number="LX1100")
+        fourth = client.get(f"/api/flights?at={AT}&track=false").json()["flights"]
+        assert {f["id"] for f in fourth} == {flight["id"], other["id"]}
 
 
 def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):

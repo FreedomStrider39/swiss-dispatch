@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import UTC, datetime
 
 import httpx
@@ -230,6 +231,8 @@ class ElevateXTracker(Tracker):
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        self._parse_backoff_until = 0.0
+        self._parse_backoff_msg = ""
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -255,6 +258,8 @@ class ElevateXTracker(Tracker):
         api_key = runtime_settings.elevatex_api_key(conn)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if time.monotonic() < self._parse_backoff_until:
+            raise TrackerError(self._parse_backoff_msg or "ElevateX returned non-JSON")
         try:
             response = await self._http().get(
                 runtime_settings.elevatex_url(conn), headers=headers
@@ -269,7 +274,13 @@ class ElevateXTracker(Tracker):
         try:
             payload = response.json()
         except ValueError as exc:
-            raise TrackerError("ElevateX returned non-JSON") from exc
+            # The public feed occasionally emits truncated/non-JSON data; back off briefly
+            # instead of retrying the same bad response every second.
+            self._parse_backoff_msg = "ElevateX returned non-JSON"
+            self._parse_backoff_until = time.monotonic() + 15.0
+            raise TrackerError(self._parse_backoff_msg) from exc
+        self._parse_backoff_until = 0.0
+        self._parse_backoff_msg = ""
 
         # With an ElevateX user ID configured, keep the pilot's states and narrow them to
         # this aircraft: exact registration match, OR (when the sim registration differs)

@@ -148,6 +148,11 @@ def init_db() -> None:
         from .seed import seed
 
         seed(conn)
+        # Keep SQLite's query planner statistics current after schema/data changes.
+        try:
+            conn.execute("PRAGMA optimize")
+        except sqlite3.OperationalError:
+            pass
 
 
 def rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:

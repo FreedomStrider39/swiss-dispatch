@@ -6,6 +6,8 @@ from app.services.simbrief import (
     build_prefill_url,
     extract_ofp_plan,
     normalize_fl,
+    normalize_flight_number,
+    ofp_matches_flight,
     parse_latest_ofp,
 )
 
@@ -147,6 +149,39 @@ _AIRPORTS = {
     "EDDB": {"icao": "EDDB", "iata": "BER", "name": "Berlin Brandenburg", "tz": "Europe/Berlin"},
     "LSGG": {"icao": "LSGG", "iata": "GVA", "name": "Geneva", "tz": "Europe/Zurich"},
 }
+
+
+def test_ofp_matches_flight_requires_exact_identity_and_date():
+    payload = _sample_simbrief_payload()
+    exact = dict(
+        flight_number="LX1022",
+        origin_icao="LSZH",
+        dest_icao="EDDB",
+        etd_utc="2027-06-15T04:30:00Z",
+        filed_etd_utc="2027-06-15T04:30:00Z",
+        origin_tz="Europe/Zurich",
+    )
+    assert ofp_matches_flight(payload, **exact) is True
+    # Carrier aliases normalise; the suffix stays exact (LX214A != LX214).
+    assert normalize_flight_number("SWR1022") == "LX1022"
+    assert normalize_flight_number("EDW214A") == normalize_flight_number("WK214A") == "WK214A"
+    assert normalize_flight_number("OAW214") == normalize_flight_number("HVL214") == "2L214"
+    assert normalize_flight_number("LX1022A") != normalize_flight_number("LX1022")
+    # Same route + digits but another carrier is a different flight plan.
+    edw = _sample_simbrief_payload(general={"icao_airline": "EDW", "flight_number": "1022"})
+    assert ofp_matches_flight(edw, **exact) is False
+    # Same flight number and route on another departure date must not overwrite.
+    wrong_day = _sample_simbrief_payload(times={**payload["times"], "sched_out": "1812947400", "est_out": "1812947400"})
+    assert ofp_matches_flight(wrong_day, **exact) is False
+    # Another route or another suffix/number is rejected too.
+    wrong_route = _sample_simbrief_payload(destination={"icao_code": "LSGG"})
+    assert ofp_matches_flight(wrong_route, **exact) is False
+    assert ofp_matches_flight(payload, **{**exact, "flight_number": "LX1022A"}) is False
+    assert ofp_matches_flight(payload, **{**exact, "flight_number": "WK1022"}) is False
+    # Missing schedule data cannot be verified, so it is not loaded.
+    no_times = _sample_simbrief_payload()
+    no_times["times"] = {}
+    assert ofp_matches_flight(no_times, **exact) is False
 
 
 def test_parse_latest_ofp_maps_simbrief_fields_to_filing():

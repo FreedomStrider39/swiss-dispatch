@@ -811,7 +811,8 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
         )
         existing = row(
             conn,
-            "SELECT id, released_at_utc, released_by, position_json, updated_at FROM flight WHERE cloud_id = ?",
+            "SELECT id, released_at_utc, released_by, position_json, updated_at, "
+            "dep_gate, arr_gate, gate_source, gate_ref FROM flight WHERE cloud_id = ?",
             (cloud_id,),
         )
         if existing:
@@ -823,7 +824,22 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                 if local_ts is not None and remote_ts is not None and local_ts > remote_ts:
                     continue
             except Exception:  # noqa: BLE001
-                pass
+                local_ts = remote_ts = None
+            # Polling every few seconds used to rewrite every shared flight row even when
+            # nothing changed (and re-record its trail). Skip identical rows entirely.
+            remote_updated = _norm_ts(item.get("updated_at"))
+            if (
+                remote_updated
+                and existing.get("updated_at") == remote_updated
+                and local_ts is not None and remote_ts is not None and local_ts == remote_ts
+                and (existing.get("released_at_utc") or None) == (_norm_ts(item.get("released_at_utc")) or None)
+                and (existing.get("released_by") or None) == (_clean(item.get("released_by")) or None)
+                and (existing.get("dep_gate") or None) == (_clean(item.get("dep_gate")) or None)
+                and (existing.get("arr_gate") or None) == (_clean(item.get("arr_gate")) or None)
+                and (existing.get("gate_source") or None) == (_clean(item.get("gate_source")) or None)
+                and (existing.get("gate_ref") or None) == (_clean(item.get("gate_ref")) or None)
+            ):
+                continue
             conn.execute(
                 """UPDATE flight SET
                      aircraft_id = ?, owner_id = ?, owner_name = ?, flight_number = ?,

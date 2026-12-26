@@ -57,8 +57,9 @@ def _fake_ofp_payload():
         "alternate": {"icao_code": ""},
         "aircraft": {"reg": "HB-JNE", "icao_code": "B77W", "name": "B777-300ER"},
         "atc": {"callsign": "SWR14", "flight_rules": "I", "flight_type": "S"},
-        "times": {"sched_out": 1797814800, "est_out": 1797814800, "est_off": 1797815100,
-                  "est_on": 1797840580, "est_in": 1797841060, "est_time_enroute": 25480,
+        # 2027-06-15: matches the filed test flight date for LSZH -> KJFK.
+        "times": {"sched_out": 1813033800, "est_out": 1813033800, "est_off": 1813034100,
+                  "est_on": 1813069580, "est_in": 1813070060, "est_time_enroute": 25480,
                   "taxi_out": 300, "taxi_in": 480},
         "navlog": {"fix": fixes},
     }
@@ -259,7 +260,7 @@ def test_ofp_plan_is_stored_fetched_and_preserved_on_edit(monkeypatch):
     assert plan["fixes"][-1]["id"] == "KJFK" and plan["fixes"][-1]["d"] == 3200.0
     # The last fix is touchdown; taxi-in bridges to SimBrief's on-blocks ETA (est_in - est_on).
     assert plan["taxi_in_s"] == 480 and plan["taxi_out_s"] == 300
-    assert plan["on_utc"] == "2026-12-21T08:09:40Z" and plan["in_utc"] == "2026-12-21T08:17:40Z"
+    assert plan["on_utc"] == "2027-06-15T14:26:20Z" and plan["in_utc"] == "2027-06-15T14:34:20Z"
     assert "_ofp_plan" in preview["simbrief_params"]
     assert json.loads(preview["simbrief_params"]["_ofp_plan"])["tod"] == 2
 

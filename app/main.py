@@ -65,7 +65,6 @@ TEXT_SETTING_KEYS = (
     "app_close_behavior",
     "window_mode",
     "welcome_bg",
-    "hardware_acceleration",
 )
 
 
@@ -175,7 +174,6 @@ class SettingsPatch(BaseModel):
     app_close_behavior: Literal["exit", "tray"] | None = None
     window_mode: Literal["fullscreen", "fullscreen_nobar", "windowed"] | None = None
     welcome_bg: str | None = None
-    hardware_acceleration: bool | None = None
 
 
 class AircraftCreate(BaseModel):
@@ -447,6 +445,12 @@ def health() -> dict:
     return {"ok": True, "tracker": tracker, "now_utc": iso(now_utc()), "version": app_version()}
 
 
+@app.get("/health")
+def health_alias() -> dict:
+    """Cheap liveness probe for external tools that request /health instead of /api/health."""
+    return {"ok": True, "version": app_version()}
+
+
 @app.post("/api/client-log")
 def client_log(payload: ClientLogIn) -> dict:
     level = (payload.level or "INFO").upper()
@@ -513,8 +517,8 @@ def update_status(refresh: bool = False) -> dict:
 
 @app.post("/api/update/check")
 def update_check() -> dict:
-    """Check the release feed now and download a newer exe when one is available."""
-    return updater_service.status(refresh=True)
+    """Check the release feed now; downloads run in the background and the UI polls status."""
+    return updater_service.start_check_for_update()
 
 
 @app.post("/api/update/apply")
@@ -872,7 +876,7 @@ async def get_flights(
             # Off the event loop + short TTL: polling /api/flights must never freeze the
             # server on a slow Supabase request or rewrite the shared fleet on every poll.
             now_mono = time.monotonic()
-            if at is not None or now_mono - _LAST_CLOUD_PULL >= 8.0:
+            if at is not None or now_mono - _LAST_CLOUD_PULL >= 30.0:
                 try:
                     def _pull_cloud() -> None:
                         with session() as cloud_conn:
@@ -1210,13 +1214,19 @@ def _release_pic_name(conn) -> str:
 
 
 @app.post("/api/flights/{flight_id}/release")
-def release_flight(flight_id: int, payload: ReleaseIn, at: str | None = None) -> dict:
+async def release_flight(flight_id: int, payload: ReleaseIn, at: str | None = None) -> dict:
     """Sign the flight release / OFP as Pilot-in-Command."""
     clock = _clock(at)
     try:
         with session() as conn:
             _cloud_pre(conn)
             _assert_flight_owner(conn, flight_id)
+            base = flights_service._base_flight(conn, flight_id)
+            flights_service.validate_release_request(
+                base, payload.signature, _release_pic_name(conn), payload.signature_image
+            )
+            conn.commit()  # release any SQLite lock before the SimBrief briefing check
+            await flights_service.ensure_release_briefing_matches(conn, base)
             result = flights_service.sign_release(
                 conn, flight_id, payload.signature, clock,
                 expected_pilot=_release_pic_name(conn),
@@ -1350,9 +1360,6 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 set_setting(conn, key, str(value))
                 continue
             if key == "discord_rpc":
-                set_setting(conn, key, "1" if value else "0")
-                continue
-            if key == "hardware_acceleration":
                 set_setting(conn, key, "1" if value else "0")
                 continue
             if key == "app_close_behavior":

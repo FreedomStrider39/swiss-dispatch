@@ -639,34 +639,9 @@ _WEBVIEW_MEMORY_ARGS = (
 )
 
 
-def _hardware_acceleration_enabled() -> bool:
-    """Desktop Settings toggle: hardware acceleration ON unless explicitly disabled in DB."""
-    try:
-        import sqlite3
-        from app import config
-
-        db_path = config.DB_PATH
-        if not os.path.isfile(db_path):
-            return True
-        conn = sqlite3.connect(f"file:{os.path.abspath(db_path).replace(os.sep, '/')}?mode=ro", uri=True, timeout=1.5)
-        try:
-            found = conn.execute(
-                "SELECT value FROM settings WHERE key = 'hardware_acceleration'"
-            ).fetchone()
-        finally:
-            conn.close()
-        if found and str(found[0]).strip().lower() in ("0", "false", "no", "off", "disabled"):
-            return False
-    except Exception:  # noqa: BLE001 - default to hardware acceleration
-        pass
-    return True
-
-
 def _webview_browser_args() -> list[str]:
-    args = list(_WEBVIEW_MEMORY_ARGS)
-    if not _hardware_acceleration_enabled():
-        args.append("--disable-gpu")
-    return args
+    # Hardware acceleration (GPU) stays permanently on.
+    return list(_WEBVIEW_MEMORY_ARGS)
 
 
 def _configure_webview_memory() -> None:

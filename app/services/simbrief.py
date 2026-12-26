@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from ..db import rows
+from ..db import row, rows
 from . import opsmeta
 from .times import iso, parse_iso
 
@@ -292,6 +292,110 @@ def _flight_number(general: dict, aircraft: dict, atc: dict) -> tuple[str, str]:
     return _text(aircraft.get("reg")).upper(), airline_icao
 
 
+# Airline spellings used by Dispatch / SimBrief / Zurich board. Carrier aliases are
+# normalised to one form so SWR1022 == LX1022 and EDW214A == WK214A, while LX214A and
+# WK214A stay different flights.
+_CARRIER_ALIASES = {
+    "SWR": "LX",
+    "LX": "LX",
+    "SWISS": "LX",
+    "EDW": "WK",
+    "WK": "WK",
+    "EDELWEISS": "WK",
+    "OAW": "2L",
+    "HVL": "2L",
+    "2L": "2L",
+    "HELVETIC": "2L",
+}
+_CARRIER_RE = re.compile(r"^(SWISS|EDELWEISS|HELVETIC|SWR|EDW|OAW|HVL|LX|WK|2L)\s*(\d.*)$")
+
+
+def normalize_flight_number(raw) -> str:
+    """Full flight designator with carrier alias + numeric suffix kept exact."""
+    text = re.sub(r"\s+", "", _text(raw)).upper()
+    if not text:
+        return ""
+    match = _CARRIER_RE.match(text)
+    if match:
+        carrier = _CARRIER_ALIASES.get(match.group(1), match.group(1))
+        rest = match.group(2)
+        rest = re.sub(r"^0+(\d)", r"\1", rest)
+        return f"{carrier}{rest}"
+    return text
+
+
+def _date_in_zone(dt: datetime, tz_name: str | None) -> str:
+    try:
+        if tz_name:
+            return dt.astimezone(ZoneInfo(tz_name)).date().isoformat()
+    except Exception:  # noqa: BLE001 - fall back to UTC date
+        pass
+    return dt.astimezone(UTC).date().isoformat()
+
+
+def ofp_matches_flight(
+    payload: dict,
+    *,
+    flight_number: str,
+    origin_icao: str,
+    dest_icao: str,
+    etd_utc: str | None,
+    filed_etd_utc: str | None = None,
+    origin_tz: str | None = None,
+) -> bool:
+    """True only when this SimBrief OFP is for the exact Dispatch flight.
+
+    Exact means same carrier + flight number (including any letter suffix such as
+    214A), same origin and destination, and same departure date in the origin's
+    local timezone. Recurring flights on another date or a same-number flight from
+    another SWISS Group carrier must never be loaded over the flight's own OFP.
+    """
+    if not isinstance(payload, dict):
+        return False
+    origin = _text(_dict(payload.get("origin")).get("icao_code")).upper()
+    dest = _text(_dict(payload.get("destination")).get("icao_code")).upper()
+    if not origin or not dest:
+        return False
+    if origin != _text(origin_icao).upper() or dest != _text(dest_icao).upper():
+        return False
+    general = _dict(payload.get("general"))
+    aircraft = _dict(payload.get("aircraft"))
+    atc = _dict(payload.get("atc"))
+    sim_number, _airline = _flight_number(general, aircraft, atc)
+    if normalize_flight_number(sim_number) != normalize_flight_number(flight_number):
+        return False
+    if not normalize_flight_number(flight_number):
+        return False
+
+    times = _dict(payload.get("times"))
+    sched_out = None
+    for key in ("sched_out", "est_out", "est_off"):
+        epoch = _as_int(times.get(key))
+        if epoch and epoch > 0:
+            try:
+                sched_out = datetime.fromtimestamp(epoch, tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                sched_out = None
+            if sched_out is not None:
+                break
+    if sched_out is None:
+        return False
+    flight_dates = set()
+    for raw in (etd_utc, filed_etd_utc):
+        if not raw:
+            continue
+        try:
+            parsed = parse_iso(str(raw))
+        except Exception:  # noqa: BLE001
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        flight_dates.add(_date_in_zone(parsed, origin_tz))
+    if not flight_dates:
+        return False
+    return _date_in_zone(sched_out, origin_tz) in flight_dates
+
+
 def _local_time(
     dt_utc: datetime, tz_name: str | None, offset_hours: float | None
 ) -> datetime:
@@ -415,11 +519,25 @@ async def fetch_briefing(conn: sqlite3.Connection, flight: dict) -> dict:
         )
     flight_id = int(flight["id"])
     static_id = static_id_for(flight_id)
+    origin_row = row(conn, "SELECT icao, tz FROM airport WHERE id = ?", (flight.get("origin_id"),)) or {}
+    dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (flight.get("dest_id"),)) or {}
+    origin_info = flight.get("origin") or {}
+    flight_match = {
+        "flight_number": flight.get("flight_number"),
+        "origin_icao": flight.get("origin_icao") or origin_row.get("icao") or origin_info.get("icao"),
+        "dest_icao": flight.get("dest_icao") or dest_row.get("icao") or (flight.get("dest") or {}).get("icao"),
+        "etd_utc": flight.get("etd_utc"),
+        "filed_etd_utc": flight.get("filed_etd_utc"),
+        "origin_tz": origin_row.get("tz") or origin_info.get("tz"),
+    }
     payload: dict | None = None
     source = "flight"
     first_error = ""
     try:
         payload = await _fetch_ofp_json(pilot, static_id=static_id)
+        if not ofp_matches_flight(payload, **flight_match):
+            first_error = "The SimBrief OFP for this flight does not match the filed flight plan."
+            payload = None
     except SimBriefError as exc:
         first_error = str(exc)
     if payload is None:
@@ -433,6 +551,14 @@ async def fetch_briefing(conn: sqlite3.Connection, flight: dict) -> dict:
                 f"({detail}). Generate the OFP from the SimBrief prefill link first.",
                 404,
             ) from exc
+        if not ofp_matches_flight(payload, **flight_match):
+            raise SimBriefError(
+                f"No matching SimBrief briefing found for {flight.get('flight_number') or 'this flight'} "
+                f"({flight_match['origin_icao'] or '?'} -> {flight_match['dest_icao'] or '?'}, "
+                f"{str(flight_match['filed_etd_utc'] or flight_match['etd_utc'] or '')[:10]}). "
+                "The latest SimBrief OFP is for a different flight plan; the existing OFP was kept.",
+                404,
+            )
     url = _ofp_pdf_url(payload)
     if not url:
         raise SimBriefError("SimBrief has no PDF briefing file attached to this OFP.", 404)
@@ -448,11 +574,7 @@ async def fetch_briefing(conn: sqlite3.Connection, flight: dict) -> dict:
         sim_number = ""
     sim_number = str(sim_number or "").upper()
     flight_number = str(flight.get("flight_number") or "").upper()
-    matches = bool(
-        origin == str(flight.get("origin_icao") or "").upper()
-        and dest == str(flight.get("dest_icao") or "").upper()
-        and (not sim_number or not flight_number or sim_number == flight_number)
-    )
+    matches = ofp_matches_flight(payload, **flight_match)
     label = f"{origin or '?'} → {dest or '?'}" + (f" · {sim_number}" if sim_number else "")
     return {
         "url": url,

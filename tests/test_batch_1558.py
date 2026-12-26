@@ -386,9 +386,9 @@ def test_phone_map_never_teleports_to_origin_when_trail_exists_and_fast_refresh(
     mobile_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert "keep the plane at the" in mobile_js and "lastTrail" in mobile_js
     worker = Path("app/services/mobile.py").read_text(encoding="utf-8")
-    assert "mono - last_pull >= 3.5" in worker
+    assert "mono - last_pull >= CLOUD_PULL_SECONDS" in worker
     main = Path("app/main.py").read_text(encoding="utf-8")
-    assert "_LAST_CLOUD_PULL >= 8.0" in main
+    assert "_LAST_CLOUD_PULL >= 30.0" in main
     cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
     assert "friend's flight \"live awaiting deboarding\"" in cloud or "live awaiting deboarding" in cloud
 
@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1600" in html
+    assert "/static/style.css?v=1602" in html
     assert "var(--red)" not in seg
 
 
@@ -510,7 +510,7 @@ def test_question_mark_mojibake_and_faster_desktop_polling():
     assert "join(' ? ')" not in js and "join(' ? ')" not in mobile_js
     assert "HDG ${String(Math.round(hdg) % 360).padStart(3, '0')}\u00b0" in js
     assert ".join(' \u00b7 ')" in js
-    assert "uiSuspended() ? 1500 : 500" in js
+    assert "livePollingActive() ? 2000 : 60000" in js
     assert "Only poll the tracker for aircraft with a relevant live/near flight" in main_py
 
 
@@ -540,7 +540,8 @@ def test_background_polling_and_cloud_push_while_minimized():
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     py = Path("app/services/mobile.py").read_text(encoding="utf-8")
     assert "if (!state.appStarted || state.polling) return;" in js
-    assert "uiSuspended() ? 1500 : 500" in js
+    assert "livePollingActive() ? 2000 : 60000" in js
+    assert "No desktop polling at all while the window is hidden/minimised" in js
     assert "return events" in py
     assert "Push own-flight position/actual changes to the shared cloud" in py
     assert "cloud_service.push_flights(push_conn)" in py
@@ -789,7 +790,7 @@ def test_landing_g_integrated_in_desktop_and_phone_more_info():
     assert "mapMoreInfoHtml(f, ac, landingFpm, open.more === true, f.landing_g)" in desktop
     assert "mapMoreInfoHtml(f, ac, landingFpm, LIVE_MAP.dropOpen?.more === true, f.landing_g)" in desktop
     assert "landing_g" in phone and "LANDING G" in phone and "landToFixed" not in phone
-    assert 'sf["landing_g"] = metrics["g"]' in py
+    assert 'heavy["landing_g"] = metrics["g"]' in py
     assert 'if metrics.get("fpm") is None:' in py
 
 
@@ -1159,9 +1160,10 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     # GSX boarding only applies to the single active flight at its airport/gate.
     assert "def _gsx_target_flight_id" in mobile_py and "flight_gsx = gsx if (gsx_target" in mobile_py
     assert "gsxTargetFlightId" in relay and "flightGsx" in relay
-    # Cancel flight is press-and-hold 3 seconds with progress.
+    # Cancel flight is press-and-hold 3 seconds: the button itself fills darker red.
     assert "function bindHoldCancelButtons()" in js and "holdCancelTimer = setTimeout" in js
     assert "holdCancelProgress 3s linear forwards" in css and "holdJustDone" in js
+    assert "background: #990000;" in css and "[data-cancel-flight][data-cancel=\"1\"].is-holding::after" in css
     assert "Press and hold for 3 seconds to cancel" in js
     # Zurich timetable autofill popup (LX / Edelweiss / Helvetic, aircraft excluded).
     assert 'id="autofill-suggest-modal"' in html and 'id="autofill-suggest-use"' in html
@@ -1181,14 +1183,129 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     assert "function gsxDisplayPhase" in js
     assert "if (lower === 'services completed' || lower === 'gsx ready') return 'Pre-boarding';" in js
     assert "gsxLower === 'services completed' || gsxLower === 'gsx ready'" in mob_js
-    # Hero video pauses (never unloads) when scrolled out of view / hidden.
-    assert "Scrolling away from the hero, leaving Home or hiding the window pauses the video." in js
-    assert "unloadVideo" not in js and "scheduleUnload" not in js and "removeAttribute('src')" not in js
     # Upcoming-flight countdown wording is Departure (not Off-blocks) on desktop and phone.
     assert "'Departure overdue' : 'Departure in'" in js and "'Departure overdue' : 'Departure in'" in mob_js
     assert "labelEl.textContent = 'DEPARTURE IN';" in js and "DEPARTURE OVERDUE" in js
     assert "OFF-BLOCKS IN" not in js and "OFF-BLOCKS OVERDUE" not in js
     assert "Off-blocks in" not in js and "Off-blocks in" not in mob_js
+
+
+def test_v01612_planless_forecast_null_safety_and_tod():
+    mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    # Phone: null JSON forecast fields must not coerce to 0 (1970 / 0 NM / 0m 01s).
+    assert "function fcNum(value)" in mob_js
+    assert "Number(fc.etaMs)" not in mob_js and "Number(fc.landingMs)" not in mob_js
+    assert "Number(fc.remainingNm)" not in mob_js and "Number(fc.todMs)" not in mob_js
+    assert "let targetMs = fcNum(fc.landingMs);" in mob_js
+    # Planless friend flights: great-circle fallback for progress/ETA/TOD, no altitude timer.
+    assert "def _gc_route_nm(f: dict)" in mobile_py
+    assert "no simbrief navlog" in mobile_py.lower()
+    assert "out[\"todMs\"] = now_ms + (dist / gs_live) * 3600000.0" not in mobile_py
+    assert "function gcRouteNm()" in js or "const gcRouteNm = () =>" in js
+    assert "out.todMs = nowMs + (dist / gsLive) * 3600000;" not in js
+    # TOD alert requires a real route distance and a genuinely reached/passed TOD.
+    assert "has_route = math.isfinite(total_nm) and total_nm > 0" in mobile_py
+    assert "if has_route and math.isfinite(tod_ms) and (passed or" in mobile_py
+
+
+def test_release_window_only_opens_when_flight_is_live_and_briefing_must_match():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    flights_py = Path("app/services/flights.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    simbrief_py = Path("app/services/simbrief.py").read_text(encoding="utf-8")
+    # UI: the release sign/popup is gated on the flight actually being active.
+    assert "function releaseWindowAllowed(f)" in js
+    assert "return effectiveFlightStatus(f) === 'live';" in js
+    assert "The flight release opens once the flight is live or boarding." in js
+    assert "Opens when the flight is live or boarding" in js
+    assert "&& isMyFlight(f) && !f.released\n      && (typeof releaseWindowAllowed !== 'function' || releaseWindowAllowed(f)));" in js
+    assert "f.status !== 'completed' && releaseWindowAllowed(f) ? `<button type=\"button\" class=\"btn primary\" data-release-from-ofp=" in js
+    # Backend: manual flights (no directly filed OFP plan) need an exact-matching
+    # SimBrief briefing before signing; mismatch/no briefing blocks the release.
+    assert "def ofp_matches_flight(" in simbrief_py
+    assert "async def ensure_release_briefing_matches(conn: sqlite3.Connection, base: dict)" in flights_py
+    assert "Flight release blocked - no matching SimBrief briefing for this flight" in flights_py
+    assert "await flights_service.ensure_release_briefing_matches(conn, base)" in main_py
+    assert "validate_release_request(" in main_py and "def validate_release_request(" in flights_py
+
+
+def test_idle_cpu_polling_and_mobile_worker_fixes():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    cloud_py = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    gsx_py = Path("app/tracking/gsx.py").read_text(encoding="utf-8")
+    # Desktop: hidden/minimised window polling is fully paused; idle cadence is 60 s and
+    # only truly live/moving flights (or busy GSX) switch to 2 s; no time-based fast poll.
+    assert "if (uiSuspended()) return;" in js
+    assert "livePollingActive() ? 2000 : 60000" in js
+    assert "if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }" in js
+    live_poll = js.split("function livePollingActive()")[1].split("function schedulePoll")[0]
+    assert "Math.abs(etd - now)" not in live_poll and "Date.parse(f.etd_utc" not in live_poll
+    # Stale-live guard is cadence-only: fresh track -> 2 s, stale live -> idle cadence,
+    # display status untouched, new tracker update restores fast cadence immediately.
+    assert "const LIVE_TRACK_STALE_MS = 12 * 60 * 1000;" in js
+    assert "function liveTrackIsFresh(f, nowMs = Date.now())" in js
+    assert "return moving && liveTrackIsFresh(f);" in js
+    assert "LIVE_TRACK_STALE_MS = 12 * 60 * 1000" in mobile_py
+    assert "fresh_track = math.isfinite(updated_ms) and (now_ms - updated_ms) <= LIVE_TRACK_STALE_MS" in mobile_py
+    assert "if not fresh_track:" in mobile_py
+    # /api/flights list cache: hoisted settings, DB-write signature invalidation, 1.5 s TTL.
+    flights_py = Path("app/services/flights.py").read_text(encoding="utf-8")
+    assert "settings: dict | None = None," in flights_py
+    assert "settings = settings if settings is not None else _all_settings(conn)" in flights_py
+    assert "def _list_cache_signature(conn: sqlite3.Connection, now: datetime, reg: str | None)" in flights_py
+    assert "_LIST_CACHE_TTL_SEC = 1.5" in flights_py
+    assert "flight_payload(conn, item[\"id\"], now, settings=settings)" in flights_py
+    # Phone worker: adaptive cadence (20 s idle, 5 s near ETD/landed, 2 s live/boarding/GSX).
+    assert "WORKER_IDLE_SECONDS = 20.0" in mobile_py
+    assert "WORKER_ACTIVE_SECONDS = 2.0" in mobile_py
+    assert "WORKER_BUSY_SECONDS = 5.0" in mobile_py
+    assert "CLOUD_PULL_SECONDS = 20.0" in mobile_py
+    assert "def _worker_sleep_seconds(" in mobile_py
+    assert "return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)" in mobile_py
+    assert "if mono - last_pull >= CLOUD_PULL_SECONDS:" in mobile_py
+    # Heavy track history is cached per flight + newest snapshot instead of re-read each cycle.
+    assert "_heavy_cache" in mobile_py
+    assert "SELECT flight_id, MAX(id) AS max_id FROM track_snapshot" in mobile_py
+    assert "if cached and cached[0] == cache_key:" in mobile_py
+    assert "_media_cache" in mobile_py
+    # Tracker targets use a lightweight SQL query instead of building every flight payload first.
+    poll_seg = mobile_py.split("async def _poll_live_trackers")[1].split("async def _home_weather")[0]
+    assert "flights_service.list_flights" not in poll_seg
+    assert "FROM aircraft ac" in poll_seg and "JOIN flight f" in poll_seg
+    # Cloud sync pulls slower and skips rewriting identical shared rows; /health returns 200.
+    assert "if at is not None or now_mono - _LAST_CLOUD_PULL >= 30.0:" in main_py
+    assert '@app.get("/health")' in main_py
+    assert "Skip identical rows entirely" in cloud_py and "remote_updated" in cloud_py
+    assert '_cache["ttl"] = 3.5 if active else 30.0' in gsx_py
+    assert "def _collect_and_cache(now: datetime) -> dict:" in gsx_py
+    assert "with _collect_lock:" in gsx_py
+    # METAR: 10 min cache, stale-while-revalidate background refresh, bounded HTTP timeouts.
+    metar_py = Path("app/services/metar.py").read_text(encoding="utf-8")
+    assert "CACHE_TTL_SEC = 600" in metar_py
+    assert "HTTP_TIMEOUT_SEC = 5.0" in metar_py
+    assert "async def _refresh_metar_background(station: str)" in metar_py
+    assert "def _schedule_metar_refresh(station: str)" in metar_py
+    assert "return cached[1]" in metar_py.split("async def fetch_metar")[1]
+    # Update check endpoint returns immediately and downloads in a background thread.
+    updater_py = Path("app/updater.py").read_text(encoding="utf-8")
+    assert "def start_check_for_update(download: bool = True) -> dict:" in updater_py
+    assert "return updater_service.start_check_for_update()" in main_py
+    assert "SWISS Dispatch *.exe.part" in updater_py
+    # SimBrief auto-import / OFP plan retries back off instead of hammering every 3 s.
+    assert "Math.min(12000, 3000 + Math.min(st.tries, 8) * 1200)" in js
+    assert "state.planTries[f.id]" in js
+    assert "Math.min(600000, 25000 * (2 ** (tries - 1)))" in js
+    # SQLite track/flight-event indexes + planner optimize; ElevateX non-JSON backoff.
+    schema = Path("app/schema.sql").read_text(encoding="utf-8")
+    assert "idx_track_flight_id ON track_snapshot (flight_id, id DESC)" in schema
+    assert "idx_flight_event_flight_id ON flight_event (flight_id, id DESC)" in schema
+    assert 'conn.execute("PRAGMA optimize")' in Path("app/db.py").read_text(encoding="utf-8")
+    elevatex_py = Path("app/tracking/elevatex.py").read_text(encoding="utf-8")
+    assert "_parse_backoff_until = time.monotonic() + 15.0" in elevatex_py
 
 
 def test_v0168_desktop_memory_tuning():
@@ -1197,12 +1314,12 @@ def test_v0168_desktop_memory_tuning():
     assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in desktop
     assert "--js-flags=--max-old-space-size=256" in desktop
     assert "--disk-cache-size=52428800" in desktop
-    # Welcome video: full 1280x720 canvas, ~30 fps copies, paused (never unloaded) when
-    # scrolled away / hidden / on another tab.
-    assert "const syncPlayback" in js and "video.pause()" in js and "removeAttribute('src')" not in js
+    # Welcome video: full 1280x720 canvas, ~30 fps copies, paused then unloaded when not
+    # visible/on another tab so the media buffers are reclaimed.
+    assert "const unloadVideo" in js and "const scheduleUnload" in js
     assert "const cw = 1280, ch = 720;" in js and "nowMs - lastPaint >= 33" in js
+    assert "video.removeAttribute('src')" in js and "dispatch:window-state" in js
     assert "heroVisible = Boolean(e && e.isIntersecting && e.intersectionRatio >= 0.08)" in js
-    assert "dispatch:window-state" in js and "lx-tab-change" in js
     # Hidden heavy tab DOM is released and recap cache is capped.
     assert "Release heavy hidden-tab DOM" in js and "prevTab === 'fleet'" in js
     assert "recapKeys.slice(4)" in js
@@ -1213,14 +1330,16 @@ def test_v0168_desktop_memory_tuning():
     assert "if (tab !== 'fleet') destroyFleetMap();" in js
     assert "if (MF_ROUTE_MAP) destroyMyFlightRouteMap();" in js
     assert "if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();" in js
-    assert "LIVE_MAP.mapObserver = io" in js and "if (uiSuspended()) releaseAllMaps();" in js
-    # Hardware acceleration toggle in desktop Settings (applied on next restart).
+    assert "LIVE_MAP.mapObserver = io" in js
+    assert "if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }\n    releaseAllMaps();" in js
+    # Hardware acceleration (GPU) is permanently on; no Settings toggle, never --disable-gpu.
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     main_py = Path("app/main.py").read_text(encoding="utf-8")
-    assert 'id="settings-hardware-accel"' in html and "Hardware acceleration (GPU)" in html
-    assert "f.hardware_acceleration.checked" in js and "hardware_acceleration: f.hardware_acceleration" in js
-    assert 'if key == "hardware_acceleration":' in main_py
-    assert "def _hardware_acceleration_enabled" in desktop and '"--disable-gpu"' in desktop
+    desktop_py = Path("desktop.py").read_text(encoding="utf-8")
+    assert 'id="settings-hardware-accel"' not in html and "Hardware acceleration (GPU)" not in html
+    assert "hardware_acceleration" not in js and "hardware_acceleration" not in main_py
+    assert "_hardware_acceleration_enabled" not in desktop_py and '"--disable-gpu"' not in desktop_py
+    assert "def _webview_browser_args() -> list[str]:" in desktop_py
 
 
 def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():

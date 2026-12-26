@@ -181,7 +181,9 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE INDEX IF NOT EXISTS idx_flight_aircraft_filed ON flight (aircraft_id, filed_etd_utc);
 CREATE INDEX IF NOT EXISTS idx_flight_etd ON flight (etd_utc);
 CREATE INDEX IF NOT EXISTS idx_flight_event_flight ON flight_event (flight_id);
+CREATE INDEX IF NOT EXISTS idx_flight_event_flight_id ON flight_event (flight_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_track_flight ON track_snapshot (flight_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_track_flight_id ON track_snapshot (flight_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_runway_airport ON runway (airport_id);
 CREATE INDEX IF NOT EXISTS idx_airport_iata ON airport (iata);
 CREATE INDEX IF NOT EXISTS idx_airframe_db_icao24 ON airframe_db (icao24);

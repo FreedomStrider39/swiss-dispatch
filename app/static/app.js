@@ -224,7 +224,8 @@ const state = {
   detailOpen: {},
   detailTab: '',        // (legacy) flight details tab memory
   planFetch: {},        // flight id -> true while the SimBrief OFP plan is being fetched
-  planTried: {},        // flight id -> last plan fetch attempt (ms, throttled)
+  planTried: {},        // flight id -> next allowed plan fetch attempt (ms, backed off)
+  planTries: {},        // flight id -> consecutive failed plan fetch attempts
   simbriefGen: null,    // { fid, startedAt, tries } while waiting for SimBrief generate & auto-import
   simbriefGenTimer: null,
   ofpImportNotice: null, // {fid, ok, text} confirmation/error shown by the SimBrief import buttons
@@ -613,8 +614,10 @@ function setWindowSuspended(suspended) {
   if (windowSuspended === next) return;
   windowSuspended = next;
   syncSuspendedUi();
-  if (uiSuspended()) releaseAllMaps();
-  else {
+  if (uiSuspended()) {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    releaseAllMaps();
+  } else {
     resumeUiWork();
     restoreActiveTabMaps();
   }
@@ -627,6 +630,7 @@ window.addEventListener('dispatch:window-state', (ev) => {
 document.addEventListener('visibilitychange', () => {
   syncSuspendedUi();
   if (uiSuspended()) {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     releaseAllMaps();
   } else {
     resumeUiWork();
@@ -2251,7 +2255,10 @@ function startSimbriefAutoImport(fid) {
         toast(msg, 'error');
         return;
       }
-      state.simbriefGenTimer = setTimeout(tick, 3000);
+      // The OFP may still be generating: back off from 3 s up to 12 s instead of
+      // hammering SimBrief/import every 3 s for the whole 6-minute wait.
+      const delay = Math.min(12000, 3000 + Math.min(st.tries, 8) * 1200);
+      state.simbriefGenTimer = setTimeout(tick, delay);
     }
   };
   state.simbriefGenTimer = setTimeout(tick, 2500);
@@ -4817,6 +4824,15 @@ function releaseDue(f) {
   return Date.now() >= ms;
 }
 
+// The flight release window only opens once the flight itself is active (LIVE /
+// boarding / ground ops / underway via tracker, GSX or actuals). A scheduled flight
+// days or hours before boarding never shows the release popup or signing button.
+function releaseWindowAllowed(f) {
+  if (!f || f.status === 'cancelled') return false;
+  if (f.status === 'completed') return Boolean(f.released); // view signed release after landing
+  return effectiveFlightStatus(f) === 'live';
+}
+
 function dropChev() {
   return (
     '<span class="drop-chev" aria-hidden="true">' +
@@ -5655,7 +5671,8 @@ function flightForecast(f, nowMs = Date.now()) {
   const windDir = Number(pos.wind_dir);
   const oatC = Number(pos.oat_c);
   const vsFpm = Number(pos.vs_fpm);
-  const hasPos = Number.isFinite(lat) && Number.isFinite(lon);
+  const hasPos = pos.lat != null && pos.lon != null && Number.isFinite(lat) && Number.isFinite(lon)
+    && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(Math.abs(lat) < 1e-9 && Math.abs(lon) < 1e-9);
   const ogRawNow = pos.on_ground;
   const onGroundNow = ogRawNow === true || ogRawNow === 1 || ogRawNow === '1' || ogRawNow === 'true';
   const airborne = !completed && !onGroundNow && (Number.isFinite(offMs) || trackStatus === 'airborne'
@@ -5672,36 +5689,114 @@ function flightForecast(f, nowMs = Date.now()) {
     altFt: Number.isFinite(altFt) ? altFt : NaN,
     vsFpm: Number.isFinite(vsFpm) ? vsFpm : NaN,
     etaMs: NaN, etaSource: '', todMs: NaN, todSource: '', todPassed: false, todIdent: '',
-    todDistNm: NaN, remainingNm: NaN, flownNm: NaN, totalNm: NaN, eteMin: NaN, todInMin: NaN,
+    todDistNm: NaN, distToTodNm: NaN, remainingNm: NaN, flownNm: NaN, totalNm: NaN, eteMin: NaN, todInMin: NaN,
     gsPlan: NaN, gsRatio: 1, crossNm: NaN, stage: '', simWind: null,
     landingMs: NaN, taxiInMin: NaN,
+  };
+  const gcRouteNm = () => {
+    const olat = Number(f?.origin?.lat), olon = Number(f?.origin?.lon);
+    const dlat = Number(f?.dest?.lat), dlon = Number(f?.dest?.lon);
+    if (![olat, olon, dlat, dlon].every((v) => Number.isFinite(v))) return NaN;
+    if (Math.abs(olat) > 90 || Math.abs(dlat) > 90 || Math.abs(olon) > 180 || Math.abs(dlon) > 180) return NaN;
+    if ((Math.abs(olat) < 1e-9 && Math.abs(olon) < 1e-9) || (Math.abs(dlat) < 1e-9 && Math.abs(dlon) < 1e-9)) return NaN;
+    return liveMapDistanceNm(olat, olon, dlat, dlon);
   };
   if (completed) {
     const actual = Number.isFinite(inMs) ? inMs : (Number.isFinite(onMs) ? onMs : etaPlannedMs);
     const done = { ...out, etaMs: actual, etaSource: 'actual' };
-    if (fixes.length > 1) {
-      const doneNm = Number(fixes[fixes.length - 1].d) || 0;
-      if (doneNm > 0) {
-        done.totalNm = doneNm;
-        done.alongNm = doneNm;
-        done.flownNm = doneNm;
-        done.remainingNm = 0;
-      }
+    let doneNm = fixes.length > 1 ? Number(fixes[fixes.length - 1].d) || 0 : NaN;
+    if (!(doneNm > 0)) doneNm = gcRouteNm();
+    if (Number.isFinite(doneNm) && doneNm > 0) {
+      done.totalNm = doneNm;
+      done.alongNm = doneNm;
+      done.flownNm = doneNm;
+      done.remainingNm = 0;
     }
     return done;
   }
   if (fixes.length < 2) {
-    out.etaMs = Number.isFinite(estInMs) && airborne ? estInMs : etaPlannedMs;
-    out.etaSource = airborne && Number.isFinite(estInMs) ? 'tracker' : 'plan';
-    if (airborne && Number.isFinite(altFt) && Number.isFinite(gsLive) && gsLive > 80) {
-      const elev = Number(f?.arrival_briefing?.airport?.elevation_ft);
-      const destElev = Number.isFinite(elev) ? elev : 0;
-      const toDescend = Math.max(0, altFt - destElev);
-      const dist = Math.max(20, (toDescend / 1000) * 3 + 8);
+    // Friend / shared flights often arrive without a SimBrief navlog. Use the great-circle
+    // origin->dest distance plus the live position (or elapsed time) so progress, remaining
+    // distance, live ETA and TOD still work. TOD is the point where the remaining distance
+    // equals the descent distance; never an altitude-only timer that fires after climb-out.
+    const totalNm = gcRouteNm();
+    let remNm = NaN;
+    let alongNm = NaN;
+    const dLat = Number(f?.dest?.lat), dLon = Number(f?.dest?.lon);
+    if (airborne && hasPos && Number.isFinite(dLat) && Number.isFinite(dLon)) {
+      remNm = liveMapDistanceNm(lat, lon, dLat, dLon);
+    }
+    if (Number.isFinite(totalNm) && totalNm > 0) {
+      if (Number.isFinite(remNm)) {
+        alongNm = Math.max(0, Math.min(totalNm, totalNm - remNm));
+      } else if (airborne) {
+        let planDurS = NaN;
+        if (Number.isFinite(etaPlannedMs) && Number.isFinite(offMs) && etaPlannedMs > offMs) {
+          planDurS = (etaPlannedMs - offMs) / 1000;
+        } else {
+          const blockMin = Number(f?.air_time_min) > 0 ? Number(f.air_time_min) : Number(f?.block_min);
+          if (Number.isFinite(blockMin) && blockMin > 0) planDurS = blockMin * 60;
+        }
+        if (Number.isFinite(planDurS) && planDurS > 0 && Number.isFinite(offMs)) {
+          alongNm = totalNm * Math.max(0, Math.min(1, ((nowMs - offMs) / 1000) / planDurS));
+        }
+      } else {
+        alongNm = 0;
+      }
+      if (Number.isFinite(alongNm)) {
+        out.totalNm = totalNm;
+        out.alongNm = alongNm;
+        out.flownNm = alongNm;
+        out.remainingNm = Math.max(0, totalNm - alongNm);
+      }
+    }
+    let etaMs = etaPlannedMs;
+    out.etaSource = 'plan';
+    if (airborne) {
+      const elapsedMin = Number.isFinite(offMs) ? (nowMs - offMs) / 60000 : NaN;
+      const initialClimb = Number.isFinite(elapsedMin) && (
+        (elapsedMin < 20 && ((Number.isFinite(altFt) && altFt < 15000) || (Number.isFinite(vsFpm) && vsFpm > 600)))
+        || (elapsedMin < 12 && Number.isFinite(gsLive) && gsLive < 250));
+      if (!initialClimb && Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {
+        const remS = (remNm / gsLive) * 3600;
+        etaMs = nowMs + remS * 1000;
+        out.etaSource = 'live';
+        out.eteMin = remS / 60;
+      } else {
+        const trackerEta = Number.isFinite(estInMs) ? estInMs : estOnMs;
+        if (Number.isFinite(trackerEta) && trackerEta > nowMs + 30000) {
+          etaMs = trackerEta;
+          out.etaSource = 'tracker';
+        }
+        if (Number.isFinite(etaMs) && etaMs > nowMs) out.eteMin = (etaMs - nowMs) / 60000;
+      }
+    }
+    out.etaMs = etaMs;
+    out.landingMs = etaMs;
+    if (airborne && hasPos && !((Number.isFinite(vsFpm) && vsFpm > 400) || String(t.trend || '').toLowerCase() === 'climb')
+      && Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(altFt) && Number.isFinite(gsLive) && gsLive > 80) {
+      let destElev = Number(f?.arrival_briefing?.airport?.elevation_ft);
+      if (!Number.isFinite(destElev)) destElev = Number(f?.dest?.elevation_ft);
+      if (!Number.isFinite(destElev)) destElev = 0;
+      const toDescend = altFt - destElev;
       if (toDescend > 4000) {
-        out.todMs = nowMs + (dist / gsLive) * 3600000;
-        out.todSource = 'rule';
-        out.todDistNm = dist;
+        let descentNm = Math.max(20, (toDescend / 1000) * 3 + 8);
+        if (altFt < 30000) descentNm = Math.max(descentNm, 80);
+        const distToTod = remNm - descentNm;
+        if (Number.isFinite(totalNm)) out.todDistNm = Math.max(0, totalNm - descentNm);
+        if (distToTod <= 0.5) {
+          out.todMs = nowMs;
+          out.todSource = 'passed';
+          out.todPassed = true;
+          out.distToTodNm = 0;
+          out.todInMin = 0;
+        } else {
+          const todS = (distToTod / gsLive) * 3600;
+          out.todMs = nowMs + todS * 1000;
+          out.todSource = 'rule';
+          out.distToTodNm = distToTod;
+          out.todInMin = todS / 60;
+        }
       }
     }
     return out;
@@ -6031,7 +6126,7 @@ function renderForecastCard(f) {
       </div>
       <div class="fc-notes">
         ${windBits.length ? `<span class="fc-wind mono">${esc(windBits.join(' · '))}</span>` : ''}
-        ${fc.hasPlan && Number.isFinite(fc.remainingNm)
+        ${Number.isFinite(fc.remainingNm)
           ? `<span class="fc-rem mono">${esc(`${Math.round(fc.remainingNm)} nm to run`)}${Number.isFinite(fc.eteMin) ? ` · ${esc(fmtFlightMinutes(fc.eteMin))} air time left` : ''}${ratioOk ? ` · ${fc.gsRatio > 1 ? 'faster' : 'slower'} than plan ×${fc.gsRatio.toFixed(2)}` : ''}</span>`
           : ''}
       </div>
@@ -6306,7 +6401,8 @@ function maybeAutoOpenReleaseOnGsx() {
   const mine = myFlightsList()
     .map(withEffectiveStatus)
     .filter((f) => f && f.status !== 'completed' && f.status !== 'cancelled'
-      && isMyFlight(f) && !f.released);
+      && isMyFlight(f) && !f.released
+      && (typeof releaseWindowAllowed !== 'function' || releaseWindowAllowed(f)));
   const matching = mine.filter((f) => !ap || String(f.origin?.icao || '').trim().toUpperCase() === ap);
   if (!matching.length) {
     state.gsxReleasePrompted = '';
@@ -6368,6 +6464,10 @@ function showReviewModal(flightId, mode) {
     toast('This flight is already completed — a release can no longer be signed.');
     return;
   }
+  if (mode === 'release' && !releaseWindowAllowed(f)) {
+    toast('The flight release opens once the flight is live or boarding.');
+    return;
+  }
   state.releaseId = f.id;
   state.releaseMode = mode;
   sigPad = null;
@@ -6426,7 +6526,7 @@ function renderReleaseModal(f) {
   const ofpFooter = `
       <footer class="modal-actions">
         <button type="button" class="btn ghost" data-close-release>Close</button>
-        ${f.status !== 'completed' ? `<button type="button" class="btn primary" data-release-from-ofp="${f.id}">Review &amp; sign release</button>` : ''}
+        ${f.status !== 'completed' && releaseWindowAllowed(f) ? `<button type="button" class="btn primary" data-release-from-ofp="${f.id}">Review &amp; sign release</button>` : ''}
       </footer>`;
   const releaseFooter = `
       <div class="release-sign-block">
@@ -8126,15 +8226,21 @@ async function ensureOfpPlan(f) {
   const auth = state.meta?.auth || {};
   if (auth.configured && auth.authenticated && !isMyFlight(f)) return;
   if (!f.ofp_url) return;  // no SimBrief Pilot ID configured
-  const lastTry = state.planTried[f.id] || 0;
-  if (Date.now() - lastTry < 25000) return;
-  state.planTried[f.id] = Date.now();
+  const nowMs = Date.now();
+  if (nowMs < (state.planTried[f.id] || 0)) return;
+  state.planTried[f.id] = nowMs + 25000;
   state.planFetch[f.id] = true;
   try {
     await api(`/api/flights/${f.id}/ofp-plan`, { method: 'POST' });
     delete state.planFetch[f.id];
+    delete state.planTried[f.id];
+    delete state.planTries[f.id];
     await loadFlights();
   } catch (e) {
+    // No matching SimBrief OFP yet: exponential backoff 25 s -> 50 s -> ... max 10 min.
+    const tries = Math.min(8, (state.planTries[f.id] || 0) + 1);
+    state.planTries[f.id] = tries;
+    state.planTried[f.id] = Date.now() + Math.min(600000, 25000 * (2 ** (tries - 1)));
     delete state.planFetch[f.id];
   }
 }
@@ -8570,7 +8676,7 @@ function renderReleaseCard(f) {
           <span class="muted small">Signed ${esc(fmtZ(f.released_at_utc))} · ${esc(dateInTz(f.released_at_utc, oTz))}</span>
         </div>
         <div class="release-actions">
-          <button type="button" class="btn small primary" data-release-open="${f.id}">View release</button>
+          ${releaseWindowAllowed(f) ? `<button type="button" class="btn small primary" data-release-open="${f.id}">View release</button>` : ''}
           ${f.status !== 'completed' && f.status !== 'cancelled' ? `<button type="button" class="btn small ghost danger" data-release-void="${f.id}">Void</button>` : ''}
         </div>
       </div>`;
@@ -8582,6 +8688,13 @@ function renderReleaseCard(f) {
     releaseTag = '<span class="badge dim">NOT RELEASED</span>';
     releaseMeta = 'No release was signed';
     releaseBody = `<p class="release-text muted small">No flight release was signed for this flight.</p>`;
+  } else if (!releaseWindowAllowed(f)) {
+    releaseTag = '<span class="badge dim">PENDING</span>';
+    releaseMeta = 'Opens when the flight is live or boarding';
+    releaseBody = `
+      <div class="release-box">
+        <p class="release-text muted small">The flight release opens once this flight is live or boarding (tracked by the tracker, GSX or actual movement). It cannot be opened while the flight is only scheduled.</p>
+      </div>`;
   } else {
     releaseTag = releaseDueNow ? '<span class="badge red">RELEASE DUE</span>' : '<span class="badge dim">PENDING</span>';
     releaseMeta = 'Review OFP & sign as PIC';
@@ -9215,7 +9328,9 @@ async function refreshOfpPerf(fid) {
     const host = $('#myflight-page');
     if (host) host.dataset.rendered = '0';
     renderMyFlightPage();
-    toast('SimBrief performance refreshed', 'ok');
+    toast(data.preserved
+      ? 'SimBrief OFP does not match this flight - kept the previous OFP'
+      : 'SimBrief performance refreshed', data.preserved ? undefined : 'ok');
   } catch (e) {
     toast(e.message, 'error');
   } finally {
@@ -11674,33 +11789,40 @@ async function poll() {
 // Poll every 30 s only while a flight is actually moving, otherwise every 60 s.
 let pollTimer = null;
 
+const LIVE_TRACK_STALE_MS = 12 * 60 * 1000;
+// Freshness is used only to decide poll cadence; flight status and following stay as-is.
+function liveTrackIsFresh(f, nowMs = Date.now()) {
+  const updated = Date.parse((f && f.track && f.track.updated_at) || '');
+  return Number.isFinite(updated) && (nowMs - updated) <= LIVE_TRACK_STALE_MS;
+}
 function livePollingActive() {
-  const now = Date.now();
   const g = state.gsx;
   const gsxBusy = Boolean(g && g.available && g.running && (
     (Array.isArray(g.services) && g.services.some((s) => s && s.active))
     || ['boarding', 'deboarding', 'refueling', 'catering', 'cleaning', 'de-icing',
         'pushback', 'taxiing', 'taxi', 'landing'].includes(String(g.phase || '').toLowerCase())
   ));
-  return (state.flights || []).some((f) => {
+  // Only poll fast while a flight is actually live/moving with FRESH tracker data, or
+  // GSX is busy. A stale live flight stays displayed live but no longer burns the 2 s loop.
+  return gsxBusy || (state.flights || []).some((f) => {
     if (f.status === 'completed' || f.status === 'cancelled') return false;
-    const trackStatus = f.track && f.track.status;
-    if (f.status === 'live' || trackStatus === 'airborne' || trackStatus === 'landed'
-      || trackStatus === 'taxi') return true;
-    if (gsxBusy) return true;
-    const etd = Date.parse(f.etd_utc || '');
-    return Number.isFinite(etd) && Math.abs(etd - now) < 20 * 60000;
+    const trackStatus = String((f.track && f.track.status) || '').toLowerCase();
+    const moving = f.status === 'live'
+      || ['airborne', 'landed', 'taxi', 'boarding'].includes(trackStatus);
+    return moving && liveTrackIsFresh(f);
   });
 }
 function schedulePoll(delay = null) {
   if (pollTimer) clearTimeout(pollTimer);
-  const wait = delay != null
-    ? delay
-    : (livePollingActive()
-      ? (uiSuspended() ? 1500 : 500)
-      : (uiSuspended() ? 10000 : 60000));
+  pollTimer = null;
+  // No desktop polling at all while the window is hidden/minimised; resumeUiWork()
+  // polls immediately when the window becomes visible again. The server-side phone
+  // relay keeps running independently.
+  if (uiSuspended()) return;
+  const wait = delay != null ? delay : (livePollingActive() ? 2000 : 60000);
   pollTimer = setTimeout(async () => {
     pollTimer = null;
+    if (uiSuspended()) return;
     await poll();
     schedulePoll();
   }, wait);
@@ -11734,10 +11856,6 @@ async function openSettings() {
     const wm = values.window_mode === 'windowed' ? 'windowed'
       : (values.window_mode === 'fullscreen_nobar' ? 'fullscreen_nobar' : 'fullscreen');
     f.window_mode.value = wm;
-  }
-  if (f.hardware_acceleration) {
-    const hw = values.hardware_acceleration;
-    f.hardware_acceleration.checked = !(hw === '0' || String(hw || '').toLowerCase() === 'false');
   }
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
   const drs = $('#discord-rpc-status');
@@ -11832,7 +11950,6 @@ async function saveSettings(ev) {
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
     app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
     window_mode: normalizeWindowMode(f.window_mode ? f.window_mode.value : 'fullscreen'),
-    hardware_acceleration: f.hardware_acceleration ? f.hardware_acceleration.checked : undefined,
   };
   status.textContent = 'Saving...';
   status.classList.remove('error');
@@ -15252,6 +15369,7 @@ function initWelcomeVideo() {
   let heroVisible = true;
   let raf = 0;
   let lastPaint = 0;
+  let unloadTimer = 0;
   const host = video.parentElement;
   let canvas = document.getElementById('hero-video-canvas');
   if (!canvas) {
@@ -15263,8 +15381,25 @@ function initWelcomeVideo() {
   }
   const ctx = canvas.getContext('2d', { alpha: false });
   let windowFocused = true;
+  const clearUnload = () => {
+    if (unloadTimer) { clearTimeout(unloadTimer); unloadTimer = 0; }
+  };
   const hide = () => {
     try { canvas.classList.remove('is-ready'); host?.classList.remove('hero-video-active'); } catch { /* ignore */ }
+  };
+  const unloadVideo = () => {
+    unloadTimer = 0;
+    const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
+    if (!loaded || shouldPlay) return;
+    try { if (!video.paused) video.pause(); } catch { /* ignore */ }
+    loaded = false;
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    hide();
+  };
+  const scheduleUnload = () => {
+    clearUnload();
+    if (!loaded) return;
+    unloadTimer = setTimeout(unloadVideo, 8000);
   };
   const show = () => {
     if (!loaded) return;
@@ -15278,21 +15413,22 @@ function initWelcomeVideo() {
     try { video.load(); } catch { /* ignore */ }
     if (video.readyState >= 2) show();
   };
-  // Scrolling away from the hero, leaving Home or hiding the window pauses the video.
-  // It stays loaded (src is never removed) so resuming is instant, and a paused video
-  // does no decode work while the canvas paint loop is stopped as well.
+  // Pause immediately when scrolled away, then unload the media pipeline after a short
+  // grace period if it stays out of view (reclaimed RAM; reloads seamlessly when visible).
   const syncPlayback = () => {
     if (!started) return;
     const shouldPlay = heroVisible && !document.hidden && windowFocused && state.activeTab === 'home' && !uiSuspended();
     try {
       if (shouldPlay) {
+        clearUnload();
         if (!loaded) loadVideo();
         if (video.paused) {
           const p = video.play();
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
-      } else if (!video.paused) {
-        video.pause();
+      } else {
+        if (!video.paused) video.pause();
+        scheduleUnload();
       }
     } catch { /* ignore */ }
   };
@@ -15348,7 +15484,10 @@ function initWelcomeVideo() {
   window.addEventListener('lx-tab-change', syncPlayback);
   window.addEventListener('dispatch:window-state', syncPlayback);
   window.addEventListener('pagehide', () => {
+    clearUnload();
     try { video.pause(); } catch { /* ignore */ }
+    loaded = false;
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
   });
   window.addEventListener('pageshow', syncPlayback);
 

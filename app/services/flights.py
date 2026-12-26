@@ -4,8 +4,10 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import re
 import sqlite3
+import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -2017,11 +2019,14 @@ def _enforce_live_floor(
 
 
 def flight_payload(
-    conn: sqlite3.Connection, flight_id: int, now: datetime | None = None
+    conn: sqlite3.Connection,
+    flight_id: int,
+    now: datetime | None = None,
+    settings: dict | None = None,
 ) -> dict:
     now = now or now_utc()
     pf = _base_flight(conn, flight_id)
-    settings = _all_settings(conn)
+    settings = settings if settings is not None else _all_settings(conn)
     milestones = milestones_from_settings(settings)
 
     aircraft_ctx = {
@@ -2695,23 +2700,13 @@ def delete_flight(
     return {"ok": True, "shifts": shifts}
 
 
-def sign_release(
-    conn: sqlite3.Connection,
-    flight_id: int,
+def validate_release_request(
+    base: dict,
     signature: str,
-    now: datetime | None = None,
     expected_pilot: str | None = None,
     signature_image: str | None = None,
-) -> dict:
-    """Sign the flight release as Pilot-in-Command: sign first, then type your name.
-
-    Both parts are mandatory: ``signature_image`` is the drawn or pasted signature
-    (PNG/JPEG/WebP data URL, stored with the release) and ``signature`` is the PIC's
-    typed name, which must match ``expected_pilot`` (the signed-in pilot / configured
-    pilot name) when known (whitespace-normalised, case-insensitive).
-    """
-    now = now or now_utc()
-    base = _base_flight(conn, flight_id)
+) -> tuple[str, str]:
+    """Validate the PIC name + drawn signature; returns (canonical name, image)."""
     name = " ".join(str(signature or "").split())
     if not name:
         raise ValueError(
@@ -2733,12 +2728,64 @@ def sign_release(
         )
     if opsmeta.is_cancelled(base.get("simbrief_params_json")):
         raise ValueError("Cancelled flights cannot be signed, modified or restored.")
+    return expected or name, image
+
+
+async def ensure_release_briefing_matches(conn: sqlite3.Connection, base: dict) -> None:
+    """Block release when no OFP was filed directly and SimBrief's briefing mismatches.
+
+    If the flight already carries its own imported OFP plan (route imported / OFP
+    generated from Dispatch), its briefing is this flight's own. A manually filed flight
+    has no stored plan, so the pilot relies on the fetched SimBrief briefing - that
+    briefing must match this exact flight (carrier/number/suffix, route and date) or
+    the release cannot be signed. When no SimBrief Pilot ID is configured offline,
+    there is no remote briefing to verify and the release proceeds as before.
+    """
+    from . import simbrief as simbrief_service
+    from . import settings as runtime_settings
+
+    plan = opsmeta.plan_from_params(opsmeta.parse_params(base.get("simbrief_params_json")))
+    if plan:
+        return
+    if not runtime_settings.simbrief_user(conn):
+        return
+    try:
+        info = await simbrief_service.fetch_briefing(conn, base)
+    except simbrief_service.SimBriefError as exc:
+        raise ValueError(
+            f"Flight release blocked - no matching SimBrief briefing for this flight "
+            f"({exc}). Generate or import this flight's own OFP briefing first."
+        ) from exc
+    if not info.get("matches"):
+        raise ValueError(
+            "Flight release blocked - the SimBrief briefing does not match this exact "
+            "flight (flight number, route and date)."
+        )
+
+
+def sign_release(
+    conn: sqlite3.Connection,
+    flight_id: int,
+    signature: str,
+    now: datetime | None = None,
+    expected_pilot: str | None = None,
+    signature_image: str | None = None,
+) -> dict:
+    """Sign the flight release as Pilot-in-Command: sign first, then type your name.
+
+    Both parts are mandatory: ``signature_image`` is the drawn or pasted signature
+    (PNG/JPEG/WebP data URL, stored with the release) and ``signature`` is the PIC's
+    typed name, which must match ``expected_pilot`` (the signed-in pilot / configured
+    pilot name) when known (whitespace-normalised, case-insensitive).
+    """
+    now = now or now_utc()
+    base = _base_flight(conn, flight_id)
+    # Record the PIC's canonical pilot name, not the raw typing/casing.
+    signed_name, image = validate_release_request(base, signature, expected_pilot, signature_image)
     if _flight_status(now, base) == "completed":
         raise ValueError(
             "This flight is already completed - a flight release can no longer be signed."
         )
-    # Record the PIC's canonical pilot name, not the raw typing/casing.
-    signed_name = expected or name
     conn.execute(
         "UPDATE flight SET released_at_utc = ?, released_by = ?, release_signature = ?, "
         "updated_at = ? WHERE id = ?",
@@ -2773,10 +2820,45 @@ def void_release(
     return {"flight": flight_payload(conn, flight_id, now)}
 
 
+_LIST_CACHE: dict = {"entry": None}
+_LIST_CACHE_TTL_SEC = 1.5
+
+
+def _list_cache_signature(conn: sqlite3.Connection, now: datetime, reg: str | None) -> tuple | None:
+    """Fingerprint that changes on any DB write (WAL file or connection data version)."""
+    try:
+        db_path = str(config.DB_PATH)
+        st = os.stat(db_path)
+        wal_path = db_path + "-wal"
+        try:
+            wal = os.stat(wal_path)
+            wal_sig = (wal.st_mtime_ns, wal.st_size)
+        except OSError:
+            wal_sig = (0, 0)
+        data_version = conn.execute("PRAGMA data_version").fetchone()[0]
+        return (
+            db_path, st.st_mtime_ns, st.st_size, wal_sig,
+            int(data_version or 0),
+            str(reg or "").strip().upper(),
+            now.replace(microsecond=0).isoformat(),
+        )
+    except Exception:  # noqa: BLE001 - cache is best effort only
+        return None
+
+
 def list_flights(
     conn: sqlite3.Connection, now: datetime | None = None, reg: str | None = None
 ) -> list[dict]:
     now = now or now_utc()
+    signature = _list_cache_signature(conn, now, reg)
+    cached = _LIST_CACHE.get("entry")
+    if (
+        signature is not None and cached and cached[0] == signature
+        and time.monotonic() - float(cached[1]) < _LIST_CACHE_TTL_SEC
+    ):
+        # Identical response for concurrent UI + mobile-worker builds; return a new list
+        # so callers can filter/sort it without touching the cached one.
+        return list(cached[2])
     if reg:
         aircraft = row(
             conn, "SELECT id FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg,)
@@ -2790,7 +2872,13 @@ def list_flights(
         )
     else:
         ids = rows(conn, "SELECT id FROM flight ORDER BY filed_etd_utc, id")
-    return [flight_payload(conn, item["id"], now) for item in ids]
+    settings = _all_settings(conn)
+    result = [
+        flight_payload(conn, item["id"], now, settings=settings) for item in ids
+    ]
+    if signature is not None:
+        _LIST_CACHE["entry"] = (signature, time.monotonic(), result)
+    return list(result)
 
 
 async def _fetch_matching_ofp(
@@ -2803,25 +2891,28 @@ async def _fetch_matching_ofp(
     """
     from . import simbrief as simbrief_service
 
-    origin_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["origin_id"],)) or {}
+    origin_row = row(conn, "SELECT icao, tz FROM airport WHERE id = ?", (base["origin_id"],)) or {}
     dest_row = row(conn, "SELECT icao FROM airport WHERE id = ?", (base["dest_id"],)) or {}
     base_origin = str(origin_row.get("icao") or "").upper()
     base_dest = str(dest_row.get("icao") or "").upper()
-    base_digits = "".join(ch for ch in str(base.get("flight_number") or "") if ch.isdigit())
+    base_number = str(base.get("flight_number") or "")
+    base_etd = base.get("etd_utc")
+    base_filed_etd = base.get("filed_etd_utc")
+    origin_tz = origin_row.get("tz")
 
     def matches(payload: dict) -> bool:
-        origin = str((payload.get("origin") or {}).get("icao_code") or "").upper()
-        dest = str((payload.get("destination") or {}).get("icao_code") or "").upper()
-        if origin != base_origin or dest != base_dest:
-            return False
-        general = payload.get("general") or {}
-        number, _airline = simbrief_service._flight_number(
-            general, payload.get("aircraft") or {}, payload.get("atc") or {}
+        # Exact flight identity: carrier + full flight number (including suffix),
+        # route and departure date. A mismatched OFP is ignored so the flight keeps
+        # its previously loaded OFP instead of being overwritten.
+        return simbrief_service.ofp_matches_flight(
+            payload,
+            flight_number=base_number,
+            origin_icao=base_origin,
+            dest_icao=base_dest,
+            etd_utc=base_etd,
+            filed_etd_utc=base_filed_etd,
+            origin_tz=origin_tz,
         )
-        num_digits = "".join(ch for ch in str(number or "") if ch.isdigit())
-        if base_digits and num_digits and base_digits != num_digits:
-            return False
-        return True
 
     candidates: list[tuple[int, int, dict]] = []
     errors: list[Exception] = []
@@ -2850,7 +2941,8 @@ async def _fetch_matching_ofp(
     if errors and len(errors) == 2:
         raise errors[0]
     raise ValueError(
-        "SimBrief has no OFP for this flight - generate it from the SimBrief link first."
+        "SimBrief has no OFP matching this flight plan (exact flight number, route and "
+        "departure date) - generate it from the SimBrief link first."
     )
 
 
@@ -2938,7 +3030,19 @@ async def refresh_ofp_plan(
     if not pilot:
         raise ValueError("Set your SimBrief Pilot ID in Settings to load the OFP wind/TOD plan.")
     conn.commit()  # release any SQLite lock before awaiting SimBrief
-    payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
+    try:
+        payload = await _fetch_matching_ofp(conn, flight_id, base, pilot)
+    except ValueError:
+        # No SimBrief OFP matches this exact flight (carrier/number/suffix, route and
+        # departure date). Keep the OFP already loaded on the flight untouched.
+        previous = opsmeta.plan_from_params(opsmeta.parse_params(base.get("simbrief_params_json")))
+        if previous:
+            return {
+                "flight": flight_payload(conn, flight_id, now),
+                "ofp_plan": previous,
+                "preserved": True,
+            }
+        raise
     plan = simbrief_service.extract_ofp_plan(payload)
     if not plan:
         raise ValueError("The SimBrief OFP has no navlog to build the wind/TOD forecast from.")

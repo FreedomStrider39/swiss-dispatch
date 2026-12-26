@@ -28,6 +28,7 @@ import os
 import re
 import socket
 import struct
+import threading
 import time
 from datetime import datetime
 from typing import Any
@@ -73,11 +74,13 @@ PHASE_BY_ID = {"Departure": "Pushback", "OperateJetways": "Jetway", "OperateStai
                "Lavatory": "Lavatory", "Water": "Water", "GPU": "GPU"}
 
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
+_collect_lock = threading.Lock()
 
 
 def clear_cache() -> None:
-    _cache["at"] = 0.0
-    _cache["data"] = None
+    with _collect_lock:
+        _cache["at"] = 0.0
+        _cache["data"] = None
 
 
 def virtuali_dir() -> str:
@@ -609,6 +612,31 @@ def _collect(now: datetime) -> dict:
     return result
 
 
+def _collect_and_cache(now: datetime) -> dict:
+    """Single-flight GSX collection: concurrent cache misses share one build."""
+    with _collect_lock:
+        cached = _cache.get("data")
+        ttl = float(_cache.get("ttl") or CACHE_TTL_SEC)
+        if cached is not None and time.time() - float(_cache.get("at") or 0.0) < ttl:
+            return dict(cached)
+        try:
+            data = _collect(now)
+        except Exception:  # noqa: BLE001
+            data = {
+                "installed": False, "available": False, "source": "off", "running": False,
+                "remote_enabled": False, "port": DEFAULT_PORT, "phase": "Not detected", "detail": "",
+                "services": [], "message": "", "note": None, "observed_at": iso(now),
+                "airport": None, "gate": "", "gate_raw": "", "gate_properties": [],
+            }
+        _cache["at"] = time.time()
+        # Desktop polls GSX every 3 s but the server only has fresh state when GSX is
+        # actually active; idle GSX can wait much longer (no repeated socket timeouts).
+        active = bool(data.get("available") or data.get("running"))
+        _cache["ttl"] = 3.5 if active else 30.0
+        _cache["data"] = data
+        return dict(data)
+
+
 async def get_gsx_status(now: datetime | None = None) -> dict:
     """Cached GSX ground status (never raises)."""
     now = now or now_utc()
@@ -616,17 +644,4 @@ async def get_gsx_status(now: datetime | None = None) -> dict:
     ttl = float(_cache.get("ttl") or CACHE_TTL_SEC)
     if cached is not None and time.time() - float(_cache.get("at") or 0.0) < ttl:
         return dict(cached)
-    try:
-        data = await asyncio.to_thread(_collect, now)
-    except Exception:  # noqa: BLE001
-        data = {
-            "installed": False, "available": False, "source": "off", "running": False,
-            "remote_enabled": False, "port": DEFAULT_PORT, "phase": "Not detected", "detail": "",
-            "services": [], "message": "", "note": None, "observed_at": iso(now),
-            "airport": None, "gate": "", "gate_raw": "", "gate_properties": [],
-        }
-    _cache["at"] = time.time()
-    # Poll faster while GSX is actually talking to us / running; idle GSX can wait longer.
-    _cache["ttl"] = 2.0 if (data.get("available") or data.get("running")) else 8.0
-    _cache["data"] = data
-    return dict(data)
+    return await asyncio.to_thread(_collect_and_cache, now)

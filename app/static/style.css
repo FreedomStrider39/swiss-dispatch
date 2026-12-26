@@ -7791,10 +7791,11 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   .fleet-row-loc, .fleet-row-next { padding-left: 12px; border-left: 1px solid var(--line); }
 }
 
-/* Press-and-hold cancel buttons: 3 seconds with a progress bar */
+/* Press-and-hold cancel buttons: 3 seconds while the button fills with darker red */
 [data-cancel-flight][data-cancel="1"] {
   position: relative;
   overflow: hidden;
+  isolation: isolate;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
@@ -7802,18 +7803,18 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 [data-cancel-flight][data-cancel="1"]::after {
   content: "";
   position: absolute;
-  left: 0;
-  bottom: 0;
+  inset: 0;
   width: 0;
-  height: 3px;
-  background: currentColor;
-  opacity: 0.9;
+  background: #990000;
+  z-index: -1;
   pointer-events: none;
 }
 [data-cancel-flight][data-cancel="1"].is-holding::after {
   animation: holdCancelProgress 3s linear forwards;
 }
-[data-cancel-flight][data-cancel="1"].is-holding { filter: brightness(1.08); }
+[data-cancel-flight][data-cancel="1"].hold-done::after {
+  width: 100%;
+}
 @keyframes holdCancelProgress {
   from { width: 0; }
   to { width: 100%; }
