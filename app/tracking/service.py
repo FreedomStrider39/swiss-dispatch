@@ -217,11 +217,12 @@ def apply_state(
                 # Off-blocks/take-off are "first observed wins": a tracker reconnect
                 # mid-flight must never overwrite the real departure with "now". Heal a
                 # previously corrupted later value from the earliest track snapshot too.
+                snap_col = "out_utc" if column == "actual_out_utc" else "off_utc"
                 candidates = [existing]
                 try:
                     snap = conn.execute(
-                        f"SELECT MIN({column}) AS v FROM track_snapshot "
-                        f"WHERE flight_id = ? AND {column} IS NOT NULL",
+                        f"SELECT MIN({snap_col}) AS v FROM track_snapshot "
+                        f"WHERE flight_id = ? AND {snap_col} IS NOT NULL",
                         (flight["id"],),
                     ).fetchone()
                     if snap and snap["v"]:

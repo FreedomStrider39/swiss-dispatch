@@ -14919,6 +14919,21 @@ function mapAgeLabel(built) {
   return `${yrs} yr${yrs === 1 ? '' : 's'}`;
 }
 
+function ensureAircraftAge(ac) {
+  const reg = String((ac && ac.reg) || '').trim().toUpperCase();
+  if (!ac || !reg) return;
+  if (ac.age_years != null || ac.built || ac.first_flight || ac.registered) return;
+  if (!state.ageLookups) state.ageLookups = new Set();
+  if (state.ageLookups.has(reg) || state.profileHydrating) return;
+  state.ageLookups.add(reg);
+  api(`/api/airframes/lookup?reg=${encodeURIComponent(reg)}`).then(async () => {
+    await refreshMeta();
+    try { if (state.activeTab === 'home') renderLiveMapSelected(); } catch { /* ignore */ }
+    try { if (state.activeTab === 'rotation') renderWatch(); } catch { /* ignore */ }
+    try { renderFleet(); } catch { /* ignore */ }
+  }).catch(() => {});
+}
+
 function mapPhotoHtml(ac) {
   const httpUrl = (value) => {
     const s = String(value || '').trim();
@@ -15042,11 +15057,15 @@ function landingFpmFromPoints(points, onMs) {
 
 function mapMoreInfoHtml(f, ac, landingFpm = null, open = LIVE_MAP.dropOpen?.more === true, landingG = null) {
   const flightNo = f.flight_number || f.callsign || '';
+  ensureAircraftAge(ac);
   const typeName = ac.type_name || ac.model || ac.type_icao || 'N/A';
   const typeSub = [ac.manufacturer, ac.type_icao].filter(Boolean).join(' \u00b7 ');
   const reg = ac.reg || '';
   const msn = ac.msn || ac.line_number || '';
-  const age = mapAgeLabel(ac.built || ac.first_flight || '');
+  const ageYears = ac.age_years != null && Number.isFinite(Number(ac.age_years)) ? Number(ac.age_years) : null;
+  const age = ageYears != null
+    ? `${ageYears} yr${ageYears === 1 ? '' : 's'}`
+    : mapAgeLabel(ac.built || ac.first_flight || ac.registered || '');
   const category = ac.category_label || ac.aircraft_type || ac.category || '';
   const pilot = f.pilot?.name || '';
   const landed = Boolean(f.status === 'completed' || f.track?.on_utc || f.track?.in_utc);

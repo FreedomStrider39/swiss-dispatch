@@ -79,9 +79,12 @@ async def lifespan(app: FastAPI):
     # Mobile companion: publishes live state to Supabase, reads phone commands and
     # sends Web Push alerts while Supabase service_role is configured.
     mobile_service.start_background()
+    # Slowly backfill missing aircraft first-flight/age data for the active fleet.
+    airframes_service.start_background_enrichment()
     discord_rpc_service.start_background()
     yield
     applog.log("SWISS Dispatch stopping")
+    airframes_service.stop_background_enrichment()
     discord_rpc_service.stop_background()
     mobile_service.stop_background()
 

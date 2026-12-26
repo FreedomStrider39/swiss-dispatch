@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1611" in html
+    assert "/static/style.css?v=1612" in html
     assert "var(--red)" not in seg
 
 
@@ -1364,7 +1364,16 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     svc = Path("app/tracking/service.py").read_text(encoding="utf-8")
     cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
     assert 'if column in ("actual_out_utc", "actual_off_utc"):' in svc
-    assert 'for idx, col in ((21, "actual_out_utc"), (22, "actual_off_utc")):' in cloud
+    assert 'for idx, col, snap_col in ((21, "actual_out_utc", "out_utc"),' in cloud
+    # Age label uses backend age_years / registered fallback and hydrates missing profiles.
+    assert "function ensureAircraftAge(ac)" in js
+    assert "mapAgeLabel(ac.built || ac.first_flight || ac.registered || '')" in js
+    assert "const ageYears = ac.age_years != null" in js
+    airframes_py = Path("app/services/airframes.py").read_text(encoding="utf-8")
+    assert "async def _background_enrich_loop()" in airframes_py
+    assert "def start_background_enrichment()" in airframes_py
+    assert "airframes_service.start_background_enrichment()" in Path("app/main.py").read_text(encoding="utf-8")
+    assert 'os.environ["DISPATCH_AIRFRAMES_BACKGROUND"] = "0"' in Path("tests/conftest.py").read_text(encoding="utf-8")
 
 
 def test_v0168_desktop_memory_tuning():

@@ -8,6 +8,7 @@ result back into ``airframe_db`` so subsequent lookups stay instant.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sqlite3
 from datetime import datetime
@@ -17,7 +18,7 @@ from urllib.parse import quote
 import httpx
 
 from .. import config
-from ..db import row, rows
+from ..db import row, rows, session
 from . import chain
 from .times import iso, now_utc, parse_iso
 
@@ -767,6 +768,78 @@ def fleet_for_airline(
         }
         fleet_items.append(profile_from_rows(fleet_row, airframe_row, now=now))
     return fleet_items
+
+
+# ---------------------------------------------------------------------------
+# Background enrichment of missing fleet ages
+# ---------------------------------------------------------------------------
+
+_enrich_bg_task: asyncio.Task | None = None
+_enrich_bg_attempted: set[str] = set()
+
+
+def background_enrich_enabled() -> bool:
+    val = os.getenv("DISPATCH_AIRFRAMES_BACKGROUND", "1").strip().lower()
+    return val not in ("0", "off", "false", "no", "disabled")
+
+
+async def _background_enrich_loop() -> None:
+    """Slowly fill first-flight/age data for active fleet rows that never got enriched."""
+    await asyncio.sleep(3.0)
+    while True:
+        try:
+            with session() as conn:
+                candidates = rows(
+                    conn,
+                    """SELECT ac.reg FROM aircraft ac
+                       LEFT JOIN airframe_db ad ON UPPER(ad.reg) = UPPER(ac.reg)
+                       WHERE ac.active = 1
+                         AND COALESCE(ad.first_flight, '') = ''
+                         AND COALESCE(ad.built, '') = ''
+                         AND COALESCE(ad.registered, '') = ''
+                       ORDER BY ac.reg""",
+                )
+            reg = next(
+                (str(r["reg"]) for r in candidates if str(r["reg"]) not in _enrich_bg_attempted),
+                None,
+            )
+            if not reg:
+                return
+            _enrich_bg_attempted.add(reg)
+            with session() as conn:
+                try:
+                    await lookup_airframe(conn, reg, allow_live=True, now=now_utc())
+                except Exception:  # noqa: BLE001 - best effort background fill
+                    pass
+                conn.commit()
+            await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            await asyncio.sleep(5.0)
+
+
+def start_background_enrichment() -> asyncio.Task | None:
+    global _enrich_bg_task
+    if not background_enrich_enabled():
+        return None
+    if _enrich_bg_task is not None and not _enrich_bg_task.done():
+        return _enrich_bg_task
+    try:
+        _enrich_bg_task = asyncio.create_task(
+            _background_enrich_loop(), name="airframe-age-enrich"
+        )
+    except RuntimeError:
+        return None
+    return _enrich_bg_task
+
+
+def stop_background_enrichment() -> None:
+    global _enrich_bg_task
+    task = _enrich_bg_task
+    if task is not None and not task.done():
+        task.cancel()
+    _enrich_bg_task = None
 
 
 # ---------------------------------------------------------------------------

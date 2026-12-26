@@ -2318,6 +2318,20 @@ def test_cloud_pull_never_moves_actual_departure_later_and_heals_from_snapshot()
         assert got["actual_out_utc"] == good_out
         assert got["actual_off_utc"] == good_off
 
+        # Real WK214A case: BOTH local and remote were already corrupted to the same late
+        # provisional time. The earlier snapshot must still force a heal (no skip).
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, updated_at = ? WHERE id = ?",
+                (bad_out, bad_off, now_iso, fid),
+            )
+            conn.commit()
+            cloud_service._apply_remote_flights(conn, [remote])
+            conn.commit()
+            healed = row(conn, "SELECT actual_out_utc, actual_off_utc FROM flight WHERE id = ?", (fid,))
+        assert healed["actual_out_utc"] == good_out
+        assert healed["actual_off_utc"] == good_off
+
 
 def test_suffixed_flight_imports_numeric_only_simbrief_ofp(monkeypatch):
     """WK214A-style: Dispatch prefill sends '214', SimBrief returns WK214; import must work."""

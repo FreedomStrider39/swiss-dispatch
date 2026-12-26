@@ -847,13 +847,14 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
             # or a shared remote row with a later provisional time must not replace the real
             # departure/arrival. Track snapshots provide the earliest known observation.
             values_list = list(values)
-            for idx, col in ((21, "actual_out_utc"), (22, "actual_off_utc")):
+            for idx, col, snap_col in ((21, "actual_out_utc", "out_utc"),
+                                       (22, "actual_off_utc", "off_utc")):
                 cands = [values_list[idx], existing.get(col)]
                 try:
                     snap = row(
                         conn,
-                        f"SELECT MIN({col}) AS v FROM track_snapshot "
-                        f"WHERE flight_id = ? AND {col} IS NOT NULL",
+                        f"SELECT MIN({snap_col}) AS v FROM track_snapshot "
+                        f"WHERE flight_id = ? AND {snap_col} IS NOT NULL",
                         (existing["id"],),
                     ) or {}
                     if snap.get("v"):
@@ -895,8 +896,11 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
                 and (existing.get("track_source") or None) == (_clean(item.get("track_source")) or None)
                 and (existing.get("track_updated_at") or None) == (_norm_ts(item.get("track_updated_at")) or None)
                 and (existing.get("position_json") or None) == (item.get("position_json") or None)
-                and (existing.get("actual_out_utc") or None) == (_norm_ts(item.get("actual_out_utc")) or None)
-                and (existing.get("actual_off_utc") or None) == (_norm_ts(item.get("actual_off_utc")) or None)
+                # Compare against the healed departure values, not the raw remote ones: if
+                # both local and remote hold the same late provisional time but an earlier
+                # track_snapshot exists, the row must still be written to heal it.
+                and (existing.get("actual_out_utc") or None) == (values[21] or None)
+                and (existing.get("actual_off_utc") or None) == (values[22] or None)
                 and (existing.get("actual_on_utc") or None) == (_norm_ts(item.get("actual_on_utc")) or None)
                 and (existing.get("actual_in_utc") or None) == (_norm_ts(item.get("actual_in_utc")) or None)
                 and (existing.get("dep_gate") or None) == (_clean(item.get("dep_gate")) or None)
