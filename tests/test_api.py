@@ -396,7 +396,8 @@ def test_tracker_clears_actuals_when_flight_returns_to_scheduled():
         assert b_now["turn"]["from_flight"] == "LX1022"
         assert b_now["turn"]["min_turn"] == 55
 
-        # Tracker reports pre-departure again: actuals clear and A is scheduled.
+        # Tracker reconnect reports pre-departure again: once departed the flight stays
+        # departed — actuals and live status are never cleared/downgraded by the tracker.
         with session() as conn:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
             cleared = apply_state(
@@ -411,20 +412,16 @@ def test_tracker_clears_actuals_when_flight_returns_to_scheduled():
                 ),
                 parse_iso(AT),
             )
-        assert cleared is not None and cleared.get("recalc")
+        assert cleared is None
         earlier = client.get(f"/api/flights?reg=HB-IJL&at={AT}&track=false").json()
         by_id = {f["id"]: f for f in earlier["flights"]}
         a_early, b_early = by_id[a["id"]], by_id[b["id"]]
-        assert a_early["status"] == "upcoming"
-        assert a_early["track"]["status"] == "scheduled"
-        assert a_early["track"]["out_utc"] is None and a_early["track"]["in_utc"] is None
-        pos = a_early["track"]["position"] or {}
-        assert "lat" not in pos and "on_ground" not in pos
-        assert b_early["turn"] is None
-        assert b_early["turn_pending_from"] == "LX1022"
-        assert b_early["etd_utc"] == "2027-06-15T06:05:00Z"
-        assert b_early["coordinated"] is False
-        assert b_early["timing"]["code"] == "on_time"
+        # Actual departure/take-off and in-block remain; flight is not downgraded.
+        assert a_early["track"]["out_utc"] == "2027-06-15T05:20:00Z"
+        assert a_early["track"]["off_utc"] == "2027-06-15T05:30:00Z"
+        assert a_early["track"]["in_utc"] == "2027-06-15T06:40:00Z"
+        assert a_early["status"] == "live"
+        assert b_early["etd_utc"] == "2027-06-15T07:35:00Z"
 
 
 def _volanta_history_record(day: str, **overrides) -> dict:

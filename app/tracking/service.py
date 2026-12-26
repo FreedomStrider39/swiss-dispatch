@@ -175,6 +175,14 @@ def apply_state(
     flight = _match_flight(conn, aircraft, state, now)
     if flight is None:
         return None
+    # Once a flight has actually departed, a tracker reconnect / stale predeparture
+    # report ("scheduled"/"boarding") must never erase its departure or downgrade it
+    # back to scheduled. Resetting a flight is only done by an explicit amendment.
+    if (
+        state.status in ("scheduled", "boarding")
+        and (flight.get("actual_out_utc") or flight.get("actual_off_utc"))
+    ):
+        return None
 
     # Some feeds (notably ElevateX) report verticalSpeed = 0 even in a real climb or
     # descent. Derive it from the altitude change since the previous sample so the
