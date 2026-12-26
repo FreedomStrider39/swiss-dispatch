@@ -2043,6 +2043,111 @@ def test_cloud_pull_updates_friend_tracker_fields_even_when_updated_at_is_unchan
         assert json.loads(got["position_json"])["lat"] == 38.5
 
 
+def test_volanta_public_feed_freshens_friend_flight_only_when_strictly_matched(monkeypatch):
+    """Friend flights update from Volanta's public live feed without their app syncing."""
+    from app.services import volanta_public
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    feed = [
+        {   # exact friend flight match: HB-IJL + LSZH->EDDB + LX1022 digits
+            "callsign": "SWR1022", "flightNumber": "LX1022",
+            "networkUserName": "friend_volanta", "aircraftRegistration": "HB-IJL",
+            "originIcao": "LSZH", "destinationIcao": "EDDB",
+            "position": {
+                "latitude": 51.2, "longitude": 13.1, "altitude": 32000,
+                "groundSpeed": 445, "onGround": False, "time": "2027-06-15T04:45:00Z",
+                "headingTrue": 92, "verticalSpeed": 0,
+            },
+        },
+        {   # same flight number/route but a DIFFERENT aircraft must not match HB-IJL
+            "callsign": "SWR1022", "flightNumber": "LX1022",
+            "networkUserName": "someone_else", "aircraftRegistration": "HB-IJN",
+            "originIcao": "LSZH", "destinationIcao": "EDDB",
+            "position": {
+                "latitude": 10.0, "longitude": 10.0, "altitude": 30000,
+                "groundSpeed": 400, "onGround": False, "time": "2027-06-15T04:45:00Z",
+            },
+        },
+    ]
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return _Resp(feed)
+
+    monkeypatch.setenv("DISPATCH_VOLANTA_PUBLIC", "1")
+    monkeypatch.setattr(volanta_public.httpx, "get", fake_get)
+    volanta_public.clear_cache()
+    try:
+        with TestClient(app) as client:
+            flight = file_flight(client)
+            with session() as conn:
+                conn.execute(
+                    "UPDATE flight SET owner_id = ?, owner_name = ?, track_source = ?, "
+                    "track_status = ?, track_updated_at = ?, position_json = ? WHERE id = ?",
+                    ("friend-uid", "Friend Pilot", "volanta", "airborne",
+                     "2027-06-15T04:30:00Z",
+                     json.dumps({"lat": 47.5, "lon": 8.6, "alt_ft": 20000, "gs_kt": 400, "on_ground": 0}),
+                     flight["id"]),
+                )
+                conn.commit()
+            with session() as conn:
+                updated = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                )
+                got = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
+            assert updated == 1
+            assert got["track_updated_at"] == "2027-06-15T04:45:00Z"
+            assert got["track_status"] == "airborne"
+            assert got["track_source"] == "volanta"
+            pos = json.loads(got["position_json"])
+            assert abs(pos["lat"] - 51.2) < 1e-6 and abs(pos["lon"] - 13.1) < 1e-6
+            assert pos["alt_ft"] == 32000 and pos["gs_kt"] == 445
+            assert pos["on_ground"] == 0
+            # Actual times / completion / owner are untouched by the public feed fallback.
+            assert got["actual_on_utc"] is None and got["actual_in_utc"] is None
+            assert got["owner_id"] == "friend-uid" and got["owner_name"] == "Friend Pilot"
+
+            # Cached within 15 s: a second refresh uses the same fetched feed (no extra HTTP).
+            with session() as conn:
+                again = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:05Z"))
+                )
+            assert again == 0  # same observation timestamp -> not newer, no redundant write
+            assert len(calls) == 1
+
+            # An older public observation never overwrites the newer local tracker time.
+            old_feed = [{
+                "callsign": "SWR1022", "flightNumber": "LX1022",
+                "networkUserName": "friend_volanta", "aircraftRegistration": "HB-IJL",
+                "originIcao": "LSZH", "destinationIcao": "EDDB",
+                "position": {
+                    "latitude": 40.0, "longitude": 5.0, "altitude": 30000,
+                    "groundSpeed": 420, "onGround": False, "time": "2027-06-15T04:20:00Z",
+                },
+            }]
+            monkeypatch.setattr(volanta_public.httpx, "get", lambda url, **kw: _Resp(old_feed))
+            volanta_public.clear_cache()
+            with session() as conn:
+                stale = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                )
+                kept = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
+            assert stale == 0
+            assert kept["track_updated_at"] == "2027-06-15T04:45:00Z"
+            assert json.loads(kept["position_json"])["lat"] == 51.2
+    finally:
+        volanta_public.clear_cache()
+
+
 def test_import_simbrief_prefers_newest_ofp_over_stale_static_id(monkeypatch):
     old = _simbrief_payload()
     old["params"]["time_generated"] = "1797800000"

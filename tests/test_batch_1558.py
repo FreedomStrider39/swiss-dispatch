@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1604" in html
+    assert "/static/style.css?v=1605" in html
     assert "var(--red)" not in seg
 
 
@@ -1306,6 +1306,32 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert 'conn.execute("PRAGMA optimize")' in Path("app/db.py").read_text(encoding="utf-8")
     elevatex_py = Path("app/tracking/elevatex.py").read_text(encoding="utf-8")
     assert "_parse_backoff_until = time.monotonic() + 15.0" in elevatex_py
+
+
+def test_volanta_public_friend_feed_fallback_is_bounded_and_strict():
+    vp = Path("app/services/volanta_public.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    conftest = Path("tests/conftest.py").read_text(encoding="utf-8")
+    assert 'PUBLIC_FEED_URL = "https://api.volanta.app/api/v1/Flights/Volanta/Slim"' in vp
+    assert "FEED_TTL_SEC = 15.0" in vp
+    assert "def feed_entries(force: bool = False) -> list[dict]:" in vp
+    assert "with _feed_lock:" in vp
+    assert "async def refresh_friend_flights(conn: sqlite3.Connection" in vp
+    # Only friend/shared flights are candidates; own flights are left to the own tracker.
+    assert "COALESCE(f.owner_id, '') != ''" in vp
+    assert "f.owner_id != ?" in vp
+    # Strict match: exact reg + route + flight/callsign digits; newer observation only.
+    assert 'if not reg or entry.get("reg") != reg:' in vp
+    assert 'if entry.get("origin") != origin or entry.get("dest") != dest:' in vp
+    assert "if local_dt is not None and obs_dt <= local_dt:" in vp
+    # Tracker columns only; no actual times/completion/release/cloud writes.
+    assert "\"UPDATE flight SET track_status = ?, track_source = ?, track_updated_at = ?, \"" in vp
+    assert "actual_on_utc" not in vp.split("def _apply_entries")[1]
+    # Wired into both desktop /api/flights and the phone worker, disabled in tests by default.
+    assert "await volanta_public.refresh_friend_flights(conn, clock)" in main_py
+    assert "await volanta_public.refresh_friend_flights(conn, now)" in mobile_py
+    assert 'os.environ["DISPATCH_VOLANTA_PUBLIC"] = "0"' in conftest
 
 
 def test_v0168_desktop_memory_tuning():

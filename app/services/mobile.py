@@ -39,6 +39,7 @@ from . import cloud as cloud_service
 from . import flights as flights_service
 from . import metar as metar_service
 from . import news as news_service
+from . import volanta_public
 from .times import iso, now_utc, parse_iso
 from ..tracking import gsx as gsx_service
 from ..tracking.base import TrackerError
@@ -3304,6 +3305,12 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                 pass
         await news_service.refresh(client)
         fresh_news = _collect_new_news(conn)
+        # Friend flights: overlay fresher public Volanta positions (only when a friend
+        # flight is live/nearby; cached 15 s, own flights untouched).
+        try:
+            await volanta_public.refresh_friend_flights(conn, now)
+        except Exception:  # noqa: BLE001 - best effort only
+            pass
         items = flights_service.list_flights(conn, now)
         weather_data = await _home_weather()
         snapshot = build_snapshot(conn, items, gsx_data, now, weather_data)

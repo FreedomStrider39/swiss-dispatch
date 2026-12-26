@@ -32,6 +32,7 @@ from .services import mobile as mobile_service
 from .services import recap as recap_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
+from .services import volanta_public
 from .services import zurich_board as zurich_board_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
 from .tracking import gsx as gsx_service
@@ -888,6 +889,13 @@ async def get_flights(
                     cloud_error = str(exc)
                     cloud_active = False
                     applog.log(f"Cloud pull failed: {exc}", "WARNING")
+        # Public Volanta live feed fallback for friend/shared flights: only fetches while a
+        # friend flight is live/nearby, cached 15 s and strict-matched by reg/route/number.
+        if at is None:
+            try:
+                await volanta_public.refresh_friend_flights(conn, clock)
+            except Exception:  # noqa: BLE001 - friend fallback is best effort
+                pass
         if reg:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg,))
             if not aircraft:

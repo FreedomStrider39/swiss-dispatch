@@ -27,6 +27,7 @@ os.environ["DISPATCH_GSX_DIR"] = os.path.join(_tmp, "no-gsx")
 # release build left app/_build_info.py behind with a repo baked in).
 os.environ["DISPATCH_UPDATE_REPO"] = ""
 os.environ["DISPATCH_UPDATE_FEED"] = "off"
+os.environ["DISPATCH_VOLANTA_PUBLIC"] = "0"
 
 _RUNTIME_OVERRIDE_KEYS = (
     "tracker",
