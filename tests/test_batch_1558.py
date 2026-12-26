@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1618" in html
+    assert "/static/style.css?v=1619" in html
     assert "var(--red)" not in seg
 
 
@@ -1338,9 +1338,13 @@ def test_volanta_public_friend_feed_fallback_is_bounded_and_strict():
     # Only friend/shared flights are candidates; own flights are left to the own tracker.
     assert "COALESCE(f.owner_id, '') != ''" in vp
     assert "f.owner_id != ?" in vp
-    # Strict match: exact reg + route + flight/callsign digits; newer observation only.
-    assert 'if not reg or entry.get("reg") != reg:' in vp
+    # Match the flight selected in Dispatch: exact route + flight/callsign digits. The
+    # Volanta registration may differ from the Dispatch aircraft (only a tie-breaker).
+    assert 'if not reg or entry.get("reg") != reg:' not in vp
     assert "if entry.get(\"origin\") != origin or entry.get(\"dest\") != dest:" in vp
+    assert "if not flight_digits or not entry_digits or flight_digits != entry_digits:" in vp
+    assert "reg_matches = [(e, dt) for e, dt in matches if reg and e.get(\"reg\") == reg]" in vp
+    assert "pool = reg_matches or matches" in vp
     assert "if local_dt is not None and obs_dt <= local_dt:" in vp
     # Public fallback only activates when the friend's shared track stopped updating.
     assert "PUBLIC_FALLBACK_AFTER = timedelta(seconds=90)" in vp

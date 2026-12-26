@@ -8,8 +8,10 @@ friend's live position keeps moving even if their app stopped syncing.
 Safety/perf:
 - One cached feed fetch per 15 s (single-flight, gzip via httpx) and ONLY when there
   is at least one live/nearby friend flight to match. Own flights are untouched.
-- Matches are strict: exact aircraft registration + exact origin/destination + flight
-  number/callsign digits, and only a newer observation overwrites local tracking.
+- Matches the flight selected in Dispatch: exact origin/destination + flight number/
+  callsign digits. The Volanta registration may differ from the Dispatch aircraft, so
+  registration is only a tie-breaker; a newer observation is required to overwrite, and
+  between several same-flight pilots the one continuing the last known position wins.
 - Only the tracker columns (status/source/updated_at/position_json) are written; no
   actual times, completion, events, release or cloud state is modified.
 """
@@ -191,9 +193,12 @@ def _friend_candidates(conn: sqlite3.Connection, now: datetime) -> list[dict]:
 
 
 def _matches(entry: dict, flight: dict) -> bool:
-    reg = normalize_reg(flight.get("ac_reg"))
-    if not reg or entry.get("reg") != reg:
-        return False
+    """Match the flight selected in Dispatch: exact route + flight/callsign digits.
+
+    The aircraft registration the friend happens to fly in Volanta (livery/reg) may be
+    different from the Dispatch aircraft, so registration is NOT required here; it is
+    only used as a preference when several feed entries match the same flight.
+    """
     origin = str(flight.get("origin_icao") or "").strip().upper()
     dest = str(flight.get("dest_icao") or "").strip().upper()
     if not origin or not dest:
@@ -202,7 +207,7 @@ def _matches(entry: dict, flight: dict) -> bool:
         return False
     flight_digits = _digits(flight.get("flight_number")) or _digits(flight.get("callsign"))
     entry_digits = _digits(entry.get("flight_number")) or _digits(entry.get("callsign"))
-    if flight_digits and entry_digits and flight_digits != entry_digits:
+    if not flight_digits or not entry_digits or flight_digits != entry_digits:
         return False
     return True
 
@@ -249,8 +254,17 @@ def _apply_entries(
     updated = 0
     for flight in candidates:
         local_dt = _parse_dt(flight.get("track_updated_at"))
-        best = None
-        best_dt = None
+        try:
+            pos = json.loads(flight.get("position_json") or "{}")
+        except (TypeError, ValueError):
+            pos = {}
+        if not isinstance(pos, dict):
+            pos = {}
+        try:
+            last_lat, last_lon = float(pos.get("lat")), float(pos.get("lon"))
+        except (TypeError, ValueError):
+            last_lat = last_lon = float("nan")
+        matches: list[tuple[dict, datetime]] = []
         for entry in entries:
             if not _matches(entry, flight):
                 continue
@@ -262,16 +276,30 @@ def _apply_entries(
                 continue
             if local_dt is not None and obs_dt <= local_dt:
                 continue
-            if best_dt is None or obs_dt > best_dt:
-                best, best_dt = entry, obs_dt
-        if best is None or best_dt is None:
+            matches.append((entry, obs_dt))
+        if not matches:
             continue
-        try:
-            pos = json.loads(flight.get("position_json") or "{}")
-        except (TypeError, ValueError):
-            pos = {}
-        if not isinstance(pos, dict):
-            pos = {}
+        # Prefer an entry flying the Dispatch registration; if the friend flies another
+        # reg/livery in Volanta, accept the route+flight match anyway. If several pilots
+        # fly the same flight/route at once, keep the one continuing the last known
+        # position; otherwise take the newest observation.
+        reg = normalize_reg(flight.get("ac_reg"))
+        reg_matches = [(e, dt) for e, dt in matches if reg and e.get("reg") == reg]
+        pool = reg_matches or matches
+        if len(pool) > 1 and math.isfinite(last_lat) and math.isfinite(last_lon):
+            def _near(item: tuple[dict, datetime]) -> tuple[float, float]:
+                e, dt = item
+                try:
+                    return (
+                        _haversine_nm(last_lat, last_lon, float(e["lat"]), float(e["lon"])),
+                        -dt.timestamp(),
+                    )
+                except (TypeError, ValueError, KeyError):
+                    return (float("inf"), -dt.timestamp())
+
+            best, best_dt = min(pool, key=_near)
+        else:
+            best, best_dt = max(pool, key=lambda item: item[1])
         for key, value in (
             ("lat", best.get("lat")),
             ("lon", best.get("lon")),

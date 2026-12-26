@@ -2184,6 +2184,87 @@ def test_volanta_public_feed_freshens_friend_flight_only_when_strictly_matched(m
         volanta_public.clear_cache()
 
 
+def test_volanta_public_feed_matches_selected_dispatch_flight_ignoring_tracker_reg(monkeypatch):
+    """WK215P case: the friend flies a different reg in Volanta than the Dispatch aircraft."""
+    from app.services import volanta_public
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def entry(reg, user, lat, lon, t):
+        return {
+            "callsign": "SWR1022", "flightNumber": "LX1022", "networkUserName": user,
+            "aircraftRegistration": reg, "originIcao": "LSZH", "destinationIcao": "EDDB",
+            "position": {
+                "latitude": lat, "longitude": lon, "altitude": 32000,
+                "groundSpeed": 445, "onGround": False, "time": t,
+                "headingTrue": 45, "verticalSpeed": 0,
+            },
+        }
+
+    feed = [
+        # Dispatch aircraft is HB-IJL, but the friend's Volanta feed uses HB-IJN; the
+        # position continues from the last known Dispatch position (50.9, 12.9).
+        entry("HB-IJN", "friend_volanta", 51.0, 13.0, "2027-06-15T04:45:00Z"),
+        # Same flight number/route from another pilot far away (even slightly newer):
+        # continuity picks the friend's aircraft, not this one.
+        entry("HB-IJZ", "someone_else", 40.0, 5.0, "2027-06-15T04:45:10Z"),
+    ]
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return _Resp(feed)
+
+    monkeypatch.setenv("DISPATCH_VOLANTA_PUBLIC", "1")
+    monkeypatch.setattr(volanta_public.httpx, "get", fake_get)
+    volanta_public.clear_cache()
+    try:
+        with TestClient(app) as client:
+            flight = file_flight(client)
+            with session() as conn:
+                conn.execute(
+                    "UPDATE flight SET owner_id = ?, owner_name = ?, track_source = ?, "
+                    "track_status = ?, track_updated_at = ?, position_json = ? WHERE id = ?",
+                    ("friend-uid", "Friend Pilot", "volanta", "airborne",
+                     "2027-06-15T04:30:00Z",
+                     json.dumps({"lat": 50.9, "lon": 12.9, "alt_ft": 30000, "gs_kt": 430, "on_ground": 0}),
+                     flight["id"]),
+                )
+                conn.commit()
+            with session() as conn:
+                updated = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                )
+                got = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
+            assert updated == 1
+            assert got["track_updated_at"] == "2027-06-15T04:45:00Z"
+            pos = json.loads(got["position_json"])
+            assert abs(pos["lat"] - 51.0) < 1e-6 and abs(pos["lon"] - 13.0) < 1e-6
+            assert calls == [volanta_public.PUBLIC_FEED_URL]
+            # Own flights are still never touched by the public fallback.
+            calls.clear()
+            volanta_public.clear_cache()
+            with session() as conn:
+                conn.execute(
+                    "UPDATE flight SET owner_id = '', track_updated_at = ? WHERE id = ?",
+                    ("2027-06-15T04:00:00Z", flight["id"]),
+                )
+                conn.commit()
+                own = asyncio.run(
+                    volanta_public.refresh_friend_flights(conn, parse_iso("2027-06-15T04:45:00Z"))
+                )
+            assert own == 0 and calls == []
+    finally:
+        volanta_public.clear_cache()
+
+
 def test_incremental_aircraft_pull_never_prunes_aircraft_or_flights():
     from app.services import cloud as cloud_service
 
