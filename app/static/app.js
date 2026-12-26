@@ -1964,6 +1964,8 @@ function resetForm(prefill = null) {
   refreshToday();
   const f = $('#flight-form').elements;
   state.editingId = null;
+  const formEl = $('#flight-form');
+  if (formEl) delete formEl.dataset.editingId;
   state.gateSuggestionKey = '';
   state.autofillSuggestionKey = '';
   state.autofillDismissedKey = '';
@@ -2057,7 +2059,21 @@ function fillManualFromImport(preview) {
   const fleet = allFleetAircraft();
   const reg = preferredPreviewAirframe(preview, fleet);
   const sb = preview.simbrief_params || preview.filing?.simbrief_params || {};
-  state.editingId = null;
+  // If the form is in Amend mode, importing a SimBrief plan must update THAT flight's
+  // form, never silently switch to creating a new flight. Preserve identity, aircraft
+  // and schedule fields; only plan data (route, level, pax, OFP params) is refreshed.
+  const editingId = state.editingId;
+  const keep = editingId ? {
+    airline: f.airline ? f.airline.value : '',
+    aircraft: f.aircraft ? f.aircraft.value : '',
+    flight_number: f.flight_number.value,
+    callsign: f.callsign ? f.callsign.value : '',
+    callsignAuto: f.callsign ? f.callsign.dataset.autoCallsign : '',
+    date: f.date.value,
+    etd_local: f.etd_local.value,
+    blockMin: readBlockTime(),
+    dep_gate: f.dep_gate ? f.dep_gate.value : '',
+  } : null;
   if (f.airline) {
     const fn = String(preview.filing?.flight_number || preview.flight_number || '').toUpperCase();
     const airCode = String(preview.airline?.icao || preview.filing?.airline_icao || '').toUpperCase()
@@ -2095,6 +2111,24 @@ function fillManualFromImport(preview) {
     f.callsign.value = preview.filing?.callsign || preview.callsign || computedCallsign();
     f.callsign.dataset.autoCallsign = '0';
   }
+  if (keep) {
+    const fnEl = $('#flight-form');
+    if (fnEl) fnEl.dataset.editingId = String(editingId);
+    state.editingId = editingId;
+    if (f.airline) setSelectValue(f.airline, keep.airline);
+    refreshFleetSelects();
+    setSelectValue(f.aircraft, keep.aircraft);
+    f.flight_number.value = keep.flight_number;
+    if (f.callsign) {
+      f.callsign.value = keep.callsign;
+      f.callsign.dataset.autoCallsign = keep.callsignAuto || '0';
+    }
+    f.date.value = keep.date;
+    f.etd_local.value = keep.etd_local;
+    setBlockTime(keep.blockMin);
+    if (f.dep_gate) f.dep_gate.value = keep.dep_gate;
+    applyAircraftOrigin({ force: true });
+  }
   updateTypeField();
   applySimBriefIdentity();
   applyAircraftSimBriefInfo({ force: false });
@@ -2119,6 +2153,8 @@ function startEdit(flight) {
     return;
   }
   state.editingId = flight.id;
+  const formEl = $('#flight-form');
+  if (formEl) formEl.dataset.editingId = String(flight.id);
   state.selectedId = flight.id;
   const panel = $('#file-panel');
   if (panel) panel.open = true;
@@ -2376,7 +2412,7 @@ function hideFilingError() {
 async function submitFlight(ev) {
   ev.preventDefault();
   if (state.filingBusy) return;
-  const editingId = state.editingId;
+  const editingId = state.editingId || Number($('#flight-form')?.dataset.editingId) || null;
   const btn = $('#f-submit');
   state.filingBusy = true;
   btn.disabled = true;
@@ -4268,14 +4304,14 @@ async function loadFlights({ force = false } = {}) {
       const activeEl = document.activeElement;
       const typingInWatch = activeEl && activeEl.closest && activeEl.closest('#watch-body')
         && ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName);
-      if (!typingInWatch) renderWatch();
+      if (!typingInWatch && !holdCancelButton) renderWatch();
     }
     if (activeTabNow === 'home') {
       renderHome();
       refreshLiveMapAfterFlights();
     }
-    if (activeTabNow === 'myflight') renderMyFlightPage();
-    if (activeTabNow === 'myschedule') renderMySchedulePage();
+    if (activeTabNow === 'myflight' && !holdCancelButton) renderMyFlightPage();
+    if (activeTabNow === 'myschedule' && !holdCancelButton) renderMySchedulePage();
     if (activeTabNow === 'fleet') renderFleet();
     updateAircraftAvailability();
     maybePromptAutoComplete();
@@ -4291,7 +4327,7 @@ async function loadFlights({ force = false } = {}) {
       if (String(state.myFlightId || '') === String(completedNow.id)) state.myFlightId = null;
       const mfHost = $('#myflight-page');
       if (mfHost) mfHost.dataset.rendered = '0';
-      if (state.activeTab === 'myflight') renderMyFlightPage();
+      if (state.activeTab === 'myflight' && !holdCancelButton) renderMyFlightPage();
       openFlightRecap(completedNow.id, state.activeTab);
     }
     if (state.appStarted) schedulePoll();
@@ -4304,8 +4340,8 @@ async function loadFlights({ force = false } = {}) {
       const tabNow = state.activeTab;
       if (tabNow === 'rotation') { renderChain(); renderWatch(); }
       if (tabNow === 'home') { renderHome(); refreshLiveMapAfterFlights(); }
-      if (tabNow === 'myflight') renderMyFlightPage();
-      if (tabNow === 'myschedule') renderMySchedulePage();
+      if (tabNow === 'myflight' && !holdCancelButton) renderMyFlightPage();
+      if (tabNow === 'myschedule' && !holdCancelButton) renderMySchedulePage();
       if (tabNow === 'fleet') renderFleet();
     } catch { /* keep the shell usable */ }
     if (state.appStarted) schedulePoll();
@@ -6382,7 +6418,7 @@ async function loadGsxStatus() {
     if (sig !== state.gsxSig) {
       state.gsxSig = sig;
       refreshGsxSlot();
-      if (state.activeTab === 'myflight') renderMyFlightPage();
+      if (state.activeTab === 'myflight' && !holdCancelButton) renderMyFlightPage();
       if (state.appStarted) schedulePoll();
     }
   } catch {
@@ -10056,10 +10092,15 @@ async function completeFlightNow(fid, btn = null) {
 
 let holdCancelTimer = 0;
 let holdCancelButton = null;
+let holdCancelCleanup = null;
 
 function resetHoldCancel() {
   if (holdCancelTimer) clearTimeout(holdCancelTimer);
   holdCancelTimer = 0;
+  if (holdCancelCleanup) {
+    try { holdCancelCleanup(); } catch { /* ignore */ }
+    holdCancelCleanup = null;
+  }
   if (holdCancelButton) {
     holdCancelButton.classList.remove('is-holding');
     holdCancelButton.removeAttribute('aria-busy');
@@ -10078,8 +10119,16 @@ function bindHoldCancelButtons() {
     btn.classList.add('is-holding');
     btn.setAttribute('aria-busy', 'true');
     try { btn.setPointerCapture?.(ev.pointerId); } catch { /* ignore */ }
-    holdCancelTimer = setTimeout(() => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (holdCancelTimer) clearTimeout(holdCancelTimer);
       holdCancelTimer = 0;
+      if (holdCancelCleanup) {
+        try { holdCancelCleanup(); } catch { /* ignore */ }
+        holdCancelCleanup = null;
+      }
       const b = holdCancelButton;
       holdCancelButton = null;
       if (!b) return;
@@ -10088,10 +10137,17 @@ function bindHoldCancelButtons() {
       b.classList.add('hold-done');
       b.dataset.holdJustDone = '1';
       const id = Number(b.dataset.cancelFlight);
+      // Bar has reached 100%: cancel immediately at animation end.
       if (id) cancelFlight(id, true);
-      // Let the 3 s fill animation visibly finish across the whole button before
-      // the cancellation request fires (one short frame delay).
-    }, 3100);
+    };
+    const onAnimEnd = (e) => {
+      if (e && e.animationName && e.animationName !== 'holdCancelProgress') return;
+      finish();
+    };
+    btn.addEventListener('animationend', onAnimEnd);
+    holdCancelCleanup = () => btn.removeEventListener('animationend', onAnimEnd);
+    // Fallback only if the animationend event never arrives.
+    holdCancelTimer = setTimeout(finish, 3300);
   });
   ['pointerup', 'pointercancel'].forEach((name) => {
     document.addEventListener(name, () => { if (holdCancelButton) resetHoldCancel(); });
@@ -10110,6 +10166,24 @@ async function cancelFlight(fid, cancel) {
   if (!f) return;
   if (!isMyFlight(f)) { toast('Only the pilot flying this flight can change it.'); return; }
   if (!cancel) { toast('Cancelled flights cannot be restored.'); return; }
+  // Optimistic UI: cancellation is immediate at the end of the hold bar; reconcile after
+  // the server responds (restore on error).
+  const prev = { status: f.status, cancelled: f.cancelled };
+  f.cancelled = true;
+  f.status = 'cancelled';
+  const rerender = () => {
+    try { renderChain(); } catch { /* ignore */ }
+    try { if (state.activeTab === 'myschedule') renderMySchedulePage(); } catch { /* ignore */ }
+    try {
+      if (state.activeTab === 'myflight') {
+        const host = $('#myflight-page');
+        if (host) host.dataset.rendered = '0';
+        renderMyFlightPage();
+      }
+    } catch { /* ignore */ }
+    try { if (state.activeTab === 'rotation') renderWatch(); } catch { /* ignore */ }
+  };
+  rerender();
   try {
     const data = await api(`/api/flights/${fid}`, {
       method: 'PATCH', body: JSON.stringify({ cancelled: Boolean(cancel) }),
@@ -10120,6 +10194,9 @@ async function cancelFlight(fid, cancel) {
       : `${f.flight_number} restored`, cancel ? undefined : 'ok');
     if (data.cloud_error) toast(`Cloud sync: ${data.cloud_error}`);
   } catch (e) {
+    f.status = prev.status;
+    f.cancelled = prev.cancelled;
+    rerender();
     toast(e.message);
   }
 }

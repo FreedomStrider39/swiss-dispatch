@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1612" in html
+    assert "/static/style.css?v=1613" in html
     assert "var(--red)" not in seg
 
 
@@ -1167,8 +1167,17 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     assert "background: #990000;" in css and "[data-cancel-flight][data-cancel=\"1\"].is-holding::after" in css
     assert "transform: scaleX(0);" in css and "transform: scaleX(1);" in css
     assert "from { transform: scaleX(0); }" in css and "to { transform: scaleX(1); }" in css
-    assert "}, 3100);" in js
+    assert "animationend" in js and "holdCancelTimer = setTimeout(finish, 3300);" in js
+    assert "if (id) cancelFlight(id, true);" in js
+    # Cancel is applied optimistically immediately when the bar finishes; polling doesn't
+    # replace the button mid-hold.
+    assert "f.cancelled = true;\n  f.status = 'cancelled';" in js
+    assert "if (activeTabNow === 'myschedule' && !holdCancelButton) renderMySchedulePage();" in js
     assert "Press and hold for 3 seconds to cancel" in js
+    # Amend + "Edit in form" from SimBrief keeps the selected flight (never POSTs a new one).
+    assert "const editingId = state.editingId;" in js and "if (fnEl) fnEl.dataset.editingId = String(editingId);" in js
+    assert "const editingId = state.editingId || Number($('#flight-form')?.dataset.editingId) || null;" in js
+    assert "editingId ? 'Saving your amendment...' : 'Filing your flight plan...'" in js
     # Zurich timetable autofill popup (LX / Edelweiss / Helvetic, aircraft excluded).
     assert 'id="autofill-suggest-modal"' in html and 'id="autofill-suggest-use"' in html
     assert "function applyAutofillSuggestion" in js and "function scheduleFilingAssist()" in js
