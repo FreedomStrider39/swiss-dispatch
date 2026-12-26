@@ -7,7 +7,7 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
-from ..db import rows
+from ..db import row, rows
 from ..services import chain
 from ..services import settings as runtime_settings
 from ..services.times import iso, now_utc, parse_iso
@@ -391,6 +391,46 @@ def _gsx_deboarding_done(gsx: dict | None) -> bool:
     return False
 
 
+_DEBOARDING_ACTIVE_RE = re.compile(
+    r"deboarding(?:\s+service)?(?:\s+(?:is|has))?\s+"
+    r"(?:in progress|started|begun|being performed|performing|requested|ongoing|underway)"
+)
+
+
+def gsx_deboarding_signal(gsx: dict | None) -> str:
+    """'done', 'active' or '' from the live GSX state (Deboarding service or message)."""
+    if not gsx:
+        return ""
+    state = ""
+    for item in gsx.get("services") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "").strip().lower() != "deboarding":
+            continue
+        label = str(item.get("state") or "").strip().lower()
+        try:
+            raw = int(item.get("state_raw") or 0)
+        except (TypeError, ValueError):
+            raw = 0
+        if label in ("completed", "complete") or raw == 6:
+            return "done"
+        if label in ("requested", "in progress", "performing", "completing", "active") or raw in (4, 5, 7):
+            state = "active"
+    texts = [gsx.get("message"), gsx.get("state_text"), gsx.get("detail")]
+    lines = gsx.get("lines")
+    if isinstance(lines, list):
+        texts.extend(lines[:6])
+    for text in texts:
+        clean = " ".join(str(text or "").lower().split())
+        if not clean:
+            continue
+        if _DEBOARDING_DONE_RE.search(clean):
+            return "done"
+        if _DEBOARDING_ACTIVE_RE.search(clean):
+            state = "active"
+    return state
+
+
 def apply_gsx_in_block(
     conn: sqlite3.Connection,
     aircraft: dict,
@@ -448,6 +488,7 @@ def apply_gsx_in_block(
             pass
     at_stand = gsx_at_stand(gsx)
     deboarding_done = _gsx_deboarding_done(gsx) if at_stand else False
+    deboarding_signal = gsx_deboarding_signal(gsx)
     at = iso(now)
     changed: list[str] = []
     if at_stand and not flight.get("actual_in_utc"):
@@ -460,6 +501,33 @@ def apply_gsx_in_block(
         flight["actual_in_utc"] = at
         flight["deboarding_required"] = 1
     elif not flight.get("deboarding_required"):
+        # Tracker may have reported the in-block time before GSX did. When GSX is in use
+        # (available) and this flight just landed - or GSX clearly shows Deboarding for it
+        # (service requested / in progress / completed) - deboarding is MANDATORY: the
+        # flight stays LIVE at the stand until GSX Deboarding completes (or the pilot
+        # clicks "Complete now", which sets deboarding_done_utc directly).
+        actual_in_raw = flight.get("actual_in_utc")
+        recent_arrival = False
+        if actual_in_raw:
+            try:
+                recent_arrival = (now - parse_iso(actual_in_raw)) <= timedelta(minutes=15)
+            except (TypeError, ValueError):
+                recent_arrival = False
+        dest = row(conn, "SELECT icao FROM airport WHERE id = ?", (flight.get("dest_id"),)) or {}
+        dest_icao = str(dest.get("icao") or "").strip().upper()
+        airport = gsx.get("airport") if isinstance(gsx.get("airport"), dict) else {}
+        gsx_ap = str(airport.get("icao") or "").strip().upper()
+        airport_ok = not gsx_ap or not dest_icao or gsx_ap == dest_icao
+        mandatory = bool(
+            actual_in_raw and (
+                (recent_arrival and airport_ok)
+                or deboarding_signal in ("active", "done")
+            )
+        )
+        if not mandatory:
+            if changed:
+                conn.commit()
+            return None
         conn.execute(
             "UPDATE flight SET deboarding_required = 1, track_updated_at = ?, updated_at = ? "
             "WHERE id = ?",

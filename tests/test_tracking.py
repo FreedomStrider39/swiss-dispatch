@@ -297,6 +297,125 @@ def test_volanta_live_item_maps_position_status_and_provisional_times():
     assert boarding.status == "boarding" and boarding.on_ground is True
 
 
+def test_gsx_deboarding_is_mandatory_for_gsx_and_complete_now_bypasses():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.db import row, session
+    from app.services.times import parse_iso
+    from app.tracking.service import apply_gsx_in_block, gsx_deboarding_signal
+
+    active = {
+        "available": True, "phase": "Deboarding",
+        "services": [{"id": "Deboarding", "state": "In progress", "state_raw": 5}],
+    }
+    done = {
+        "available": True, "phase": "Services completed",
+        "services": [{"id": "Deboarding", "state": "Completed", "state_raw": 6}],
+    }
+    assert gsx_deboarding_signal(active) == "active"
+    assert gsx_deboarding_signal(done) == "done"
+    assert gsx_deboarding_signal({"available": True, "phase": "On stand", "message": "Our airplane is at the gate"}) == ""
+    assert gsx_deboarding_signal({"available": True, "message": "Deboarding started"}) == "active"
+
+    with TestClient(app) as client:
+        # 1) Tracker in-block arrived before GSX flagged deboarding: with GSX showing
+        # Deboarding (even 24 min later) the flight is LIVE/DEBOARDING, not completed.
+        r = client.post("/api/flights?at=2027-06-17T04:30:00Z", json={
+            "aircraft": "HB-IJL", "flight_number": "LX2823", "origin": "LSZH", "dest": "LSGG",
+            "date": "2027-06-17", "etd_local": "06:05", "block_min": 46,
+        })
+        assert r.status_code == 200, r.text
+        fid = r.json()["flight"]["id"]
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?, "
+                "actual_in_utc = ?, track_status = 'in_block', deboarding_required = 0, "
+                "deboarding_done_utc = NULL WHERE id = ?",
+                ("2027-06-17T04:02:00Z", "2027-06-17T04:08:00Z", "2027-06-17T04:40:00Z",
+                 "2027-06-17T04:25:00Z", fid),
+            )
+            conn.commit()
+        completed = client.get(f"/api/flights/{fid}?at=2027-06-17T04:48:00Z&track=false").json()
+        assert completed["status"] == "completed"  # no GSX deboarding was tracked yet
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_gsx_in_block(conn, aircraft, active, parse_iso("2027-06-17T04:49:00Z"))
+            conn.commit()
+        live = client.get(f"/api/flights/{fid}?at=2027-06-17T04:50:00Z&track=false").json()
+        assert live["status"] == "live" and live["deboarding_required"] is True
+        assert live["deboarding_done_utc"] is None
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            ev = apply_gsx_in_block(conn, aircraft, done, parse_iso("2027-06-17T04:53:00Z"))
+            conn.commit()
+        assert ev and ev["status"] == "completed"
+        finished = client.get(f"/api/flights/{fid}?at=2027-06-17T04:54:00Z&track=false").json()
+        assert finished["status"] == "completed"
+        assert finished["deboarding_done_utc"] == "2027-06-17T04:53:00Z"
+
+        # 2) An old completed non-GSX flight is NOT resurrected while GSX boards the next flight.
+        r2 = client.post("/api/flights?at=2027-06-18T04:30:00Z", json={
+            "aircraft": "HB-IJL", "flight_number": "LX2825", "origin": "LSGG", "dest": "LSZH",
+            "date": "2027-06-18", "etd_local": "09:05", "block_min": 46,
+        })
+        assert r2.status_code == 200, r2.text
+        fid2 = r2.json()["flight"]["id"]
+        boarding = {
+            "available": True, "phase": "Boarding",
+            "services": [{"id": "Deboarding", "state": "Available", "state_raw": 1},
+                         {"id": "Boarding", "state": "In progress", "state_raw": 5}],
+            "message": "Boarding in progress",
+        }
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?, "
+                "actual_in_utc = ?, track_status = 'in_block', deboarding_required = 0, "
+                "deboarding_done_utc = NULL WHERE id = ?",
+                ("2027-06-18T04:02:00Z", "2027-06-18T04:08:00Z", "2027-06-18T04:40:00Z",
+                 "2027-06-18T04:47:00Z", fid2),
+            )
+            conn.commit()
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            assert apply_gsx_in_block(conn, aircraft, boarding, parse_iso("2027-06-18T06:00:00Z")) is None
+            conn.commit()
+            still = row(conn, "SELECT deboarding_required FROM flight WHERE id = ?", (fid2,))
+            assert not still["deboarding_required"]
+
+        # 3) "Complete now" bypasses the mandatory GSX deboarding.
+        r3 = client.post("/api/flights?at=2027-06-19T04:30:00Z", json={
+            "aircraft": "HB-IJL", "flight_number": "LX2827", "origin": "LSZH", "dest": "LSGG",
+            "date": "2027-06-19", "etd_local": "06:05", "block_min": 46,
+        })
+        assert r3.status_code == 200, r3.text
+        fid3 = r3.json()["flight"]["id"]
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?, "
+                "actual_in_utc = ?, track_status = 'in_block', deboarding_required = 0, "
+                "deboarding_done_utc = NULL WHERE id = ?",
+                ("2027-06-19T04:02:00Z", "2027-06-19T04:08:00Z", "2027-06-19T04:40:00Z",
+                 "2027-06-19T04:47:00Z", fid3),
+            )
+            conn.commit()
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_gsx_in_block(conn, aircraft, active, parse_iso("2027-06-19T04:48:00Z"))
+            conn.commit()
+        awaiting = client.get(f"/api/flights/{fid3}?at=2027-06-19T04:49:00Z&track=false").json()
+        assert awaiting["status"] == "live" and awaiting["deboarding_required"] is True
+        comp = client.post(f"/api/flights/{fid3}/complete?at=2027-06-19T04:51:00Z")
+        assert comp.status_code == 200, comp.text
+        assert comp.json()["flight"]["status"] == "completed"
+        assert comp.json()["flight"]["deboarding_done_utc"] == "2027-06-19T04:51:00Z"
+        # GSX still waiting cannot re-open deboarding after Complete now.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            assert apply_gsx_in_block(conn, aircraft, active, parse_iso("2027-06-19T04:52:00Z")) is None
+            conn.commit()
+        after = client.get(f"/api/flights/{fid3}?at=2027-06-19T04:53:00Z&track=false").json()
+        assert after["status"] == "completed"
+
+
 def test_get_tracker_selects_registered_adapters():
     reset_trackers()
     assert get_tracker().name == "elevatex"

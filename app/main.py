@@ -955,6 +955,7 @@ async def get_flights(
                 "     OR (f.etd_utc >= ? AND f.etd_utc <= ?)"
                 "  )) "
                 "  OR (f.actual_in_utc IS NOT NULL AND f.actual_in_utc >= ?) "
+                "  OR (f.deboarding_required = 1 AND f.deboarding_done_utc IS NULL) "
                 ") "
                 f"{owner_sql} ORDER BY ac.reg",
                 params,
@@ -984,29 +985,38 @@ async def get_flights(
                         applog.log(f"Tracker error polling {aircraft.get('reg')}: {exc}", "WARNING")
                     break
 
-            # GSX: once the aircraft is parked at the stand after landing, complete the
-            # flight even when the tracker has not reported its in-block (AIBT) yet.
+            # GSX: once the aircraft is on stand after landing, record its in-block when
+            # the tracker has not (AIBT yet) and enforce GSX Deboarding as MANDATORY for
+            # recent arrivals: the flight stays LIVE/DEBOARDING until GSX Deboarding
+            # completes ("Complete now" sets deboarding_done_utc and bypasses this).
+            recent_gsx_in = iso(clock - timedelta(hours=6))
             pending_in_block = rows(
                 conn,
-                """SELECT 1 FROM flight
+                """SELECT DISTINCT aircraft_id FROM flight
                    WHERE LOWER(COALESCE(track_status, '')) NOT IN ('cancelled', 'diverted')
                      AND (
-                       deboarding_required = 1 AND deboarding_done_utc IS NULL
+                       (deboarding_required = 1 AND deboarding_done_utc IS NULL)
                        OR (
                          actual_in_utc IS NULL
-                         AND (actual_on_utc IS NOT NULL
-                              OR LOWER(COALESCE(track_status, '')) = 'landed')
+                         AND (actual_on_utc IS NOT NULL OR LOWER(COALESCE(track_status, '')) = 'landed')
                        )
-                     )
-                   LIMIT 1""",
+                       OR (
+                         actual_in_utc IS NOT NULL AND actual_in_utc >= ?
+                         AND deboarding_done_utc IS NULL AND deboarding_required = 0
+                       )
+                     )""",
+                (recent_gsx_in,),
             )
-            if targets and pending_in_block:
+            if pending_in_block:
                 try:
                     gsx_live = await gsx_service.get_gsx_status(clock)
                 except Exception:  # noqa: BLE001 - GSX is best-effort
                     gsx_live = None
                 if gsx_live and gsx_live.get("available"):
-                    for aircraft in targets:
+                    for ac_id in {r["aircraft_id"] for r in pending_in_block}:
+                        aircraft = row(conn, "SELECT * FROM aircraft WHERE id = ?", (ac_id,))
+                        if not aircraft:
+                            continue
                         try:
                             gsx_event = apply_gsx_in_block(conn, aircraft, gsx_live, clock)
                         except Exception:  # noqa: BLE001
