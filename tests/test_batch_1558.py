@@ -391,7 +391,8 @@ def test_phone_map_never_teleports_to_origin_when_trail_exists_and_fast_refresh(
     main = Path("app/main.py").read_text(encoding="utf-8")
     assert "LIVE_FRIEND_PULL_INTERVAL_SEC" in main and "has_live_friend_flight" in main
     cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
-    assert "friend's flight \"live awaiting deboarding\"" in cloud or "live awaiting deboarding" in cloud
+    assert "_strip_deboarding_params" in cloud and "_params_with_deboarding" in cloud
+    assert "Never force-complete a friend's flight that" in cloud
 
 
 def test_local_gsx_never_touches_friends_shared_flight_and_map_fallback():
@@ -497,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1621" in html
+    assert "/static/style.css?v=1622" in html
     assert "var(--red)" not in seg
 
 

@@ -20,7 +20,14 @@ FULL_STOP_KEY = "_full_stop"
 TURNAROUND_KEY = "_turnaround"
 EARLY_TURN_KEY = "_early_turn"
 DELAY_REASON_KEY = "_delay_reason"
-SPECIAL_KEYS = (PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY, DELAY_REASON_KEY)
+# Cloud sync of the owner's GSX deboarding state (the shared flights table has no
+# deboarding columns, so the flags travel inside the synced simbrief_params_json).
+DEBOARDING_REQ_KEY = "_deboarding_required"
+DEBOARDING_DONE_KEY = "_deboarding_done_utc"
+SPECIAL_KEYS = (
+    PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY,
+    DELAY_REASON_KEY, DEBOARDING_REQ_KEY, DEBOARDING_DONE_KEY,
+)
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
 MAX_DELAY_REASON_CHARS = 120
 

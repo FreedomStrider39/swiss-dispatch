@@ -1,5 +1,8 @@
+import json
+
 from fastapi.testclient import TestClient
 
+from app.db import session
 from app.main import app
 
 DAY = "2027-06-15"
@@ -231,6 +234,53 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         assert friend["status"] == "completed"
         assert friend["deboarding_required"] is False
         assert friend["track"]["in_utc"] == "2027-06-15T05:44:00Z"
+
+        # Newer app versions sync the owner's GSX deboarding state through
+        # simbrief_params_json (the shared flights table has no deboarding columns): while
+        # the owner is still deboarding, the friend's flight stays LIVE at the stand; it
+        # completes only when the owner finishes deboarding. (WK215P regression)
+        remote_friend = fake.tables["flights"]["22222222-2222-2222-2222-222222222222"]
+        remote_friend.update({
+            "simbrief_params_json": json.dumps({"_deboarding_required": "1"}),
+            "updated_at": "2027-06-15T05:50:00Z",
+            "track_updated_at": "2027-06-15T05:50:00Z",
+        })
+        deboarding = client.get("/api/flights?at=2027-06-15T06:00:00Z&track=false").json()
+        friend = next(f for f in deboarding["flights"] if f["flight_number"] == "LX999")
+        assert friend["status"] == "live"
+        assert friend["deboarding_required"] is True
+        assert friend["deboarding_done_utc"] is None
+        # The sync keys are split out and never kept in the local params copy.
+        assert "_deboarding_required" not in (friend["simbrief_params"] or {})
+        remote_friend.update({
+            "simbrief_params_json": json.dumps({
+                "_deboarding_required": "1",
+                "_deboarding_done_utc": "2027-06-15T05:55:00Z",
+            }),
+            "updated_at": "2027-06-15T05:55:00Z",
+            "track_updated_at": "2027-06-15T05:55:00Z",
+        })
+        finished = client.get("/api/flights?at=2027-06-15T06:00:00Z&track=false").json()
+        friend = next(f for f in finished["flights"] if f["flight_number"] == "LX999")
+        assert friend["status"] == "completed"
+        assert friend["deboarding_required"] is True
+        assert friend["deboarding_done_utc"] == "2027-06-15T05:55:00Z"
+
+        # Our own GSX deboarding state is stamped into the pushed params.
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET deboarding_required = 1, track_updated_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                ("2027-06-15T04:40:00Z", "2027-06-15T04:40:00Z", flight["id"]),
+            )
+            conn.commit()
+        client.patch(f"/api/flights/{flight['id']}?at={AT}", json={"notes": "Shared edit"})
+        own_remote = next(
+            f for f in fake.tables["flights"].values() if f["id"] == flight["cloud_id"]
+        )
+        own_params = json.loads(own_remote["simbrief_params_json"])
+        assert own_params["_deboarding_required"] == "1"
+        assert "_deboarding_done_utc" not in own_params
 
         # Amending / deleting our flight pushes the change / removes it remotely.
         patched = client.patch(f"/api/flights/{flight['id']}?at={AT}", json={"notes": "Shared edit"})

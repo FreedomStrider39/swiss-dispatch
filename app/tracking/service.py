@@ -452,16 +452,18 @@ def apply_gsx_in_block(
     changed: list[str] = []
     if at_stand and not flight.get("actual_in_utc"):
         conn.execute(
-            "UPDATE flight SET actual_in_utc = ?, track_updated_at = ?, deboarding_required = 1 "
-            "WHERE id = ?",
-            (at, at, flight["id"]),
+            "UPDATE flight SET actual_in_utc = ?, track_updated_at = ?, updated_at = ?, "
+            "deboarding_required = 1 WHERE id = ?",
+            (at, at, at, flight["id"]),
         )
         changed.append("actual_in_utc")
         flight["actual_in_utc"] = at
         flight["deboarding_required"] = 1
     elif not flight.get("deboarding_required"):
         conn.execute(
-            "UPDATE flight SET deboarding_required = 1 WHERE id = ?", (flight["id"],)
+            "UPDATE flight SET deboarding_required = 1, track_updated_at = ?, updated_at = ? "
+            "WHERE id = ?",
+            (at, at, flight["id"]),
         )
         changed.append("deboarding_required")
         flight["deboarding_required"] = 1
@@ -472,9 +474,9 @@ def apply_gsx_in_block(
         return None
     if deboarding_done and not flight.get("deboarding_done_utc"):
         conn.execute(
-            "UPDATE flight SET deboarding_done_utc = ?, deboarding_required = 1, track_updated_at = ? "
-            "WHERE id = ?",
-            (at, at, flight["id"]),
+            "UPDATE flight SET deboarding_done_utc = ?, deboarding_required = 1, "
+            "track_updated_at = ?, updated_at = ? WHERE id = ?",
+            (at, at, at, flight["id"]),
         )
         changed.append("deboarding_done_utc")
     if not changed:

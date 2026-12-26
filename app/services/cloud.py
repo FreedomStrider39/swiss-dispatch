@@ -23,6 +23,7 @@ import httpx
 
 from .. import config
 from ..db import row, rows, set_setting
+from . import opsmeta
 from .times import iso, now_utc, parse_iso
 
 SESSION_KEYS = (
@@ -855,6 +856,52 @@ def _record_remote_trail(conn: sqlite3.Connection, local_id: int, aircraft_id: i
     )
 
 
+_DEBOARDING_SYNC_KEYS = (opsmeta.DEBOARDING_REQ_KEY, opsmeta.DEBOARDING_DONE_KEY)
+
+
+def _strip_deboarding_params(raw) -> tuple[Any, bool, int, str | None]:
+    """Split the deboarding sync keys out of remote ``simbrief_params_json``.
+
+    Returns ``(cleaned_params_json, has_sync_key, deboarding_required, deboarding_done_utc)``.
+    The keys ride inside the synced params because the shared flights table has no
+    deboarding columns; they are never kept in the local params copy.
+    """
+    if not raw:
+        return raw, False, 0, None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return raw, False, 0, None
+    if not isinstance(data, dict):
+        return raw, False, 0, None
+    has_key = any(key in data for key in _DEBOARDING_SYNC_KEYS)
+    if not has_key:
+        return raw, False, 0, None
+    req = str(data.pop(opsmeta.DEBOARDING_REQ_KEY, "") or "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+    done = _norm_ts(data.pop(opsmeta.DEBOARDING_DONE_KEY, None))
+    cleaned = json.dumps(data, sort_keys=True) if data else None
+    return cleaned, True, (1 if req else 0), done
+
+
+def _params_with_deboarding(raw, required: Any, done: Any) -> Any:
+    """Return simbrief_params_json with this flight's deboarding state stamped in (push)."""
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+    except (TypeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[opsmeta.DEBOARDING_REQ_KEY] = "1" if required else "0"
+    done_ts = _norm_ts(done)
+    if done_ts:
+        data[opsmeta.DEBOARDING_DONE_KEY] = done_ts
+    else:
+        data.pop(opsmeta.DEBOARDING_DONE_KEY, None)
+    return json.dumps(data, sort_keys=True)
+
+
 def _apply_remote_flights(
     conn: sqlite3.Connection, items: list[dict], prune_ids: list[str] | None = None
 ) -> None:
@@ -873,9 +920,19 @@ def _apply_remote_flights(
         if not cloud_id or aircraft_id is None or origin_id is None or dest_id is None:
             continue
         remote_ids.append(cloud_id)
+        owner_id_val = _clean(item.get("owner_id")) or None
+        is_own = bool(local_uid and owner_id_val == local_uid)
+        clean_params_json, has_deb_sync, sync_deb_req, sync_deb_done = (
+            _strip_deboarding_params(item.get("simbrief_params_json"))
+        )
+        if not has_deb_sync:
+            # Legacy rows (older app versions) did not carry deboarding tracking: keep the
+            # old behaviour and treat an actual in-block as finished.
+            sync_deb_req = 0
+            sync_deb_done = _norm_ts(item.get("actual_in_utc")) or None
         values = (
             aircraft_id,
-            _clean(item.get("owner_id")) or None,
+            owner_id_val,
             _clean(item.get("owner_name")) or None,
             _clean(item.get("flight_number")) or "LX0000",
             _clean(item.get("callsign")) or None,
@@ -891,7 +948,7 @@ def _apply_remote_flights(
             _clean(item.get("flight_level")) or None,
             _clean(item.get("cost_index")) or None,
             item.get("pax"),
-            item.get("simbrief_params_json"),
+            clean_params_json,
             _clean(item.get("recalc_note")) or None,
             _norm_ts(item.get("released_at_utc")),
             _clean(item.get("released_by")) or None,
@@ -911,10 +968,17 @@ def _apply_remote_flights(
             "SELECT id, released_at_utc, released_by, position_json, updated_at, "
             "track_status, track_source, track_updated_at, "
             "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, "
+            "deboarding_required, deboarding_done_utc, "
             "dep_gate, arr_gate, gate_source, gate_ref FROM flight WHERE cloud_id = ?",
             (cloud_id,),
         )
         if existing:
+            # A friend's deboarding state comes from the owner's pushed sync keys; for own
+            # flights the local GSX columns stay authoritative.
+            new_deb_req, new_deb_done = (
+                (int(existing.get("deboarding_required") or 0), existing.get("deboarding_done_utc"))
+                if is_own else (int(sync_deb_req or 0), sync_deb_done)
+            )
             # Actual times only move EARLIER (earliest observed wins): a tracker reconnect
             # or a shared remote row with a later provisional time must not replace the real
             # departure/arrival. Track snapshots provide the earliest known observation.
@@ -975,6 +1039,8 @@ def _apply_remote_flights(
                 and (existing.get("actual_off_utc") or None) == (values[22] or None)
                 and (existing.get("actual_on_utc") or None) == (_norm_ts(item.get("actual_on_utc")) or None)
                 and (existing.get("actual_in_utc") or None) == (_norm_ts(item.get("actual_in_utc")) or None)
+                and int(existing.get("deboarding_required") or 0) == int(new_deb_req or 0)
+                and (existing.get("deboarding_done_utc") or None) == (new_deb_done or None)
                 and (existing.get("dep_gate") or None) == (_clean(item.get("dep_gate")) or None)
                 and (existing.get("arr_gate") or None) == (_clean(item.get("arr_gate")) or None)
                 and (existing.get("gate_source") or None) == (_clean(item.get("gate_source")) or None)
@@ -992,9 +1058,9 @@ def _apply_remote_flights(
                      actual_out_utc = ?, actual_off_utc = ?, actual_on_utc = ?,
                      actual_in_utc = ?, track_status = ?, track_source = ?,
                      track_updated_at = ?, position_json = ?, created_at = ?,
-                     updated_at = ?
+                     updated_at = ?, deboarding_required = ?, deboarding_done_utc = ?
                    WHERE id = ?""",
-                (*values, existing["id"]),
+                (*values, new_deb_req or 0, new_deb_done or None, existing["id"]),
             )
             # The drawn signature image is local-only: if another pilot signed/voided the
             # release remotely, the local signature no longer belongs to this release.
@@ -1018,10 +1084,16 @@ def _apply_remote_flights(
                     simbrief_params_json, recalc_note, released_at_utc, released_by,
                     actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc,
                     track_status, track_source, track_updated_at, position_json,
-                    created_at, updated_at, cloud_id)
+                    created_at, updated_at, deboarding_required, deboarding_done_utc,
+                    cloud_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (*values, cloud_id),
+                           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    *values,
+                    0 if is_own else int(sync_deb_req or 0),
+                    None if is_own else (sync_deb_done or None),
+                    cloud_id,
+                ),
             )
             inserted = row(conn, "SELECT id FROM flight WHERE cloud_id = ?", (cloud_id,))
             if inserted:
@@ -1046,20 +1118,10 @@ def _apply_remote_flights(
                     "UPDATE flight SET dep_gate = ?, arr_gate = ?, gate_source = ?, gate_ref = ? WHERE cloud_id = ?",
                     (*gate_values, cloud_id),
                 )
-    # Another pilot's flight is finished on their desktop (GSX deboarding / in-block).
-    # Shared cloud rows carry actual_in_utc but not local deboarding tracking, so never
-    # keep a friend's flight "live awaiting deboarding" on this desktop: once it has an
-    # actual in-block time it is completed and must leave the live map/trail. Run for all
-    # cached friend flights (even rows skipped as stale) so old rows self-heal.
-    if local_uid:
-        conn.execute(
-            "UPDATE flight SET deboarding_required = 0, "
-            "deboarding_done_utc = COALESCE(deboarding_done_utc, actual_in_utc) "
-            "WHERE owner_id IS NOT NULL AND owner_id != '' AND owner_id != ? "
-            "AND actual_in_utc IS NOT NULL "
-            "AND (deboarding_required != 0 OR deboarding_done_utc IS NULL)",
-            (local_uid,),
-        )
+    # Friend deboarding state is applied per row above from the owner's synced flags
+    # (_deboarding_required / _deboarding_done_utc). Legacy rows without the flags fall
+    # back to "actual in-block = finished". Never force-complete a friend's flight that
+    # the owner still reports as deboarding.
     if prune_ids is not None:
         remote_ids = list(prune_ids)
     if remote_ids:
@@ -1189,7 +1251,11 @@ def push_flights(conn: sqlite3.Connection, deleted_ids: list[str] | None = None)
             "flight_level": f.get("flight_level"),
             "cost_index": f.get("cost_index"),
             "pax": f.get("pax"),
-            "simbrief_params_json": f.get("simbrief_params_json"),
+            "simbrief_params_json": _params_with_deboarding(
+                f.get("simbrief_params_json"),
+                f.get("deboarding_required"),
+                f.get("deboarding_done_utc"),
+            ),
             "recalc_note": f.get("recalc_note"),
             "released_at_utc": _norm_ts(f.get("released_at_utc")),
             "released_by": f.get("released_by"),
