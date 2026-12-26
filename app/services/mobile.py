@@ -23,6 +23,7 @@ import hashlib
 import html as html_lib
 import json
 import math
+import os
 import re
 import secrets
 import time
@@ -129,7 +130,11 @@ def relay_configured(conn=None) -> bool:
 
 def enabled() -> bool:
     # Worker starts whenever Supabase is configured; _cycle waits for the pilot sign-in
-    # (or service key) before publishing.
+    # (or service key) before publishing. DISPATCH_MOBILE_RELAY=off is an emergency
+    # kill-switch to stop all phone relay traffic against Supabase.
+    val = os.getenv("DISPATCH_MOBILE_RELAY", "1").strip().lower()
+    if val in ("0", "off", "false", "no", "disabled"):
+        return False
     return bool(config.SUPABASE_URL and (config.SUPABASE_SERVICE_ROLE_KEY or config.SUPABASE_ANON_KEY))
 
 
@@ -1757,6 +1762,24 @@ def _rest(path: str) -> str:
     return f"{config.SUPABASE_URL.rstrip('/')}/rest/v1/{path.lstrip('/')}"
 
 
+def _state_publish_due(snapshot: dict, now_mono: float) -> tuple[bool, str]:
+    """Throttle + dedupe the big mobile state row to stop Supabase egress burn."""
+    body = {k: v for k, v in snapshot.items() if k != "updated_at"}
+    sig = hashlib.sha1(
+        json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    last_at = float(_runtime.get("state_sent_at") or 0.0)
+    last_sig = _runtime.get("state_sig")
+    has_live = any(str(f.get("status") or "") == "live" for f in (snapshot.get("flights") or []))
+    min_interval = 6.0 if has_live else 20.0
+    heartbeat = 60.0 if has_live else 180.0
+    if now_mono - last_at < min_interval:
+        return False, sig
+    if sig == last_sig and now_mono - last_at < heartbeat:
+        return False, sig
+    return True, sig
+
+
 async def _publish_state(client: httpx.AsyncClient, token: str, snapshot: dict) -> None:
     detail = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
     row_id = None
@@ -3332,8 +3355,13 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         notified_before = dict(notified)
 
     # State is the critical phone link: publish it first, and never let a profile
-    # photo/row error block or delay the live state update.
-    await _publish_state(client, token, snapshot)
+    # photo/row error block or delay the live state update. Throttle/dedupe: live changes
+    # at most every 6 s, idle unchanged snapshot heartbeat only every 3 min.
+    due_state, state_sig = _state_publish_due(snapshot, time.monotonic())
+    if due_state:
+        await _publish_state(client, token, snapshot)
+        _runtime["state_sig"] = state_sig
+        _runtime["state_sent_at"] = time.monotonic()
     try:
         await _publish_profile(client, token, profile_full, profile_hash)
     except Exception:  # noqa: BLE001

@@ -824,14 +824,19 @@
   async function fetchSnapshot() {
     for (const token of pairCodeCandidates()) {
       const kind = `mobile_state_${token}`;
-      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,detail,at_utc&order=id.desc&limit=1`);
+      // Tiny metadata poll first; only download the large detail JSON when it changed.
+      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,at_utc&order=id.desc&limit=1`);
       if (!Array.isArray(rows) || !rows.length) continue;
       if (token !== state.pair) {
         state.pair = token;
         try { localStorage.setItem(LS.pair, token); } catch { /* ignore */ }
       }
+      const atUtc = String(rows[0].at_utc || '');
+      if (token === state.pair && state.snap && state.snapAt === atUtc) return state.snap;
+      const detailRows = await rest(`flight_events?id=eq.${encodeURIComponent(rows[0].id)}&select=detail&limit=1`);
+      if (!Array.isArray(detailRows) || !detailRows.length) continue;
       try {
-        const detail = typeof rows[0].detail === 'string' ? JSON.parse(rows[0].detail) : rows[0].detail;
+        const detail = typeof detailRows[0].detail === 'string' ? JSON.parse(detailRows[0].detail) : detailRows[0].detail;
         if (!detail || typeof detail !== 'object') continue;
         // Hard account isolation: the desktop snapshot must belong to this phone's
         // signed-in pilot account, otherwise reject it.
@@ -843,6 +848,7 @@
           state.pair = ownUid();
           try { localStorage.setItem(LS.pair, state.pair); } catch { /* ignore */ }
         }
+        state.snapAt = atUtc;
         return detail;
       } catch { /* try next */ }
     }
@@ -988,7 +994,7 @@
       // is not the active window (browsers may still throttle timers in the background).
       if (document.hidden && state.prefs.battery_saver !== false) return;
       pollState({ quiet: true });
-    }, 2000);
+    }, 10000);
     state.weatherTimer = setInterval(toggleWeatherPane, 5500);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;

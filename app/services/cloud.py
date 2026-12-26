@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sqlite3
 import uuid
@@ -61,6 +62,9 @@ class CloudError(RuntimeError):
 
 
 def configured() -> bool:
+    val = os.getenv("DISPATCH_CLOUD_SYNC", "1").strip().lower()
+    if val in ("0", "off", "false", "no", "disabled"):
+        return False
     return bool(config.SUPABASE_URL and config.SUPABASE_ANON_KEY)
 
 
@@ -668,6 +672,65 @@ def _select_all(conn: sqlite3.Connection, table: str, order: str) -> list[dict]:
         offset += PAGE_SIZE
 
 
+def _select_ids(conn: sqlite3.Connection, table: str) -> list[str]:
+    """Tiny id-only listing used to detect deletions without downloading row bodies."""
+    items: list[str] = []
+    offset = 0
+    while True:
+        response = rest(
+            conn, "GET", table,
+            params={"select": "id", "limit": PAGE_SIZE, "offset": offset},
+        )
+        try:
+            chunk = response.json()
+        except ValueError as exc:
+            raise CloudError("Supabase returned invalid data.", 502) from exc
+        if not isinstance(chunk, list):
+            raise CloudError("Supabase returned unexpected data.", 502)
+        items.extend(str(r.get("id")) for r in chunk if isinstance(r, dict) and r.get("id"))
+        if len(chunk) < PAGE_SIZE:
+            return items
+        offset += PAGE_SIZE
+
+
+def _select_changed(
+    conn: sqlite3.Connection, table: str, order: str, since_iso: str | None
+) -> list[dict]:
+    """Incremental select: only rows changed since the previous successful pull."""
+    if not since_iso:
+        return _select_all(conn, table, order)
+    try:
+        since = parse_iso(since_iso) - timedelta(seconds=30)
+    except Exception:  # noqa: BLE001
+        return _select_all(conn, table, order)
+    cutoff = iso(since)
+    items: list[dict] = []
+    offset = 0
+    while True:
+        params = {
+            "select": "*",
+            "order": order,
+            "limit": PAGE_SIZE,
+            "offset": offset,
+        }
+        if table == "flights":
+            # Tracker updates don't bump updated_at, so check both timestamps.
+            params["or"] = f"(updated_at.gt.{cutoff},track_updated_at.gt.{cutoff})"
+        else:
+            params["updated_at"] = f"gt.{cutoff}"
+        response = rest(conn, "GET", table, params=params)
+        try:
+            chunk = response.json()
+        except ValueError as exc:
+            raise CloudError("Supabase returned invalid data.", 502) from exc
+        if not isinstance(chunk, list):
+            raise CloudError("Supabase returned unexpected data.", 502)
+        items.extend(chunk)
+        if len(chunk) < PAGE_SIZE:
+            return items
+        offset += PAGE_SIZE
+
+
 # ---------------------------------------------------------------------------
 # Shared fleet + flights sync
 # ---------------------------------------------------------------------------
@@ -785,7 +848,9 @@ def _record_remote_trail(conn: sqlite3.Connection, local_id: int, aircraft_id: i
     )
 
 
-def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
+def _apply_remote_flights(
+    conn: sqlite3.Connection, items: list[dict], prune_ids: list[str] | None = None
+) -> None:
     aircraft_ids = {r["reg"]: r["id"] for r in rows(conn, "SELECT id, reg FROM aircraft")}
     airport_ids = {r["icao"]: r["id"] for r in rows(conn, "SELECT id, icao FROM airport")}
     local_uid = str((current_user(conn) or {}).get("id") or "")
@@ -988,6 +1053,8 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
             "AND (deboarding_required != 0 OR deboarding_done_utc IS NULL)",
             (local_uid,),
         )
+    if prune_ids is not None:
+        remote_ids = list(prune_ids)
     if remote_ids:
         marks = ",".join("?" for _ in remote_ids)
         conn.execute(
@@ -999,17 +1066,31 @@ def _apply_remote_flights(conn: sqlite3.Connection, items: list[dict]) -> None:
 
 
 def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
-    """Pull the shared fleet (and flights) from Supabase into local SQLite."""
+    """Pull shared fleet/flights from Supabase incrementally into local SQLite."""
     if not authenticated(conn):
         return {"skipped": True}
     # Fetch everything first, then write: never hold a SQLite write transaction across
     # network calls (a slow Supabase response must not block the app's other requests).
-    remote_aircraft = _select_all(conn, "aircraft", "reg.asc")
-    remote_flights = _select_all(conn, "flights", "created_at.asc") if include_flights else None
+    # Incremental sync keeps egress tiny: only rows changed since the previous pull are
+    # downloaded in full; a tiny id-only query detects deleted shared flights.
+    def _since(key: str) -> str | None:
+        found = row(conn, "SELECT value FROM settings WHERE key = ?", (key,))
+        return str(found["value"]) if found and found.get("value") else None
+
+    pull_started = iso(now_utc())
+    remote_aircraft = _select_changed(
+        conn, "aircraft", "reg.asc", _since("cloud_aircraft_since")
+    )
     _apply_remote_aircraft(conn, remote_aircraft)
+    set_setting(conn, "cloud_aircraft_since", pull_started)
     counts: dict[str, Any] = {"aircraft": len(remote_aircraft)}
-    if remote_flights is not None:
-        _apply_remote_flights(conn, remote_flights)
+    if include_flights:
+        remote_ids = _select_ids(conn, "flights")
+        remote_flights = _select_changed(
+            conn, "flights", "created_at.asc", _since("cloud_flights_since")
+        )
+        _apply_remote_flights(conn, remote_flights, prune_ids=remote_ids)
+        set_setting(conn, "cloud_flights_since", pull_started)
         counts["flights"] = len(remote_flights)
     return counts
 

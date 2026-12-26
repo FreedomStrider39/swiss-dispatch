@@ -91,7 +91,7 @@ public class RelayService extends Service {
         }
         if (!scheduled && executor != null && !executor.isShutdown()) {
             scheduled = true;
-            executor.scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS);
+            executor.scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS);
         }
         // Keep the CPU awake while monitoring so locked-screen / doze does not stall the
         // relay poller and drop landing or flight-follow notifications.

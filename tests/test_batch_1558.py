@@ -497,7 +497,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1614" in html
+    assert "/static/style.css?v=1615" in html
     assert "var(--red)" not in seg
 
 
@@ -521,7 +521,7 @@ def test_follow_notification_uses_touchdown_remaining_like_desktop():
     assert 'fc.optDouble("landingMs"' in seg
     assert "followRemaining(showMs, now)" in seg
     assert "hhmmLocal(showMs, destTz)" in seg
-    assert "scheduleWithFixedDelay(this::pollOnce, 0, 5, TimeUnit.SECONDS)" in java
+    assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in java
 
 
 def test_hero_follow_removed_but_map_follow_and_sync_kept():
@@ -1386,6 +1386,19 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert "def start_background_enrichment()" in airframes_py
     assert "airframes_service.start_background_enrichment()" in Path("app/main.py").read_text(encoding="utf-8")
     assert 'os.environ["DISPATCH_AIRFRAMES_BACKGROUND"] = "0"' in Path("tests/conftest.py").read_text(encoding="utf-8")
+    # Supabase usage emergency reductions: incremental cloud pulls, throttled/deduped
+    # state publish, metadata-first phone polling, slower poll cadence, kill switches.
+    cloud_py = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    assert "def _select_changed(" in cloud_py and "def _select_ids(" in cloud_py
+    assert "track_updated_at.gt.{cutoff}" in cloud_py and "cloud_flights_since" in cloud_py
+    assert "DISPATCH_CLOUD_SYNC" in cloud_py
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    assert "def _state_publish_due(" in mobile_py and "DISPATCH_MOBILE_RELAY" in mobile_py
+    assert "if due_state:" in mobile_py and "state_sig" in mobile_py
+    mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "select=id,at_utc&order=id.desc&limit=1" in mob_js and "state.snapAt === atUtc" in mob_js
+    assert "}, 10000);" in mob_js
+    assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
 
 
 def test_v0168_desktop_memory_tuning():
