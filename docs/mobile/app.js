@@ -3836,7 +3836,7 @@ function mapCardHtml(f) {
     const dest = f.dest || {};
     const depIso = f.filed_etd_utc || f.etd_utc || '';
     const schedArrIso = mapScheduledArrivalIso(f);
-    const actualDepIso = track.off_utc || track.out_utc || '';
+    const actualDepIso = track.out_utc || track.off_utc || '';
     const estIso = Number.isFinite(fcNum(fc.etaMs)) ? new Date(fcNum(fc.etaMs)).toISOString() : (f.eta_utc || '');
     const elapsedDep = actualDepIso && Number.isFinite(Date.parse(actualDepIso))
       ? `${fmtDuration(Math.max(0, Date.now() - Date.parse(actualDepIso)), { short: true })} ago` : '';
