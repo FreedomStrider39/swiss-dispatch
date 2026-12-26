@@ -496,7 +496,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1598" in html
+    assert "/static/style.css?v=1599" in html
     assert "var(--red)" not in seg
 
 
@@ -1156,6 +1156,31 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     assert "Please keep an eye on the information screens for the Gate number." in mobile_py
     assert "buildPreflightNotification" in relay and "pref_preflight_times" in relay
     assert "buildPreflightNotification" in receiver
+    # GSX boarding only applies to the single active flight at its airport/gate.
+    assert "def _gsx_target_flight_id" in mobile_py and "flight_gsx = gsx if (gsx_target" in mobile_py
+    assert "gsxTargetFlightId" in relay and "flightGsx" in relay
+    # Cancel flight is press-and-hold 3 seconds with progress.
+    assert "function bindHoldCancelButtons()" in js and "holdCancelTimer = setTimeout" in js
+    assert "holdCancelProgress 3s linear forwards" in css and "holdJustDone" in js
+    assert "Press and hold for 3 seconds to cancel" in js
+    # Zurich timetable autofill popup (LX / Edelweiss / Helvetic, aircraft excluded).
+    assert 'id="autofill-suggest-modal"' in html and 'id="autofill-suggest-use"' in html
+    assert "function applyAutofillSuggestion" in js and "function scheduleFilingAssist()" in js
+    assert "/api/zurich-flight-suggestion" in js
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    assert "def zurich_flight_suggestion" in main_py and "/api/zurich-flight-suggestion" in main_py
+    board_py = Path("app/services/zurich_board.py").read_text(encoding="utf-8")
+    assert "def flight_suggestion(" in board_py and "The aircraft is deliberately not part of the suggestion." in board_py
+    assert "The aircraft is not autofilled." in js
+    # Automatic update check on launch + update-ready prompt (install stays in Settings).
+    assert "function autoCheckUpdatesOnLaunch" in js and "autoCheckUpdatesOnLaunch(); }, 2500" in js
+    assert "async function autoCheckUpdatesOnLaunch()" in js and "refreshUpdateStatus(true, { timeout: 45000 })" in js
+    assert 'id="update-pill"' not in html and 'id="update-ready-modal"' in html and 'id="update-ready-install"' in html
+    assert "function showUpdateReadyModal" in js and "Restart &amp; update" in html
+    # GSX "Services completed" before boarding is shown as pre-boarding, never raw.
+    assert "function gsxDisplayPhase" in js
+    assert "if (lower === 'services completed' || lower === 'gsx ready') return 'Pre-boarding';" in js
+    assert "gsxLower === 'services completed' || gsxLower === 'gsx ready'" in mob_js
 
 
 def test_v0168_desktop_memory_tuning():

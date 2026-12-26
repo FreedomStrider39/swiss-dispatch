@@ -311,6 +311,10 @@ const state = {
   gateSuggestion: null,
   gateSuggestionKey: '',
   gateSuggestionTimer: null,
+  autofillSuggestion: null,
+  autofillSuggestionKey: '',
+  autofillSuggestionTimer: null,
+  autofillDismissedKey: '',
   offBlockSeen: {},
 };
 
@@ -1956,6 +1960,10 @@ function resetForm(prefill = null) {
   refreshToday();
   const f = $('#flight-form').elements;
   state.editingId = null;
+  state.gateSuggestionKey = '';
+  state.autofillSuggestionKey = '';
+  state.autofillDismissedKey = '';
+  state.autofillSuggestion = null;
   if (f.airline) setSelectValue(f.airline, prefill?.airline || state.meta?.airline?.icao || 'SWR');
   refreshFleetSelects();
   const aircraft = prefill?.aircraft || f.aircraft.value || '';
@@ -3450,6 +3458,7 @@ function showGateSuggestion(data) {
 }
 
 async function checkGateSuggestion() {
+  if (!$('#autofill-suggest-modal')?.classList.contains('hidden')) return;
   const origin = String($('#f-origin')?.value || '').trim().toUpperCase();
   if (origin !== 'LSZH') return;
   const gateInput = $('#f-dep-gate');
@@ -3472,6 +3481,154 @@ async function checkGateSuggestion() {
 function scheduleGateSuggestion() {
   clearTimeout(state.gateSuggestionTimer);
   state.gateSuggestionTimer = setTimeout(() => { checkGateSuggestion(); }, 450);
+}
+
+/* ---------- Zurich timetable autofill suggestion while filing (LX / Edelweiss / Helvetic) ---------- */
+
+function closeAutofillSuggestion(dismiss = true) {
+  if (dismiss) {
+    state.autofillDismissedKey = state.autofillSuggestion?._key || state.autofillSuggestionKey || '';
+  }
+  $('#autofill-suggest-modal')?.classList.add('hidden');
+  state.autofillSuggestion = null;
+  state.autofillSuggestionKey = '';
+}
+
+function showAutofillSuggestion(data) {
+  state.autofillSuggestion = data;
+  const body = $('#autofill-suggest-body');
+  const useBtn = $('#autofill-suggest-use');
+  const airline = data.airline || data.carrier_code || '';
+  const route = `${data.origin_iata || 'N/A'} \u2192 ${data.dest_iata || 'N/A'}`;
+  const cities = [data.origin?.city, data.dest?.city].filter(Boolean).join(' \u2192 ');
+  const when = data.scheduled_local || data.estimated_local || '';
+  const dirTxt = data.direction === 'D' ? 'from Zurich' : 'to Zurich';
+  if (body) {
+    body.innerHTML = `<p class="gate-suggest-line">Found <b>${esc(data.flight_number || '')}</b>${airline ? ` (${esc(airline)})` : ''} ${esc(dirTxt)} in the Zurich timetable:</p>
+      <div class="gate-suggest-value mono">${esc(route)}</div>
+      ${cities ? `<p class="muted small">${esc(cities)}</p>` : ''}
+      <p class="muted small">${[when ? `${esc(when)} LT` : '', data.gate ? `Gate ${esc(data.gate)}` : '', data.status ? esc(data.status) : ''].filter(Boolean).join(' \u00b7 ')}</p>
+      <p class="muted small">Autofill flight number, callsign, airline, airports${data.direction === 'D' ? ', departure date/time and gate' : ''}? The aircraft is not autofilled.</p>`;
+  }
+  if (useBtn) useBtn.textContent = `Autofill ${data.flight_number || ''}`.trim();
+  $('#gate-suggest-modal')?.classList.add('hidden');
+  state.gateSuggestion = null;
+  $('#autofill-suggest-modal')?.classList.remove('hidden');
+}
+
+async function resolveSuggestionAirport(ap) {
+  if (!ap) return null;
+  const isZurich = String(ap.icao || '').toUpperCase() === 'LSZH' || String(ap.iata || '').toUpperCase() === 'ZRH';
+  const code = isZurich ? 'LSZH' : String(ap.icao || ap.iata || '').trim().toUpperCase();
+  if (!code) return null;
+  if (isZurich) {
+    const local = state.airports['LSZH'] || state.meta?.home || null;
+    try {
+      const d = await ensureAirportDetails('LSZH');
+      if (d?.airport?.icao) return d.airport;
+    } catch { /* use metadata fallback */ }
+    return local ? { ...local, icao: 'LSZH', iata: local.iata || 'ZRH' } : { ...ap, icao: 'LSZH' };
+  }
+  try {
+    const d = await ensureAirportDetails(code);
+    if (d?.airport?.icao) return d.airport;
+  } catch { /* fall through */ }
+  return airportByCode(code) || (ap.icao ? ap : null);
+}
+
+async function applyAutofillSuggestion(data) {
+  const form = $('#flight-form');
+  if (!form || !data) return;
+  const f = form.elements;
+  const [origAp, destAp] = await Promise.all([
+    resolveSuggestionAirport(data.origin),
+    resolveSuggestionAirport(data.dest),
+  ]);
+  if (!origAp?.icao || !destAp?.icao) {
+    toast('Could not load airport data for autofill - try again or pick the airports manually.', 'error');
+    return;
+  }
+  const keepReg = f.aircraft ? f.aircraft.value : '';
+  const airlineCode = String(data.airline_icao || '').toUpperCase()
+    || ({ LX: 'SWR', WK: 'EDW', '2L': 'OAW' }[String(data.carrier_code || '').toUpperCase()] || '');
+  if (f.airline && airlineCode) setSelectValue(f.airline, airlineCode);
+  refreshFleetSelects();
+  if (keepReg && f.aircraft && [...f.aircraft.options].some((o) => o.value === keepReg && !o.disabled)) {
+    f.aircraft.value = keepReg;
+  }
+  f.flight_number.value = data.flight_number || '';
+  if (f.callsign) {
+    f.callsign.dataset.autoCallsign = '1';
+    f.callsign.value = computedCallsign() || data.callsign || '';
+  }
+  const origSearch = $('#f-origin-search');
+  if (origSearch) { origSearch.readOnly = false; origSearch.classList.remove('is-locked'); origSearch.title = ''; }
+  setAirportPicker('origin', origAp.icao, origAp, { desiredRunway: '' });
+  setAirportPicker('dest', destAp.icao, destAp, { desiredRunway: '' });
+  if (data.direction === 'D') {
+    const whenIso = String(data.scheduled_utc || data.estimated_utc || '');
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(whenIso)) {
+      f.date.value = whenIso.slice(0, 10);
+      f.etd_local.value = whenIso.slice(11, 16);
+    }
+    if (f.dep_gate && data.gate) f.dep_gate.value = data.gate;
+  }
+  updateCallsignPlaceholder();
+  updateTypeField();
+  updateEtdHint();
+  updateAircraftAvailability();
+  applyAircraftSimBriefInfo({ force: false });
+  renderFormFloor();
+  closeAutofillSuggestion(true);
+  toast(`Autofilled ${data.flight_number || 'flight'} from the Zurich timetable`, 'ok');
+}
+
+async function checkAutofillSuggestion() {
+  if (state.editingId) return;
+  if (!$('#flight-form')) return;
+  if (!$('#autofill-suggest-modal')?.classList.contains('hidden')) return;
+  const fnEl = $('#f-flight-number');
+  const csEl = $('#f-callsign');
+  const fnRaw = String(fnEl?.value || '').trim().toUpperCase().replace(/\s+/g, '');
+  const csRaw = String(csEl?.value || '').trim().toUpperCase().replace(/\s+/g, '');
+  const carrierRe = /^(?:SWR|EDW|OAW|HVL|LX|WK|2L)\d+/i;
+  if (!carrierRe.test(fnRaw) && !carrierRe.test(csRaw)) return;
+  const digits = (fnRaw.match(/\d+/) || csRaw.match(/\d+/) || [''])[0];
+  if (!digits) return;
+  const origin = String($('#f-origin')?.value || '').trim().toUpperCase();
+  const dest = String($('#f-dest')?.value || '').trim().toUpperCase();
+  if (origin && dest && origin !== 'LSZH' && dest !== 'LSZH') return;
+  const fnForQuery = /^\d+$/.test(fnRaw) ? normalizeFlightNumberForAirline(fnRaw) : fnRaw;
+  const zuluIso = zuluInputToIso($('#f-date')?.value, $('#f-etd')?.value);
+  const day = (zuluIso ? dateInTz(zuluIso, 'Europe/Zurich') : '')
+    || String($('#f-date')?.value || '').trim() || state.meta?.today || '';
+  const key = `${fnForQuery}|${csRaw}|${day}`;
+  if (state.autofillSuggestionKey === key || state.autofillDismissedKey === key) return;
+  state.autofillSuggestionKey = key;
+  try {
+    const params = new URLSearchParams({ flight_number: fnForQuery, callsign: csRaw });
+    if (day) params.set('date', day);
+    if (origin) params.set('origin', origin);
+    if (dest) params.set('dest', dest);
+    const data = await api(`/api/zurich-flight-suggestion?${params.toString()}`, { timeout: 15000 });
+    const nowFn = String($('#f-flight-number')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (state.editingId || nowFn !== fnRaw) return;
+    if (data && data.found) {
+      showAutofillSuggestion({ ...data, _key: key });
+    }
+  } catch {
+    state.autofillSuggestionKey = '';
+  }
+}
+
+function scheduleAutofillSuggestion() {
+  clearTimeout(state.autofillSuggestionTimer);
+  state.autofillSuggestionTimer = setTimeout(() => { checkAutofillSuggestion(); }, 550);
+}
+
+function scheduleFilingAssist() {
+  scheduleGateSuggestion();
+  scheduleAutofillSuggestion();
 }
 
 function autoCompleteDismissedIds() {
@@ -5921,7 +6078,7 @@ function renderGsx(f) {
   if (f && f.status === 'completed' && !g.available && !g.running) return '';
   const services = Array.isArray(g.services) ? g.services : [];
   const active = services.filter((s) => s.active);
-  const phase = g.phase || 'GSX';
+  const phase = gsxDisplayPhase(g.phase) || 'GSX';
   const badgeCls = active.length ? 'amber' : (g.available ? 'green' : 'dim');
   const metaBits = [];
   if (g.available) {
@@ -7279,6 +7436,14 @@ function gsxPhaseKind() {
   return '';
 }
 
+function gsxDisplayPhase(phase) {
+  const raw = String(phase || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (lower === 'services completed' || lower === 'gsx ready') return 'Pre-boarding';
+  return raw;
+}
+
 // GSX's live ground phase word for the current flight (e.g. BOARDING while boarding).
 // Only applies to the active/next flight shown on My flight, never to unrelated flights.
 function gsxGroundPhaseLabelFor(f) {
@@ -7292,7 +7457,7 @@ function gsxGroundPhaseLabelFor(f) {
   const current = f.status === 'live' || (mine && Number(mine.id) === Number(f.id));
   if (!current) return '';
   if (flightPhaseFor(f) !== 'on_stand') return '';
-  return phase.toUpperCase();
+  return gsxDisplayPhase(phase).toUpperCase();
 }
 
 // True while GSX is actively deboarding THIS pilot's flight at its destination stand.
@@ -9201,7 +9366,7 @@ function renderMyFlightPage() {
           ${f.status === 'cancelled'
             ? '<span class="badge red" title="Cancelled flights are view-only">CANCELLED · VIEW ONLY</span>'
             : (f.status !== 'completed'
-              ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button><button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel flight</button>`
+              ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button><button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1" title="Press and hold for 3 seconds to cancel">Cancel flight</button>`
               : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>')}
         </div>
       </header>
@@ -9769,6 +9934,55 @@ async function completeFlightNow(fid, btn = null) {
   }
 }
 
+let holdCancelTimer = 0;
+let holdCancelButton = null;
+
+function resetHoldCancel() {
+  if (holdCancelTimer) clearTimeout(holdCancelTimer);
+  holdCancelTimer = 0;
+  if (holdCancelButton) {
+    holdCancelButton.classList.remove('is-holding');
+    holdCancelButton.removeAttribute('aria-busy');
+  }
+  holdCancelButton = null;
+}
+
+function bindHoldCancelButtons() {
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.button != null && ev.button !== 0) return;
+    const btn = ev.target.closest?.('[data-cancel-flight][data-cancel="1"]');
+    if (!btn) return;
+    ev.preventDefault();
+    resetHoldCancel();
+    holdCancelButton = btn;
+    btn.classList.add('is-holding');
+    btn.setAttribute('aria-busy', 'true');
+    try { btn.setPointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+    holdCancelTimer = setTimeout(() => {
+      holdCancelTimer = 0;
+      const b = holdCancelButton;
+      holdCancelButton = null;
+      if (!b) return;
+      b.classList.remove('is-holding');
+      b.removeAttribute('aria-busy');
+      b.classList.add('hold-done');
+      b.dataset.holdJustDone = '1';
+      const id = Number(b.dataset.cancelFlight);
+      if (id) cancelFlight(id, true);
+    }, 3000);
+  });
+  ['pointerup', 'pointercancel'].forEach((name) => {
+    document.addEventListener(name, () => { if (holdCancelButton) resetHoldCancel(); });
+  });
+  window.addEventListener('blur', () => { if (holdCancelButton) resetHoldCancel(); });
+  document.addEventListener('contextmenu', (ev) => {
+    if (ev.target.closest?.('[data-cancel-flight][data-cancel="1"]')) ev.preventDefault();
+  });
+  document.addEventListener('dragstart', (ev) => {
+    if (ev.target.closest?.('[data-cancel-flight][data-cancel="1"]')) ev.preventDefault();
+  });
+}
+
 async function cancelFlight(fid, cancel) {
   const f = findFlight(fid);
   if (!f) return;
@@ -9845,7 +10059,7 @@ function renderMySchedulePage() {
           ${isCancelled
             ? ''
             : (f.status !== 'completed'
-              ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button><button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1">Cancel</button>`
+              ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button><button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1" title="Press and hold for 3 seconds to cancel">Cancel</button>`
               : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>')}
         </div>
       </article>`;
@@ -11357,19 +11571,40 @@ async function submitAirframeRegistration(payload, btn) {
 
 /* ---------- auto-update pill (GET /api/update, POST /api/update/apply) ---------- */
 
+function closeUpdateReadyModal() {
+  $('#update-ready-modal')?.classList.add('hidden');
+}
+
+function showUpdateReadyModal(u) {
+  const modal = $('#update-ready-modal');
+  const body = $('#update-ready-body');
+  if (!modal || !body || !u) return;
+  const ver = u.version || u.latest || '';
+  const notes = String(u.notes || '').trim();
+  body.innerHTML = `<p class="gate-suggest-line">SWISS Dispatch <b>v${esc(ver)}</b> has been downloaded and is ready to install.</p>
+    ${notes ? `<p class="muted small">${esc(notes)}</p>` : ''}
+    <p class="muted small">Restart now, or choose Later and the update will be installed automatically the next time Dispatch starts. Your flight data is untouched.</p>`;
+  modal.classList.remove('hidden');
+}
+
 function renderUpdatePill() {
   const u = state.update;
   const btn = $('#settings-install-update');
-  if (!btn) return;
-  if (u && u.ready) {
-    btn.classList.remove('hidden');
-    btn.disabled = false;
-    const notes = u.notes ? `\n${u.notes}` : '';
-    btn.title = `SWISS Dispatch ${u.version} has been downloaded and will be installed when Dispatch restarts.${notes}`;
-    btn.textContent = `Install update v${u.version || u.latest || ''} & restart`;
-  } else {
-    btn.classList.add('hidden');
-    btn.disabled = true;
+  if (btn) {
+    if (u && u.ready) {
+      btn.classList.remove('hidden');
+      btn.disabled = false;
+      const notes = u.notes ? `\n${u.notes}` : '';
+      btn.title = `SWISS Dispatch ${u.version} has been downloaded and will be installed when Dispatch restarts.${notes}`;
+      btn.textContent = `Install update v${u.version || u.latest || ''} & restart`;
+    } else {
+      btn.classList.add('hidden');
+      btn.disabled = true;
+    }
+  }
+  if (u && u.ready && u.version && state.updateReadyAnnounced !== u.version) {
+    state.updateReadyAnnounced = u.version;
+    showUpdateReadyModal(u);
   }
 }
 
@@ -11384,6 +11619,15 @@ async function refreshUpdateStatus(force = false, options = {}) {
     return data;
   } catch (e) {
     return null;   // updates are best-effort; never disturb the app
+  }
+}
+
+async function autoCheckUpdatesOnLaunch() {
+  if (uiSuspended()) return;
+  const data = await refreshUpdateStatus(true, { timeout: 45000 });
+  if (!data) return;
+  if (data.checking || data.downloading) {
+    await waitForUpdateIdle(180000);
   }
 }
 
@@ -12128,6 +12372,7 @@ async function startAppData() {
 /* ---------- wiring ---------- */
 
 function bindEvents() {
+  bindHoldCancelButtons();
   $$('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => setTab(btn.dataset.tab));
   });
@@ -12260,7 +12505,7 @@ function bindEvents() {
     refreshFleetSelects();
     updateCallsignPlaceholder();
     updateTypeField();
-    scheduleGateSuggestion();
+    scheduleFilingAssist();
   });
   $('#f-flight-number')?.addEventListener('input', scheduleGateSuggestion);
   $('#f-flight-number')?.addEventListener('blur', () => {
@@ -12270,11 +12515,13 @@ function bindEvents() {
       if (raw) fnEl.value = normalizeFlightNumberForAirline(raw);
     }
     updateCallsignPlaceholder();
-    scheduleGateSuggestion();
+    scheduleFilingAssist();
   });
-  $('#f-origin')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
-  $('#f-origin-search')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
-  $('#f-date')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleGateSuggestion(); });
+  $('#f-origin')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleFilingAssist(); });
+  $('#f-origin-search')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleFilingAssist(); });
+  $('#f-dest')?.addEventListener('change', scheduleFilingAssist);
+  $('#f-dest-search')?.addEventListener('change', scheduleFilingAssist);
+  $('#f-date')?.addEventListener('change', () => { state.gateSuggestionKey = ''; scheduleFilingAssist(); });
   $('#gate-suggest-use')?.addEventListener('click', () => {
     const data = state.gateSuggestion;
     if (data && data.gate && $('#f-dep-gate')) $('#f-dep-gate').value = data.gate;
@@ -12282,6 +12529,15 @@ function bindEvents() {
   });
   $('#gate-suggest-ignore')?.addEventListener('click', closeGateSuggestion);
   $('#gate-suggest-close')?.addEventListener('click', closeGateSuggestion);
+  $('#autofill-suggest-use')?.addEventListener('click', () => {
+    const data = state.autofillSuggestion;
+    if (data) applyAutofillSuggestion(data);
+  });
+  $('#autofill-suggest-ignore')?.addEventListener('click', () => closeAutofillSuggestion(true));
+  $('#autofill-suggest-close')?.addEventListener('click', () => closeAutofillSuggestion(true));
+  $('#autofill-suggest-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeAutofillSuggestion(true);
+  });
   $('#filing-error-ok')?.addEventListener('click', hideFilingError);
   $('#filing-error-close')?.addEventListener('click', hideFilingError);
   $('#filing-error-modal')?.addEventListener('click', (ev) => {
@@ -12556,6 +12812,7 @@ function bindEvents() {
   $('#f-callsign')?.addEventListener('input', (ev) => {
     if (ev.isTrusted) ev.target.dataset.autoCallsign = '0';
   });
+  $('#f-callsign')?.addEventListener('blur', scheduleFilingAssist);
   $('#f-block-h').addEventListener('input', updateAircraftAvailability);
   $('#f-block-m').addEventListener('input', updateAircraftAvailability);
   $('#f-block-h').addEventListener('change', updateAircraftAvailability);
@@ -12860,7 +13117,16 @@ function bindEvents() {
     }
     const cancelBtn = ev.target.closest('[data-cancel-flight]');
     if (cancelBtn) {
-      cancelFlight(Number(cancelBtn.dataset.cancelFlight), cancelBtn.dataset.cancel === '1');
+      if (cancelBtn.dataset.holdJustDone === '1') {
+        delete cancelBtn.dataset.holdJustDone;
+        return;
+      }
+      if (cancelBtn.dataset.cancel === '1') {
+        resetHoldCancel();
+        toast('Press and hold the cancel button for 3 seconds to confirm');
+        return;
+      }
+      cancelFlight(Number(cancelBtn.dataset.cancelFlight), false);
       return;
     }
     const relOpen = ev.target.closest('[data-release-open]');
@@ -12902,6 +13168,12 @@ function bindEvents() {
   $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#settings-install-update')?.addEventListener('click', installUpdate);
+  $('#update-ready-install')?.addEventListener('click', () => { closeUpdateReadyModal(); installUpdate(); });
+  $('#update-ready-later')?.addEventListener('click', closeUpdateReadyModal);
+  $('#update-ready-close')?.addEventListener('click', closeUpdateReadyModal);
+  $('#update-ready-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeUpdateReadyModal();
+  });
   $('#settings-save-close-behavior')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
     const select = $('#settings-close-behavior');
@@ -15333,8 +15605,9 @@ async function init() {
   }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
   setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 3000);
-  // Auto-update state (the server checks GitHub every few hours): cheap local read.
-  setTimeout(() => { refreshUpdateStatus(); }, 4000);
+  // Automatic update check as soon as the app is opened; the server also keeps
+  // checking every few hours and downloads newer builds in the background.
+  setTimeout(() => { autoCheckUpdatesOnLaunch(); }, 2500);
   setInterval(() => { if (!uiSuspended()) refreshUpdateStatus(); }, 15000);
 
   const auth = state.meta?.auth || {};

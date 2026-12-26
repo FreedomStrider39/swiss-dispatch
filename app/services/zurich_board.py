@@ -288,6 +288,140 @@ def board_payload(date: str | None = None, now: datetime | None = None,
         }
 
 
+_AIRLINE_BY_CARRIER = {"LX": "SWR", "WK": "EDW", "2L": "OAW"}
+_ZURICH_AIRPORT = {
+    "icao": "LSZH", "iata": "ZRH", "name": "Zurich Airport",
+    "city": "Zurich", "country": "Switzerland", "tz": "Europe/Zurich",
+}
+
+
+def _lookup_code(raw: str) -> tuple[str, str]:
+    text = re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
+    if not text:
+        return "", ""
+    for prefix in ("SWR", "EDW", "OAW", "HVL", "LX", "WK", "2L"):
+        if text.startswith(prefix):
+            rest = text[len(prefix):]
+            m = re.match(r"^(\d+)", rest)
+            if m:
+                return CARRIER_ALIASES.get(prefix, ""), m.group(1)
+    m = re.match(r"^(\d+)$", text)
+    if m:
+        return "", m.group(1)
+    return "", ""
+
+
+def flight_suggestion(
+    flight_number: str = "",
+    callsign: str | None = None,
+    date: str | None = None,
+    origin: str | None = None,
+    dest: str | None = None,
+    now: datetime | None = None,
+    force: bool = False,
+) -> dict:
+    """Autofill suggestion from the real-world Zurich timetable (LSZH departures/arrivals).
+
+    Matches a SWISS (LX/SWR), Edelweiss (WK/EDW) or Helvetic (2L/OAW/HVL) flight number or
+    callsign on the selected date and returns route data for the manual filing form.
+    The aircraft is deliberately not part of the suggestion.
+    """
+    now = now or now_utc()
+    fn_text = re.sub(r"[^A-Z0-9]", "", str(flight_number or "").upper())
+    cs_text = re.sub(r"[^A-Z0-9]", "", str(callsign or "").upper())
+    code, digits = _lookup_code(fn_text)
+    if not code or not digits:
+        cs_code, cs_digits = _lookup_code(cs_text)
+        if cs_code and cs_digits and (not digits or cs_digits == digits):
+            code, digits = cs_code, cs_digits
+    wanted = f"{code}{digits}" if code and digits else ""
+    day = _resolve_day(date, now)
+    empty = {
+        "found": False, "flight_number": wanted or fn_text, "date": day,
+        "origin": None, "dest": None, "airline": "", "airline_icao": "",
+        "carrier_code": "", "airport_iata": "", "city": "", "airport_name": "",
+        "gate": "", "terminal": "", "status": "", "direction": "",
+        "scheduled_utc": "", "estimated_utc": "", "scheduled_local": "",
+        "estimated_local": "", "aircraft": "",
+    }
+    if not wanted:
+        return empty
+    payload = board_payload(date=date, now=now, force=force)
+    if payload.get("error") and not (payload.get("departures") or payload.get("arrivals")):
+        empty["error"] = payload.get("error")
+        return empty
+    hint_o = str(origin or "").strip().upper()
+    hint_d = str(dest or "").strip().upper()
+    prefer_dir = ""
+    if hint_o == "LSZH" and hint_d != "LSZH":
+        prefer_dir = "D"
+    elif hint_d == "LSZH" and hint_o != "LSZH":
+        prefer_dir = "A"
+    cands: list[tuple[str, dict]] = []
+    for direction, rows in (("D", payload.get("departures") or []), ("A", payload.get("arrivals") or [])):
+        for row in rows:
+            row_no = re.sub(r"[^A-Z0-9]", "", str(row.get("flight_number") or "").upper())
+            row_cs = re.sub(r"[^A-Z0-9]", "", str(row.get("callsign") or "").upper())
+            if row_no != wanted and not (cs_text and row_cs and row_cs == cs_text):
+                continue
+            cands.append((direction, row))
+    if not cands:
+        return empty
+    now_ms = now.timestamp() * 1000.0
+
+    def rank(item: tuple[str, dict]) -> tuple:
+        direction, row = item
+        cancelled = 1 if "cancel" in str(row.get("status") or "").lower() else 0
+        dir_rank = 0 if (not prefer_dir or direction == prefer_dir) else 1
+        try:
+            sched_ms = parse_iso(str(row.get("scheduled_utc") or "")).timestamp() * 1000.0
+            diff = abs(sched_ms - now_ms)
+        except Exception:  # noqa: BLE001
+            diff = float("inf")
+        return (cancelled, dir_rank, diff)
+
+    direction, row = min(cands, key=rank)
+    other = {
+        "icao": "",
+        "iata": str(row.get("airport_iata") or "").strip().upper(),
+        "name": str(row.get("airport_name") or "").strip(),
+        "city": str(row.get("city") or "").strip(),
+        "country": "",
+        "tz": "",
+    }
+    origin_ap = dict(_ZURICH_AIRPORT) if direction == "D" else other
+    dest_ap = other if direction == "D" else dict(_ZURICH_AIRPORT)
+    carrier = str(row.get("carrier_code") or "").upper()
+    return {
+        "found": True,
+        "date": payload.get("date") or day,
+        "direction": direction,
+        "type": direction,
+        "flight_number": row.get("flight_number") or wanted,
+        "callsign": row.get("callsign") or "",
+        "carrier_code": carrier,
+        "airline": row.get("airline") or CARRIER_DISPLAY.get(carrier, ""),
+        "airline_icao": _AIRLINE_BY_CARRIER.get(carrier, "SWR"),
+        "origin": origin_ap,
+        "dest": dest_ap,
+        "origin_iata": origin_ap.get("iata") or "",
+        "dest_iata": dest_ap.get("iata") or "",
+        "airport_iata": other["iata"],
+        "city": other["city"],
+        "airport_name": other["name"],
+        "scheduled_utc": row.get("scheduled_utc") or "",
+        "estimated_utc": row.get("estimated_utc") or "",
+        "actual_utc": row.get("actual_utc") or "",
+        "scheduled_local": row.get("scheduled_local") or "",
+        "estimated_local": row.get("estimated_local") or "",
+        "gate": row.get("gate") or "",
+        "terminal": row.get("terminal") or "",
+        "status": row.get("status") or "",
+        "aircraft": row.get("aircraft") or "",
+        "registration": row.get("registration") or "",
+    }
+
+
 def gate_suggestion(flight_number: str, date: str | None = None,
                     now: datetime | None = None, force: bool = False) -> dict:
     """Suggested departure gate from today's real-world Zurich departures."""

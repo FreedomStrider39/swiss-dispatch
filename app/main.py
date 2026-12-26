@@ -483,6 +483,21 @@ def zurich_board(date: str | None = None, refresh: bool = False) -> dict:
     return zurich_board_service.board_payload(date=date, force=refresh)
 
 
+@app.get("/api/zurich-flight-suggestion")
+def zurich_flight_suggestion(
+    flight_number: str = "",
+    callsign: str | None = None,
+    date: str | None = None,
+    origin: str | None = None,
+    dest: str | None = None,
+    refresh: bool = False,
+) -> dict:
+    """Real-world Zurich timetable autofill suggestion for a LX/WK/2L flight."""
+    return zurich_board_service.flight_suggestion(
+        flight_number, callsign=callsign, date=date, origin=origin, dest=dest, force=refresh,
+    )
+
+
 @app.get("/api/zurich-gate-suggestion")
 def zurich_gate_suggestion(flight_number: str, date: str | None = None,
                            refresh: bool = False) -> dict:

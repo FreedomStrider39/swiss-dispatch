@@ -1176,9 +1176,12 @@ public class RelayService extends Service {
                 }
             }
         }
+        String gsxTargetId = gsxTargetFlightId(own, gsx, now, userId);
         for (JSONObject f : watchFlights) {
             try {
-                processFlight(f, gsx, prefs, ed, first, now, allFlights);
+                JSONObject flightGsx = (gsx != null && gsxTargetId != null
+                        && gsxTargetId.equals(String.valueOf(f.opt("id")))) ? gsx : null;
+                processFlight(f, flightGsx, prefs, ed, first, now, allFlights);
             } catch (Exception ignored) {
             }
         }
@@ -1340,6 +1343,53 @@ public class RelayService extends Service {
         JSONObject o = opsStatus("ops_gateclosed", "gate_closed", "STATUS", "GATE CLOSED", "");
         o.put("gate_close", gateClose);
         return o;
+    }
+
+    /** The single own flight GSX belongs to (live / nearest at the GSX airport, gate match preferred). */
+    private static String gsxTargetFlightId(List<JSONObject> flights, JSONObject gsx, long now, String userId) {
+        if (gsx == null || !gsx.optBoolean("available", false)) return null;
+        JSONObject airport = gsx.optJSONObject("airport");
+        String gsxAp = airport == null ? "" : airport.optString("icao", "").trim().toUpperCase(Locale.US);
+        String gsxGate = gsx.optString("gate", "").replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.US);
+        String bestId = null;
+        int bestLive = 2, bestGate = 2;
+        long bestDiff = Long.MAX_VALUE;
+        for (JSONObject sf : flights) {
+            if (sf == null) continue;
+            String status = sf.optString("status", "");
+            if ("cancelled".equals(status) || "completed".equals(status)) continue;
+            JSONObject pilot = sf.optJSONObject("pilot");
+            String pid = pilot == null ? "" : pilot.optString("id", "");
+            if (!userId.isEmpty() && !pid.isEmpty() && !pid.equals(userId)) continue;
+            JSONObject track = sf.optJSONObject("track");
+            if (track == null) track = new JSONObject();
+            String ts = track.optString("status", "").toLowerCase(Locale.US);
+            boolean landed = !jstr(track, "on_utc").isEmpty() || !jstr(track, "in_utc").isEmpty()
+                    || "landed".equals(ts) || "in_block".equals(ts);
+            JSONObject ap = sf.optJSONObject(landed ? "dest" : "origin");
+            String sfAp = ap == null ? "" : ap.optString("icao", "").trim().toUpperCase(Locale.US);
+            if (!gsxAp.isEmpty() && !sfAp.equals(gsxAp)) continue;
+            int live = "live".equals(status) ? 0 : 1;
+            int gateRank = 1;
+            if (!gsxGate.isEmpty()) {
+                JSONObject gates = sf.optJSONObject("gates");
+                String gate = gates == null ? "" : gates.optString(landed ? "arrival" : "departure", "")
+                        .replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.US);
+                if (!gate.isEmpty() && gate.equals(gsxGate)) gateRank = 0;
+            }
+            long etd = parseIso(jstr(sf, "etd_utc"));
+            long diff = etd > 0 ? Math.abs(etd - now) : Long.MAX_VALUE;
+            boolean better = bestId == null || live < bestLive
+                    || (live == bestLive && gateRank < bestGate)
+                    || (live == bestLive && gateRank == bestGate && diff < bestDiff);
+            if (better) {
+                bestId = String.valueOf(sf.opt("id"));
+                bestLive = live;
+                bestGate = gateRank;
+                bestDiff = diff;
+            }
+        }
+        return bestId;
     }
 
     private void processGateAlerts(JSONObject f, SharedPreferences prefs,

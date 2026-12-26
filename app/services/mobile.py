@@ -1258,6 +1258,69 @@ def _promote_gsx_stand_flight(flight_snaps: list[dict], gsx: dict | None, deskto
     target["status"] = "live"
 
 
+def _gsx_target_flight_id(
+    flight_snaps: list[dict],
+    gsx: dict | None,
+    desktop_uid: str | None,
+    now_ms: float,
+) -> Any:
+    """The single own flight GSX on this PC belongs to.
+
+    GSX reports one shared cockpit state (airport, gate, phase). Applying "boarding"
+    to every upcoming flight at that airport alerts all future flights at once; scope
+    it to the live/nearest own flight at the GSX airport (and matching gate if known).
+    """
+    if not isinstance(gsx, dict) or not gsx.get("available"):
+        return None
+    airport = gsx.get("airport") if isinstance(gsx.get("airport"), dict) else {}
+    gsx_ap = str(airport.get("icao") or "").strip().upper()
+    gsx_gate = re.sub(r"[^A-Z0-9]", "", str(gsx.get("gate") or "").upper())
+
+    def is_own(sf: dict) -> bool:
+        pilot = (sf.get("pilot") or {}).get("id") if isinstance(sf.get("pilot"), dict) else None
+        return not desktop_uid or not pilot or pilot == desktop_uid
+
+    def grounded(sf: dict) -> bool:
+        track = sf.get("track") if isinstance(sf.get("track"), dict) else {}
+        return bool(
+            track.get("on_utc") or track.get("in_utc")
+            or str(track.get("status") or "").strip().lower() in ("landed", "in_block")
+        )
+
+    def matches(sf: dict) -> bool:
+        if not isinstance(sf, dict) or not is_own(sf):
+            return False
+        if sf.get("status") in ("completed", "cancelled"):
+            return False
+        if not gsx_ap:
+            return True  # airport unknown (e.g. log fallback): gate/time scoring still picks one flight
+        side = "dest" if grounded(sf) else "origin"
+        ap = sf.get(side) if isinstance(sf.get(side), dict) else {}
+        return str(ap.get("icao") or "").strip().upper() == gsx_ap
+
+    def gate_match(sf: dict) -> bool:
+        if not gsx_gate:
+            return False
+        gates = sf.get("gates") if isinstance(sf.get("gates"), dict) else {}
+        side = "arrival" if grounded(sf) else "departure"
+        gate = re.sub(r"[^A-Z0-9]", "", str(gates.get(side) or "").upper())
+        return bool(gate) and gate == gsx_gate
+
+    def score(sf: dict) -> tuple:
+        ms = _ms(sf.get("etd_utc"))
+        diff = abs(ms - now_ms) if math.isfinite(ms) else float("inf")
+        return (
+            0 if sf.get("status") == "live" else 1,
+            0 if gate_match(sf) else 1,
+            diff,
+        )
+
+    candidates = [sf for sf in (flight_snaps or []) if matches(sf)]
+    if not candidates:
+        return None
+    return min(candidates, key=score).get("id")
+
+
 def _pilot_stats(conn, items: list[dict], desktop_uid: str | None, now: datetime) -> dict:
     """This-week totals for the mobile welcome hero (mirrors the desktop home stats)."""
     def num(value) -> float:
@@ -2840,6 +2903,7 @@ def due_notifications(
         if idle:
             due.append(idle)
     followed_id = str(followed_flight_id(conn) or "")
+    gsx_target = _gsx_target_flight_id(snapshot_flights, gsx, desktop_user_id, now_ms)
     for f in snapshot_flights:
         pilot = (f.get("pilot") or {}).get("id") if isinstance(f.get("pilot"), dict) else None
         # Followed flights (e.g. a friend's flight locked on the map) get the same
@@ -2850,7 +2914,8 @@ def due_notifications(
         ):
             continue
         rotation = _rotation_previous(snapshot_flights, f)
-        event = _event_for_flight(f, now_ms, notified, gsx, rotation=rotation, options=opts)
+        flight_gsx = gsx if (gsx_target is not None and str(f.get("id")) == str(gsx_target)) else None
+        event = _event_for_flight(f, now_ms, notified, flight_gsx, rotation=rotation, options=opts)
         if event:
             due.append(event)
     # Keep the dedupe map bounded (recent events only).

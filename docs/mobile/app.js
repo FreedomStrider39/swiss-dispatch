@@ -490,7 +490,11 @@
     phase = stabilizeMobileAirPhase(f, phase, nowMs);
     if (phase === 'on_stand' || phase === 'at_stand') {
       if (mobileIsDeboarding(f)) return 'DEBOARDING';
-      if (g === 'stand' && gsxRaw) return gsxRaw.toUpperCase();
+      if (g === 'stand' && gsxRaw) {
+        const gsxLower = gsxRaw.toLowerCase();
+        if (gsxLower === 'services completed' || gsxLower === 'gsx ready') return 'PRE-BOARDING';
+        return gsxRaw.toUpperCase();
+      }
       if (phase === 'at_stand') return 'AT STAND';
       if (status === 'live') return 'ON STAND';
       return 'SCHEDULED';

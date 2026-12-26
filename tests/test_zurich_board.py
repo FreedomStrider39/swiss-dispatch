@@ -140,6 +140,56 @@ def test_zurich_board_endpoint(monkeypatch):
     assert "departures" in data and "arrivals" in data
 
 
+def test_zurich_flight_suggestion_autofill_for_group_carriers(monkeypatch):
+    zurich_board.clear_cache()
+    monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))
+    now = datetime(2026, 12, 24, 5, 30, tzinfo=timezone.utc)
+    hit = zurich_board.flight_suggestion("LX430", date="2026-12-24", now=now)
+    assert hit["found"] is True and hit["direction"] == "D"
+    assert hit["flight_number"] == "LX430" and hit["airline"] == "SWISS"
+    assert hit["airline_icao"] == "SWR"
+    assert hit["origin"]["icao"] == "LSZH" and hit["origin_iata"] == "ZRH"
+    assert hit["dest_iata"] == "LGW" and hit["city"] == "London"
+    assert hit["gate"] == "D38" and hit["scheduled_utc"] == "2026-12-24T06:00:00Z"
+    assert hit["scheduled_local"] == "07:00"
+    # Callsign prefixes (SWR / EDW / OAW) resolve to the same canonical flight.
+    assert zurich_board.flight_suggestion("SWR430", date="2026-12-24", now=now)["flight_number"] == "LX430"
+    cs_hit = zurich_board.flight_suggestion("", callsign="SWR430", date="2026-12-24", now=now)
+    assert cs_hit["found"] is True and cs_hit["flight_number"] == "LX430"
+    # Edelweiss and Helvetic flights keep their airline / callsign prefix mapping.
+    wk = zurich_board.flight_suggestion("EDW52", date="2026-12-24", now=now)
+    assert wk["found"] is True and wk["carrier_code"] == "WK"
+    assert wk["airline"] == "Edelweiss" and wk["airline_icao"] == "EDW"
+    hv = zurich_board.flight_suggestion("OAW701", date="2026-12-24", now=now)
+    assert hv["found"] is True and hv["carrier_code"] == "2L"
+    assert hv["airline"] == "Helvetic" and hv["airline_icao"] == "OAW"
+    assert hv["dest_iata"] == "GVA"
+    # Arrivals to Zurich return origin = other airport, dest = LSZH.
+    arr = zurich_board.flight_suggestion("LX17", date="2026-12-24", now=now)
+    assert arr["found"] is True and arr["direction"] == "A"
+    assert arr["origin_iata"] == "JFK" and arr["origin"]["icao"] == ""
+    assert arr["dest"]["icao"] == "LSZH" and arr["dest_iata"] == "ZRH"
+    assert arr["airline_icao"] == "SWR" and arr["gate"] == "E23"
+    # Direction hint breaks ties in favour of the arrival when filing to Zurich.
+    assert zurich_board.flight_suggestion(
+        "LX17", date="2026-12-24", origin="JFK", dest="LSZH", now=now,
+    )["direction"] == "A"
+    # Non-SWISS-group carriers and unknown numbers are never suggested.
+    assert zurich_board.flight_suggestion("LH1234", date="2026-12-24", now=now)["found"] is False
+    assert zurich_board.flight_suggestion("LX99999", date="2026-12-24", now=now)["found"] is False
+
+
+def test_zurich_flight_suggestion_endpoint(monkeypatch):
+    zurich_board.clear_cache()
+    monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))
+    with TestClient(app) as client:
+        res = client.get("/api/zurich-flight-suggestion?flight_number=WK52&date=2026-12-24")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["found"] is True and data["flight_number"] == "WK52"
+    assert data["origin"]["icao"] == "LSZH" and data["dest_iata"] == "TFS"
+
+
 def test_zurich_gate_suggestion_only_departed_today_from_zurich(monkeypatch):
     zurich_board.clear_cache()
     monkeypatch.setattr(zurich_board, "_fetch_day", lambda day: _raw(day))

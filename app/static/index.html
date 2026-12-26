@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1598" />
+  <link rel="stylesheet" href="/static/style.css?v=1599" />
 </head>
 <body>
   <header class="topbar">
@@ -512,6 +512,34 @@
     </div>
   </div>
 
+  <div id="autofill-suggest-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="autofill-suggest-title">
+    <div class="modal-card gate-suggest-card">
+      <header class="modal-head">
+        <h2 id="autofill-suggest-title">Autofill flight plan?</h2>
+        <button type="button" class="modal-close" id="autofill-suggest-close" aria-label="Close">&times;</button>
+      </header>
+      <div id="autofill-suggest-body" class="gate-suggest-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="autofill-suggest-ignore">No thanks</button>
+        <button type="button" class="btn primary" id="autofill-suggest-use">Autofill</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="update-ready-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="update-ready-title">
+    <div class="modal-card gate-suggest-card">
+      <header class="modal-head">
+        <h2 id="update-ready-title">Update ready</h2>
+        <button type="button" class="modal-close" id="update-ready-close" aria-label="Close">&times;</button>
+      </header>
+      <div id="update-ready-body" class="gate-suggest-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="update-ready-later">Later</button>
+        <button type="button" class="btn primary" id="update-ready-install">Restart &amp; update</button>
+      </div>
+    </div>
+  </div>
+
   <div id="news-article-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="news-article-title">
     <div class="modal-card news-article-card">
       <header class="modal-head">
@@ -761,6 +789,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1598"></script>
+  <script src="/static/app.js?v=1599"></script>
 </body>
 </html>

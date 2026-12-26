@@ -7790,3 +7790,31 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   .fleet-row-top { gap: 10px 16px; }
   .fleet-row-loc, .fleet-row-next { padding-left: 12px; border-left: 1px solid var(--line); }
 }
+
+/* Press-and-hold cancel buttons: 3 seconds with a progress bar */
+[data-cancel-flight][data-cancel="1"] {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+[data-cancel-flight][data-cancel="1"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 0;
+  height: 3px;
+  background: currentColor;
+  opacity: 0.9;
+  pointer-events: none;
+}
+[data-cancel-flight][data-cancel="1"].is-holding::after {
+  animation: holdCancelProgress 3s linear forwards;
+}
+[data-cancel-flight][data-cancel="1"].is-holding { filter: brightness(1.08); }
+@keyframes holdCancelProgress {
+  from { width: 0; }
+  to { width: 100%; }
+}

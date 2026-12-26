@@ -1245,8 +1245,8 @@ def check_aircraft_lock(
         span = f"{f_start:%d %b %H:%MZ}–{f_end:%H:%MZ}"
     else:
         span = f"{f_start:%d %b %H:%MZ}–{f_end:%d %b %H:%MZ}"
-    origin = conflict.get("origin_iata") or conflict.get("origin_icao") or "???"
-    dest = conflict.get("dest_iata") or conflict.get("dest_icao") or "???"
+    origin = conflict.get("origin_iata") or conflict.get("origin_icao") or "N/A"
+    dest = conflict.get("dest_iata") or conflict.get("dest_icao") or "N/A"
     pilot = f", pilot {conflict['owner_name']}" if conflict.get("owner_name") else ""
     number = conflict.get("flight_number") or conflict.get("callsign") or f"#{conflict['id']}"
     raise AircraftLockedError(

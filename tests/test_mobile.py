@@ -575,6 +575,62 @@ def test_mobile_gsx_stand_promotes_nearest_upcoming_flight_to_live():
     assert mine[0]["status"] == "upcoming"
 
 
+def test_gsx_boarding_only_notifies_the_active_flight_not_every_upcoming_one():
+    now = _ts("2026-12-26T08:25:00Z")
+
+    def upcoming(i, flt, etd, gate=None):
+        raw = _flight(
+            id=i,
+            flight_number=flt,
+            status="upcoming",
+            etd_utc=etd,
+            gates={"departure": gate, "arrival": None},
+            track={"status": "scheduled", "position": {}},
+            ofp_plan=None,
+            pilot={"id": "u1", "name": "Pilot"},
+        )
+        return mobile.mobile_flight(raw, now)
+
+    snaps = [
+        upcoming(11, "LX2810", "2026-12-26T16:50:00Z"),
+        upcoming(12, "LX1370", "2026-12-26T09:30:00Z"),
+        upcoming(13, "LX1371", "2026-12-26T12:00:00Z"),
+    ]
+    gsx = {"available": True, "phase": "Boarding", "airport": {"icao": "LSZH"}, "gate": ""}
+    assert mobile._gsx_target_flight_id(snaps, gsx, "u1", now) == 12
+    # A GSX gate match identifies the flight even if another one is closer in time.
+    snaps_gate = [
+        upcoming(21, "LX2810", "2026-12-26T16:50:00Z", gate="X05"),
+        upcoming(22, "LX1370", "2026-12-26T09:30:00Z", gate="A48"),
+        upcoming(23, "LX1371", "2026-12-26T12:00:00Z"),
+    ]
+    gsx_gate = {**gsx, "gate": "X 05"}
+    assert mobile._gsx_target_flight_id(snaps_gate, gsx_gate, "u1", now) == 21
+    # Airport can be missing in GSX log fallback: gate match or nearest time still picks one flight.
+    gsx_no_ap = {"available": True, "phase": "Boarding", "airport": None, "gate": "X 05"}
+    assert mobile._gsx_target_flight_id(snaps_gate, gsx_no_ap, "u1", now) == 21
+    gsx_no_ap_gate = {"available": True, "phase": "Boarding", "airport": None, "gate": ""}
+    assert mobile._gsx_target_flight_id(snaps, gsx_no_ap_gate, "u1", now) == 12
+    # A live own flight at the GSX airport wins over upcoming ones.
+    live = upcoming(31, "LX647", "2026-12-26T08:45:00Z")
+    live["status"] = "live"
+    assert mobile._gsx_target_flight_id([live, *snaps], gsx, "u1", now) == 31
+    # Android receives the same scope: only one boarding notification is generated.
+    from app.db import session
+
+    opts = {"departure": [], "tod10": [], "delay": [], "aircraft": [], "digest": [], "idle": []}
+    with session() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+        due, _ = mobile.due_notifications(conn, snaps, now, "u1", gsx=gsx, options=opts)
+        conn.execute("DELETE FROM settings WHERE key = ?", (mobile.NOTIFIED_KEY,))
+        conn.commit()
+    boarding = [p for _, p in due if p.get("kind") == "boarding"]
+    assert len(boarding) == 1, boarding
+    assert boarding[0]["flight_id"] == 12
+    assert boarding[0]["title"] == "Boarding started"
+
+
 def test_mobile_pairing_qr_endpoint():
     with TestClient(app) as client:
         res = client.get("/api/mobile/qr")
