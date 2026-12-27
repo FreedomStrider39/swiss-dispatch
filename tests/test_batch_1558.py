@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1656" in html
+    assert "/static/style.css?v=1657" in html
     assert "var(--red)" not in seg
 
 
@@ -1663,4 +1663,6 @@ def test_github_pages_homepage_compact_and_clean():
     # Features described once (8 cards); no long old install/steps sections.
     assert html.count('class="card"') == 8
     assert "photo-band" not in html
+    assert "SWISS VIRTUAL · OCC DISPATCH" not in html
+    assert "object-position: 50% 32%" in css
     assert 'id="install"' not in html and 'class="steps"' not in html

@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.68": {
+        "title": "Homepage hero polish",
+        "message": "The hero photo is framed higher (jet bridge and the big SWISS logo) and the little red eyebrow line above the headline is gone.",
+        "highlights": [
+            {"kind": "improved", "text": "Hero photo re-centred upward on the jet bridge and SWISS lettering; removed the 'SWISS VIRTUAL · OCC DISPATCH' eyebrow for a cleaner headline."},
+        ],
+    },
     "0.16.67": {
         "title": "Homepage hero layout",
         "message": "The homepage hero now puts the SWISS gate photo on the left and the headline, downloads and airline logos on the right.",

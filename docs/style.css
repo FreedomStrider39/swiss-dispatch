@@ -104,7 +104,7 @@ h1, h2, h3, .brand, .foot-brand, .btn { font-family: "SwissHead", "SwissText", "
   min-height: clamp(560px, 74vh, 720px);
 }
 .hero-photo { position: relative; margin: 0; overflow: hidden; background: #111; min-height: 480px; }
-.hero-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%; display: block; }
+.hero-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 32%; display: block; }
 .hero-photo::after {
   content: "";
   position: absolute;
