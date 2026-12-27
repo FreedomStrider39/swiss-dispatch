@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1651" in html
+    assert "/static/style.css?v=1652" in html
     assert "var(--red)" not in seg
 
 
@@ -1624,3 +1624,17 @@ def test_fleet_strip_photo_fills_full_slot_height():
     assert "object-fit: cover;" in seg and "transform: none;" in seg and "scale(" not in seg
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     assert "const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';" in js
+
+
+def test_flights_strip_redesign_callsign_fade_and_side_column():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    # Status pill + pilot on the right side of the strip (not in the old sub row).
+    assert 'class="leg-side"' in js and 'leg-side-pilot' in js
+    assert '<span class="leg-pilot"><i>Pilot ·</i>' not in js
+    # Big flight number that fades between flight number and callsign.
+    assert 'function flightCallsignLabel(f)' in js and 'function flightCycleHtml(f)' in js
+    assert 'function cycleFlightFaces()' in js and 'setInterval(cycleFlightFaces, 3600)' in js
+    assert 'data-flt-cycle' in js and 'flt-face' in js and 'flt-ghost' in js
+    assert '.flt-cycle' in css and '.flt-cycle.is-swapping .flt-face { opacity: 0; }' in css
+    assert '.leg-side .st-pill' in css and 'minmax(132px, 168px)' in css

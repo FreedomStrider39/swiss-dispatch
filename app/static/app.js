@@ -180,6 +180,51 @@ function cycleStatusPills() {
 }
 setInterval(cycleStatusPills, 3600);
 
+// Callsign for a flight: the filed callsign, else derived from the flight number
+// (LX158 → SWR158, WK215P → EDW215P, 2L123 → OAW123).
+function flightCallsignLabel(f) {
+  const cs = String((f && f.callsign) || '').trim().toUpperCase();
+  if (cs) return cs;
+  const raw = String((f && f.flight_number) || '').trim().toUpperCase().replace(/\s+/g, '');
+  const m = /^(LX|WK|2L|SWR|EDW|OAW)(\d.*)$/.exec(raw);
+  if (!m) return '';
+  const prefix = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' }[m[1]];
+  return `${prefix}${m[2]}`;
+}
+
+// Big flight number on the strip that fades to the callsign (e.g. LX158 ↔ SWR47ZE)
+// and back.  The widest of the two reserves the width (ghost face) so the layout
+// never shifts while cycling.
+function flightCycleHtml(f) {
+  const flightNo = String((f && f.flight_number) || '').trim();
+  const callsign = flightCallsignLabel(f);
+  const alt = callsign && callsign.toLowerCase() !== flightNo.toLowerCase() ? callsign : '';
+  if (!alt) {
+    return `<span class="flt-cycle flt-cycle--single"><span class="flt-face">${esc(flightNo)}</span></span>`;
+  }
+  const face = state.fltFaceB ? alt : flightNo;
+  const widest = flightNo.length >= alt.length ? flightNo : alt;
+  return `<span class="flt-cycle" data-flt-cycle data-a="${esc(flightNo)}" data-b="${esc(alt)}" title="Flight number ${esc(flightNo)} · Callsign ${esc(alt)}"><span class="flt-face">${esc(face)}</span><span class="flt-ghost" aria-hidden="true">${esc(widest)}</span></span>`;
+}
+
+function cycleFlightFaces() {
+  if (uiSuspended()) return;
+  const els = $$('.flt-cycle[data-flt-cycle]');
+  if (!els.length) return;
+  state.fltFaceB = !state.fltFaceB;
+  els.forEach((el) => el.classList.add('is-swapping'));
+  setTimeout(() => {
+    $$('.flt-cycle[data-flt-cycle]').forEach((el) => {
+      const face = el.querySelector('.flt-face');
+      if (face) face.textContent = state.fltFaceB ? (el.dataset.b || '') : (el.dataset.a || '');
+      requestAnimationFrame(() => {
+        if (el.isConnected) el.classList.remove('is-swapping');
+      });
+    });
+  }, 260);
+}
+setInterval(cycleFlightFaces, 3600);
+
 const DEFAULT_FORM_HINT = 'Enter the departure date and time in Zulu (UTC) on the 24-hour clock — SimBrief reads Zulu time. Flight number, callsign, airports, filed time, aircraft and equipment are sent to SimBrief; filed flights open on My schedule.';
 
 const EVENT_LABEL = {
@@ -217,6 +262,7 @@ const state = {
   mfView: 'overview',  // My flight section: overview | departure | arrival
   fleetView: 'list',   // Fleet section: list | map | maintenance
   pillShowStatus: false, // shared face state for fading timing/status pills
+  fltFaceB: false,     // shared face state for flight-number / callsign fade on flight strips
   mfPerfPick: {},      // My flight PERF selected runway per flight/side
   selectedId: null,
   chainFilter: '',
@@ -4864,19 +4910,14 @@ function renderRow(f) {
       </div>
       <div class="leg-main">
         <div class="leg-head">
-          <span class="flt">${flightNoHtml(f.flight_number)}</span>${f.ferry ? ' <span class="ferry-tag" title="Ferry flight — empty positioning, destination not served by the airline">FERRY</span>' : ''}
+          <span class="leg-flightwrap">${flightCycleHtml(f)}${f.ferry ? '<span class="ferry-tag" title="Ferry flight — empty positioning, destination not served by the airline">FERRY</span>' : ''}</span>
           <span class="route" title="${esc(f.origin.icao)} → ${esc(f.dest.icao)}">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
           <span class="leg-op" title="Operating aircraft and airline">
             <span class="leg-reg mono">${esc(f.aircraft.reg)}</span>
             <span class="leg-airline">${esc(flightAirlineLabel(f))}</span>
           </span>
         </div>
-        <div class="leg-sub">
-          ${statusTimingPill(f)}
-          ${delayNote}
-          <span class="leg-pilot"><i>Pilot ·</i> ${esc(flightPilotName(f))}</span>
-          ${gateText}
-        </div>
+        ${(delayNote || gateText) ? `<div class="leg-sub">${delayNote}${gateText}</div>` : ''}
         ${cancelled ? '' : `
         <div class="leg-progress ${prog.state}" data-progress data-start="${prog.startMs}" data-end="${prog.endMs}"
              data-state="${prog.state}" data-sync="${prog.sync || 'time'}" style="--p:${prog.p.toFixed(4)}${grad ? `;--lp-grad:${esc(grad)}` : ''}" title="${esc(prog.title)}">
@@ -4893,6 +4934,10 @@ function renderRow(f) {
             <span class="leg-remain mono" data-leg-remaining>${esc(legRemaining)}</span>
           </span>
         </div>`}
+      </div>
+      <div class="leg-side">
+        ${statusTimingPill(f)}
+        <div class="leg-side-pilot" title="Pilot: ${esc(flightPilotName(f))}"><i>Pilot</i><strong>${esc(flightPilotName(f))}</strong></div>
       </div>
     </article>`;
 }

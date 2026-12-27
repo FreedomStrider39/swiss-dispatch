@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.63": {
+        "title": "Flights page strips reorganized",
+        "message": "Flight strips now have the status pill top-right with the pilot name under it, and a bigger flight number that fades to the callsign.",
+        "highlights": [
+            {"kind": "improved", "text": "Status pill (COMPLETED, ACTIVE, …) sits top-right; pilot name below it, right-aligned."},
+            {"kind": "improved", "text": "Bigger flight number that cross-fades to the callsign (e.g. LX158 ↔ SWR47ZE)."},
+            {"kind": "improved", "text": "Route, aircraft and airline stay together with a cleaner header on every flight strip."},
+        ],
+    },
     "0.16.62": {
         "title": "Flight hours spelled out",
         "message": "Maintenance figures now say 'flight hours' instead of the FH abbreviation.",
