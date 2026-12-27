@@ -1482,3 +1482,20 @@ def test_mobile_forecast_ignores_stale_eibt_during_initial_climb():
     assert fc2["etaSource"] == "live"
     mins2 = (fc2["landingMs"] - now) / 60000.0
     assert mins2 > 8, mins2
+
+
+def test_mobile_state_publish_throttle_skips_snapshot_hashing_when_not_due():
+    rt = mobile._runtime
+    saved = {k: rt.get(k) for k in ("state_sent_at", "state_sig")}
+    try:
+        rt["state_sent_at"] = 100.0
+        rt["state_sig"] = None
+        snap = {"updated_at": "x", "flights": [{"id": 1, "status": "live"}]}
+        # Inside the 6 s live throttle: no publish and no signature work (empty sig).
+        assert mobile._state_publish_due(snap, 102.0) == (False, "")
+        # Once the throttle has passed a real signature is computed and publish is due.
+        due, sig = mobile._state_publish_due(snap, 107.0)
+        assert due is True and len(sig) == 40
+    finally:
+        for k, v in saved.items():
+            rt[k] = v

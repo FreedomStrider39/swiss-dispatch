@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.77": {
+        "title": "Lower CPU while a flight is live",
+        "message": "Light performance pass for the mobile companion worker: the live-flight loop runs every 3 s instead of every 2 s, and throttled ticks no longer serialise and hash the whole snapshot. Flight tracking and phone updates stay live.",
+        "highlights": [
+            {"kind": "improved", "text": "Mobile companion live cadence: 2 s -> 3 s while a flight is airborne or boarding (phone state itself was already published at most every 6 s, so nothing visible changes on the phone). Idle cadence stays 20 s."},
+            {"kind": "improved", "text": "Mobile state publish check: on throttled ticks the worker now skips the JSON dump + SHA-1 of the full snapshot and only computes it when a publish is actually allowed - less CPU while tracking a live flight."},
+        ],
+    },
     "0.16.76": {
         "title": "QA pass: maintenance and release window robustness",
         "message": "A quick reliability pass after 0.16.75: maintenance checks load reliably in the aircraft profile, the release window follows the same rotation rule as the backend, and the flight time forecast rejects stale tracker times even at very low climb speed.",

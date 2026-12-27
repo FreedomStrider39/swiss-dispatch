@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1676" in html
+    assert "/static/style.css?v=1677" in html
     assert "var(--red)" not in seg
 
 
@@ -1302,7 +1302,7 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert "flight_payload(conn, item[\"id\"], now, settings=settings)" in flights_py
     # Phone worker: adaptive cadence (20 s idle, 5 s near ETD/landed, 2 s live/boarding/GSX).
     assert "WORKER_IDLE_SECONDS = 20.0" in mobile_py
-    assert "WORKER_ACTIVE_SECONDS = 2.0" in mobile_py
+    assert "WORKER_ACTIVE_SECONDS = 3.0" in mobile_py
     assert "WORKER_BUSY_SECONDS = 5.0" in mobile_py
     assert "CLOUD_PULL_SECONDS = 20.0" in mobile_py
     assert "def _worker_sleep_seconds(" in mobile_py

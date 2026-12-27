@@ -58,7 +58,7 @@ NOTIFIED_KEY = "mobile_notified"
 NEWS_SEEN_KEY = "mobile_news_seen"
 TEST_PUSH_KEY = "mobile_test_push"
 WORKER_SECONDS = 1.5  # legacy minimum; the worker now adapts between live and idle
-WORKER_ACTIVE_SECONDS = 2.0
+WORKER_ACTIVE_SECONDS = 3.0
 WORKER_BUSY_SECONDS = 5.0
 WORKER_IDLE_SECONDS = 20.0
 CLOUD_PULL_SECONDS = 20.0
@@ -1784,17 +1784,19 @@ def _rest(path: str) -> str:
 
 def _state_publish_due(snapshot: dict, now_mono: float) -> tuple[bool, str]:
     """Throttle + dedupe the big mobile state row to stop Supabase egress burn."""
-    body = {k: v for k, v in snapshot.items() if k != "updated_at"}
-    sig = hashlib.sha1(
-        json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
     last_at = float(_runtime.get("state_sent_at") or 0.0)
     last_sig = _runtime.get("state_sig")
     has_live = any(str(f.get("status") or "") == "live" for f in (snapshot.get("flights") or []))
     min_interval = 6.0 if has_live else 20.0
     heartbeat = 60.0 if has_live else 180.0
+    # Throttled: don't JSON-dump + SHA-1 the whole snapshot on every worker tick when no
+    # publish can happen yet (the caller only uses the signature when this returns True).
     if now_mono - last_at < min_interval:
-        return False, sig
+        return False, ""
+    body = {k: v for k, v in snapshot.items() if k != "updated_at"}
+    sig = hashlib.sha1(
+        json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
     if sig == last_sig and now_mono - last_at < heartbeat:
         return False, sig
     return True, sig
