@@ -162,8 +162,9 @@ h1, h2, h3, .brand, .foot-brand, .btn { font-family: "SwissHead", "SwissText", "
 }
 .logo-chip img { display: block; height: 100%; width: auto; max-width: 110px; object-fit: contain; }
 
-.hero-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; }
-.ph { margin: 0; overflow: hidden; border-radius: 14px; background: #111; aspect-ratio: 4 / 5; box-shadow: 0 24px 50px -30px rgba(0, 0, 0, 0.8); }
+/* full-bleed photo band: edge-to-edge, no gaps, no rounded corners */
+.photo-band { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; width: 100%; background: #111; }
+.ph { margin: 0; overflow: hidden; border-radius: 0; background: #111; aspect-ratio: 2 / 3; }
 .ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 /* ---------- features ---------- */
@@ -233,7 +234,5 @@ footer a:hover { color: #fff; }
   .topbar nav { gap: 4px 12px; font-size: 12px; }
   .section { padding: 46px 18px 12px; }
   .cards { grid-template-columns: 1fr; }
-  .hero-photos { gap: 7px; }
-  .ph { border-radius: 10px; }
   .dl-card { padding: 20px 18px 18px; }
 }

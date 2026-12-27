@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1654" in html
+    assert "/static/style.css?v=1655" in html
     assert "var(--red)" not in seg
 
 
@@ -1661,4 +1661,6 @@ def test_github_pages_homepage_compact_and_clean():
     assert "accounts are connected" in html
     # Features described once (8 cards); no long old install/steps sections.
     assert html.count('class="card"') == 8
+    assert 'class="photo-band"' in html and "hero-photos" not in html
+    assert ".photo-band" in css and "border-radius: 0" in css
     assert 'id="install"' not in html and 'class="steps"' not in html
