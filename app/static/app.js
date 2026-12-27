@@ -5040,16 +5040,24 @@ function aircraftOnStandLive(f) {
 function previousFlightLandedHere(f) {
   if (!f || !f.aircraft?.reg) return false;
   const reg = String(f.aircraft.reg || '').toUpperCase();
-  const filed = Date.parse(f.filed_etd_utc || f.etd_utc || '');
-  if (!Number.isFinite(filed)) return false;
   const orig = String(f.origin?.icao || '').toUpperCase();
-  const prev = (state.flights || [])
-    .filter((x) => x && x.id !== f.id && x.status !== 'cancelled'
-      && String(x.aircraft?.reg || '').toUpperCase() === reg
-      && String(x.dest?.icao || '').toUpperCase() === orig
-      && Date.parse(x.filed_etd_utc || x.etd_utc || '') < filed)
-    .sort((a, b) => Date.parse(b.filed_etd_utc || b.etd_utc || 0) - Date.parse(a.filed_etd_utc || a.etd_utc || 0))[0];
-  if (!prev || !['live', 'upcoming'].includes(prev.status)) return false;
+  if (!orig) return false;
+  // Same chain order as the backend (filed_etd_utc, id) and the IMMEDIATELY preceding
+  // non-cancelled flight of this aircraft - never an arbitrary earlier flight.
+  const legs = (state.flights || [])
+    .filter((x) => x && x.status !== 'cancelled'
+      && String(x.aircraft?.reg || '').toUpperCase() === reg)
+    .sort((a, b) => {
+      const sa = String(a.filed_etd_utc || a.etd_utc || '');
+      const sb = String(b.filed_etd_utc || b.etd_utc || '');
+      if (sa !== sb) return sa < sb ? -1 : 1;
+      return Number(a.id) - Number(b.id);
+    });
+  const idx = legs.findIndex((x) => Number(x.id) === Number(f.id));
+  if (idx <= 0) return false;
+  const prev = legs[idx - 1];
+  if (String(prev.dest?.icao || '').toUpperCase() !== orig) return false;
+  if (!['live', 'upcoming'].includes(prev.status)) return false;
   const t = prev.track || {};
   return Boolean(prev.actual_on_utc || prev.actual_in_utc || t.on_utc || t.in_utc
     || ['landed', 'in_block'].includes(String(t.status || '').toLowerCase()));
@@ -6197,13 +6205,13 @@ function flightForecast(f, nowMs = Date.now()) {
     // planned eibt/eldt, and cannot hit 0 while the aircraft is still short of destination.
     let liveEteS = NaN;
     let remDistNow = NaN;
-    if (hasPos && Number.isFinite(gsLive) && gsLive >= 80) {
+    if (hasPos) {
       const dLatNow = Number(f?.dest?.lat), dLonNow = Number(f?.dest?.lon);
       if (Number.isFinite(dLatNow) && Number.isFinite(dLonNow)) {
         const dNm = liveMapDistanceNm(lat, lon, dLatNow, dLonNow);
         if (Number.isFinite(dNm)) {
           remDistNow = dNm;
-          liveEteS = (dNm / gsLive) * 3600;
+          if (Number.isFinite(gsLive) && gsLive >= 80) liveEteS = (dNm / gsLive) * 3600;
         }
       }
     }
@@ -11263,17 +11271,19 @@ function renderFleet() {
 /* ---------- Fleet maintenance tab: periodic checks per aircraft ---------- */
 
 let MAINTENANCE_CACHE = null;
-let MAINTENANCE_FETCHING = false;
+let MAINTENANCE_FETCHING = null;
 
-async function fetchMaintenance() {
-  if (MAINTENANCE_FETCHING) return MAINTENANCE_CACHE;
-  MAINTENANCE_FETCHING = true;
-  try {
-    MAINTENANCE_CACHE = await api('/api/maintenance');
-  } finally {
-    MAINTENANCE_FETCHING = false;
-  }
-  return MAINTENANCE_CACHE;
+// Concurrent callers share the SAME in-flight request (they must never receive a null or
+// stale cache while the refresh is still running).
+function fetchMaintenance() {
+  if (MAINTENANCE_FETCHING) return MAINTENANCE_FETCHING;
+  MAINTENANCE_FETCHING = api('/api/maintenance').then((data) => {
+    MAINTENANCE_CACHE = data;
+    return data;
+  }).finally(() => {
+    MAINTENANCE_FETCHING = null;
+  });
+  return MAINTENANCE_FETCHING;
 }
 
 function checkStatusChip(status) {
@@ -12221,7 +12231,7 @@ function renderAirframeProfile(ac) {
           <strong id="airframe-checks-title">Maintenance checks</strong>
           <span class="muted small">Weekly, A, C and D check — D check at the bottom of the list</span>
         </div>
-        <div id="airframe-checks" class="maint-drawer-checks"><div class="muted small">Loading checks…</div></div>
+        <div id="airframe-checks" class="maint-drawer-checks" data-reg="${esc(reg)}"><div class="muted small">Loading checks…</div></div>
       </section>
       <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
         <div class="airframe-form-head">
@@ -12264,18 +12274,24 @@ function renderAirframeProfile(ac) {
 async function loadAirframeChecks(reg) {
   const host = $('#airframe-checks');
   if (!host) return;
+  const want = String(reg || '').toUpperCase();
+  const stillSame = () => {
+    const t = document.getElementById('airframe-checks');
+    return t && String(t.dataset.reg || '').toUpperCase() === want
+      && String(state.profileReg || '').toUpperCase() === want ? t : null;
+  };
   try {
     const data = await fetchMaintenance();
-    const target = document.getElementById('airframe-checks');
-    if (!target) return; // modal was closed / re-rendered meanwhile
-    const entry = (data.aircraft || []).find((a) => String(a.reg || '').toUpperCase() === String(reg || '').toUpperCase());
+    const target = stillSame();
+    if (!target) return; // modal was closed, re-rendered or switched to another aircraft
+    const entry = (data.aircraft || []).find((a) => String(a.reg || '').toUpperCase() === want);
     if (!entry) {
       target.innerHTML = '<div class="muted small">No maintenance data for this aircraft.</div>';
       return;
     }
     target.innerHTML = orderMaintChecks(entry.checks || []).map((c) => maintCheckCard(c, reg)).join('');
   } catch (err) {
-    const target = document.getElementById('airframe-checks');
+    const target = stillSame();
     if (target) target.innerHTML = `<div class="muted small">Checks unavailable: ${esc(String(err && err.message ? err.message : err))}</div>`;
   }
 }

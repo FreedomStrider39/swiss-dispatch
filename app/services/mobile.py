@@ -818,14 +818,15 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         # As the aircraft slows for approach, live GS drops and the ETE extends naturally.
         live_ete_s = float("nan")
         rem_dist_now = float("nan")
-        if has_pos and math.isfinite(gs_live) and gs_live >= 80:
+        if has_pos:
             dest = f.get("dest") or {}
             dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
             if math.isfinite(dlat) and math.isfinite(dlon):
                 rem_dist_nm = _nm_between(lat, lon, dlat, dlon)
                 if math.isfinite(rem_dist_nm):
                     rem_dist_now = rem_dist_nm
-                    live_ete_s = (rem_dist_nm / gs_live) * 3600.0
+                    if math.isfinite(gs_live) and gs_live >= 80:
+                        live_ete_s = (rem_dist_nm / gs_live) * 3600.0
         # Used also in the initial climb - the tracker EIBT/ELDT is only a fallback when
         # no live position/GS is available and it is physically plausible.
         if math.isfinite(live_ete_s) and live_ete_s > 0:

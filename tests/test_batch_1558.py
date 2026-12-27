@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1675" in html
+    assert "/static/style.css?v=1676" in html
     assert "var(--red)" not in seg
 
 
@@ -1860,7 +1860,7 @@ def test_forecast_during_climb_uses_live_distance_and_speed_not_stale_tracker_et
     fc = js.split("function flightForecast(f, nowMs = Date.now())", 1)[1]
     # Tracker ETA is only a fallback: live position + GS is used in the climb too, and a
     # tracker ETA implying >700 kt over the remaining distance is rejected.
-    assert "if (hasPos && Number.isFinite(gsLive) && gsLive >= 80) {" in fc
+    assert "if (hasPos) {" in fc and "if (Number.isFinite(gsLive) && gsLive >= 80) liveEteS = (dNm / gsLive) * 3600;" in fc
     assert "if (!Number.isFinite(liveEteS) && Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs + 30000" in fc
     assert "trackerEtaMs >= minTrackerEtaMs" in fc
     assert "if (Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {\n        const remS = (remNm / gsLive) * 3600;" in fc
@@ -1868,3 +1868,20 @@ def test_forecast_during_climb_uses_live_distance_and_speed_not_stale_tracker_et
     assert "not (math.isfinite(live_ete_s) and live_ete_s > 0)" in mobile_py
     assert "if (not initial_climb) and has_pos and math.isfinite(gs_live) and gs_live >= 1:" not in mobile_py
     assert "not initial_climb and math.isfinite(rem_nm) and rem_nm >= 0" not in mobile_py
+
+
+def test_qa_guards_for_maintenance_fetch_profile_checks_and_release_window():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    # Concurrent maintenance loads share the in-flight request (never a null/stale cache).
+    assert "let MAINTENANCE_FETCHING = null;" in js
+    assert "if (MAINTENANCE_FETCHING) return MAINTENANCE_FETCHING;" in js
+    assert "MAINTENANCE_FETCHING = api('/api/maintenance').then((data) => {" in js
+    # Aircraft-profile checks never get overwritten by a stale response after switching aircraft.
+    assert 'id="airframe-checks" class="maint-drawer-checks" data-reg="${esc(reg)}"' in js
+    assert "const stillSame = () => {" in js
+    assert "String(state.profileReg || '').toUpperCase() === want" in js
+    # Release window uses the IMMEDIATELY preceding active flight in chain order, like backend.
+    prev_fn = js.split("function previousFlightLandedHere(f)", 1)[1].split("function releaseWindowAllowed(f)", 1)[0]
+    assert "const prev = legs[idx - 1];" in prev_fn
+    assert "if (idx <= 0) return false;" in prev_fn
+    assert "String(prev.dest?.icao || '').toUpperCase() !== orig" in prev_fn

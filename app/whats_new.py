@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.76": {
+        "title": "QA pass: maintenance and release window robustness",
+        "message": "A quick reliability pass after 0.16.75: maintenance checks load reliably in the aircraft profile, the release window follows the same rotation rule as the backend, and the flight time forecast rejects stale tracker times even at very low climb speed.",
+        "highlights": [
+            {"kind": "fixed", "text": "Aircraft profile maintenance checks: overlapping maintenance refreshes now share one request instead of returning an empty cache, and a slow response can no longer overwrite the checks after you switch to another aircraft."},
+            {"kind": "fixed", "text": "Release window on the Flights page now looks only at the immediately preceding flight of the same aircraft (same order as the backend), so the sign-release button can no longer appear for the wrong flight."},
+            {"kind": "fixed", "text": "Flight time remaining (desktop and phone): the stale-tracker-ETA guard now also works in the first seconds of the climb when ground speed is still below 80 kt."},
+        ],
+    },
     "0.16.75": {
         "title": "Flight time remaining fix + ground, gate and maintenance polish",
         "message": "Fixes the flight time remaining during the climb-out (it now follows live position and ground speed like ElevateX), stops the Flights progress bar moving on the ground, keeps gates per flight, and adds all four maintenance checks to the aircraft profile.",
