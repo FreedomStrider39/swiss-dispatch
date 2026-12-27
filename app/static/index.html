@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1631" />
+  <link rel="stylesheet" href="/static/style.css?v=1632" />
 </head>
 <body>
   <header class="topbar">
@@ -433,7 +433,7 @@
           <div class="fleet-maintenance-toolbar">
             <span class="page-eyebrow">SWISS · Fleet · Maintenance</span>
             <h2 id="maint-title">Aircraft Maintenance</h2>
-            <p id="maint-sub" class="page-sub">Periodic checks: weekly · A · C · D. Aircraft with expired or critical checks are blocked from flight filing.</p>
+            <p id="maint-sub" class="page-sub">Only aircraft with a check due soon are listed · idle aircraft are hidden.</p>
             <div class="maint-actions">
               <button type="button" id="maint-refresh" class="btn ghost"><svg class="icon" width="16" height="16"><path d="M20 12h-7v-7l7 7zm-8 7V9l-7 7h7v7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Refresh</button>
             </div>
@@ -818,6 +818,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1631"></script>
+  <script src="/static/app.js?v=1632"></script>
 </body>
 </html>

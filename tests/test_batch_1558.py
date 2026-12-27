@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1631" in html
+    assert "/static/style.css?v=1632" in html
     assert "var(--red)" not in seg
 
 
@@ -1534,8 +1534,14 @@ def test_fleet_maintenance_tab_planning_ui():
     assert "if (view === 'maintenance')" in js
     assert "$('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance')" in js
     assert "['map', 'maintenance'].includes(wanted) ? wanted : 'list'" in js
+    # Maintenance tab only lists aircraft with a check due soon (not ok), and
+    # hides idle aircraft; entries render as fleet-style strips with photos.
+    assert "x.worst !== 'ok' && x.activity.active" in js
+    assert 'function maintAircraftActivity(reg)' in js
+    assert 'class="fleet-row maint-strip maint-strip--' in js
+    assert '.maint-strip--expired' in css
+    assert '.fleet-row > .fleet-thumb img' in css
     # Maintenance CSS styles present.
-    assert ".maint-aircraft" in css
     assert ".maint-check" in css
     assert ".chip.ok" in css and ".chip.expired" in css
 

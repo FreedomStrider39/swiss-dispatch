@@ -7887,6 +7887,16 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 .maint-check-noop { font-size: 11px; opacity: .4; }
 
+/* Maintenance strips reuse the Fleet list strip (photo slot + content). */
+.maint-strip { cursor: pointer; }
+.maint-strip--expired { border-color: var(--red-line); border-left-color: var(--red); background: linear-gradient(90deg, var(--red-tint), var(--surface) 55%); }
+.maint-strip--critical { border-color: var(--amber-line); border-left-color: var(--amber-ink); background: linear-gradient(90deg, rgba(255, 116, 0, .09), var(--surface) 55%); }
+.maint-strip--warning { border-color: var(--amber-line); border-left-color: var(--amber-ink); background: linear-gradient(90deg, rgba(255, 116, 0, .045), var(--surface) 55%); }
+.maint-strip--expired:hover { border-color: var(--red-line); }
+.maint-strip--critical:hover, .maint-strip--warning:hover { border-color: var(--amber-line); }
+.maint-strip .fleet-row-content { gap: 8px; }
+.maint-strip .maint-checks { gap: 4px; }
+
 .chip.ok { background: var(--green-soft); color: var(--green-ink); border-color: var(--green-line); }
 .chip.warning { background: var(--amber-soft); color: var(--amber-ink); border-color: var(--amber-line); }
 .chip.critical { background: var(--red-soft); color: var(--red-dark); border-color: var(--red-line); }

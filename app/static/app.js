@@ -11246,6 +11246,69 @@ function fmtRemaining(c) {
   return '—';
 }
 
+const MAINT_BASE_NAMES = {
+  EHBK: 'Maastricht', LMML: 'Malta', VHHH: 'Hong Kong',
+  LZIB: 'Bratislava', EGSH: 'Norwich', LSZH: 'Zurich',
+};
+const MAINT_STATUS_ORDER = { expired: 4, critical: 3, warning: 2, ok: 1 };
+
+function maintWorstStatus(checks) {
+  let worst = 'ok';
+  for (const c of checks || []) {
+    if ((MAINT_STATUS_ORDER[c.status] || 0) > (MAINT_STATUS_ORDER[worst] || 0)) worst = c.status;
+  }
+  return worst;
+}
+
+// Same activity classification as the Fleet list: LIVE / ON STAND / SCHEDULED / IDLE.
+// IDLE = no live, scheduled or completed flight at all.
+function maintAircraftActivity(reg) {
+  const flights = (state.flights || []).filter((f) => f.aircraft && f.aircraft.reg === reg);
+  const sorted = [...flights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
+  const liveAir = sorted.find((f) => flightIsAirborne(f)) || null;
+  const liveGround = sorted.find((f) => f.status === 'live' && !flightIsAirborne(f)) || null;
+  const upcoming = sorted.find((f) => f.status === 'upcoming') || null;
+  const last = sorted.filter((f) => f.status === 'completed')
+    .sort((a, b) => Date.parse(b.eta_utc) - Date.parse(a.eta_utc))[0] || null;
+  const live = liveAir || liveGround || null;
+  return { liveAir, liveGround, live, upcoming, last, sorted, flights, active: Boolean(live || upcoming || last) };
+}
+
+function maintStateChip(activity) {
+  if (activity.liveAir) return '<span class="chip live">IN FLIGHT</span>';
+  if (activity.liveGround) return '<span class="chip completed">ON STAND</span>';
+  if (activity.upcoming) return '<span class="chip upcoming">SCHEDULED</span>';
+  return '<span class="chip completed">ON STAND</span>';
+}
+
+function maintNextFlight(activity) {
+  const { upcoming, liveAir, liveGround, last } = activity;
+  if (upcoming) {
+    const orig = upcoming.origin.iata || upcoming.origin.icao;
+    const dest = upcoming.dest.iata || upcoming.dest.icao;
+    return {
+      main: `${esc(upcoming.flight_number)} · ${esc(upcoming.etd_local)} ${esc(orig)} → ${esc(dest)}`,
+      sub: `${esc(upcoming.eta_local)} ${esc(dest)} LT · ${esc(dateInTz(upcoming.etd_utc, upcoming.origin.tz || 'UTC'))}`,
+    };
+  }
+  if (liveAir) {
+    const orig = liveAir.origin.iata || liveAir.origin.icao;
+    const dest = liveAir.dest.iata || liveAir.dest.icao;
+    return {
+      main: `${esc(liveAir.flight_number)} · ${esc(orig)} → ${esc(dest)}`,
+      sub: `ETA ${esc(liveAir.eta_local)} ${esc(dest)} LT`,
+    };
+  }
+  if (liveGround) {
+    return {
+      main: 'N/A',
+      sub: `Last flight ${esc(liveGround.flight_number)} · on stand at ${esc(liveGround.dest.iata || liveGround.dest.icao)}`,
+    };
+  }
+  if (last) return { main: 'N/A', sub: `Last flight ${esc(last.flight_number)}` };
+  return { main: 'N/A', sub: 'Nothing scheduled' };
+}
+
 function maintCheckRow(c, acReg) {
   const blocked = c.status === 'expired' || c.status === 'critical';
   const canComplete = c.status !== 'ok';
@@ -11257,7 +11320,6 @@ function maintCheckRow(c, acReg) {
     : (c.due_utc ? `Due: ${shortDateTime(c.due_utc)}` : '—');
   const fhSince = c.fh_since != null ? ` · ${c.fh_since} FH since` : '';
   const ldgSince = c.landings_since != null ? ` · ${c.landings_since} LDG since` : '';
-  const disabled = blocked ? '' : canComplete ? '' : 'disabled';
   const btnLabel = c.status === 'expired' ? 'Service now'
     : c.status === 'critical' ? 'Service now'
     : c.status === 'warning' ? 'Complete check'
@@ -11288,6 +11350,50 @@ function shortDateTime(isoStr) {
   } catch { return String(isoStr); }
 }
 
+// A maintenance strip mirrors the Fleet list strip: 300px photo slot + content,
+// with the four check rows underneath.
+function maintStrip(entry, ac) {
+  const reg = entry.reg;
+  const activity = maintAircraftActivity(reg);
+  const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';
+  const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
+  const next = maintNextFlight(activity);
+  const base = entry.maintenance_base || '';
+  const baseName = MAINT_BASE_NAMES[base] || (base ? 'Maintenance base' : 'No C/D base');
+  const typeName = ac.type_name || ac.type_icao || entry.type_icao || '';
+  const typeCode = ac.type_icao || entry.type_icao || '';
+  const checksHtml = (entry.checks || []).map((c) => maintCheckRow(c, reg)).join('');
+  return `
+    <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" aria-label="Open airframe profile for ${esc(reg)}">
+      ${thumb}
+      <div class="fleet-row-content">
+        <div class="fleet-row-top">
+          <div class="fleet-row-id-text">
+            <span class="fleet-reg mono">${esc(reg)}</span>
+            <span class="fleet-model">${esc(typeName)}</span>
+            <span class="fleet-code mono">${esc(typeCode)}${ac.msn ? ` · MSN ${esc(ac.msn)}` : ''}</span>
+          </div>
+          <div class="fleet-row-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
+          <div class="fleet-row-loc">
+            <span class="label">C/D base</span>
+            <strong>${esc(base || '—')}</strong>
+            <small>${esc(baseName)}</small>
+          </div>
+          <div class="fleet-row-next">
+            <span class="label">Next flight</span>
+            <strong class="mono">${next.main}</strong>
+            <small>${next.sub}</small>
+          </div>
+          <div class="fleet-row-actions">
+            <button type="button" class="btn tiny ghost" data-fleet-profile="${esc(reg)}" title="Open profile for ${esc(reg)}">Profile</button>
+            <button type="button" class="btn tiny ghost" data-fleet-schedule="${esc(reg)}" title="Open aircraft schedule for ${esc(reg)}">Schedule</button>
+          </div>
+        </div>
+        <div class="maint-checks">${checksHtml}</div>
+      </div>
+    </article>`;
+}
+
 async function renderMaintenance() {
   const board = $('#maint-board');
   if (!board) return;
@@ -11295,48 +11401,36 @@ async function renderMaintenance() {
   const sub = $('#maint-sub');
   try {
     const data = await fetchMaintenance();
-    const aircraft = data.aircraft || [];
-    if (title) title.textContent = `Aircraft Maintenance (${aircraft.length})`;
-    const blockedCount = aircraft.filter((a) => a.blocked).length;
-    const warnCount = aircraft.filter((a) => !a.blocked && a.any_warning).length;
+    const all = data.aircraft || [];
+    const fleetByReg = new Map(allFleetAircraft().map((ac) => [ac.reg, ac]));
+    // Only show aircraft with a check due soon (warning/critical/expired),
+    // and never idle aircraft (no live, scheduled or completed flight).
+    const items = all.map((a) => ({
+      ...a,
+      ac: fleetByReg.get(a.reg) || { reg: a.reg, type_icao: a.type_icao },
+      worst: maintWorstStatus(a.checks),
+      activity: maintAircraftActivity(a.reg),
+    })).filter((x) => x.worst !== 'ok' && x.activity.active);
+    items.sort((a, b) => (MAINT_STATUS_ORDER[b.worst] || 0) - (MAINT_STATUS_ORDER[a.worst] || 0));
+
+    const expiredCount = items.filter((x) => x.worst === 'expired').length;
+    const criticalCount = items.filter((x) => x.worst === 'critical').length;
+    const warnCount = items.filter((x) => x.worst === 'warning').length;
+    if (title) title.textContent = `Aircraft Maintenance (${items.length})`;
     if (sub) {
-      let parts = [];
-      if (blockedCount) parts.push(`<strong>${blockedCount} blocked</strong>`);
-      if (warnCount) parts.push(`<strong>${warnCount} warning</strong>`);
-      sub.innerHTML = parts.length
-        ? `Periodic checks: weekly · A · C · D. ${parts.join(' · ')}.`
-        : 'Periodic checks: weekly · A · C · D. All aircraft current.';
+      const parts = [];
+      if (expiredCount) parts.push(`<strong>${expiredCount} expired</strong>`);
+      if (criticalCount) parts.push(`<strong>${criticalCount} critical</strong>`);
+      if (warnCount) parts.push(`<strong>${warnCount} due soon</strong>`);
+      sub.innerHTML = items.length
+        ? `Checks due soon · ${parts.join(' · ')} · idle aircraft hidden.`
+        : 'No checks due soon · idle aircraft hidden.';
     }
-    if (!aircraft.length) {
-      board.innerHTML = '<div class="empty">No aircraft in the fleet.</div>';
+    if (!items.length) {
+      board.innerHTML = '<div class="empty">No active aircraft have an upcoming check due soon. Everything is current.</div>';
       return;
     }
-    const html = aircraft.map((a) => {
-      const worst = (() => {
-        const order = { expired: 4, critical: 3, warning: 2, ok: 1 };
-        let w = 'ok';
-        for (const c of a.checks) {
-          if (order[c.status] > (order[w] || 0)) w = c.status;
-        }
-        return w;
-      })();
-      const worstClass = `maint-aircraft--${worst}`;
-      const base = a.maintenance_base ? `Base: ${esc(a.maintenance_base)}` : 'Base: —';
-      const checksHtml = a.checks.map((c) => maintCheckRow(c, a.reg)).join('');
-      return `
-        <article class="maint-aircraft ${worstClass}" data-maint-reg="${esc(a.reg)}">
-          <div class="maint-aircraft-head">
-            <div class="maint-aircraft-id">
-              <span class="maint-reg mono">${esc(a.reg)}</span>
-              <span class="maint-type">${esc(a.type_icao)}</span>
-            </div>
-            <div class="maint-aircraft-status">${checkStatusChip(worst)}</div>
-            <div class="maint-aircraft-base">${esc(base)}</div>
-          </div>
-          <div class="maint-checks">${checksHtml}</div>
-        </article>`;
-    }).join('');
-    board.innerHTML = html;
+    board.innerHTML = items.map((x) => maintStrip(x, x.ac)).join('');
   } catch (err) {
     board.innerHTML = `<div class="empty error">Failed to load maintenance status: ${esc(String(err))}</div>`;
   }
@@ -13172,21 +13266,43 @@ function bindEvents() {
 
   /* ---------- Maintenance tab: complete-check actions ---------- */
   $('#maint-board')?.addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('[data-maint-complete]');
-    if (!btn) return;
-    const [reg, checkType] = String(btn.dataset.maintComplete || '').split('|');
-    if (!reg || !checkType) return;
-    btn.disabled = true;
-    btn.textContent = 'Working…';
-    try {
-      await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
-      MAINTENANCE_CACHE = null;
-      renderMaintenance();
-    } catch (err) {
-      btn.disabled = false;
-      btn.textContent = 'Retry';
-      clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
+    const schedule = ev.target.closest('[data-fleet-schedule]');
+    if (schedule) {
+      openAircraftSchedule(schedule.dataset.fleetSchedule);
+      return;
     }
+    const profile = ev.target.closest('[data-fleet-profile]');
+    if (profile) {
+      openAirframeProfile(profile.dataset.fleetProfile);
+      return;
+    }
+    const btn = ev.target.closest('[data-maint-complete]');
+    if (btn) {
+      const [reg, checkType] = String(btn.dataset.maintComplete || '').split('|');
+      if (!reg || !checkType) return;
+      btn.disabled = true;
+      btn.textContent = 'Working…';
+      try {
+        await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
+        MAINTENANCE_CACHE = null;
+        renderMaintenance();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Retry';
+        clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
+      }
+      return;
+    }
+    const row = ev.target.closest('.maint-strip');
+    if (row && !ev.target.closest('button')) openAirframeProfile(row.dataset.maintReg);
+  });
+  $('#maint-board')?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.target.closest('button')) return;
+    const row = ev.target.closest('.maint-strip');
+    if (!row) return;
+    ev.preventDefault();
+    openAirframeProfile(row.dataset.maintReg);
   });
   $('#maint-refresh')?.addEventListener('click', () => {
     MAINTENANCE_CACHE = null;

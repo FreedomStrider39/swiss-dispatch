@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.43": {
+        "title": "Maintenance, only what matters",
+        "message": "The Maintenance tab now focuses on the aircraft that actually need attention.",
+        "highlights": [
+            {"kind": "improved", "text": "Maintenance tab only lists aircraft with a check due soon (warning, critical or expired)."},
+            {"kind": "improved", "text": "Entries are shown as fleet strips with the aircraft photo, live status and next flight."},
+            {"kind": "improved", "text": "Idle aircraft (no live, scheduled or completed flight) are hidden from maintenance."},
+        ],
+    },
     "0.16.42": {
         "title": "Aircraft maintenance is here",
         "message": (
