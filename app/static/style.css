@@ -3674,10 +3674,10 @@ body { padding-bottom: 50px; }
 .fleet-rows { display: flex; flex-direction: column; gap: 6px; }
 .fleet-row {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr);
   align-items: stretch;
   gap: 0;
-  min-height: 128px;
+  min-height: 140px;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -3701,7 +3701,7 @@ body { padding-bottom: 50px; }
   align-items: center;
   justify-content: center;
   align-self: stretch;
-  width: 200px;
+  width: 300px;
   height: 100%;
   overflow: hidden;
   border-right: 1px solid var(--line);
@@ -5171,8 +5171,8 @@ body { padding-bottom: 50px; }
   .clocks { margin-left: 0; }
   .hero, .hero-inner { min-height: clamp(520px, calc(100vh - 122px), 800px); }
   .fleet-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .fleet-row { grid-template-columns: 168px minmax(0, 1fr); min-height: 0; padding: 0; gap: 0; }
-  .fleet-row > .fleet-thumb { width: 168px; height: 100%; border: 0; border-right: 1px solid var(--line); border-radius: 0; }
+  .fleet-row { grid-template-columns: 220px minmax(0, 1fr); min-height: 0; padding: 0; gap: 0; }
+  .fleet-row > .fleet-thumb { width: 220px; height: 100%; border: 0; border-right: 1px solid var(--line); border-radius: 0; }
   .fleet-row-content { padding: 10px 12px; }
   .fleet-row-top { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .fleet-row-id-text { grid-column: 1; }
@@ -5260,8 +5260,8 @@ body { padding-bottom: 50px; }
   .fleet-row-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fleet-toolbar { align-items: stretch; }
   .fleet-search { width: 100%; }
-  .fleet-row { grid-template-columns: 140px minmax(0, 1fr); gap: 0; }
-  .fleet-row > .fleet-thumb { width: 140px; height: 100%; }
+  .fleet-row { grid-template-columns: 180px minmax(0, 1fr); gap: 0; }
+  .fleet-row > .fleet-thumb { width: 180px; height: 100%; }
   .fleet-airline { padding: 10px; border-radius: 14px; }
   .airframe-profile-top, .airframe-preview-top { grid-template-columns: 1fr; }
   .airframe-profile-top .airframe-photo, .airframe-preview-top .airframe-photo { max-height: 250px; }
@@ -5279,7 +5279,7 @@ body { padding-bottom: 50px; }
   .clocks { justify-content: space-between; }
   .airframe-quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fleet-row { grid-template-columns: 1fr; }
-  .fleet-row > .fleet-thumb { width: 100%; height: 170px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .fleet-row > .fleet-thumb { width: 100%; height: 200px; border-right: 0; border-bottom: 1px solid var(--line); }
   .fleet-row-content { gap: 10px; }
   .fleet-kpi.total strong { font-size: 19px; }
   .airframe-search-row { flex-direction: column; }

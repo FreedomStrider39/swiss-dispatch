@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1628" in html
+    assert "/static/style.css?v=1629" in html
     assert "var(--red)" not in seg
 
 
@@ -1538,5 +1538,5 @@ def test_fleet_strip_photo_fills_full_slot_height():
     seg = css.split(".fleet-row > .fleet-thumb img {")[1].split("}", 1)[0]
     assert "object-fit: cover;" in seg and "object-fit: contain" not in seg
     assert "width: 100%;" in seg and "height: 100%;" in seg
-    assert "grid-template-columns: 200px minmax(0, 1fr);" in css
-    assert ".fleet-row > .fleet-thumb {" in css and "width: 200px;" in css
+    assert "grid-template-columns: 300px minmax(0, 1fr);" in css
+    assert ".fleet-row > .fleet-thumb {" in css and "width: 300px;" in css
