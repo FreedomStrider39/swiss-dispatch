@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1644" in html
+    assert "/static/style.css?v=1645" in html
     assert "var(--red)" not in seg
 
 
@@ -1541,9 +1541,9 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'id="maint-drawer-swap"' in js
     assert 'function swapCampaignEvents(chain, group)' in js
     assert '.swap-timeline' in css and '.swap-event' in css and '.fleet-swap-view' in css
-    # One clearly separated section per maintenance airport + quick-jump chips.
-    assert 'swap-groups-nav' in js and 'data-swap-jump' in js
-    assert 'id="swap-group-${esc(g.base)}"' in js and '.swap-nav-chip' in css and '.swap-group-body' in css
+    # One clearly separated section per maintenance airport, switched via airport tabs.
+    assert 'swap-airport-tabs' in js and 'data-swap-airport' in js
+    assert 'id="swap-group-${esc(g.base)}"' in js and '.swap-airport-tabs' in css and '.swap-group-body' in css
     # Wording: maintenance period, not "campaign"; crew deadhead home.
     assert 'Maintenance period ${idx + 1}' in js
     assert 'Campaign ${' not in js and 'campaign complete' not in js

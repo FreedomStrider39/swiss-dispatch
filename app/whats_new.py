@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.56": {
+        "title": "Swap plan: airport tabs",
+        "message": "Each maintenance airport now has its own tab in the Swap plan, so you see one airport's plan at a time.",
+        "highlights": [
+            {"kind": "improved", "text": "Swap plan tab: pick the airport (EHBK · Maastricht, LMML · Malta, VHHH · Hong Kong…) from the tab bar; each airport's maintenance periods are shown in their own section."},
+        ],
+    },
     "0.16.55": {
         "title": "Swap plan: one section per airport",
         "message": "The Swap plan now separates each maintenance airport into its own section, with a quick-jump bar at the top.",

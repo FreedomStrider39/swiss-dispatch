@@ -11747,6 +11747,47 @@ function swapCampaignEvents(chain, group) {
   return events;
 }
 
+let SWAP_AIRPORT = null;
+
+function swapGroupSectionHtml(g) {
+  const chainsInGroup = g.chains || [];
+  const periods = chainsInGroup.length;
+  const checkNames = [...new Set(chainsInGroup.flat().map((r) => r.check_name))].join(' / ');
+  const campaigns = chainsInGroup.map((chain, idx) => {
+    const order = chain.map((r) => r.reg).join(' → ');
+    const names = [...new Set(chain.map((r) => r.check_name))].join(' / ');
+    const durs = [...new Set(chain.map((r) => r.duration_days))].join(' / ');
+    const each = chain.length > 1 ? ' each' : '';
+    const camMeta = `${order} · ${names} · ${durs} days in the hangar${each}`;
+    const events = swapCampaignEvents(chain, g);
+    const evHtml = events.map((ev) => `
+      <li class="swap-event swap-event--${ev.kind}">
+        <div class="swap-event-date">${esc(fmtSwapDate(ev.date))}</div>
+        <div class="swap-event-body">
+          <div class="swap-event-head">${esc(ev.head)}</div>
+          ${ev.lines.map((l) => `<div class="swap-event-line">${esc(l)}</div>`).join('')}
+          ${ev.crew ? `<div class="swap-event-line swap-event-crew">${esc(ev.crew)}</div>` : ''}
+        </div>
+      </li>`).join('');
+    return `
+      <div class="swap-campaign">
+        <div class="swap-campaign-head">
+          <span class="swap-campaign-title">Maintenance period ${idx + 1}</span>
+          <span class="swap-campaign-meta">${esc(camMeta)}</span>
+        </div>
+        <ol class="swap-timeline" aria-label="Maintenance period ${idx + 1} timeline">${evHtml}</ol>
+      </div>`;
+  }).join('');
+  return `
+    <section class="swap-group" id="swap-group-${esc(g.base)}" aria-label="${esc(g.base)} maintenance">
+      <header class="swap-group-head">
+        <h4>${esc(g.base)} · ${esc(g.base_name || '')}</h4>
+        <span class="swap-group-meta">${esc(checkNames)} · ${esc(String(g.aircraft_count || 0))} aircraft · ${periods} maintenance period${periods === 1 ? '' : 's'}</span>
+      </header>
+      <div class="swap-group-body">${campaigns}</div>
+    </section>`;
+}
+
 async function renderMaintSwapPlan() {
   const board = $('#maint-swap-board');
   if (!board) return;
@@ -11757,48 +11798,16 @@ async function renderMaintSwapPlan() {
       board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet (idle aircraft are excluded).</div>';
       return;
     }
-    const nav = `<nav class="swap-groups-nav" aria-label="Maintenance airports">
-      ${groups.map((g) => `<button type="button" class="swap-nav-chip" data-swap-jump="${esc(g.base)}">${esc(g.base)} · ${esc(g.base_name || '')}<span>${esc(String(g.aircraft_count || 0))} aircraft</span></button>`).join('')}
-    </nav>`;
-    const sections = groups.map((g) => {
-      const chainsInGroup = g.chains || [];
-      const periods = chainsInGroup.length;
-      const checkNames = [...new Set(chainsInGroup.flat().map((r) => r.check_name))].join(' / ');
-      const campaigns = chainsInGroup.map((chain, idx) => {
-        const order = chain.map((r) => r.reg).join(' → ');
-        const names = [...new Set(chain.map((r) => r.check_name))].join(' / ');
-        const durs = [...new Set(chain.map((r) => r.duration_days))].join(' / ');
-        const each = chain.length > 1 ? ' each' : '';
-        const camMeta = `${order} · ${names} · ${durs} days in the hangar${each}`;
-        const events = swapCampaignEvents(chain, g);
-        const evHtml = events.map((ev) => `
-          <li class="swap-event swap-event--${ev.kind}">
-            <div class="swap-event-date">${esc(fmtSwapDate(ev.date))}</div>
-            <div class="swap-event-body">
-              <div class="swap-event-head">${esc(ev.head)}</div>
-              ${ev.lines.map((l) => `<div class="swap-event-line">${esc(l)}</div>`).join('')}
-              ${ev.crew ? `<div class="swap-event-line swap-event-crew">${esc(ev.crew)}</div>` : ''}
-            </div>
-          </li>`).join('');
-        return `
-          <div class="swap-campaign">
-            <div class="swap-campaign-head">
-              <span class="swap-campaign-title">Maintenance period ${idx + 1}</span>
-              <span class="swap-campaign-meta">${esc(camMeta)}</span>
-            </div>
-            <ol class="swap-timeline" aria-label="Maintenance period ${idx + 1} timeline">${evHtml}</ol>
-          </div>`;
-      }).join('');
-      return `
-        <section class="swap-group" id="swap-group-${esc(g.base)}" aria-label="${esc(g.base)} maintenance">
-          <header class="swap-group-head">
-            <h4>${esc(g.base)} · ${esc(g.base_name || '')}</h4>
-            <span class="swap-group-meta">${esc(checkNames)} · ${esc(String(g.aircraft_count || 0))} aircraft · ${periods} maintenance period${periods === 1 ? '' : 's'}</span>
-          </header>
-          <div class="swap-group-body">${campaigns}</div>
-        </section>`;
-    }).join('');
-    board.innerHTML = nav + sections;
+    if (!groups.some((g) => g.base === SWAP_AIRPORT)) SWAP_AIRPORT = groups[0].base;
+    const tabs = `<div class="swap-airport-tabs fleet-view-tabs" role="tablist" aria-label="Maintenance airports">
+      ${groups.map((g) => {
+        const on = g.base === SWAP_AIRPORT;
+        const periods = (g.chains || []).length;
+        return `<button type="button" class="fleet-view-tab swap-airport-tab${on ? ' active' : ''}" role="tab" aria-selected="${on ? 'true' : 'false'}" data-swap-airport="${esc(g.base)}">${esc(g.base)} · ${esc(g.base_name || '')}<span class="swap-airport-count">${esc(String(g.aircraft_count || 0))} aircraft · ${periods} period${periods === 1 ? '' : 's'}</span></button>`;
+      }).join('')}
+    </div>`;
+    const active = groups.find((g) => g.base === SWAP_AIRPORT) || groups[0];
+    board.innerHTML = tabs + swapGroupSectionHtml(active);
   } catch (err) {
     board.innerHTML = `<div class="empty error">Failed to load swap plan: ${esc(String(err))}</div>`;
   }
@@ -13690,10 +13699,10 @@ function bindEvents() {
     renderMaintSwapPlan();
   });
   $('#maint-swap-board')?.addEventListener('click', (ev) => {
-    const chip = ev.target.closest('[data-swap-jump]');
-    if (!chip) return;
-    const el = document.getElementById(`swap-group-${chip.dataset.swapJump}`);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const tab = ev.target.closest('[data-swap-airport]');
+    if (!tab) return;
+    SWAP_AIRPORT = tab.dataset.swapAirport;
+    renderMaintSwapPlan();
   });
 
   $$('[data-fleet-view]').forEach((btn) => {
