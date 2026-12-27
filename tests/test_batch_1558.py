@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1648" in html
+    assert "/static/style.css?v=1649" in html
     assert "var(--red)" not in seg
 
 
@@ -1557,6 +1557,15 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10' in html
     assert 'M20 12h-7v-7l7 7zm-8 7V9l-7 7h7v7z' not in html
     assert 'class="icon" width="16" height="16" viewBox="0 0 24 24"' in html
+    # Airline logo chip (SWISS / Edelweiss / Helvetic) on maintenance strips and drawer.
+    assert 'function airlineLogoChip(ac)' in js
+    assert '/static/airline-edelweiss.svg' in js and '/static/airline-helvetic.svg' in js
+    assert '/static/swiss-logo-official.svg' in js
+    assert 'maint-strip-idline' in js and '.airline-logo-chip' in css
+    assert js.count('${airlineLogoChip(ac)}') >= 2
+    assert Path("app/static/airline-edelweiss.svg").exists()
+    assert Path("app/static/airline-helvetic.svg").exists()
+    assert Path("app/static/swiss-logo-official.svg").exists()
     # Wording: maintenance period, not "campaign"; crew deadhead home.
     assert 'Maintenance period ${idx + 1}' in js
     assert 'Campaign ${' not in js and 'campaign complete' not in js

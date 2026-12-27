@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.60": {
+        "title": "Airline logos on the maintenance strips",
+        "message": "Each aircraft on the maintenance strip now shows its airline's logo — SWISS, Edelweiss or Helvetic — so you know the company at a glance.",
+        "highlights": [
+            {"kind": "new", "text": "Airline logo chip (SWISS / Edelweiss / Helvetic) next to the registration on maintenance strips and in the drawer."},
+        ],
+    },
     "0.16.59": {
         "title": "Refresh icon fixed",
         "message": "The Refresh buttons in Maintenance now show the proper circular-arrows refresh icon.",

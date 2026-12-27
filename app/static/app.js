@@ -11395,6 +11395,19 @@ function maintTopDue(entry) {
   return due[0];
 }
 
+const AIRLINE_LOGOS = {
+  SWR: { src: '/static/swiss-logo-official.svg', name: 'SWISS' },
+  EDW: { src: '/static/airline-edelweiss.svg', name: 'Edelweiss' },
+  OAW: { src: '/static/airline-helvetic.svg', name: 'Helvetic' },
+};
+
+function airlineLogoChip(ac) {
+  const code = String((ac && ac.airline_icao) || '').toUpperCase();
+  const logo = AIRLINE_LOGOS[code];
+  if (!logo) return '';
+  return `<span class="airline-logo-chip" title="${esc(logo.name)}"><img src="${esc(logo.src)}" alt="${esc(logo.name)}" /></span>`;
+}
+
 function maintDueInfo(top) {
   const statusWord = { expired: 'Overdue', critical: 'Due now', warning: 'Check due' }[top.status] || '';
   const due = maintDueText(top);
@@ -11425,7 +11438,7 @@ function maintStrip(entry, ac) {
       ${thumb}
       <div class="maint-strip-main">
         <div class="maint-strip-id">
-          <span class="fleet-reg mono">${esc(reg)}</span>
+          <span class="maint-strip-idline">${airlineLogoChip(ac)}<span class="fleet-reg mono">${esc(reg)}</span></span>
           <span class="fleet-model">${esc(typeName)}</span>
         </div>
         <div class="maint-strip-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
@@ -11479,7 +11492,7 @@ function renderMaintDrawer(item) {
   const checksHtml = (item.checks || []).map((c) => maintCheckCard(c, reg)).join('');
   body.innerHTML = `
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
-    <div class="maint-drawer-status">${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
+    <div class="maint-drawer-status">${airlineLogoChip(ac)}${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
     <section class="maint-drawer-section">
       <h3 class="maint-drawer-section-title">Location &amp; next flight</h3>
       <dl class="maint-drawer-meta">

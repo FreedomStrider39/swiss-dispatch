@@ -7883,6 +7883,21 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   padding: 14px 20px;
 }
 .maint-strip-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.maint-strip-idline { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+/* Airline logo chip (SWISS / Edelweiss / Helvetic): white pill so every logo reads on dark & light. */
+.airline-logo-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 24px;
+  max-width: 120px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+.airline-logo-chip img { display: block; height: 18px; width: auto; max-width: 104px; object-fit: contain; }
 .maint-strip .fleet-reg { font-size: 20px; }
 .maint-strip .fleet-model { font-size: 13px; }
 .maint-strip-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
