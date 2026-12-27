@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.44": {
+        "title": "Maintenance strips, full picture",
+        "message": "The four checks now sit side by side, so the maintenance strip is shorter and the aircraft photo is never cut off.",
+        "highlights": [
+            {"kind": "fixed", "text": "Maintenance strips are shorter: weekly, A, C and D checks share one row instead of stacking vertically."},
+            {"kind": "improved", "text": "The 300 px aircraft photo now shows the whole aircraft instead of cropping it."},
+        ],
+    },
     "0.16.43": {
         "title": "Maintenance, only what matters",
         "message": "The Maintenance tab now focuses on the aircraft that actually need attention.",

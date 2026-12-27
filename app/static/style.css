@@ -7895,7 +7895,28 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .maint-strip--expired:hover { border-color: var(--red-line); }
 .maint-strip--critical:hover, .maint-strip--warning:hover { border-color: var(--amber-line); }
 .maint-strip .fleet-row-content { gap: 8px; }
-.maint-strip .maint-checks { gap: 4px; }
+/* Keep the strip close to fleet-list height: four checks side by side in one row
+   so the 300px photo slot is not stretched tall (which made object-fit: cover
+   crop the aircraft). */
+.maint-strip .maint-checks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 14px;
+  padding-top: 8px;
+}
+.maint-strip .maint-check { flex-direction: column; align-items: stretch; gap: 2px; padding: 0; }
+.maint-strip .maint-check-label { min-width: 0; gap: 6px; }
+.maint-strip .maint-check-type { width: auto; min-width: 42px; }
+.maint-strip .maint-check-detail { flex: none; }
+.maint-strip .maint-check-remaining { font-size: 12.5px; }
+.maint-strip .maint-check-meta { font-size: 10px; line-height: 1.35; }
+.maint-strip .maint-check-action { margin-top: 3px; }
+@media (max-width: 900px) {
+  .maint-strip .maint-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .maint-strip .maint-checks { grid-template-columns: 1fr; }
+}
 
 .chip.ok { background: var(--green-soft); color: var(--green-ink); border-color: var(--green-line); }
 .chip.warning { background: var(--amber-soft); color: var(--amber-ink); border-color: var(--amber-line); }
