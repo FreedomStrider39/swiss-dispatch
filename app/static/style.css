@@ -7836,3 +7836,12 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .live-detect-text { display: flex; flex-direction: column; gap: 2px; }
 .live-detect-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
+
+/* Fleet - Maintenance tab (placeholder INOP until periodic maintenance planning is integrated) */
+.fleet-maintenance-view { margin-top: 14px; }
+.fleet-maintenance-view.hidden { display: none; }
+.fleet-maintenance-inop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 48px 20px; border-radius: 16px; border: 1px dashed rgba(128, 128, 128, .38); background: rgba(128, 128, 128, .06); }
+.fleet-maintenance-inop .inop-badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: #d71920; color: #fff; font-weight: 800; letter-spacing: .08em; font-size: 12px; }
+.fleet-maintenance-inop h3 { margin: 4px 0 0; font-size: 22px; }
+.fleet-maintenance-inop p { margin: 0; max-width: 520px; opacity: .75; }
+

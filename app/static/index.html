@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1625" />
+  <link rel="stylesheet" href="/static/style.css?v=1626" />
 </head>
 <body>
   <header class="topbar">
@@ -419,6 +419,7 @@
         <div class="fleet-view-tabs" role="tablist" aria-label="Fleet view">
           <button type="button" class="fleet-view-tab active" data-fleet-view="list" role="tab" aria-selected="true">List</button>
           <button type="button" class="fleet-view-tab" data-fleet-view="map" role="tab" aria-selected="false">Map</button>
+          <button type="button" class="fleet-view-tab" data-fleet-view="maintenance" role="tab" aria-selected="false">Maintenance</button>
         </div>
 
         <div id="fleet-map-view" class="fleet-map-view hidden">
@@ -426,6 +427,14 @@
             <div id="fleet-map" class="flight-map fleet-map" aria-label="Fleet map showing where active aircraft are stationed"></div>
           </div>
           <aside id="fleet-map-side" class="fleet-map-side" aria-label="Active aircraft"></aside>
+        </div>
+
+        <div id="fleet-maintenance-view" class="fleet-maintenance-view hidden">
+          <div class="fleet-maintenance-inop" role="status">
+            <span class="inop-badge">INOP</span>
+            <h3>This page is currently INOP!</h3>
+            <p>Sorry for the inconvenience. Periodic aircraft maintenance planning is coming soon.</p>
+          </div>
         </div>
 
         <div id="fleet-board" class="fleet-groups"><div class="empty">Loading…</div></div>
@@ -785,6 +794,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1625"></script>
+  <script src="/static/app.js?v=1626"></script>
 </body>
 </html>

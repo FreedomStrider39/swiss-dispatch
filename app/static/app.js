@@ -215,7 +215,7 @@ const state = {
   mfHoldUntil: 0,
   mfMapHover: false,
   mfView: 'overview',  // My flight section: overview | departure | arrival
-  fleetView: 'list',   // Fleet section: list | map
+  fleetView: 'list',   // Fleet section: list | map | maintenance
   pillShowStatus: false, // shared face state for fading timing/status pills
   mfPerfPick: {},      // My flight PERF selected runway per flight/side
   selectedId: null,
@@ -10938,7 +10938,7 @@ function renderFleet() {
   const airlineFiltersEl = $('#fleet-airline-filters');
   const mapViewEl = $('#fleet-map-view');
   if (!board) return;
-  const view = state.fleetView === 'map' ? 'map' : 'list';
+  const view = ['map', 'maintenance'].includes(state.fleetView) ? state.fleetView : 'list';
   if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();
   $$('[data-fleet-view]').forEach((btn) => {
     const on = btn.dataset.fleetView === view;
@@ -10946,12 +10946,19 @@ function renderFleet() {
     btn.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   const setFleetViewState = () => {
-    board.classList.toggle('hidden', view === 'map');
+    board.classList.toggle('hidden', view !== 'list');
     mapViewEl?.classList.toggle('hidden', view !== 'map');
+    $('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance');
   };
   const airlines = fleetAirlines();
   const fleet = allFleetAircraft();
   const countEl = $('#fleet-count');
+
+  if (view === 'maintenance') {
+    if (countEl) countEl.textContent = `${fleet.length} aircraft`;
+    setFleetViewState();
+    return;
+  }
 
   if (!fleet.length) {
     if (countEl) countEl.textContent = '0 aircraft — register your first airframe to get started';
@@ -12948,7 +12955,8 @@ function bindEvents() {
 
   $$('[data-fleet-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.fleetView = btn.dataset.fleetView === 'map' ? 'map' : 'list';
+      const wanted = btn.dataset.fleetView;
+      state.fleetView = ['map', 'maintenance'].includes(wanted) ? wanted : 'list';
       renderFleet();
     });
   });
