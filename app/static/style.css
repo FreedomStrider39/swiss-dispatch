@@ -7895,51 +7895,52 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .maint-strip--expired:hover { border-color: var(--red-line); }
 .maint-strip--critical:hover, .maint-strip--warning:hover { border-color: var(--amber-line); }
 .maint-strip .fleet-row-content { gap: 8px; }
-/* Minimal strip: photo + registration/type + status chips + due line and
-   current location → maintenance station. Everything else lives in the drawer. */
+/* Minimal strip: photo + registration/type + status chips, then the check
+   block (check type → time left / status + due date / check location) and the
+   aircraft's current location. Everything else lives in the slide-in drawer. */
 .maint-strip-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 7px 16px;
+  gap: 8px 16px;
   min-width: 0;
   padding: 14px 20px;
 }
 .maint-strip-id { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.maint-strip .fleet-reg { font-size: 20px; }
+.maint-strip .fleet-model { font-size: 13px; }
 .maint-strip-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.maint-strip-chevron { font-size: 26px; line-height: 1; color: var(--muted-2); }
-.maint-strip-summary {
+.maint-strip .chip { font-size: 12px; padding: 4px 12px; }
+.maint-strip-chevron { font-size: 28px; line-height: 1; color: var(--muted-2); }
+.maint-strip-body {
   grid-column: 1 / -1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--ink);
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 10px 28px;
+  align-items: start;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
-.maint-strip-due { font-weight: 600; }
-.maint-strip-route {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 3px 16px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.maint-strip-now, .maint-strip-needs { display: inline-flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
+.maint-strip-check { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.maint-strip-check-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.maint-strip-checkname { font-size: 15px; font-weight: 800; letter-spacing: 0.01em; color: var(--ink); }
+.maint-strip-arrow { font-size: 15px; color: var(--muted-2); }
+.maint-strip-remaining { font-size: 15px; font-weight: 700; color: var(--ink); }
+.maint-strip-info { font-size: 13px; font-weight: 500; color: var(--muted); }
+.maint-strip-loc { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13px; color: var(--ink); }
+.maint-strip-now { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.maint-strip-now-value { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.35; }
 .maint-k {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.11em;
   text-transform: uppercase;
   color: var(--muted-2);
 }
-.maint-strip-needs .maint-k { color: var(--amber-ink); }
-.maint-arrow { color: var(--muted-2); }
 @media (max-width: 820px) {
   .maint-strip-main { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 12px 14px; }
   .maint-strip-chevron { display: none; }
+  .maint-strip-body { grid-template-columns: 1fr; gap: 8px; }
 }
 
 /* ---------- Maintenance detail drawer (slides in from the right) ---------- */

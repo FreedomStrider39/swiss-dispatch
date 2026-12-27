@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.48": {
+        "title": "A clearer maintenance strip",
+        "message": "The maintenance strip now reads like a proper line item — check type, time left, due info, check location and current location — in bigger, easier-to-read type.",
+        "highlights": [
+            {"kind": "improved", "text": "Check line shows: check type → time left, then status + due date, then where the check is carried out."},
+            {"kind": "improved", "text": "Current location sits in its own column; the 'Needs' wording is gone."},
+            {"kind": "improved", "text": "Larger lettering in the strip for better readability."},
+        ],
+    },
     "0.16.47": {
         "title": "Where and when to service",
         "message": "Maintenance strips now show where the aircraft is, where the check can be done, and when it is due — with remaining time in flight hours instead of percentages.",

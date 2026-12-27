@@ -11382,15 +11382,10 @@ function maintTopDue(entry) {
   return due[0];
 }
 
-function maintDueLine(entry) {
-  const due = (entry.checks || []).filter((c) => c.status !== 'ok');
-  if (!due.length) return '';
-  due.sort((a, b) => (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0));
-  const top = due[0];
-  const head = `${MAINT_TYPE_NAMES[top.check_type] || top.check_type} check ${MAINT_STATUS_WORDS[top.status] || ''}`;
-  const parts = [head, `${fmtRemaining(top)} left`, maintDueText(top)].filter(Boolean);
-  const more = due.length > 1 ? ` · +${due.length - 1} more` : '';
-  return esc(parts.join(' · ')) + esc(more);
+function maintDueInfo(top) {
+  const statusWord = { expired: 'Overdue', critical: 'Due now', warning: 'Check due' }[top.status] || '';
+  const due = maintDueText(top);
+  return [statusWord, due].filter(Boolean).join(' · ');
 }
 
 function maintStrip(entry, ac) {
@@ -11400,11 +11395,15 @@ function maintStrip(entry, ac) {
   const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
   const typeName = ac.type_name || ac.type_icao || entry.type_icao || '';
   const top = maintTopDue(entry);
+  const dueCount = (entry.checks || []).filter((c) => c.status !== 'ok').length;
   const nowLoc = locationSummary(activity.flights || []);
   const nowLabel = nowLoc?.title || '—';
-  const needsLabel = maintLocLabel(top?.locations)
+  const checkName = top ? (MAINT_TYPE_NAMES[top.check_type] || top.check_type) : '';
+  const remaining = top ? fmtRemaining(top) : '—';
+  const info = top ? maintDueInfo(top) : '';
+  const more = dueCount > 1 ? ` · +${dueCount - 1} more` : '';
+  const checkLoc = maintLocLabel(top?.locations)
     || (entry.maintenance_base ? (MAINT_LOC_LABELS[entry.maintenance_base] || entry.maintenance_base) : '—');
-  const dueLine = maintDueLine(entry);
   return `
     <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" role="button" aria-label="Open maintenance details for ${esc(reg)}">
       ${thumb}
@@ -11415,11 +11414,19 @@ function maintStrip(entry, ac) {
         </div>
         <div class="maint-strip-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
         <span class="maint-strip-chevron" aria-hidden="true">&#8250;</span>
-        <div class="maint-strip-summary">
-          <div class="maint-strip-due">${dueLine}</div>
-          <div class="maint-strip-route">
-            <span class="maint-strip-now"><span class="maint-k">Now</span> ${esc(nowLabel)}</span>
-            <span class="maint-strip-needs"><span class="maint-arrow" aria-hidden="true">→</span> <span class="maint-k">Needs</span> ${esc(needsLabel)}</span>
+        <div class="maint-strip-body">
+          <div class="maint-strip-check">
+            <div class="maint-strip-check-line">
+              <span class="maint-strip-checkname">${esc(checkName)} check</span>
+              <span class="maint-strip-arrow" aria-hidden="true">→</span>
+              <span class="maint-strip-remaining">${esc(remaining)} left</span>
+            </div>
+            <div class="maint-strip-info">${esc(info)}${esc(more)}</div>
+            <div class="maint-strip-loc"><span class="maint-k">Check location</span> <span>${esc(checkLoc)}</span></div>
+          </div>
+          <div class="maint-strip-now">
+            <span class="maint-k">Current location</span>
+            <span class="maint-strip-now-value">${esc(nowLabel)}</span>
           </div>
         </div>
       </div>
