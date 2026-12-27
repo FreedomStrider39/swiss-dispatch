@@ -11757,8 +11757,14 @@ async function renderMaintSwapPlan() {
       board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet (idle aircraft are excluded).</div>';
       return;
     }
-    board.innerHTML = groups.map((g) => {
-      const campaigns = (g.chains || []).map((chain, idx) => {
+    const nav = `<nav class="swap-groups-nav" aria-label="Maintenance airports">
+      ${groups.map((g) => `<button type="button" class="swap-nav-chip" data-swap-jump="${esc(g.base)}">${esc(g.base)} · ${esc(g.base_name || '')}<span>${esc(String(g.aircraft_count || 0))} aircraft</span></button>`).join('')}
+    </nav>`;
+    const sections = groups.map((g) => {
+      const chainsInGroup = g.chains || [];
+      const periods = chainsInGroup.length;
+      const checkNames = [...new Set(chainsInGroup.flat().map((r) => r.check_name))].join(' / ');
+      const campaigns = chainsInGroup.map((chain, idx) => {
         const order = chain.map((r) => r.reg).join(' → ');
         const names = [...new Set(chain.map((r) => r.check_name))].join(' / ');
         const durs = [...new Set(chain.map((r) => r.duration_days))].join(' / ');
@@ -11784,14 +11790,15 @@ async function renderMaintSwapPlan() {
           </div>`;
       }).join('');
       return `
-        <section class="swap-group">
+        <section class="swap-group" id="swap-group-${esc(g.base)}" aria-label="${esc(g.base)} maintenance">
           <header class="swap-group-head">
             <h4>${esc(g.base)} · ${esc(g.base_name || '')}</h4>
-            <span>${esc(String(g.aircraft_count || 0))} aircraft</span>
+            <span class="swap-group-meta">${esc(checkNames)} · ${esc(String(g.aircraft_count || 0))} aircraft · ${periods} maintenance period${periods === 1 ? '' : 's'}</span>
           </header>
-          ${campaigns}
+          <div class="swap-group-body">${campaigns}</div>
         </section>`;
     }).join('');
+    board.innerHTML = nav + sections;
   } catch (err) {
     board.innerHTML = `<div class="empty error">Failed to load swap plan: ${esc(String(err))}</div>`;
   }
@@ -13681,6 +13688,12 @@ function bindEvents() {
   $('#maint-swap-refresh')?.addEventListener('click', () => {
     MAINT_SWAP_CACHE = null;
     renderMaintSwapPlan();
+  });
+  $('#maint-swap-board')?.addEventListener('click', (ev) => {
+    const chip = ev.target.closest('[data-swap-jump]');
+    if (!chip) return;
+    const el = document.getElementById(`swap-group-${chip.dataset.swapJump}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
   $$('[data-fleet-view]').forEach((btn) => {
