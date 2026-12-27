@@ -241,9 +241,41 @@ footer a:hover { color: #fff; }
   .dl-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
-  .topbar { padding: 10px 16px; }
-  .topbar nav { gap: 4px 12px; font-size: 12px; }
-  .section { padding: 46px 18px 12px; }
-  .cards { grid-template-columns: 1fr; }
-  .dl-card { padding: 20px 18px 18px; }
+  /* single-line top bar */
+  .topbar { padding: 10px 14px; gap: 10px; }
+  .brand { gap: 8px; font-size: 16px; }
+  .brand-logo { height: 21px; }
+  .topbar nav { flex-wrap: nowrap; gap: 12px; font-size: 11.5px; }
+  .topbar nav a { white-space: nowrap; }
+
+  /* hero: taller vertical photo, stacked full-width downloads, logos in one row */
+  .hero-photo { aspect-ratio: 5 / 4; }
+  .hero-copy { padding: 28px 18px 38px; }
+  .hero h1 { font-size: clamp(30px, 9vw, 40px); margin: 0 0 14px; }
+  .lede { font-size: 15px; margin-bottom: 22px; }
+  .cta-row { flex-direction: column; align-items: stretch; align-self: stretch; gap: 10px; }
+  .cta-row .btn { justify-content: center; width: 100%; padding: 14px 18px; font-size: 14.5px; }
+  .hero-note { margin-top: 12px; font-size: 11.5px; }
+  .logo-lockup { gap: 6px; margin-top: 20px; }
+  .logo-chip { height: 29px; max-width: 104px; padding: 4px 9px; border-radius: 7px; }
+  .logo-chip img { max-width: 86px; }
+
+  /* sections & cards */
+  .section { padding: 40px 18px 10px; }
+  .section-head { margin-bottom: 18px; }
+  .section-head h2 { font-size: clamp(25px, 7.4vw, 32px); }
+  .cards { grid-template-columns: 1fr; gap: 10px; }
+  .card { padding: 15px 15px 14px; }
+  .card p { font-size: 13px; }
+  .dl-section { padding-bottom: 44px; }
+  .dl-grid { gap: 12px; }
+  .dl-card { padding: 20px 18px 18px; gap: 7px; }
+  .dl-card h3 { font-size: 22px; }
+  .dl-card .btn { width: 100%; justify-content: center; }
+
+  /* footer */
+  footer { padding: 26px 18px 30px; }
+  .foot-top { flex-direction: column; align-items: flex-start; gap: 12px; }
+  footer .logo-chip { height: 27px; }
+  footer .links { gap: 8px 16px; }
 }

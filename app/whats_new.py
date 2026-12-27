@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.71": {
+        "title": "Homepage on phones",
+        "message": "The homepage now adapts cleanly to phone screens: compact single-line header, taller hero photo, stacked full-width download buttons and airline logos in one row.",
+        "highlights": [
+            {"kind": "improved", "text": "Phone layout: single-line top bar, 5:4 hero photo, full-width Download Windows / phone buttons, SWISS / Edelweiss / Helvetic chips on one row, tighter cards and footer."},
+        ],
+    },
     "0.16.70": {
         "title": "Homepage cleanup",
         "message": "The closing photo at the bottom of the homepage was removed; the page ends with the download cards and footer.",

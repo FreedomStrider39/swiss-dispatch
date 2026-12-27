@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1659" in html
+    assert "/static/style.css?v=1660" in html
     assert "var(--red)" not in seg
 
 
@@ -1663,6 +1663,11 @@ def test_github_pages_homepage_compact_and_clean():
     # Features described once (8 cards); no long old install/steps sections.
     assert html.count('class="card"') == 8
     assert "photo-band" not in html
+    # Phone layout tweaks: one-line top bar, taller hero crop, stacked full-width buttons, one-row logos.
+    mobile = css[css.index("@media (max-width: 600px)"):]
+    assert "flex-wrap: nowrap" in mobile and "aspect-ratio: 5 / 4" in mobile
+    assert ".cta-row { flex-direction: column" in mobile and "justify-content: center; width: 100%" in mobile
+    assert "footer .links" in mobile
     # No closing photo band after the download section.
     assert "closing-photo" not in html and "mountains.png" not in html
     assert not Path("docs/assets/mountains.png").exists()
