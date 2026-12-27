@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1627" in html
+    assert "/static/style.css?v=1628" in html
     assert "var(--red)" not in seg
 
 
@@ -1072,9 +1072,10 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     py = Path("app/services/metar.py").read_text(encoding="utf-8")
     mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
 
-    # Fleet / airframe photos are shown whole (never cropped) inside their strips.
+    # Fleet strip photos fill the whole slot height (cover, edge to edge); airframe
+    # profile photos are shown whole (contain, never cropped).
     fleet_thumb = css.split(".fleet-row > .fleet-thumb img {")[1].split("}")[0]
-    assert "object-fit: contain" in fleet_thumb and "object-fit: cover" not in fleet_thumb
+    assert "object-fit: cover" in fleet_thumb and "object-fit: contain" not in fleet_thumb
     airframe_photo = css.split(".airframe-photo img {")[1].split("}")[0]
     assert "object-fit: contain" in airframe_photo
 
