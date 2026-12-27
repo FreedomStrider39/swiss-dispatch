@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1650" in html
+    assert "/static/style.css?v=1651" in html
     assert "var(--red)" not in seg
 
 
@@ -1570,6 +1570,11 @@ def test_fleet_maintenance_tab_planning_ui():
     assert "const label = sb ? `${sb} - ${name}` : name;" in js
     assert 'function maintCheckDueMs(c)' in js and 'function maintEarliestDueMs(entry)' in js
     assert 'orderedChecks' in js
+    # Flight hours are spelled out (no "FH" abbreviation in user-facing maintenance text).
+    assert 'toFixed(1)} flight hours`' in js
+    assert ')} flight hours`' in js
+    assert 'flight hours · ${c.landings_since' in js
+    assert '} FH`' not in js and ' FH · ' not in js
     # Wording: maintenance period, not "campaign"; crew deadhead home.
     assert 'Maintenance period ${idx + 1}' in js
     assert 'Campaign ${' not in js and 'campaign complete' not in js

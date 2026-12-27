@@ -11234,7 +11234,7 @@ function checkStatusChip(status) {
 
 function fmtRemaining(c) {
   if (c.remaining_fh !== null && c.remaining_fh !== undefined) {
-    return `${Math.max(0, Number(c.remaining_fh)).toFixed(1)} FH`;
+    return `${Math.max(0, Number(c.remaining_fh)).toFixed(1)} flight hours`;
   }
   if (c.remaining_seconds !== null && c.remaining_seconds !== undefined) {
     const diffH = Math.max(0, Number(c.remaining_seconds) / 3600);
@@ -11268,7 +11268,7 @@ function maintLocLabel(locations) {
 
 function maintDueText(c) {
   if (c.due_fh !== null && c.due_fh !== undefined) {
-    return `Due at ${Math.max(0, Math.round(Number(c.due_fh)))} FH`;
+    return `Due at ${Math.max(0, Math.round(Number(c.due_fh)))} flight hours`;
   }
   if (c.due_utc) return `Due ${shortDateTime(c.due_utc)}`;
   return '';
@@ -11366,7 +11366,7 @@ function maintCheckCard(c, acReg) {
   } else {
     note = 'Line check at a served station — normal scheduled flight.';
   }
-  const since = `${c.fh_since != null ? c.fh_since : 0} FH · ${c.landings_since != null ? c.landings_since : 0} landings since last check`;
+  const since = `${c.fh_since != null ? c.fh_since : 0} flight hours · ${c.landings_since != null ? c.landings_since : 0} landings since last check`;
   const last = c.last_done_utc ? shortDateTime(c.last_done_utc) : 'Never';
   const btn = canComplete
     ? `<button type="button" class="btn small ${blocked ? 'primary' : 'ghost'}" data-maint-complete="${esc(acReg)}|${esc(c.check_type)}">${c.status === 'warning' ? 'Complete check' : 'Service now'}</button>`

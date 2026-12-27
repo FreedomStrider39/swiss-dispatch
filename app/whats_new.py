@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.62": {
+        "title": "Flight hours spelled out",
+        "message": "Maintenance figures now say 'flight hours' instead of the FH abbreviation.",
+        "highlights": [
+            {"kind": "improved", "text": "'FH' is replaced by 'flight hours' on maintenance strips, check cards and due points."},
+        ],
+    },
     "0.16.61": {
         "title": "Schedule keeps up, ordered by soonest, SimBrief IDs",
         "message": "Idle aircraft that start flying get a fresh maintenance schedule, checks and strips are ordered soonest-first, and the pilot dropdown shows 'SimBrief ID - Name'.",
