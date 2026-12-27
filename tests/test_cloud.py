@@ -26,9 +26,29 @@ class FakeSupabase:
         self.auth_calls = []
         self.rest_calls = []
         self.metadata = {"display_name": "Etienne"}
+        self.avatars = {}
 
     def request(self, method, url, *, headers, json=None, params=None):
         self.auth_calls.append((method, url, json))
+        if "/avatars/" in url:
+            path = url.split("/avatars/", 1)[1]
+            if path == "me":
+                if method == "PUT":
+                    photo = str((json or {}).get("photo") or "")
+                    if photo:
+                        self.avatars[USER_ID] = photo
+                    else:
+                        self.avatars.pop(USER_ID, None)
+                    return FakeResponse({"ok": True, "user_id": USER_ID})
+                if method == "DELETE":
+                    self.avatars.pop(USER_ID, None)
+                    return FakeResponse({}, 204)
+            if method == "GET":
+                uid = path.strip("/")
+                if self.avatars.get(uid):
+                    return FakeResponse({"user_id": uid, "photo": self.avatars[uid]})
+                return FakeResponse({"error": "not found"}, 404)
+            raise AssertionError(f"Unexpected avatar call: {method} {url}")
         if url.endswith("/auth/v1/admin/users"):
             self.metadata = dict(json.get("user_metadata") or {})
             return FakeResponse({
@@ -353,3 +373,59 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         assert upgraded.status_code == 200, upgraded.text
         assert fake.metadata["photo"] == photo
     # Session cleanup is handled by conftest; fake state is in-memory only.
+
+
+def test_profile_photo_stored_on_edge_relay_not_supabase_metadata(monkeypatch):
+    from app import config
+    from app.services import cloud as cloud_service
+
+    fake = FakeSupabase()
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://swiss-dispatch-relay.swissdispatch.workers.dev")
+    monkeypatch.setattr(config, "SUPABASE_ANON_KEY", "anon-key")
+    monkeypatch.setattr(config, "SUPABASE_SERVICE_ROLE_KEY", "service-key")
+    monkeypatch.setattr(cloud_service, "_request", fake.request)
+    monkeypatch.setattr(cloud_service, "rest", fake.rest)
+    photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+    with TestClient(app) as client:
+        up = client.post("/api/auth/signup", json={
+            "email": "pilot@test.ch", "password": "secret1",
+            "full_name": "Etienne Muster", "date_of_birth": "1990-05-12",
+        })
+        assert up.status_code == 200, up.text
+        patched = client.patch("/api/auth/profile", json={"photo": photo})
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["profile"]["photo"] == photo
+        # Stored in the edge avatar store; zero photo bytes in Supabase metadata.
+        assert fake.avatars.get(USER_ID) == photo
+        assert not fake.metadata.get("photo")
+
+        # Fresh device sign-in restores the photo from the edge store.
+        with session() as conn:
+            conn.execute("DELETE FROM settings WHERE key = 'profile_photo'")
+            conn.commit()
+        client.post("/api/auth/logout")
+        login = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "secret1"})
+        assert login.status_code == 200, login.text
+        assert login.json()["user"]["photo"] == photo
+
+        # Legacy photo still in Supabase metadata is migrated once to the edge store and
+        # removed from the account metadata.
+        fake.avatars.clear()
+        fake.metadata["photo"] = photo
+        with session() as conn:
+            conn.execute("DELETE FROM settings WHERE key = 'profile_photo'")
+            conn.commit()
+        client.post("/api/auth/logout")
+        migrated = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "secret1"})
+        assert migrated.status_code == 200, migrated.text
+        assert migrated.json()["user"]["photo"] == photo
+        assert fake.avatars.get(USER_ID) == photo
+        assert fake.metadata.get("photo") == ""
+
+        # Removing the photo clears the edge copy and keeps Supabase metadata empty.
+        removed = client.patch("/api/auth/profile", json={"photo": ""})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["profile"]["photo"] == ""
+        assert USER_ID not in fake.avatars
+        assert fake.metadata.get("photo") == ""

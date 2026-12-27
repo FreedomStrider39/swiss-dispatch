@@ -7,9 +7,11 @@ let schemaReady = false;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "*",
-  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "Access-Control-Expose-Headers": "Content-Range",
 };
+const MAX_PHOTO_CHARS = 450000;
+const PHOTO_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/;
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -35,7 +37,76 @@ async function ensureSchema(env) {
       "flight_id TEXT, kind TEXT NOT NULL, detail TEXT, at_utc TEXT NOT NULL)"
   ).run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_fe_kind ON flight_events (kind)").run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS profile_photos (" +
+      "user_id TEXT PRIMARY KEY, photo TEXT NOT NULL, updated_at TEXT NOT NULL)"
+  ).run();
   schemaReady = true;
+}
+
+// Pilot profile pictures live here in D1 (not in Supabase): GET is public by user UUID,
+// PUT/DELETE /avatars/me require the pilot's Supabase access token (verified against Auth).
+async function handleAvatars(request, env, url) {
+  await ensureSchema(env);
+  const method = request.method.toUpperCase();
+  const path = url.pathname.replace(/^\/avatars\/?/, "");
+  if (method === "GET") {
+    const userId = decodeURIComponent(path).replace(/\/+$/, "");
+    if (!userId) return json({ error: "user id required" }, 400);
+    const row = await env.DB.prepare(
+      "SELECT user_id, photo, updated_at FROM profile_photos WHERE user_id = ?"
+    ).bind(userId).first();
+    if (!row || !row.photo) return json({ error: "not found" }, 404);
+    return new Response(JSON.stringify({ user_id: row.user_id, photo: row.photo, updated_at: row.updated_at }), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=60", ...CORS },
+    });
+  }
+  if (method !== "PUT" && method !== "DELETE") return json({ error: "Method not allowed" }, 405);
+  if (path.replace(/\/+$/, "") !== "me") return json({ error: "Use /avatars/me" }, 400);
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.toLowerCase().startsWith("bearer ")) return json({ error: "Unauthorized" }, 401);
+  const verifyHeaders = new Headers();
+  verifyHeaders.set("Authorization", auth);
+  const apikey = request.headers.get("apikey");
+  if (apikey) verifyHeaders.set("apikey", apikey);
+  verifyHeaders.set("Accept", "application/json");
+  const verified = await fetch(new URL("/auth/v1/user", SUPABASE_ORIGIN).toString(), {
+    method: "GET",
+    headers: verifyHeaders,
+  });
+  if (verified.status >= 400) return json({ error: "Unauthorized" }, 401);
+  let user = null;
+  try {
+    user = await verified.json();
+  } catch (err) {
+    user = null;
+  }
+  const userId = user && user.id ? String(user.id) : "";
+  if (!userId) return json({ error: "Unauthorized" }, 401);
+  const now = new Date().toISOString();
+  if (method === "DELETE") {
+    await env.DB.prepare("DELETE FROM profile_photos WHERE user_id = ?").bind(userId).run();
+    return new Response(null, { status: 204, headers: CORS });
+  }
+  let body = null;
+  try {
+    body = await request.json();
+  } catch (err) {
+    body = null;
+  }
+  const photo = body && typeof body.photo === "string" ? body.photo.trim() : "";
+  if (!photo) {
+    await env.DB.prepare("DELETE FROM profile_photos WHERE user_id = ?").bind(userId).run();
+    return new Response(null, { status: 204, headers: CORS });
+  }
+  if (photo.length > MAX_PHOTO_CHARS) return json({ error: "Photo is too large" }, 413);
+  if (!PHOTO_RE.test(photo)) return json({ error: "Photo must be a JPG, PNG or WebP image" }, 400);
+  await env.DB.prepare(
+    "INSERT INTO profile_photos (user_id, photo, updated_at) VALUES (?, ?, ?) " +
+      "ON CONFLICT(user_id) DO UPDATE SET photo = excluded.photo, updated_at = excluded.updated_at"
+  ).bind(userId, photo, now).run();
+  return json({ ok: true, user_id: userId, updated_at: now }, 200);
 }
 
 function parseFilters(url) {
@@ -164,6 +235,13 @@ export default {
     if (url.pathname === "/rest/v1/flight_events") {
       try {
         return await handleEvents(request, env, url);
+      } catch (err) {
+        return json({ error: String(err && err.message ? err.message : err) }, 500);
+      }
+    }
+    if (url.pathname === "/avatars" || url.pathname.startsWith("/avatars/")) {
+      try {
+        return await handleAvatars(request, env, url);
       } catch (err) {
         return json({ error: String(err && err.message ? err.message : err) }, 500);
       }

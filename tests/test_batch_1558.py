@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1624" in html
+    assert "/static/style.css?v=1625" in html
     assert "var(--red)" not in seg
 
 
@@ -1435,6 +1435,12 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert 'if (url.pathname === "/rest/v1/flight_events")' in worker_js
     assert "CREATE TABLE IF NOT EXISTS flight_events" in worker_js
     assert "SUPABASE_ORIGIN = \"https://pzvdjaaayjvnwkmodrhf.supabase.co\"" in worker_js
+    # Profile photos live in D1 on the Worker (/avatars), not in Supabase metadata.
+    assert "CREATE TABLE IF NOT EXISTS profile_photos" in worker_js
+    assert 'url.pathname === "/avatars" || url.pathname.startsWith("/avatars/")' in worker_js
+    assert "async function handleAvatars(request, env, url)" in worker_js
+    cloud_py_worker = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    assert "def _edge_avatar_get(" in cloud_py_worker and "def _edge_avatar_put(" in cloud_py_worker
 
 
 def test_v0168_desktop_memory_tuning():

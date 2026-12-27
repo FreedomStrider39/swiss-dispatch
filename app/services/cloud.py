@@ -212,6 +212,54 @@ def _push_user_metadata(conn: sqlite3.Connection, uid: str, meta: dict) -> None:
         raise CloudError(f"Supabase profile update failed: {_error_detail(response)}", 400)
 
 
+def _edge_base() -> str:
+    """Cloudflare Worker relay base URL when the app is routed through the edge."""
+    base = str(getattr(config, "SUPABASE_URL", "") or "").rstrip("/")
+    return base if "workers.dev" in base else ""
+
+
+def _edge_avatar_get(conn: sqlite3.Connection, uid: str) -> str:
+    """Fetch a pilot's profile photo from the D1 edge store ('' when none)."""
+    base = _edge_base()
+    if not base or not uid:
+        return ""
+    token = _ensure_token(conn)
+    response = _request("GET", f"{base}/avatars/{uid}", headers=_anon_headers(token))
+    if response.status_code == 404:
+        return ""
+    if response.status_code >= 400:
+        raise CloudError(f"Avatar fetch failed: {_error_detail(response)}", 502)
+    try:
+        data = response.json()
+    except ValueError:
+        return ""
+    return _safe_meta_photo(data.get("photo") if isinstance(data, dict) else "")
+
+
+def _edge_avatar_put(conn: sqlite3.Connection, photo: str) -> bool:
+    base = _edge_base()
+    if not base:
+        return False
+    token = _ensure_token(conn)
+    response = _request(
+        "PUT", f"{base}/avatars/me", headers=_anon_headers(token), json={"photo": photo or ""}
+    )
+    if response.status_code >= 400:
+        raise CloudError(f"Avatar upload failed: {_error_detail(response)}", 502)
+    return True
+
+
+def _edge_avatar_delete(conn: sqlite3.Connection) -> bool:
+    base = _edge_base()
+    if not base:
+        return False
+    token = _ensure_token(conn)
+    response = _request("DELETE", f"{base}/avatars/me", headers=_anon_headers(token))
+    if response.status_code >= 400:
+        raise CloudError(f"Avatar removal failed: {_error_detail(response)}", 502)
+    return True
+
+
 def _error_detail(response: httpx.Response) -> str:
     try:
         data = response.json()
@@ -331,19 +379,53 @@ def _save_session(conn: sqlite3.Connection, data: dict, display_name_hint: str |
     # token refresh) restores it; a photo removed elsewhere clears it locally.
     raw_meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
     local_photo = _get(conn, PROFILE_PHOTO_KEY)
-    if meta["photo"]:
+    uid = _clean(user.get("id"))
+    edge_photo = ""
+    if _edge_base() and uid:
+        try:
+            edge_photo = _edge_avatar_get(conn, uid)
+        except CloudError:
+            edge_photo = ""
+    if edge_photo:
+        # Profile photos live in the Cloudflare D1 edge store (zero Supabase bytes).
+        set_setting(conn, PROFILE_PHOTO_KEY, edge_photo)
+        if meta["photo"]:
+            # Legacy photo still in Supabase metadata: remove it now that the edge copy
+            # is authoritative.
+            try:
+                _push_user_metadata(conn, uid, {**meta, "photo": ""})
+            except CloudError:
+                pass
+    elif meta["photo"]:
+        # Legacy photo only in Supabase account metadata: move it to the edge store once.
+        moved = False
+        if _edge_base() and uid:
+            try:
+                moved = _edge_avatar_put(conn, meta["photo"])
+            except CloudError:
+                moved = False
         set_setting(conn, PROFILE_PHOTO_KEY, meta["photo"])
+        if moved:
+            try:
+                _push_user_metadata(conn, uid, {**meta, "photo": ""})
+            except CloudError:
+                pass
     elif switching or "photo" in raw_meta:
         set_setting(conn, PROFILE_PHOTO_KEY, "")
     elif local_photo and (meta.get("display_name") or meta.get("full_name")):
-        # First upgrade after photo sync was added: upload the photo already set on this
-        # device to the account metadata once, so other devices/friends receive it.
-        try:
-            _push_user_metadata(
-                conn, _clean(user.get("id")), {**meta, "photo": local_photo}
-            )
-        except CloudError:
-            pass
+        # Photo already on this device from before sync existed: upload it once to the
+        # edge store (fallback: account metadata when no edge relay is configured).
+        uploaded = False
+        if _edge_base():
+            try:
+                uploaded = _edge_avatar_put(conn, local_photo)
+            except CloudError:
+                uploaded = False
+        if not uploaded:
+            try:
+                _push_user_metadata(conn, uid, {**meta, "photo": local_photo})
+            except CloudError:
+                pass
     return user
 
 
@@ -582,7 +664,18 @@ def update_profile(
         if sim is not None:
             meta["simbrief_user"] = sim
         if photo is not None:
-            meta["photo"] = photo_clean or ""
+            # Store the photo in the Cloudflare D1 edge store (no photo bytes in Supabase
+            # metadata); fall back to account metadata only when the edge is unavailable.
+            edge_ok = False
+            if _edge_base():
+                try:
+                    edge_ok = (
+                        _edge_avatar_put(conn, photo_clean)
+                        if photo_clean else _edge_avatar_delete(conn)
+                    )
+                except CloudError:
+                    edge_ok = False
+            meta["photo"] = "" if edge_ok else (photo_clean or "")
         if new_display or dob is not None or sim is not None or full_name is not None or photo is not None:
             _push_user_metadata(conn, user["id"], meta)
         if new_display:
