@@ -9,19 +9,26 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.53": {
+        "title": "Swap plan wording",
+        "message": "Each group of back-to-back checks in the Swap plan is now called a maintenance period.",
+        "highlights": [
+            {"kind": "improved", "text": "\"Campaign\" is replaced by \"Maintenance period\" in the Swap plan tab and the maintenance drawer."},
+        ],
+    },
     "0.16.52": {
         "title": "Swap plan that reads like a story",
-        "message": "The Swap plan is now a plain-English, dated timeline for each campaign — easier to follow at a glance.",
+        "message": "The Swap plan is now a plain-English, dated timeline for each maintenance period — easier to follow at a glance.",
         "highlights": [
-            {"kind": "improved", "text": "Swap plan tab: every campaign is a chronological timeline — what happens on each date, how early the aircraft goes in, hangar time and what the crew do."},
+            {"kind": "improved", "text": "Swap plan tab: every maintenance period is a chronological timeline — what happens on each date, how early the aircraft goes in, hangar time and what the crew do."},
             {"kind": "improved", "text": "Maintenance drawer Swap plan block spells out 'the day X comes out of the hangar', early days and the crew's flight home."},
         ],
     },
     "0.16.51": {
         "title": "Swap plan: clearer, with its own tab",
-        "message": "The swap plan now has its own tab with a clear per-campaign table, and each aircraft's slide-in maintenance drawer shows its own swap-plan block.",
+        "message": "The swap plan now has its own tab with a clear table per maintenance period, and each aircraft's slide-in maintenance drawer shows its own swap-plan block.",
         "highlights": [
-            {"kind": "new", "text": "Fleet → Swap plan tab: campaigns per maintenance base shown as a table — aircraft, check, due, goes in, comes out, crew."},
+            {"kind": "new", "text": "Fleet → Swap plan tab: maintenance periods per maintenance base shown as a table — aircraft, check, due, goes in, comes out, crew."},
             {"kind": "new", "text": "Every maintenance drawer now has a Swap plan section for that aircraft: due, goes in, comes out, hangar days and who the crew fly home."},
             {"kind": "improved", "text": "The Maintenance tab is back to only the due aircraft list; swap planning lives in its own tab."},
         ],

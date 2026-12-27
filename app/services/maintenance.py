@@ -673,7 +673,7 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
     * if the dates are too far apart, there is no swap and the crew travel
       home as passengers.
 
-    Output: groups per base, each with a list of chains (campaigns).  Each
+    Output: groups per base, each with a list of chains (maintenance periods).  Each
     row has the due date, go-in/out dates, hangar duration, early days and
     the swap links (``brings_home`` / ``flies_home_with``).
     """

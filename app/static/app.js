@@ -11680,7 +11680,7 @@ function maintSwapSectionInner(reg) {
   if (!MAINT_SWAP_CACHE) return '<p class="muted small">Loading swap plan…</p>';
   const found = maintSwapRowFor(reg);
   if (!found) {
-    return '<p class="muted small">Not in a C/D swap campaign — no C/D check with an estimable due date.</p>';
+    return '<p class="muted small">Not part of a C/D maintenance period — no C/D check with an estimable due date.</p>';
   }
   const { row, group, chain } = found;
   const flags = [];
@@ -11695,7 +11695,7 @@ function maintSwapSectionInner(reg) {
         <span>${flags.join(' ')}</span>
       </div>
       <dl class="mcheck-facts">
-        <div><dt>Due</dt><dd>${esc(fmtSwapDate(row.due_date))} <span class="muted">· Campaign ${camp}</span></dd></div>
+        <div><dt>Due</dt><dd>${esc(fmtSwapDate(row.due_date))} <span class="muted">· Maintenance period ${camp}</span></dd></div>
         <div><dt>Goes in</dt><dd>${goesIn}</dd></div>
         <div><dt>Comes out</dt><dd>${esc(fmtSwapDate(row.out_date))} <span class="muted">· ${swapDays(row.duration_days)} in the hangar</span></dd></div>
         <div><dt>Crew</dt><dd>${esc(swapCrewLine(row))}</dd></div>
@@ -11712,7 +11712,7 @@ async function refreshMaintDrawerSwap() {
   if (el) el.innerHTML = maintSwapSectionInner(reg);
 }
 
-// Build the plain-English, chronological story of one swap campaign.
+// Build the plain-English, chronological story of one maintenance period.
 function swapCampaignEvents(chain, group) {
   const baseName = group.base_name || group.base || 'the base';
   const events = [];
@@ -11739,7 +11739,7 @@ function swapCampaignEvents(chain, group) {
   const last = chain[chain.length - 1];
   events.push({
     date: last.out_date,
-    head: `${last.reg} comes out of the hangar — campaign complete.`,
+    head: `${last.reg} comes out of the hangar — maintenance period complete.`,
     lines: [],
     crew: '',
     kind: 'out',
@@ -11777,10 +11777,10 @@ async function renderMaintSwapPlan() {
         return `
           <div class="swap-campaign">
             <div class="swap-campaign-head">
-              <span class="swap-campaign-title">Campaign ${idx + 1}</span>
+              <span class="swap-campaign-title">Maintenance period ${idx + 1}</span>
               <span class="swap-campaign-meta">${esc(camMeta)}</span>
             </div>
-            <ol class="swap-timeline" aria-label="Swap campaign ${idx + 1} timeline">${evHtml}</ol>
+            <ol class="swap-timeline" aria-label="Maintenance period ${idx + 1} timeline">${evHtml}</ol>
           </div>`;
       }).join('');
       return `
