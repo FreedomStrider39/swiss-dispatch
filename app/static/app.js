@@ -11350,48 +11350,119 @@ function shortDateTime(isoStr) {
   } catch { return String(isoStr); }
 }
 
-// A maintenance strip mirrors the Fleet list strip: 300px photo slot + content,
-// with the four check rows underneath.
+// Minimal maintenance strip: 300px photo slot + only the essentials
+// (registration, type, status, which check is due and time left).
+// Full details live in the slide-in drawer opened when the strip is clicked.
+function maintDueSummary(entry) {
+  const due = (entry.checks || []).filter((c) => c.status !== 'ok');
+  if (!due.length) return '';
+  due.sort((a, b) => (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0));
+  const top = due[0];
+  const names = { weekly: 'Weekly', a: 'A', c: 'C', d: 'D' };
+  const words = { expired: 'overdue', critical: 'due now', warning: 'check due' };
+  const more = due.length > 1 ? ` · +${due.length - 1} more` : '';
+  return `${esc(names[top.check_type] || top.check_type)} check ${esc(words[top.status] || '')} · ${esc(fmtRemaining(top))} left${esc(more)}`;
+}
+
 function maintStrip(entry, ac) {
   const reg = entry.reg;
   const activity = maintAircraftActivity(reg);
   const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';
   const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
-  const next = maintNextFlight(activity);
-  const base = entry.maintenance_base || '';
-  const baseName = MAINT_BASE_NAMES[base] || (base ? 'Maintenance base' : 'No C/D base');
   const typeName = ac.type_name || ac.type_icao || entry.type_icao || '';
-  const typeCode = ac.type_icao || entry.type_icao || '';
-  const checksHtml = (entry.checks || []).map((c) => maintCheckRow(c, reg)).join('');
   return `
-    <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" aria-label="Open airframe profile for ${esc(reg)}">
+    <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" role="button" aria-label="Open maintenance details for ${esc(reg)}">
       ${thumb}
-      <div class="fleet-row-content">
-        <div class="fleet-row-top">
-          <div class="fleet-row-id-text">
-            <span class="fleet-reg mono">${esc(reg)}</span>
-            <span class="fleet-model">${esc(typeName)}</span>
-            <span class="fleet-code mono">${esc(typeCode)}${ac.msn ? ` · MSN ${esc(ac.msn)}` : ''}</span>
-          </div>
-          <div class="fleet-row-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
-          <div class="fleet-row-loc">
-            <span class="label">C/D base</span>
-            <strong>${esc(base || '—')}</strong>
-            <small>${esc(baseName)}</small>
-          </div>
-          <div class="fleet-row-next">
-            <span class="label">Next flight</span>
-            <strong class="mono">${next.main}</strong>
-            <small>${next.sub}</small>
-          </div>
-          <div class="fleet-row-actions">
-            <button type="button" class="btn tiny ghost" data-fleet-profile="${esc(reg)}" title="Open profile for ${esc(reg)}">Profile</button>
-            <button type="button" class="btn tiny ghost" data-fleet-schedule="${esc(reg)}" title="Open aircraft schedule for ${esc(reg)}">Schedule</button>
-          </div>
+      <div class="maint-strip-main">
+        <div class="maint-strip-id">
+          <span class="fleet-reg mono">${esc(reg)}</span>
+          <span class="fleet-model">${esc(typeName)}</span>
         </div>
-        <div class="maint-checks">${checksHtml}</div>
+        <div class="maint-strip-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
+        <div class="maint-strip-summary">${maintDueSummary(entry)}</div>
+        <span class="maint-strip-chevron" aria-hidden="true">&#8250;</span>
       </div>
     </article>`;
+}
+
+/* ---------- Maintenance detail drawer (slides in when a strip is clicked) ---------- */
+
+let MAINT_ITEMS_BY_REG = new Map();
+let MAINT_DRAWER_REG = null;
+
+function renderMaintDrawer(item) {
+  const body = $('#maint-drawer-body');
+  const title = $('#maint-drawer-title');
+  const sub = $('#maint-drawer-sub');
+  if (!body || !item) return;
+  const ac = item.ac || {};
+  const reg = item.reg;
+  const activity = item.activity || maintAircraftActivity(reg);
+  const base = item.maintenance_base || '';
+  const baseName = MAINT_BASE_NAMES[base] || (base ? 'Maintenance base' : 'No C/D base');
+  const typeName = ac.type_name || ac.type_icao || item.type_icao || '';
+  const typeCode = ac.type_icao || item.type_icao || '';
+  const next = maintNextFlight(activity);
+  const photo = ac.photo_url || ac.photo_thumb_url || '';
+  if (title) title.textContent = `${reg} · ${typeName}`;
+  if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
+  const checksHtml = (item.checks || []).map((c) => maintCheckRow(c, reg)).join('');
+  body.innerHTML = `
+    ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
+    <div class="maint-drawer-status">${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
+    <dl class="maint-drawer-meta">
+      <div><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
+      <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
+    </dl>
+    <div class="maint-drawer-section-title">Checks</div>
+    <div class="maint-drawer-checks">${checksHtml}</div>
+    <div class="maint-drawer-actions">
+      <button type="button" class="btn tiny ghost" data-fleet-profile="${esc(reg)}">Open profile</button>
+      <button type="button" class="btn tiny ghost" data-fleet-schedule="${esc(reg)}">Schedule</button>
+    </div>`;
+}
+
+function openMaintDrawer(reg) {
+  const item = MAINT_ITEMS_BY_REG.get(String(reg || '').toUpperCase());
+  const drawer = $('#maint-drawer');
+  const backdrop = $('#maint-drawer-backdrop');
+  if (!item || !drawer) return;
+  MAINT_DRAWER_REG = item.reg;
+  renderMaintDrawer(item);
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop?.classList.remove('hidden');
+}
+
+function closeMaintDrawer() {
+  const drawer = $('#maint-drawer');
+  const backdrop = $('#maint-drawer-backdrop');
+  if (!drawer) return;
+  drawer.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop?.classList.add('hidden');
+  MAINT_DRAWER_REG = null;
+}
+
+async function maintCompleteCheck(btn) {
+  const [reg, checkType] = String(btn.dataset.maintComplete || '').split('|');
+  if (!reg || !checkType) return;
+  btn.disabled = true;
+  btn.textContent = 'Working…';
+  try {
+    await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
+    MAINTENANCE_CACHE = null;
+    await renderMaintenance();
+    if (MAINT_DRAWER_REG === reg) {
+      const updated = MAINT_ITEMS_BY_REG.get(reg);
+      if (updated) renderMaintDrawer(updated);
+      else closeMaintDrawer(); // check reset — aircraft no longer due
+    }
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = 'Retry';
+    clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
+  }
 }
 
 async function renderMaintenance() {
@@ -11412,6 +11483,7 @@ async function renderMaintenance() {
       activity: maintAircraftActivity(a.reg),
     })).filter((x) => x.worst !== 'ok' && x.activity.active);
     items.sort((a, b) => (MAINT_STATUS_ORDER[b.worst] || 0) - (MAINT_STATUS_ORDER[a.worst] || 0));
+    MAINT_ITEMS_BY_REG = new Map(items.map((x) => [x.reg, x]));
 
     const expiredCount = items.filter((x) => x.worst === 'expired').length;
     const criticalCount = items.filter((x) => x.worst === 'critical').length;
@@ -11425,6 +11497,11 @@ async function renderMaintenance() {
       sub.innerHTML = items.length
         ? `Checks due soon · ${parts.join(' · ')} · idle aircraft hidden.`
         : 'No checks due soon · idle aircraft hidden.';
+    }
+    if (MAINT_DRAWER_REG) {
+      const cur = MAINT_ITEMS_BY_REG.get(MAINT_DRAWER_REG);
+      if (cur) renderMaintDrawer(cur);
+      else closeMaintDrawer();
     }
     if (!items.length) {
       board.innerHTML = '<div class="empty">No active aircraft have an upcoming check due soon. Everything is current.</div>';
@@ -13264,8 +13341,22 @@ function bindEvents() {
     openAirframeProfile(row.dataset.fleetReg);
   });
 
-  /* ---------- Maintenance tab: complete-check actions ---------- */
-  $('#maint-board')?.addEventListener('click', async (ev) => {
+  /* ---------- Maintenance tab: strips open the detail drawer ---------- */
+  $('#maint-board')?.addEventListener('click', (ev) => {
+    const row = ev.target.closest('.maint-strip');
+    if (!row) return;
+    openMaintDrawer(row.dataset.maintReg);
+  });
+  $('#maint-board')?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const row = ev.target.closest('.maint-strip');
+    if (!row) return;
+    ev.preventDefault();
+    openMaintDrawer(row.dataset.maintReg);
+  });
+  $('#maint-drawer-close')?.addEventListener('click', closeMaintDrawer);
+  $('#maint-drawer-backdrop')?.addEventListener('click', closeMaintDrawer);
+  $('#maint-drawer')?.addEventListener('click', (ev) => {
     const schedule = ev.target.closest('[data-fleet-schedule]');
     if (schedule) {
       openAircraftSchedule(schedule.dataset.fleetSchedule);
@@ -13277,32 +13368,12 @@ function bindEvents() {
       return;
     }
     const btn = ev.target.closest('[data-maint-complete]');
-    if (btn) {
-      const [reg, checkType] = String(btn.dataset.maintComplete || '').split('|');
-      if (!reg || !checkType) return;
-      btn.disabled = true;
-      btn.textContent = 'Working…';
-      try {
-        await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
-        MAINTENANCE_CACHE = null;
-        renderMaintenance();
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = 'Retry';
-        clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
-      }
-      return;
-    }
-    const row = ev.target.closest('.maint-strip');
-    if (row && !ev.target.closest('button')) openAirframeProfile(row.dataset.maintReg);
+    if (btn) maintCompleteCheck(btn);
   });
-  $('#maint-board')?.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' && ev.key !== ' ') return;
-    if (ev.target.closest('button')) return;
-    const row = ev.target.closest('.maint-strip');
-    if (!row) return;
-    ev.preventDefault();
-    openAirframeProfile(row.dataset.maintReg);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && $('#maint-drawer')?.classList.contains('open')) {
+      closeMaintDrawer();
+    }
   });
   $('#maint-refresh')?.addEventListener('click', () => {
     MAINTENANCE_CACHE = null;

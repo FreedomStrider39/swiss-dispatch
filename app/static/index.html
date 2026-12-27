@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1634" />
+  <link rel="stylesheet" href="/static/style.css?v=1635" />
 </head>
 <body>
   <header class="topbar">
@@ -441,6 +441,19 @@
           <div id="maint-board" class="fleet-maintenance-board">
             <div class="empty">Loading maintenance status…</div>
           </div>
+
+          <div id="maint-drawer-backdrop" class="maint-drawer-backdrop hidden"></div>
+          <aside id="maint-drawer" class="maint-drawer" aria-hidden="true" aria-label="Maintenance details">
+            <div class="maint-drawer-head">
+              <div>
+                <span class="page-eyebrow">Maintenance</span>
+                <h2 id="maint-drawer-title">—</h2>
+                <p id="maint-drawer-sub" class="muted small"></p>
+              </div>
+              <button type="button" class="btn ghost icon-btn" id="maint-drawer-close" aria-label="Close maintenance details">&times;</button>
+            </div>
+            <div id="maint-drawer-body" class="maint-drawer-body"></div>
+          </aside>
         </div>
 
         <div id="fleet-board" class="fleet-groups"><div class="empty">Loading…</div></div>
@@ -818,6 +831,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1634"></script>
+  <script src="/static/app.js?v=1635"></script>
 </body>
 </html>

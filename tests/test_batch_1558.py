@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1634" in html
+    assert "/static/style.css?v=1635" in html
     assert "var(--red)" not in seg
 
 
@@ -1541,6 +1541,11 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'class="fleet-row maint-strip maint-strip--' in js
     assert '.maint-strip--expired' in css
     assert '.fleet-row > .fleet-thumb img' in css
+    # Strips are minimal; the detail slides in via the drawer when clicked.
+    assert 'id="maint-drawer"' in html and 'id="maint-drawer-body"' in html
+    assert 'function openMaintDrawer(reg)' in js and 'function closeMaintDrawer()' in js
+    assert 'maint-strip-summary' in js and 'maint-strip-main' in css
+    assert '.maint-drawer.open' in css and 'translateX(100%)' in css
     # Maintenance CSS styles present.
     assert ".maint-check" in css
     assert ".chip.ok" in css and ".chip.expired" in css

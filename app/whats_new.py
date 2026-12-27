@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.46": {
+        "title": "Cleaner maintenance strips",
+        "message": "Maintenance strips now show only the essentials — click one and the full detail slides in from the side.",
+        "highlights": [
+            {"kind": "improved", "text": "Strips show just the photo, registration, type, status and the next due check with time left."},
+            {"kind": "new", "text": "Click a strip to slide open the maintenance drawer: all four checks, due dates/hours, C/D base, next flight and Service now."},
+        ],
+    },
     "0.16.45": {
         "title": "Maintenance in aviation terms",
         "message": "Maintenance statuses now speak the language of the line: AIRWORTHY, CHECK DUE, DUE NOW and OVERDUE.",
