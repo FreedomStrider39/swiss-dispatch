@@ -4473,7 +4473,6 @@ async function loadFlights({ force = false } = {}) {
     if (activeTabNow === 'fleet') renderFleet();
     updateAircraftAvailability();
     maybePromptAutoComplete();
-    if (typeof maybeAutoOpenReleaseOnGsx === 'function') maybeAutoOpenReleaseOnGsx();
     if (state.scheduleReg && !$('#schedule-modal')?.classList.contains('hidden')) {
       const schedAc = findFleetAircraft(state.scheduleReg);
       if (schedAc) renderAircraftSchedule(schedAc);
@@ -5034,13 +5033,36 @@ function aircraftOnStandLive(f) {
   return true;
 }
 
-// The flight release window only opens once the aircraft is detected LIVE on stand
-// (tracker sees the flight loaded in the sim at the gate, before pushback). Upcoming
-// flights and flights that already pushed back never show the signing button.
+// The previous flight of the same aircraft has landed at this flight's departure airport and
+// is still open (GSX deboarding not finished). The release of this flight can then already be
+// signed - the aircraft is at the arrival / departure airport of the next flight - even
+// though this flight itself only goes LIVE once that deboarding is complete.
+function previousFlightLandedHere(f) {
+  if (!f || !f.aircraft?.reg) return false;
+  const reg = String(f.aircraft.reg || '').toUpperCase();
+  const filed = Date.parse(f.filed_etd_utc || f.etd_utc || '');
+  if (!Number.isFinite(filed)) return false;
+  const orig = String(f.origin?.icao || '').toUpperCase();
+  const prev = (state.flights || [])
+    .filter((x) => x && x.id !== f.id && x.status !== 'cancelled'
+      && String(x.aircraft?.reg || '').toUpperCase() === reg
+      && String(x.dest?.icao || '').toUpperCase() === orig
+      && Date.parse(x.filed_etd_utc || x.etd_utc || '') < filed)
+    .sort((a, b) => Date.parse(b.filed_etd_utc || b.etd_utc || 0) - Date.parse(a.filed_etd_utc || a.etd_utc || 0))[0];
+  if (!prev || !['live', 'upcoming'].includes(prev.status)) return false;
+  const t = prev.track || {};
+  return Boolean(prev.actual_on_utc || prev.actual_in_utc || t.on_utc || t.in_utc
+    || ['landed', 'in_block'].includes(String(t.status || '').toLowerCase()));
+}
+
+// The flight release window opens once the aircraft is detected LIVE on stand (tracker sees
+// the flight loaded in the sim at the gate, before pushback), or once the previous flight of
+// the same aircraft has landed here and is still deboarding. Upcoming flights with no landed
+// previous flight and flights that already pushed back never show the signing button.
 function releaseWindowAllowed(f) {
   if (!f || f.status === 'cancelled') return false;
   if (f.status === 'completed') return Boolean(f.released); // view signed release after landing
-  return aircraftOnStandLive(f);
+  return aircraftOnStandLive(f) || previousFlightLandedHere(f);
 }
 
 function dropChev() {
@@ -5967,18 +5989,21 @@ function flightForecast(f, nowMs = Date.now()) {
     let etaMs = etaPlannedMs;
     out.etaSource = 'plan';
     if (airborne) {
-      const elapsedMin = Number.isFinite(offMs) ? (nowMs - offMs) / 60000 : NaN;
-      const initialClimb = Number.isFinite(elapsedMin) && (
-        (elapsedMin < 20 && ((Number.isFinite(altFt) && altFt < 15000) || (Number.isFinite(vsFpm) && vsFpm > 600)))
-        || (elapsedMin < 12 && Number.isFinite(gsLive) && gsLive < 250));
-      if (!initialClimb && Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {
+      // Always use the live position + actual ground speed once the aircraft is airborne
+      // (including the initial climb): great-circle remaining distance / current GS is the
+      // same flight-time-remaining formula ElevateX shows. The tracker's EIBT/ELDT can be
+      // stale (computed from the scheduled ETD + planned duration) and must never shorten
+      // the remaining time below what the aircraft can physically fly.
+      if (Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {
         const remS = (remNm / gsLive) * 3600;
         etaMs = anchorMs + remS * 1000;
         out.etaSource = 'live';
         out.eteMin = (etaMs - nowMs) / 60000;
       } else {
         const trackerEta = Number.isFinite(estInMs) ? estInMs : estOnMs;
-        if (Number.isFinite(trackerEta) && trackerEta > nowMs + 30000) {
+        const minEta = Number.isFinite(remNm) && remNm > 0
+          ? anchorMs + (remNm / 700) * 3600 * 1000 : -Infinity;
+        if (Number.isFinite(trackerEta) && trackerEta > nowMs + 30000 && trackerEta >= minEta) {
           etaMs = trackerEta;
           out.etaSource = 'tracker';
         }
@@ -6049,10 +6074,15 @@ function flightForecast(f, nowMs = Date.now()) {
   const usingLive = airborne && (Number.isFinite(alongNm) || Number.isFinite(elapsedS));
   let planElapsedS;
   if (!Number.isFinite(alongNm)) {
-    if (Number.isFinite(elapsedS)) {
+    if (!airborne) {
+      // On the ground (on stand / boarding / pushback / taxi / landed at the gate) the route
+      // has not started: progress stays at the departure end and NEVER advances with the
+      // clock. Only an airborne flight moves along the route.
+      planElapsedS = 0;
+    } else if (Number.isFinite(elapsedS)) {
       planElapsedS = Math.max(0, Math.min(totalS, elapsedS));
     } else {
-      // Planned position at "now" along the planned timeline.
+      // Airborne without a take-off time yet: planned position at "now" along the timeline.
       planElapsedS = Number.isFinite(refOffMs)
         ? Math.max(0, Math.min(totalS, (nowMs - refOffMs) / 1000)) : 0;
     }
@@ -6166,16 +6196,20 @@ function flightForecast(f, nowMs = Date.now()) {
     // This is the same "remaining" value ElevateX displays, never depends on the stale
     // planned eibt/eldt, and cannot hit 0 while the aircraft is still short of destination.
     let liveEteS = NaN;
-    if (!initialClimb && hasPos && Number.isFinite(gsLive) && gsLive >= 1) {
+    let remDistNow = NaN;
+    if (hasPos && Number.isFinite(gsLive) && gsLive >= 80) {
       const dLatNow = Number(f?.dest?.lat), dLonNow = Number(f?.dest?.lon);
       if (Number.isFinite(dLatNow) && Number.isFinite(dLonNow)) {
-        const remDistNm = liveMapDistanceNm(lat, lon, dLatNow, dLonNow);
-        if (Number.isFinite(remDistNm)) liveEteS = (remDistNm / gsLive) * 3600;
+        const dNm = liveMapDistanceNm(lat, lon, dLatNow, dLonNow);
+        if (Number.isFinite(dNm)) {
+          remDistNow = dNm;
+          liveEteS = (dNm / gsLive) * 3600;
+        }
       }
     }
-    // Always use the ACTUAL live ground speed the aircraft is flying right now. When the
-    // aircraft slows for approach/landing, the live GS drops and the ETE automatically
-    // extends; no planned-speed assumption is needed.
+    // Always use the ACTUAL live ground speed the aircraft is flying right now - also in
+    // the initial climb. When the aircraft slows for approach/landing, the live GS drops
+    // and the ETE automatically extends; no planned-speed assumption is needed.
     if (Number.isFinite(liveEteS) && liveEteS > 0) remS = liveEteS;
     if (remS > 0 && remPlanS > 0) effectiveRatio = remPlanS / remS;
     // Anchor to the position observation time (not now): a stale tracker feed must not
@@ -6183,11 +6217,15 @@ function flightForecast(f, nowMs = Date.now()) {
     etaMs = anchorMs + remS * 1000 + taxiInS * 1000;
     out.etaSource = 'live';
     // Tracker EIBT/ELDT is only a fallback when no live position+GS distance estimate is
-    // available, and only when it is still in the future (never past -> 0).
+    // available, it is still in the future, and it is physically plausible (an aircraft
+    // cannot average more than ~700 kt over the remaining distance).
     const trackerEtaMs = Number.isFinite(estInMs)
       ? estInMs
       : (Number.isFinite(estOnMs) ? estOnMs + taxiInS * 1000 : NaN);
-    if (!Number.isFinite(liveEteS) && Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs + 30000) {
+    const minTrackerEtaMs = Number.isFinite(remDistNow) && remDistNow > 0
+      ? anchorMs + (remDistNow / 700) * 3600 * 1000 + taxiInS * 1000 : -Infinity;
+    if (!Number.isFinite(liveEteS) && Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs + 30000
+      && trackerEtaMs >= minTrackerEtaMs) {
       etaMs = trackerEtaMs;
       out.etaSource = 'tracker';
     }
@@ -6488,6 +6526,10 @@ function gsxGateForFlight(f) {
   const trackStatus = String(f.track?.status || '').toLowerCase();
   const landed = Boolean(f.actual_on_utc || f.track?.on_utc || ['landed', 'in_block'].includes(trackStatus));
   const finished = f.status === 'completed';
+  // Only the flight the pilot is actually flying (LIVE: on stand at its origin before pushback,
+  // or at its destination after landing) follows the GSX stand. Upcoming flights never inherit
+  // a stand/gate from the aircraft's current position — no gate is copied between flights.
+  if (!finished && f.status !== 'live') return null;
   let side = null;
   if (orig === dest) {
     if (landed) side = 'arrival';
@@ -6539,8 +6581,10 @@ async function syncGateFromGsx() {
   const all = (state.flights || [])
     .map(withEffectiveStatus)
     .filter((f) => f.status !== 'cancelled' && isMyFlight(f));
+  // Only the LIVE flight (the one the pilot is flying right now) gets its stand from GSX;
+  // upcoming flights keep their gates empty until the pilot fills them.
   const matches = all
-    .filter((f) => ['live', 'upcoming'].includes(f.status))
+    .filter((f) => f.status === 'live')
     .map((f) => ({ f, info: gsxGateForFlight(f) }))
     .filter((x) => x.info);
   matches.sort((a, b) => (a.f.status === 'live' ? 0 : 1) - (b.f.status === 'live' ? 0 : 1)
@@ -6590,7 +6634,6 @@ async function loadGsxStatus() {
     const sig = JSON.stringify({ ...data, observed_at: null });
     state.gsx = data;
     syncGateFromGsx().catch(() => {});
-    maybeAutoOpenReleaseOnGsx();
     maybeWarnPushbackWithoutRelease();
     if (sig !== state.gsxSig) {
       state.gsxSig = sig;
@@ -6603,38 +6646,8 @@ async function loadGsxStatus() {
   }
 }
 
-// As soon as GSX detects the aircraft spawned on stand (any stand phase: On stand,
-// Boarding, Deboarding, Refueling, ...), automatically open the Flight review & sign
-// popup for the matching unreleased own flight at that airport. Once per stand visit.
-function maybeAutoOpenReleaseOnGsx() {
-  const g = state.gsx;
-  const kind = typeof gsxPhaseKind === 'function' ? gsxPhaseKind() : '';
-  const atStand = Boolean(g && g.available && g.running !== false && kind === 'stand');
-  if (!atStand) {
-    state.gsxReleasePrompted = '';
-    return;
-  }
-  if (document.hidden || state.editingId || state.releaseId != null) return;
-  const ap = String(g.airport?.icao || '').trim().toUpperCase();
-  const mine = myFlightsList()
-    .map(withEffectiveStatus)
-    .filter((f) => f && f.status !== 'completed' && f.status !== 'cancelled'
-      && isMyFlight(f) && !f.released
-      && (typeof releaseWindowAllowed !== 'function' || releaseWindowAllowed(f)));
-  const matching = mine.filter((f) => !ap || String(f.origin?.icao || '').trim().toUpperCase() === ap);
-  if (!matching.length) {
-    state.gsxReleasePrompted = '';
-    return;
-  }
-  matching.sort((a, b) => (a.status === 'live' ? 0 : 1) - (b.status === 'live' ? 0 : 1)
-    || flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
-  const f = matching[0];
-  const gateKey = String(g.gate || g.gate_raw || '').trim();
-  const token = `${f.id}:${ap}:${gateKey}`;
-  if (state.gsxReleasePrompted === token) return;
-  state.gsxReleasePrompted = token;
-  showReviewModal(f.id, 'release');
-}
+// NOTE: the OFP / Flight review & sign popup is never opened automatically — the pilot opens
+// it from the release card / OFP button when ready.
 
 // GSX pushback/taxi started for an own live flight that still has no signed release:
 // warn the pilot (the release must be signed at the gate before pushback).
@@ -7663,7 +7676,6 @@ function renderGatesSection(f, editable = isMyFlight(f)) {
         <form class="gates-form" id="gates-form" data-flight-id="${f.id}" autocomplete="off">
           <label class="gate-field"><span>Departure gate / stand · ${esc(orig)}</span>
             <input name="dep_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. A48" value="${esc(dep)}" />
-            ${g.carried_from ? `<small class="gate-carry-note">Carried from ${esc(g.carried_from.flight_number || 'previous flight')} arrival gate</small>` : ''}
           </label>
           <label class="gate-field"><span>Arrival gate / stand · ${esc(dest)}</span>
             <input name="arr_gate" type="text" maxlength="12" spellcheck="false" placeholder="e.g. B12" value="${esc(arr)}" />
@@ -7675,7 +7687,7 @@ function renderGatesSection(f, editable = isMyFlight(f)) {
         <div id="gates-status" class="release-status small" aria-live="polite"></div>
       </div>` : `
       <div class="gates-body gates-readonly">
-        <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || 'N/A')}</strong>${g.carried_from ? `<small class="gate-carry-note">Carried from ${esc(g.carried_from.flight_number || 'previous flight')} arrival gate</small>` : ''}</div>
+        <div class="gate-ro"><span>Departure gate / stand · ${esc(orig)}</span><strong class="mono">${esc(dep || 'N/A')}</strong></div>
         <div class="gate-ro"><span>Arrival gate / stand · ${esc(dest)}</span><strong class="mono">${esc(arr || 'N/A')}</strong></div>
         <div class="muted small gates-ro-note">Gates are entered by the pilot flying this flight — others see them here.</div>
       </div>`}
@@ -9896,55 +9908,6 @@ function addMyFlightRouteWaypoints(layer, pts, { labels = true } = {}) {
   });
 }
 
-// Altitude-coloured actual trail on the My flight map (same ramp/format as the live map).
-function drawMyFlightTrail(f) {
-  if (!MF_TRAIL_LAYER) return;
-  const key = String(f?.id ?? '');
-  const entry = LIVE_MAP.trailCache[key];
-  const pts = (entry?.points || []).filter((p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
-  const t = f?.track || {};
-  const pos = t.position || {};
-  const pLat = Number(pos.lat), pLon = Number(pos.lon);
-  const hasPlanePos = Number.isFinite(pLat) && Number.isFinite(pLon) && f?.status === 'live' && !t.in_utc;
-  const sig = JSON.stringify([
-    key,
-    pts.length,
-    pts.length ? [pts[pts.length - 1].t, pts[pts.length - 1].lat, pts[pts.length - 1].lon, pts[pts.length - 1].alt_ft] : null,
-    hasPlanePos ? [pLat, pLon, pos.hdg || 0] : null,
-  ]);
-  if (sig === MF_TRAIL_SIG) return;
-  MF_TRAIL_SIG = sig;
-  MF_TRAIL_LAYER.clearLayers();
-  if (pts.length > 1) {
-    const maxPts = 420;
-    const step = Math.max(1, Math.ceil(pts.length / maxPts));
-    const sampled = [];
-    for (let i = 0; i < pts.length; i += step) sampled.push(pts[i]);
-    if (sampled[sampled.length - 1] !== pts[pts.length - 1]) sampled.push(pts[pts.length - 1]);
-    for (let i = 1; i < sampled.length; i += 1) {
-      const p1 = sampled[i - 1], p2 = sampled[i];
-      const lat1 = Number(p1.lat), lon1 = Number(p1.lon), lat2 = Number(p2.lat), lon2 = Number(p2.lon);
-      if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) continue;
-      const alt1 = Number(p1.alt_ft), alt2 = Number(p2.alt_ft);
-      const alt = Number.isFinite(alt1) && Number.isFinite(alt2)
-        ? (alt1 + alt2) / 2
-        : (Number.isFinite(alt1) ? alt1 : (Number.isFinite(alt2) ? alt2 : null));
-      L.polyline([[lat1, lon1], [lat2, lon2]], {
-        color: flightMapAltColor(alt), weight: 3.4, opacity: 0.95,
-        lineCap: 'round', lineJoin: 'round', interactive: false,
-      }).addTo(MF_TRAIL_LAYER);
-    }
-  }
-  if (hasPlanePos) {
-    L.circleMarker([pLat, pLon], {
-      radius: 5, color: '#ffffff', weight: 2, fillColor: '#e60005', fillOpacity: 1,
-    }).addTo(MF_TRAIL_LAYER).bindTooltip(
-      `${f.flight_number || ''}${pos.gs_kt != null ? ` · ${Math.round(Number(pos.gs_kt))} kt` : ''}${pos.alt_ft != null ? ` · ${Math.round(Number(pos.alt_ft)).toLocaleString('en-US')} ft` : ''}`,
-      { direction: 'top', offset: [0, -6] },
-    );
-  }
-}
-
 function updateMyFlightRouteMap(f) {
   const wrap = $('#myflight-route-wrap');
   if (!wrap) return;
@@ -11140,12 +11103,12 @@ function renderFleet() {
     // natural aspect ratio is preserved (centre-cropped, never stretched).
     const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';
     const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
+    // Fleet map is airport-only: NO live tracker position on this map (aircraft never move on
+    // it). An airborne flight stays at its departure airport; it appears at the destination
+    // once it has arrived there. Upcoming flights sit at their departure airport, idle ones
+    // at the destination of their last flight (hidden entirely when idle).
     let mapLat = NaN, mapLon = NaN;
-    const pos = (live && live.track && live.track.position) || {};
-    const posLat = Number(pos.lat), posLon = Number(pos.lon);
-    if (live && Number.isFinite(posLat) && Number.isFinite(posLon)) {
-      mapLat = posLat; mapLon = posLon;
-    } else {
+    {
       let ap = null;
       if (liveAir) ap = liveAir.origin;
       else if (liveGround) {
@@ -11351,6 +11314,17 @@ const MAINT_LOC_LABELS = {
 const MAINT_TYPE_NAMES = { weekly: 'Weekly', a: 'A', c: 'C', d: 'D' };
 const MAINT_STATUS_WORDS = { expired: 'overdue', critical: 'due now', warning: 'check due' };
 const MAINT_STATUS_ORDER = { expired: 4, critical: 3, warning: 2, ok: 1 };
+// Checks are always listed from the smallest to the heaviest: Weekly, A, C, D check — the
+// D check sits at the bottom of the list (even when its due date is far away).
+const MAINT_CHECK_ORDER = { weekly: 0, a: 1, c: 2, d: 3 };
+function orderMaintChecks(checks) {
+  return (checks || []).slice().sort((a, b) => {
+    const oa = MAINT_CHECK_ORDER[a.check_type] ?? 9;
+    const ob = MAINT_CHECK_ORDER[b.check_type] ?? 9;
+    if (oa !== ob) return oa - ob;
+    return maintCheckDueMs(a) - maintCheckDueMs(b);
+  });
+}
 
 function maintLocLabel(locations) {
   const list = locations || [];
@@ -11378,6 +11352,24 @@ function maintEarliestDueMs(entry) {
   let best = Number.POSITIVE_INFINITY;
   for (const c of (entry && entry.checks) || []) best = Math.min(best, maintCheckDueMs(c));
   return best;
+}
+
+// Upcoming maintenance: the Maintenance tab lists aircraft with a check that is already due
+// (check due / due now / overdue) OR whose next check falls due within the next 10 days —
+// calendar due date, or the projected date of a flight-hour check.
+const MAINT_UPCOMING_DAYS = 10;
+function maintCheckUpcomingSoon(c, nowMs = Date.now()) {
+  if (!c) return false;
+  if (c.status && c.status !== 'ok') return true;
+  const rem = c.remaining_seconds;
+  if (rem !== null && rem !== undefined && Number.isFinite(Number(rem))) {
+    return Number(rem) <= MAINT_UPCOMING_DAYS * 86400;
+  }
+  const dueMs = maintCheckDueMs(c);
+  return Number.isFinite(dueMs) && dueMs - nowMs <= MAINT_UPCOMING_DAYS * 86400 * 1000;
+}
+function maintUpcomingSoon(entry) {
+  return ((entry && entry.checks) || []).some((c) => maintCheckUpcomingSoon(c));
 }
 
 function maintWorstStatus(checks) {
@@ -11495,15 +11487,19 @@ function shortDateTime(isoStr) {
 // current location and where the check needs to be done).
 // Full details live in the slide-in drawer opened when the strip is clicked.
 function maintTopDue(entry) {
-  const due = (entry.checks || []).filter((c) => c.status !== 'ok');
-  if (!due.length) return null;
-  due.sort((a, b) => {
+  const checks = entry.checks || [];
+  const due = checks.filter((c) => c.status !== 'ok');
+  // Already-due checks win; otherwise (AIRWORTHY aircraft listed because a check is due within
+  // the next 10 days) show the check that comes due soonest.
+  const pool = (due.length ? due : checks).slice();
+  if (!pool.length) return null;
+  pool.sort((a, b) => {
     const da = maintCheckDueMs(a);
     const db = maintCheckDueMs(b);
     if (da !== db) return da - db;
     return (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0);
   });
-  return due[0];
+  return pool[0];
 }
 
 const AIRLINE_LOGOS = {
@@ -11600,12 +11596,7 @@ function renderMaintDrawer(item) {
   const hangar = String(ac.maint_location || '').trim();
   if (title) title.textContent = `${reg} · ${typeName}`;
   if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
-  const orderedChecks = (item.checks || []).slice().sort((a, b) => {
-    const da = maintCheckDueMs(a);
-    const db = maintCheckDueMs(b);
-    if (da !== db) return da - db;
-    return (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0);
-  });
+  const orderedChecks = orderMaintChecks(item.checks || []);
   const checksHtml = orderedChecks.map((c) => maintCheckCard(c, reg)).join('');
   body.innerHTML = `
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
@@ -11681,6 +11672,9 @@ async function maintCompleteCheck(btn) {
       else closeMaintDrawer(); // check reset — aircraft no longer due
       refreshMaintDrawerSwap().catch(() => {});
     }
+    if ($('#airframe-modal') && !$('#airframe-modal').classList.contains('hidden')) {
+      loadAirframeChecks(reg).catch(() => {});
+    }
   } catch (err) {
     btn.disabled = false;
     btn.textContent = 'Retry';
@@ -11715,14 +11709,15 @@ async function renderMaintenance() {
     const data = await fetchMaintenance();
     const all = data.aircraft || [];
     const fleetByReg = new Map(allFleetAircraft().map((ac) => [ac.reg, ac]));
-    // Only show aircraft with a check due soon (check due / due now / overdue),
-    // and never idle aircraft (no live, scheduled or completed flight).
+    // Show aircraft with a check due soon (check due / due now / overdue) OR a check coming
+    // due within the next 10 days (still AIRWORTHY), and never idle aircraft (no live,
+    // scheduled or completed flight).
     const items = all.map((a) => ({
       ...a,
       ac: fleetByReg.get(a.reg) || { reg: a.reg, type_icao: a.type_icao },
       worst: maintWorstStatus(a.checks),
       activity: maintAircraftActivity(a.reg),
-    })).filter((x) => x.worst !== 'ok' && x.activity.active);
+    })).filter((x) => (x.worst !== 'ok' || maintUpcomingSoon(x)) && x.activity.active);
     items.sort((a, b) => {
       const da = maintEarliestDueMs(a);
       const db = maintEarliestDueMs(b);
@@ -11734,15 +11729,17 @@ async function renderMaintenance() {
     const expiredCount = items.filter((x) => x.worst === 'expired').length;
     const criticalCount = items.filter((x) => x.worst === 'critical').length;
     const warnCount = items.filter((x) => x.worst === 'warning').length;
-    if (title) title.textContent = `Checks due soon (${items.length})`;
+    if (title) title.textContent = `Upcoming maintenance (${items.length})`;
     if (sub) {
       const parts = [];
       if (expiredCount) parts.push(`<strong>${expiredCount} overdue</strong>`);
       if (criticalCount) parts.push(`<strong>${criticalCount} due now</strong>`);
       if (warnCount) parts.push(`<strong>${warnCount} check due</strong>`);
+      const upcomingCount = items.length - expiredCount - criticalCount - warnCount;
+      if (upcomingCount > 0) parts.push(`${upcomingCount} due within ${MAINT_UPCOMING_DAYS} days`);
       sub.innerHTML = items.length
         ? `${parts.join(' · ')} · idle aircraft hidden.`
-        : 'All active aircraft are current · idle aircraft hidden.';
+        : `No active aircraft have a check due in the next ${MAINT_UPCOMING_DAYS} days · idle aircraft hidden.`;
     }
     if (MAINT_DRAWER_REG) {
       const cur = MAINT_ITEMS_BY_REG.get(MAINT_DRAWER_REG);
@@ -11750,7 +11747,7 @@ async function renderMaintenance() {
       else closeMaintDrawer();
     }
     if (!items.length) {
-      board.innerHTML = '<div class="empty">No active aircraft have an upcoming check due soon. Everything is current.</div>';
+      board.innerHTML = `<div class="empty">No active aircraft have a check due in the next ${MAINT_UPCOMING_DAYS} days. Everything is current.</div>`;
       return;
     }
     board.innerHTML = items.map((x) => maintStrip(x, x.ac)).join('');
@@ -12219,6 +12216,13 @@ function renderAirframeProfile(ac) {
         </div>
       </div>
       <div class="airframe-specs">${airframeSpecTiles(ac)}</div>
+      <section class="airframe-checks" aria-labelledby="airframe-checks-title">
+        <div class="airframe-form-head">
+          <strong id="airframe-checks-title">Maintenance checks</strong>
+          <span class="muted small">Weekly, A, C and D check — D check at the bottom of the list</span>
+        </div>
+        <div id="airframe-checks" class="maint-drawer-checks"><div class="muted small">Loading checks…</div></div>
+      </section>
       <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
         <div class="airframe-form-head">
           <strong>Fleet settings</strong>
@@ -12253,6 +12257,27 @@ function renderAirframeProfile(ac) {
         </div>
       </div>
     </div>`;
+  loadAirframeChecks(reg).catch(() => {});
+}
+
+// All four checks (Weekly, A, C, D) for the aircraft profile modal, loaded from /api/maintenance.
+async function loadAirframeChecks(reg) {
+  const host = $('#airframe-checks');
+  if (!host) return;
+  try {
+    const data = await fetchMaintenance();
+    const target = document.getElementById('airframe-checks');
+    if (!target) return; // modal was closed / re-rendered meanwhile
+    const entry = (data.aircraft || []).find((a) => String(a.reg || '').toUpperCase() === String(reg || '').toUpperCase());
+    if (!entry) {
+      target.innerHTML = '<div class="muted small">No maintenance data for this aircraft.</div>';
+      return;
+    }
+    target.innerHTML = orderMaintChecks(entry.checks || []).map((c) => maintCheckCard(c, reg)).join('');
+  } catch (err) {
+    const target = document.getElementById('airframe-checks');
+    if (target) target.innerHTML = `<div class="muted small">Checks unavailable: ${esc(String(err && err.message ? err.message : err))}</div>`;
+  }
 }
 
 function closeAirframeProfile() {
@@ -13991,6 +14016,10 @@ function bindEvents() {
   });
   $('#airframe-modal').addEventListener('submit', (ev) => {
     if (ev.target && ev.target.id === 'airframe-profile-form') saveAirframeProfile(ev);
+  });
+  $('#airframe-modal').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-maint-complete]');
+    if (btn) { ev.preventDefault(); maintCompleteCheck(btn); }
   });
   /* ----- register airframe modal ----- */
   $('#register-close').addEventListener('click', closeRegisterModal);

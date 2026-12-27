@@ -587,18 +587,13 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
             vs_fpm = _num(pos.get("vs_fpm"))
             trend = str(t.get("trend") or "").lower()
             climbing = (math.isfinite(vs_fpm) and vs_fpm > 400) or trend == "climb"
-            elapsed_min = (now_ms - off_ms) / 60000.0 if math.isfinite(off_ms) else float("nan")
-            initial_climb = (
-                math.isfinite(elapsed_min) and (
-                    (elapsed_min < 20.0 and (
-                        (math.isfinite(alt_ft) and alt_ft < 15000.0)
-                        or (math.isfinite(vs_fpm) and vs_fpm > 600.0)
-                    ))
-                    or (elapsed_min < 12.0 and math.isfinite(gs_live) and gs_live < 250.0)
-                )
-            )
+            # Always use the live position + actual ground speed once airborne, including
+            # the initial climb: great-circle remaining distance / current GS is the same
+            # flight-time-remaining formula ElevateX shows. The tracker EIBT/ELDT can be
+            # stale (scheduled ETD + planned duration) and must never shorten the remaining
+            # time below what the aircraft can physically fly.
             if (
-                not initial_climb and math.isfinite(rem_nm) and rem_nm >= 0
+                math.isfinite(rem_nm) and rem_nm >= 0
                 and math.isfinite(gs_live) and gs_live > 80
             ):
                 rem_s = (rem_nm / gs_live) * 3600.0
@@ -607,7 +602,14 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
                 out["eteMin"] = (eta_ms - now_ms) / 60000.0
             else:
                 tracker_eta = est_in_ms if math.isfinite(est_in_ms) else est_on_ms
-                if math.isfinite(tracker_eta) and tracker_eta > now_ms + 30000.0:
+                min_eta = (
+                    anchor_ms + (rem_nm / 700.0) * 3600.0 * 1000.0
+                    if math.isfinite(rem_nm) and rem_nm > 0 else -math.inf
+                )
+                if (
+                    math.isfinite(tracker_eta) and tracker_eta > now_ms + 30000.0
+                    and tracker_eta >= min_eta
+                ):
                     eta_ms = tracker_eta
                     out["etaSource"] = "tracker"
                 if math.isfinite(eta_ms) and eta_ms > now_ms:
@@ -683,7 +685,11 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
     elapsed_s = (now_ms - off_ms) / 1000.0 if math.isfinite(off_ms) else float("nan")
     using_live = airborne and (math.isfinite(along_nm) or math.isfinite(elapsed_s))
     if not math.isfinite(along_nm):
-        if math.isfinite(elapsed_s):
+        if not airborne:
+            # On the ground the route has not started: progress stays at the departure end and
+            # never advances with the clock (same rule as the desktop forecast).
+            plan_elapsed_s = 0.0
+        elif math.isfinite(elapsed_s):
             plan_elapsed_s = max(0.0, min(total_s, elapsed_s))
         else:
             plan_elapsed_s = max(0.0, min(total_s, (now_ms - ref_off_ms) / 1000.0)) if math.isfinite(ref_off_ms) else 0.0
@@ -811,13 +817,17 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
         # aircraft position to the destination airport / ACTUAL current ground speed.
         # As the aircraft slows for approach, live GS drops and the ETE extends naturally.
         live_ete_s = float("nan")
-        if (not initial_climb) and has_pos and math.isfinite(gs_live) and gs_live >= 1:
+        rem_dist_now = float("nan")
+        if has_pos and math.isfinite(gs_live) and gs_live >= 80:
             dest = f.get("dest") or {}
             dlat, dlon = _num(dest.get("lat")), _num(dest.get("lon"))
             if math.isfinite(dlat) and math.isfinite(dlon):
                 rem_dist_nm = _nm_between(lat, lon, dlat, dlon)
                 if math.isfinite(rem_dist_nm):
+                    rem_dist_now = rem_dist_nm
                     live_ete_s = (rem_dist_nm / gs_live) * 3600.0
+        # Used also in the initial climb - the tracker EIBT/ELDT is only a fallback when
+        # no live position/GS is available and it is physically plausible.
         if math.isfinite(live_ete_s) and live_ete_s > 0:
             rem_s = live_ete_s
         if rem_s > 0 and rem_plan_s > 0:
@@ -829,7 +839,15 @@ def flight_forecast(f: dict, now_ms: float | None = None) -> dict:
             if math.isfinite(est_in_ms)
             else (est_on_ms + taxi_in_s * 1000.0 if math.isfinite(est_on_ms) else float("nan"))
         )
-        if not (math.isfinite(live_ete_s) and live_ete_s > 0) and math.isfinite(tracker_eta_ms) and tracker_eta_ms > now_ms + 30000.0:
+        min_tracker_eta = (
+            now_ms + (rem_dist_now / 700.0) * 3600.0 * 1000.0 + taxi_in_s * 1000.0
+            if math.isfinite(rem_dist_now) and rem_dist_now > 0 else -math.inf
+        )
+        if (
+            not (math.isfinite(live_ete_s) and live_ete_s > 0)
+            and math.isfinite(tracker_eta_ms) and tracker_eta_ms > now_ms + 30000.0
+            and tracker_eta_ms >= min_tracker_eta
+        ):
             eta_ms = tracker_eta_ms
             out["etaSource"] = "tracker"
         if tod_idx > 0:

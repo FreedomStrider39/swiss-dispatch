@@ -2968,6 +2968,61 @@ def test_tracker_steady_state_does_not_leave_an_open_write_transaction(monkeypat
         assert client.get(f"/api/flights/{first_f['id']}?at={AT}&track=false").json()["status"] == "live"
 
 
+def test_next_flight_release_allowed_after_previous_landed_even_while_deboarding():
+    # Lands, at the gate, GSX deboarding still running: the outbound stays LIVE (DEBOARDING),
+    # the next flight does NOT go live yet - but the pilot may already sign its release because
+    # the aircraft has landed at the next flight's departure airport.
+    with TestClient(app) as client:
+        assert client.patch("/api/settings", json={"pilot_name": "Test Pilot"}).status_code == 200
+        out = file_flight(client)
+        back = file_flight(
+            client, flight_number="LX1023", callsign="SWR1023", origin="EDDB", dest="LSZH",
+            etd_local="09:30", block_min=75,
+        )
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc='2027-06-15T02:25:00Z', actual_off_utc='2027-06-15T02:35:00Z', "
+                "actual_on_utc='2027-06-15T03:20:00Z', actual_in_utc='2027-06-15T03:28:00Z', "
+                "track_status='landed', deboarding_required=1, deboarding_done_utc=NULL WHERE id = ?",
+                (out["id"],),
+            )
+            conn.commit()
+        t = "2027-06-15T03:30:00Z"
+        assert client.get(f"/api/flights/{out['id']}?at={t}&track=false").json()["status"] == "live"
+        assert client.get(f"/api/flights/{back['id']}?at={t}&track=false").json()["status"] == "upcoming"
+        # Release of the next flight is allowed: the aircraft landed here and is on stand.
+        signed = client.post(
+            f"/api/flights/{back['id']}/release?at={t}",
+            json={"signature": "Test Pilot", "signature_image": SIG_PNG},
+        )
+        assert signed.status_code == 200, signed.text
+        assert signed.json()["flight"]["released"] is True
+        # The tracker still cannot make the next flight live while deboarding is running.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            ev = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1023", flight_number="LX1023", status="scheduled",
+                lat=52.36, lon=13.5, on_ground=True, source="elevatex",
+            ), parse_iso(t))
+            conn.commit()
+            assert ev is None
+        assert client.get(f"/api/flights/{back['id']}?at={t}&track=false").json()["status"] == "upcoming"
+        # Deboarding completes -> outbound COMPLETED -> the next flight is now the current leg.
+        with session() as conn:
+            conn.execute("UPDATE flight SET deboarding_done_utc = ? WHERE id = ?", (t, out["id"]))
+            conn.commit()
+        assert client.get(f"/api/flights/{out['id']}?at={t}&track=false").json()["status"] == "completed"
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            ev2 = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1023", flight_number="LX1023", status="scheduled",
+                lat=52.36, lon=13.5, on_ground=True, source="elevatex",
+            ), parse_iso("2027-06-15T03:45:00Z"))
+            conn.commit()
+            assert ev2 is not None and ev2.get("flight_id") == back["id"]
+        assert client.get(f"/api/flights/{back['id']}?at=2027-06-15T03:45:00Z&track=false").json()["status"] == "live"
+
+
 def test_delay_reason_saved_without_voiding_release_and_used_in_phone_notifications():
     from app.services import mobile as mobile_service
 
@@ -3564,15 +3619,13 @@ def test_flight_gates_are_manual_only():
         assert saved.json()["flight"]["events"][0]["kind"] == "gate"
         assert "A48" in saved.json()["flight"]["events"][0]["detail"]
 
-        # The return leg inherits the previous leg's arrival gate as its departure gate.
+        # Gates are per flight: the return leg must NOT inherit the previous leg's arrival
+        # gate (or any other gate) automatically - it stays empty until the pilot fills it.
         listed = {f["id"]: f for f in client.get(f"/api/flights?at={AT}&track=false").json()["flights"]}
         carried = listed[second["id"]]["gates"]
-        assert carried["departure"] == "B12"
-        assert carried["departure_source"] == "turnaround"
-        assert carried["source"] == "turnaround" and carried["source_label"] == "Turnaround"
-        assert carried["carried_from"] == {
-            "flight_id": first["id"], "flight_number": "LX1022", "gate": "B12",
-        }
+        assert carried["departure"] is None and carried["arrival"] is None
+        assert carried["departure_source"] is None and carried["source"] is None
+        assert carried["carried_from"] is None
 
         # Typing gates on the second leg works the same way.
         saved2 = client.patch(

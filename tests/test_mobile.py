@@ -1449,3 +1449,36 @@ def test_broadcast_delivers_live_alerts_to_subscribed_phones_only_and_prunes_dea
     )
     assert sent_test == 3
     assert len(calls) == 3
+
+
+def test_mobile_forecast_ignores_stale_eibt_during_initial_climb():
+    # Climbing out 5 min after take-off with a stale tracker EIBT (planned from the
+    # scheduled ETD). The remaining flight time must come from live position + GS, never
+    # from the tracker estimate that would show only a few minutes left.
+    now = _ts("2026-12-27T20:29:30Z")
+    track = {
+        "status": "airborne",
+        "off_utc": "2026-12-27T20:24:22Z",
+        "updated_at": "2026-12-27T20:29:15Z",
+        "position": {
+            "lat": 44.9966, "lon": 19.9050, "alt_ft": 15000, "gs_kt": 275,
+            "vs_fpm": 2900, "on_ground": 0,
+            "est_in_utc": "2026-12-27T20:45:00Z", "est_on_utc": "2026-12-27T20:35:00Z",
+        },
+    }
+    # Without a navlog (great-circle fallback).
+    f = _flight(
+        origin={"icao": "LYBE", "iata": "BEG", "lat": 44.8184, "lon": 20.3091},
+        dest={"icao": "LSZH", "iata": "ZRH", "lat": 47.4581, "lon": 8.5481},
+        eta_utc="2026-12-27T22:07:54Z", ofp_plan={}, track=track,
+    )
+    fc = mobile.flight_forecast(f, now)
+    assert fc["etaSource"] == "live"
+    mins = (fc["landingMs"] - now) / 60000.0
+    assert 90 < mins < 120, mins
+    # With a navlog (the desktop/plan path must behave the same way).
+    f2 = _flight(track=track, eta_utc="2026-12-27T20:43:00Z")
+    fc2 = mobile.flight_forecast(f2, now)
+    assert fc2["etaSource"] == "live"
+    mins2 = (fc2["landingMs"] - now) / 60000.0
+    assert mins2 > 8, mins2

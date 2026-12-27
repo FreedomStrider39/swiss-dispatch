@@ -183,58 +183,26 @@ def _next_leg(conn: sqlite3.Connection, flight: dict) -> dict | None:
     return nxt
 
 
-def _carried_departure_gate(conn: sqlite3.Connection, flight: dict) -> dict | None:
-    """Return the previous leg's arrival gate when this flight is its return leg."""
-    aircraft_id = flight.get("aircraft_id")
-    origin_id = flight.get("origin_id")
-    if not aircraft_id or not origin_id:
-        return None
-    filed = flight.get("filed_etd_utc") or flight.get("etd_utc")
-    items = rows(
-        conn,
-        """SELECT id, flight_number, arr_gate, simbrief_params_json, filed_etd_utc
-           FROM flight
-           WHERE aircraft_id = ? AND dest_id = ? AND id != ?
-             AND COALESCE(TRIM(arr_gate), '') != ''
-           ORDER BY filed_etd_utc DESC, id DESC""",
-        (aircraft_id, origin_id, flight.get("id")),
-    )
-    for prev in items:
-        if opsmeta.is_cancelled(prev.get("simbrief_params_json")):
-            continue
-        if filed and prev.get("filed_etd_utc"):
-            if prev["filed_etd_utc"] > filed:
-                continue
-            if prev["filed_etd_utc"] == filed and flight.get("id") is not None and prev["id"] > flight["id"]:
-                continue
-        gate = (prev.get("arr_gate") or "").strip()
-        if gate:
-            return {"flight_id": prev["id"], "flight_number": prev.get("flight_number"), "gate": gate}
-    return None
-
-
 def _gate_state(conn: sqlite3.Connection, flight: dict) -> dict:
-    """Gates typed by the pilot; the return leg inherits the previous arrival gate."""
+    """Gates typed by the pilot for THIS flight only.
+
+    A gate is never copied from another flight: the previous leg's arrival stand must not be
+    applied to the next flight's departure (or arrival) automatically. Each flight starts
+    with empty gates until the pilot enters them (or GSX fills the stand for the live flight).
+    """
     stored_dep = (flight.get("dep_gate") or "").strip() or None
     stored_arr = (flight.get("arr_gate") or "").strip() or None
-    carried = None if stored_dep else _carried_departure_gate(conn, flight)
-    dep = stored_dep or (carried["gate"] if carried else None)
-    if stored_dep:
-        dep_source = "manual"
-    elif carried:
-        dep_source = "turnaround"
-    else:
-        dep_source = None
+    dep_source = "manual" if stored_dep else None
     arr_source = "manual" if stored_arr else None
-    source = "manual" if (stored_dep or stored_arr) else ("turnaround" if carried else None)
+    source = "manual" if (stored_dep or stored_arr) else None
     return {
-        "departure": dep,
+        "departure": stored_dep,
         "arrival": stored_arr,
         "departure_source": dep_source,
         "arrival_source": arr_source,
-        "carried_from": carried,
+        "carried_from": None,
         "source": source,
-        "source_label": "Manual" if source == "manual" else ("Turnaround" if source == "turnaround" else None),
+        "source_label": "Manual" if source == "manual" else None,
         "ref": None,
         "departure_filed": stored_dep,
         "arrival_filed": stored_arr,
@@ -1939,6 +1907,50 @@ def blocked_rotation_ids(
     return blocked
 
 
+def _previous_open_flight(conn: sqlite3.Connection, record: dict) -> dict | None:
+    """The immediately preceding active (non-cancelled) flight of the same aircraft."""
+    aircraft_id = record.get("aircraft_id")
+    own_id = record.get("id")
+    if not aircraft_id or own_id is None:
+        return None
+    try:
+        legs = chain.chain_flights(conn, aircraft_id)
+    except Exception:  # noqa: BLE001
+        return None
+    prev = None
+    for leg in legs:
+        if leg.get("id") == own_id:
+            return prev
+        prev = leg
+    return None
+
+
+def _flight_has_landed(record: dict) -> bool:
+    """True once the aircraft is down / at the gate (tracker actuals or status)."""
+    track_status = str(record.get("track_status") or "").strip().lower()
+    return bool(
+        record.get("actual_on_utc")
+        or record.get("actual_in_utc")
+        or track_status in ("landed", "in_block")
+    )
+
+
+def previous_flight_landed_here(conn: sqlite3.Connection, record: dict, now: datetime) -> bool:
+    """The previous flight of the same aircraft has landed at this flight's departure airport
+    and is still open (GSX deboarding not finished yet).
+
+    Then this flight's release may already be signed — the aircraft is at the arrival /
+    departure airport of the next flight — even though the previous flight is still
+    deboarding. The next flight itself only goes LIVE once that deboarding is complete.
+    """
+    prev = _previous_open_flight(conn, record)
+    if not prev or prev.get("dest_id") != record.get("origin_id"):
+        return False
+    if not _flight_has_landed(prev):
+        return False
+    return _flight_status(now, prev) in ("live", "upcoming")
+
+
 def _has_open_previous_flight(
     conn: sqlite3.Connection, record: dict, now: datetime
 ) -> bool:
@@ -2906,7 +2918,12 @@ def sign_release(
     # Record the PIC's canonical pilot name, not the raw typing/casing.
     signed_name, image = validate_release_request(base, signature, expected_pilot, signature_image)
     status = _flight_status(now, base)
-    if status == "live" and _has_open_previous_flight(conn, base, now):
+    # Previous flight of the same aircraft already landed here (same airport = this flight's
+    # departure) but still deboarding: the release of THIS flight may be signed anyway — the
+    # aircraft is at the arrival/departure airport of the next flight. This flight only goes
+    # LIVE (tracked) once that deboarding is complete.
+    prev_landed_here = previous_flight_landed_here(conn, base, now)
+    if status == "live" and _has_open_previous_flight(conn, base, now) and not prev_landed_here:
         # Same aircraft: a later rotation is not the active leg while an earlier flight of
         # this aircraft is still open, so it cannot be released yet.
         status = "upcoming"
@@ -2915,14 +2932,15 @@ def sign_release(
             "This flight is already completed - a flight release can no longer be signed."
         )
     # The release is signed at the gate: the aircraft must be detected LIVE on stand in the
-    # sim (tracker sees this flight). Upcoming (not in the sim yet) or already pushed back
-    # flights cannot be released.
-    if status != "live":
+    # sim (tracker sees this flight), or have just landed here from the previous flight and
+    # still be at the stand. Upcoming (not in the sim yet) or already pushed back flights
+    # cannot be released.
+    if status != "live" and not prev_landed_here:
         raise ValueError(
             "Flight release can only be signed once the aircraft is detected LIVE on stand "
             "in the sim (tracker active at the departure gate)."
         )
-    if not _aircraft_on_stand(base):
+    if not prev_landed_here and not _aircraft_on_stand(base):
         raise ValueError(
             "Flight release can only be signed while the aircraft is on stand - it has "
             "already left the gate or is not parked yet."

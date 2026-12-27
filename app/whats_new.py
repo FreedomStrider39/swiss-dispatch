@@ -9,6 +9,19 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.75": {
+        "title": "Flight time remaining fix + ground, gate and maintenance polish",
+        "message": "Fixes the flight time remaining during the climb-out (it now follows live position and ground speed like ElevateX), stops the Flights progress bar moving on the ground, keeps gates per flight, and adds all four maintenance checks to the aircraft profile.",
+        "highlights": [
+            {"kind": "fixed", "text": "Flight time remaining: during the initial climb (desktop and phone) the forecast now uses the live position and actual ground speed instead of the tracker's EIBT/ELDT, which ElevateX derives from the scheduled departure and can be badly stale. A tracker estimate implying an impossible speed is rejected."},
+            {"kind": "fixed", "text": "Flights page progress bar: on the ground (on stand, boarding, pushback, taxi, landed at the gate) the route progress no longer advances with the clock - it only moves while the aircraft is airborne."},
+            {"kind": "fixed", "text": "Gates are per flight: the previous flight's arrival gate is no longer carried over as the next flight's departure gate, and the GSX stand auto-fill only touches the LIVE flight. Upcoming flights stay empty until you fill them."},
+            {"kind": "improved", "text": "Release / OFP popup is never opened automatically anymore - open it from the release card or OFP button when you want it."},
+            {"kind": "new", "text": "Deboarding and next flight: the next flight of the same aircraft can be released as soon as the previous flight has landed at that airport, even while deboarding is still running; the next flight only goes LIVE once deboarding is complete."},
+            {"kind": "improved", "text": "Fleet map is airport-only: aircraft no longer move live on the map, they sit at the departure airport and appear at the destination once landed. My flight map shows the route only."},
+            {"kind": "new", "text": "Aircraft profile now lists all four maintenance checks (Weekly, A, C, D - D check always at the bottom) with the complete-check button when due. The maintenance tab is now 'Upcoming maintenance' and includes checks coming due within the next 10 days, even while still airworthy."},
+        ],
+    },
     "0.16.74": {
         "title": "Database lock fix, weather reliability + Discord presence",
         "message": "Fixes the periodic 'database is locked' stalls, keeps the last known weather across restarts and tunes Discord Rich Presence to the app's real status (ground words, deboarding, airborne, idle).",

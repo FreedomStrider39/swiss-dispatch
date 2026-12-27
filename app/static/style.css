@@ -4004,6 +4004,17 @@ body { padding-bottom: 50px; }
   text-transform: uppercase;
   color: var(--ink-2);
 }
+/* Maintenance checks inside the aircraft (airframe) profile: Weekly, A, C, D (D at the bottom) */
+.airframe-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.airframe-checks .maint-drawer-checks { gap: 8px; }
 .airframe-form-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

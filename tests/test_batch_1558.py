@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1663" in html
+    assert "/static/style.css?v=1675" in html
     assert "var(--red)" not in seg
 
 
@@ -1236,7 +1236,8 @@ def test_release_window_only_opens_when_flight_is_live_and_briefing_must_match()
     simbrief_py = Path("app/services/simbrief.py").read_text(encoding="utf-8")
     # UI: the release sign/popup is gated on the flight actually being active.
     assert "function releaseWindowAllowed(f)" in js
-    assert "return aircraftOnStandLive(f);" in js
+    assert "return aircraftOnStandLive(f) || previousFlightLandedHere(f);" in js
+    assert "function previousFlightLandedHere(f)" in js
     assert "if (effectiveFlightStatus(f) !== 'live') return false;" in js
     assert "The flight release opens once the flight is live or boarding." in js
     assert "Opens when the aircraft is LIVE on stand" in js
@@ -1259,7 +1260,8 @@ def test_release_window_only_opens_when_flight_is_live_and_briefing_must_match()
     assert 'if status == "live" and not off_utc and gsx and gsx.get("available"):' in mobile_py
     assert "prev_live_airborne = (" in mobile_py
     assert '"delay_reason": f.get("delay_reason")' in mobile_py
-    assert "&& isMyFlight(f) && !f.released\n      && (typeof releaseWindowAllowed !== 'function' || releaseWindowAllowed(f)));" in js
+    # The release popup is never auto-opened: the pilot opens it from the release card / OFP.
+    assert "maybeAutoOpenReleaseOnGsx" not in js
     assert "f.status !== 'completed' && releaseWindowAllowed(f) ? `<button type=\"button\" class=\"btn primary\" data-release-from-ofp=" in js
     # Backend: manual flights (no directly filed OFP plan) need an exact-matching
     # SimBrief briefing before signing; mismatch/no briefing blocks the release.
@@ -1592,9 +1594,14 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'Campaign ${' not in js and 'campaign complete' not in js
     assert 'crew deadhead home' in js and 'travel home as passengers' not in js
     assert 'crew deadhead home' in html and 'crew return as passengers' not in html
-    # Maintenance tab only lists aircraft with a check due soon (not ok), and
-    # hides idle aircraft; entries render as fleet-style strips with photos.
-    assert "x.worst !== 'ok' && x.activity.active" in js
+    # Maintenance tab lists aircraft with a check due soon (not ok) OR a check coming due
+    # within the next 10 days, and hides idle aircraft; strips with photos.
+    assert "(x.worst !== 'ok' || maintUpcomingSoon(x)) && x.activity.active" in js
+    assert "const MAINT_UPCOMING_DAYS = 10;" in js
+    assert "function maintCheckUpcomingSoon(c, nowMs = Date.now())" in js
+    assert "return Number(rem) <= MAINT_UPCOMING_DAYS * 86400;" in js
+    assert 'Upcoming maintenance (${items.length})' in js
+    assert "upcomingCount} due within ${MAINT_UPCOMING_DAYS} days" in js
     assert 'function maintAircraftActivity(reg)' in js
     assert 'class="fleet-row maint-strip maint-strip--' in js
     assert '.maint-strip--expired' in css
@@ -1796,3 +1803,68 @@ def test_my_flight_always_shows_the_earliest_open_own_flight():
     for name in ("heroFlight", "pickHomeFlight"):
         body = phone.split(f"function {name}()", 1)[1].split("}", 1)[0]
         assert "return pickOpenOwnFlight(ownFlights());" in body, name
+
+
+def test_ground_progress_gates_maps_and_release_popup_rules():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    flights_py = Path("app/services/flights.py").read_text(encoding="utf-8")
+    # Flights-page forecast: on the ground the progress never advances with the clock; only an
+    # airborne flight moves along the route (same rule as the phone forecast).
+    fc = js.split("function flightForecast(f, nowMs = Date.now())", 1)[1]
+    assert "if (!airborne) {\n      // On the ground (on stand / boarding / pushback / taxi / landed at the gate) the route" in fc
+    assert "planElapsedS = 0;" in fc.split("if (!Number.isFinite(alongNm)) {", 1)[1][:700]
+    assert "if not airborne:\n            # On the ground the route has not started" in mobile_py
+    # Gates are per flight: no carry-over from the previous flight; GSX stand auto-fill only
+    # for the LIVE flight (never an upcoming flight at the same airport).
+    assert "carried_from" not in js and "Carried from" not in js
+    assert "if (!finished && f.status !== 'live') return null;" in js
+    assert "// Only the LIVE flight (the one the pilot is flying right now) gets its stand from GSX;" in js
+    assert ".filter((f) => f.status === 'live')\n    .map((f) => ({ f, info: gsxGateForFlight(f) }))" in js
+    assert "def _carried_departure_gate" not in flights_py
+    # The release / OFP popup is never opened automatically.
+    assert "maybeAutoOpenReleaseOnGsx" not in js
+    # Fleet map is airport-only (never the live tracker position); My flight map is route-only.
+    fleet_seg = js.split("// Fleet map is airport-only", 1)[1].split("const mapStatusText", 1)[0]
+    assert "if (liveAir) ap = liveAir.origin;" in fleet_seg
+    assert "live.track" not in fleet_seg and "posLat" not in fleet_seg
+    assert "drawMyFlightTrail" not in js
+    # Release window: a previous flight landed at the same airport and still deboarding lets
+    # the pilot sign this flight's release; the flight itself only goes live after deboarding.
+    assert "return aircraftOnStandLive(f) || previousFlightLandedHere(f);" in js
+    assert "function previousFlightLandedHere(f)" in js
+    assert "def previous_flight_landed_here(" in flights_py
+    assert "prev_landed_here = previous_flight_landed_here(conn, base, now)" in flights_py
+
+
+def test_aircraft_profile_lists_all_checks_with_d_check_at_the_bottom():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    # Checks are always listed Weekly -> A -> C -> D (D check at the bottom of the list).
+    assert "const MAINT_CHECK_ORDER = { weekly: 0, a: 1, c: 2, d: 3 };" in js
+    assert "function orderMaintChecks(checks)" in js
+    drawer = js.split("function renderMaintDrawer(item)", 1)[1].split("function openMaintDrawer", 1)[0]
+    assert "const orderedChecks = orderMaintChecks(item.checks || []);" in drawer
+    # The aircraft (airframe) profile page shows all four checks for that aircraft.
+    profile = js.split("function renderAirframeProfile(ac)", 1)[1].split("function closeAirframeProfile", 1)[0]
+    assert 'id="airframe-checks"' in profile and "loadAirframeChecks(reg)" in profile
+    loader = js.split("async function loadAirframeChecks(reg)", 1)[1].split("function closeAirframeProfile", 1)[0]
+    assert "orderMaintChecks(entry.checks || []).map((c) => maintCheckCard(c, reg)).join('')" in loader
+    assert "if (btn) { ev.preventDefault(); maintCompleteCheck(btn); }" in js
+    assert ".airframe-checks" in css
+
+
+def test_forecast_during_climb_uses_live_distance_and_speed_not_stale_tracker_eta():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    fc = js.split("function flightForecast(f, nowMs = Date.now())", 1)[1]
+    # Tracker ETA is only a fallback: live position + GS is used in the climb too, and a
+    # tracker ETA implying >700 kt over the remaining distance is rejected.
+    assert "if (hasPos && Number.isFinite(gsLive) && gsLive >= 80) {" in fc
+    assert "if (!Number.isFinite(liveEteS) && Number.isFinite(trackerEtaMs) && trackerEtaMs > nowMs + 30000" in fc
+    assert "trackerEtaMs >= minTrackerEtaMs" in fc
+    assert "if (Number.isFinite(remNm) && remNm >= 0 && Number.isFinite(gsLive) && gsLive > 80) {\n        const remS = (remNm / gsLive) * 3600;" in fc
+    assert "trackerEta >= minEta" in fc
+    assert "not (math.isfinite(live_ete_s) and live_ete_s > 0)" in mobile_py
+    assert "if (not initial_climb) and has_pos and math.isfinite(gs_live) and gs_live >= 1:" not in mobile_py
+    assert "not initial_climb and math.isfinite(rem_nm) and rem_nm >= 0" not in mobile_py
