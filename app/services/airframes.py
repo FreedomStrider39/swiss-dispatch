@@ -298,6 +298,7 @@ def profile_from_rows(
         "category": category if in_fleet else None,
         "active": bool(fleet.get("active", 1)) if in_fleet else None,
         "notes": fleet.get("notes") or "",
+        "maint_location": fleet.get("maint_location") or "",
     }
 
 
@@ -714,7 +715,7 @@ def fleet_for_airline(
                   ac.type_icao AS ac_type_icao, ac.type_name AS ac_type_name,
                   ac.livery AS ac_livery, ac.min_turn AS ac_min_turn,
                   ac.category AS ac_category, ac.active AS ac_active,
-                  ac.notes AS ac_notes,
+                  ac.notes AS ac_notes, ac.maint_location AS ac_maint_location,
                   ad.icao24 AS ad_icao24, ad.manufacturer, ad.model,
                   ad.type_icao AS ad_type_icao, ad.msn, ad.line_number, ad.engines,
                   ad.built, ad.first_flight, ad.registered, ad.operator,
@@ -741,6 +742,7 @@ def fleet_for_airline(
             "category": rec["ac_category"],
             "active": rec["ac_active"],
             "notes": rec["ac_notes"],
+            "maint_location": rec["ac_maint_location"],
         }
         airframe_row = {
             "reg": rec["reg"],
@@ -987,7 +989,7 @@ def update_aircraft(
         sets.append("active = ?")
         params.append(1 if bool(patch["active"]) else 0)
         recalc = True
-    for key, limit in (("notes", 500), ("livery", 80)):
+    for key, limit in (("notes", 500), ("livery", 80), ("maint_location", 80)):
         if key in patch and patch[key] is not None:
             sets.append(f"{key} = ?")
             params.append(_clean(patch[key])[:limit] or None)

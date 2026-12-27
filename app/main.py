@@ -220,6 +220,8 @@ class AircraftPatch(BaseModel):
     active: bool | None = None
     notes: str | None = None
     livery: str | None = None
+    # Hangar number / parking stand where the aircraft stays during maintenance.
+    maint_location: str | None = None
 
 
 class AuthCredentials(BaseModel):

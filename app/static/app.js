@@ -11419,6 +11419,7 @@ function maintStrip(entry, ac) {
     || (entry.maintenance_base ? (MAINT_LOC_LABELS[entry.maintenance_base] || entry.maintenance_base) : '—');
   const topMode = (top?.location_modes || [])[0]?.mode || 'normal';
   const modeTag = topMode === 'ferry' ? ' <span class="maint-mode maint-mode--ferry">FERRY</span>' : '';
+  const hangar = String(ac.maint_location || '').trim();
   return `
     <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" role="button" aria-label="Open maintenance details for ${esc(reg)}">
       ${thumb}
@@ -11442,6 +11443,7 @@ function maintStrip(entry, ac) {
           <div class="maint-strip-now">
             <span class="maint-k">Current location</span>
             <span class="maint-strip-now-value">${esc(nowLabel)}</span>
+            ${hangar ? `<span class="maint-strip-now-sub"><span class="maint-k">Hangar / stand</span> ${esc(hangar)}</span>` : ''}
           </div>
         </div>
       </div>
@@ -11471,6 +11473,7 @@ function renderMaintDrawer(item) {
   const nowLabel = nowLoc?.title || '—';
   const weeklyCheck = (item.checks || []).find((c) => c.check_type === 'weekly');
   const lineLoc = maintLocLabel(weeklyCheck?.locations) || 'ZRH';
+  const hangar = String(ac.maint_location || '').trim();
   if (title) title.textContent = `${reg} · ${typeName}`;
   if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
   const checksHtml = (item.checks || []).map((c) => maintCheckCard(c, reg)).join('');
@@ -11484,6 +11487,15 @@ function renderMaintDrawer(item) {
         <div class="is-wide"><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
         <div><dt>Weekly / A line</dt><dd>${esc(lineLoc)}</dd></div>
         <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
+        <div class="is-wide maint-hangar-row">
+          <dt>Hangar / stand</dt>
+          <dd>
+            <div class="maint-hangar-edit">
+              <input type="text" id="maint-hangar-input" class="maint-hangar-input" maxlength="80" placeholder="e.g. Hangar 7 · Stand 42" value="${esc(hangar)}" autocomplete="off" spellcheck="false" aria-label="Hangar or parking stand" />
+              <button type="button" class="btn small ghost" id="maint-hangar-save" data-maint-hangar-save="${esc(reg)}">Save</button>
+            </div>
+          </dd>
+        </div>
       </dl>
     </section>
     <section class="maint-drawer-section">
@@ -11537,6 +11549,23 @@ async function maintCompleteCheck(btn) {
     btn.disabled = false;
     btn.textContent = 'Retry';
     clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
+  }
+}
+
+async function saveMaintHangar(reg, value) {
+  if (!reg) return;
+  const clean = String(value || '').trim().slice(0, 80);
+  try {
+    await api(`/api/aircraft/${encodeURIComponent(reg)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ maint_location: clean }),
+    });
+    await refreshMeta();
+    MAINTENANCE_CACHE = null;
+    await renderMaintenance();
+    toast(clean ? `Hangar / stand saved for ${reg}` : `Hangar / stand cleared for ${reg}`, 'ok');
+  } catch (err) {
+    toast(String(err && err.message ? err.message : err));
   }
 }
 
@@ -13532,8 +13561,22 @@ function bindEvents() {
       openAirframeProfile(profile.dataset.fleetProfile);
       return;
     }
+    const hangarBtn = ev.target.closest('[data-maint-hangar-save]');
+    if (hangarBtn) {
+      const input = $('#maint-hangar-input');
+      saveMaintHangar(hangarBtn.dataset.maintHangarSave, input ? input.value : '');
+      return;
+    }
     const btn = ev.target.closest('[data-maint-complete]');
     if (btn) maintCompleteCheck(btn);
+  });
+  $('#maint-drawer')?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    const target = ev.target;
+    if (target && target.id === 'maint-hangar-input') {
+      ev.preventDefault();
+      if (MAINT_DRAWER_REG) saveMaintHangar(MAINT_DRAWER_REG, target.value);
+    }
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && $('#maint-drawer')?.classList.contains('open')) {

@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.50": {
+        "title": "Hangar / stand for maintenance aircraft",
+        "message": "The maintenance drawer now has an entry for the hangar number or parking stand where the aircraft remains during maintenance.",
+        "highlights": [
+            {"kind": "new", "text": "Maintenance drawer → Location & next flight → Hangar / stand: type the hangar or stand and press Save (or Enter)."},
+            {"kind": "improved", "text": "The hangar / stand also shows under Current location on the maintenance strip."},
+        ],
+    },
     "0.16.49": {
         "title": "Maintenance drawer & ferry rules, plus the swap plan",
         "message": "The maintenance drawer is reorganised, maintenance stations follow the airline's network, and a swap planner times deliveries with the day another aircraft comes out.",

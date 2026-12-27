@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS aircraft (
     notes        TEXT,
     -- Lifetime airframe tracking for periodic maintenance planning.
     flight_hours REAL NOT NULL DEFAULT 0,
-    landings     INTEGER NOT NULL DEFAULT 0
+    landings     INTEGER NOT NULL DEFAULT 0,
+    -- Hangar number / parking stand where the aircraft stays during maintenance.
+    maint_location TEXT
 );
 
 -- Periodic maintenance checks per aircraft (weekly / A / C / D).

@@ -59,6 +59,7 @@ _AIRCRAFT_EXTRA_COLUMNS = (
     ("category", "TEXT NOT NULL DEFAULT 'medium'"),
     ("flight_hours", "REAL NOT NULL DEFAULT 0"),
     ("landings", "INTEGER NOT NULL DEFAULT 0"),
+    ("maint_location", "TEXT"),
 )
 
 _TRACK_EXTRA_COLUMNS = (
