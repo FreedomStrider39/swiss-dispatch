@@ -11223,10 +11223,10 @@ async function fetchMaintenance() {
 
 function checkStatusChip(status) {
   const map = {
-    ok: { label: 'OK', class: 'chip ok' },
-    warning: { label: 'DUE SOON', class: 'chip warning' },
-    critical: { label: 'CRITICAL', class: 'chip critical' },
-    expired: { label: 'EXPIRED', class: 'chip expired' },
+    ok: { label: 'AIRWORTHY', class: 'chip ok' },
+    warning: { label: 'CHECK DUE', class: 'chip warning' },
+    critical: { label: 'DUE NOW', class: 'chip critical' },
+    expired: { label: 'OVERDUE', class: 'chip expired' },
   };
   const m = map[status] || map.ok;
   return `<span class="${m.class}">${m.label}</span>`;
@@ -11403,7 +11403,7 @@ async function renderMaintenance() {
     const data = await fetchMaintenance();
     const all = data.aircraft || [];
     const fleetByReg = new Map(allFleetAircraft().map((ac) => [ac.reg, ac]));
-    // Only show aircraft with a check due soon (warning/critical/expired),
+    // Only show aircraft with a check due soon (check due / due now / overdue),
     // and never idle aircraft (no live, scheduled or completed flight).
     const items = all.map((a) => ({
       ...a,
@@ -11419,9 +11419,9 @@ async function renderMaintenance() {
     if (title) title.textContent = `Aircraft Maintenance (${items.length})`;
     if (sub) {
       const parts = [];
-      if (expiredCount) parts.push(`<strong>${expiredCount} expired</strong>`);
-      if (criticalCount) parts.push(`<strong>${criticalCount} critical</strong>`);
-      if (warnCount) parts.push(`<strong>${warnCount} due soon</strong>`);
+      if (expiredCount) parts.push(`<strong>${expiredCount} overdue</strong>`);
+      if (criticalCount) parts.push(`<strong>${criticalCount} due now</strong>`);
+      if (warnCount) parts.push(`<strong>${warnCount} check due</strong>`);
       sub.innerHTML = items.length
         ? `Checks due soon · ${parts.join(' · ')} · idle aircraft hidden.`
         : 'No checks due soon · idle aircraft hidden.';

@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1633" in html
+    assert "/static/style.css?v=1634" in html
     assert "var(--red)" not in seg
 
 
@@ -1544,6 +1544,12 @@ def test_fleet_maintenance_tab_planning_ui():
     # Maintenance CSS styles present.
     assert ".maint-check" in css
     assert ".chip.ok" in css and ".chip.expired" in css
+    # Aviation wording on the maintenance status chips (no plain "CRITICAL").
+    assert "ok: { label: 'AIRWORTHY'" in js
+    assert "warning: { label: 'CHECK DUE'" in js
+    assert "critical: { label: 'DUE NOW'" in js
+    assert "expired: { label: 'OVERDUE'" in js
+    assert "label: 'CRITICAL'" not in js
 
 
 def test_fleet_strip_photo_fills_full_slot_height():
