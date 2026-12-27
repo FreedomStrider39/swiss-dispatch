@@ -156,6 +156,9 @@ CREATE TABLE IF NOT EXISTS flight (
     track_source      TEXT,
     track_updated_at  TEXT,
     position_json     TEXT,
+    -- Set to 1 once this completed flight has been credited to the airframe's
+    -- maintenance totals (flight_hours / landings) so it is never counted twice.
+    maintenance_accrued INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );

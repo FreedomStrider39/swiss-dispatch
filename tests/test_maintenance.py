@@ -103,6 +103,9 @@ def test_completing_check_resets_smaller_checks():
             assert after["a"]["status"] == "ok"       # A reset (smaller)
             assert after["weekly"]["status"] == "ok"  # weekly reset (smaller)
             assert after["a"]["remaining_fh"] == 750.0  # full A interval from current FH
+            # Reset smaller checks start counting from zero again (baseline = today's totals).
+            assert after["a"]["fh_since"] == 0.0
+            assert after["a"]["last_done_utc"] is not None
             # D is larger than C and must NOT be reset by a C check.
             assert after["d"]["status"] == "expired"
 
@@ -144,14 +147,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.16.56", None)
-    assert payload["version"] == "0.16.56"
+    payload = whats_new.notes_for("0.16.57", None)
+    assert payload["version"] == "0.16.57"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.16.56" in versions
-    newer = whats_new.notes_for("0.16.56", "0.16.55")
-    assert [e["version"] for e in newer["entries"]] == ["0.16.56"]
-    assert whats_new.notes_for("0.16.56", "0.16.56")["entries"] == []
-    generic = whats_new.notes_for("0.16.99", "0.16.56")
+    assert "0.16.57" in versions
+    newer = whats_new.notes_for("0.16.57", "0.16.56")
+    assert [e["version"] for e in newer["entries"]] == ["0.16.57"]
+    assert whats_new.notes_for("0.16.57", "0.16.57")["entries"] == []
+    generic = whats_new.notes_for("0.16.99", "0.16.57")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -339,3 +342,62 @@ def test_aircraft_patch_stores_hangar_stand():
         r2 = client.patch("/api/aircraft/HB-HNG", json={"maint_location": ""})
         assert r2.status_code == 200
         assert r2.json()["aircraft"]["maint_location"] == ""
+
+
+def test_accrue_completed_flight_is_idempotent_and_covers_all_paths():
+    with TestClient(app) as client:
+        with session() as conn:
+            ac_id = _add_aircraft(conn, "HB-ACR", "A320")
+            ap = conn.execute("SELECT id FROM airport WHERE icao = 'LSZH'").fetchone()["id"]
+            # (a) naturally completed flight: tracker in-block + GSX deboarding done
+            conn.execute(
+                "INSERT INTO flight (aircraft_id, flight_number, origin_id, dest_id, block_min, "
+                "filed_etd_utc, etd_utc, eta_utc, actual_out_utc, actual_in_utc, "
+                "deboarding_required, deboarding_done_utc, created_at, updated_at) "
+                "VALUES (?, 'LX901', ?, ?, 125, '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z', "
+                "'2026-12-20T12:05:00Z', '2026-12-20T10:00:00Z', '2026-12-20T12:10:00Z', 1, "
+                "'2026-12-20T12:20:00Z', '2026-12-20T10:00:00Z', '2026-12-20T12:20:00Z')",
+                (ac_id, ap, ap),
+            )
+            # (b) a flight still awaiting deboarding is not completed -> must not accrue
+            conn.execute(
+                "INSERT INTO flight (aircraft_id, flight_number, origin_id, dest_id, block_min, "
+                "filed_etd_utc, etd_utc, eta_utc, actual_out_utc, actual_in_utc, "
+                "deboarding_required, created_at, updated_at) "
+                "VALUES (?, 'LX902', ?, ?, 60, '2026-12-21T10:00:00Z', '2026-12-21T10:00:00Z', "
+                "'2026-12-21T11:00:00Z', '2026-12-21T10:00:00Z', '2026-12-21T11:00:00Z', 1, "
+                "'2026-12-21T10:00:00Z', '2026-12-21T11:00:00Z')",
+                (ac_id, ap, ap),
+            )
+            conn.commit()
+            # The maintenance API syncs accruals; the completed flight is credited once.
+            client.get("/api/maintenance/HB-ACR")
+            rec = row(conn, "SELECT flight_hours, landings FROM aircraft WHERE id = ?", (ac_id,))
+            assert abs(rec["flight_hours"] - 130 / 60.0) < 1e-6   # actual out→in = 130 min
+            assert rec["landings"] == 1
+            # Re-syncing must not double count.
+            assert maintenance.sync_completed_flight_accruals(conn) == 0
+            rec = row(conn, "SELECT flight_hours, landings FROM aircraft WHERE id = ?", (ac_id,))
+            assert abs(rec["flight_hours"] - 130 / 60.0) < 1e-6 and rec["landings"] == 1
+
+
+def test_filing_blocked_by_maintenance_check_via_api():
+    with TestClient(app) as client:
+        with session() as conn:
+            # 749.9 FH flown on an A320 (A check due at 750 FH) -> 0.1 FH left.
+            ac_id = _add_aircraft(conn, "HB-BLK", "A320", fh=749.9)
+            maintenance.init_checks_for_aircraft(conn, ac_id, "A320")
+            conn.commit()
+        payload = {
+            "aircraft": "hb-blk", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "06:30", "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert r.status_code == 400, r.text
+        assert "maintenance" in r.text.lower() and "blocked" in r.text.lower()
+        # Service the A check -> the aircraft is airworthy again and filing works.
+        with session() as conn:
+            maintenance.complete_check(conn, ac_id, "a")
+        r2 = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["flight"]["ferry"] is False

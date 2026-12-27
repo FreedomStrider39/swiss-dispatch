@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.57": {
+        "title": "Maintenance logic fixes & fleet data set up",
+        "message": "Flight hours and landings now accrue exactly once for every completed flight, smaller checks reset cleanly, and the live fleet has all its maintenance checks initialised.",
+        "highlights": [
+            {"kind": "fixed", "text": "Completed flights credit the airframe's flight hours and landings however they completed (GSX deboarding, tracker, Complete now, cloud sync) — and never twice."},
+            {"kind": "fixed", "text": "After a bigger check resets smaller ones, 'since last check' counts start again from zero."},
+            {"kind": "fixed", "text": "The maintenance filing block now uses the resolved aircraft and block time (any registration case, auto-estimated block times included)."},
+            {"kind": "new", "text": "All fleet aircraft have their four maintenance checks set up; past completed flights were credited to their airframes."},
+        ],
+    },
     "0.16.56": {
         "title": "Swap plan: airport tabs",
         "message": "Each maintenance airport now has its own tab in the Swap plan, so you see one airport's plan at a time.",

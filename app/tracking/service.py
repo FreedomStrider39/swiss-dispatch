@@ -554,6 +554,14 @@ def apply_gsx_in_block(
         return None
     shifts = chain.coordinate_chain(conn, aircraft, now) if "actual_in_utc" in changed else []
     conn.commit()
+    if "deboarding_done_utc" in changed:
+        # Flight just became completed via GSX deboarding: credit its hours/landings
+        # to the airframe's maintenance totals (idempotent).
+        try:
+            from ..services import maintenance as maintenance_service
+            maintenance_service.accrue_completed_flight(conn, flight["id"], now)
+        except Exception:  # noqa: BLE001 - maintenance accrual is best-effort here
+            pass
     event = {
         "flight_id": flight["id"],
         "flight_number": flight["flight_number"],

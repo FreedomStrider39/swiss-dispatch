@@ -425,6 +425,8 @@ def complete_check(conn, aircraft_id: int, check_type: str,
     Resets the check's due point to now + interval, and resets the smaller
     checks (per ``SMALLER_CHECKS``).
     """
+    if check_type not in CHECK_TYPES:
+        raise ValueError(f"Unknown check type: {check_type}")
     now = now or now_utc()
     arow = row(conn, "SELECT type_icao, flight_hours, landings FROM aircraft WHERE id = ?",
                (aircraft_id,))
@@ -473,12 +475,13 @@ def complete_check(conn, aircraft_id: int, check_type: str,
 
 def _reset_check(conn, aircraft_id: int, check_type: str, total_fh: float,
                  total_landings: int, now: Any) -> None:
-    """Reset a smaller check to its full interval from now."""
-    interval = check_interval(check_type, None)  # type_icao not needed for defaults
-    # Re-resolve with the aircraft's actual type.
+    """Reset a smaller check to its full interval from now.
+
+    The baseline (last done) is set to the current airframe totals so the
+    "since last check" figures start again from zero.
+    """
     arow = row(conn, "SELECT type_icao FROM aircraft WHERE id = ?", (aircraft_id,))
-    if arow:
-        interval = check_interval(check_type, arow["type_icao"])
+    interval = check_interval(check_type, arow["type_icao"] if arow else None)
     due_utc = iso(now + timedelta(days=interval["days"])) if interval["days"] is not None else None
     due_fh = (total_fh + interval["hours"]) if interval["hours"] is not None else None
     conn.execute(
@@ -486,7 +489,7 @@ def _reset_check(conn, aircraft_id: int, check_type: str, total_fh: float,
            (aircraft_id, check_type, interval_hours, interval_days,
             last_done_utc, last_done_fh, last_done_landings,
             due_utc, due_fh, updated_at)
-           VALUES (?, ?, ?, ?, NULL, 0, 0, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(aircraft_id, check_type) DO UPDATE SET
             interval_hours = excluded.interval_hours,
             interval_days = excluded.interval_days,
@@ -498,6 +501,7 @@ def _reset_check(conn, aircraft_id: int, check_type: str, total_fh: float,
             updated_at = excluded.updated_at""",
         (aircraft_id, check_type,
          interval["hours"], interval["days"],
+         iso(now), total_fh, total_landings,
          due_utc, due_fh, iso(now)),
     )
 
@@ -520,6 +524,80 @@ def accrue_flight(conn, aircraft_id: int, block_min: int, landings: int = 1,
         (block_hours, landings, aircraft_id),
     )
     conn.commit()
+
+
+def flight_block_minutes(rec: dict) -> int:
+    """Block minutes of a flight: actual out→in when both are known, else filed block."""
+    try:
+        if rec.get("actual_out_utc") and rec.get("actual_in_utc"):
+            mins = int(round(
+                (parse_iso(rec["actual_in_utc"]) - parse_iso(rec["actual_out_utc"]))
+                .total_seconds() / 60.0
+            ))
+            if mins > 0:
+                return mins
+    except (TypeError, ValueError):
+        pass
+    try:
+        return max(0, int(rec.get("block_min") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def accrue_completed_flight(conn, flight_id: int, now: Any = None) -> bool:
+    """Credit a completed flight to its airframe's maintenance totals exactly once.
+
+    Several code paths mark a flight completed ("Complete now", GSX deboarding,
+    tracker actuals, cloud sync).  The ``flight.maintenance_accrued`` flag makes
+    this idempotent so hours and landings are never counted twice.
+    Returns True when the aircraft was credited.
+    """
+    from . import flights as flights_service
+    from . import opsmeta
+
+    now = now or now_utc()
+    rec = row(conn, "SELECT * FROM flight WHERE id = ?", (flight_id,))
+    if not rec or int(rec.get("maintenance_accrued") or 0):
+        return False
+    if opsmeta.is_cancelled(rec.get("simbrief_params_json")):
+        return False
+    try:
+        status = flights_service._flight_status(now, rec)
+    except (TypeError, ValueError, KeyError):
+        return False
+    if status != "completed":
+        return False
+    block_min = flight_block_minutes(rec)
+    conn.execute("UPDATE flight SET maintenance_accrued = 1 WHERE id = ?", (flight_id,))
+    if block_min > 0:
+        conn.execute(
+            """UPDATE aircraft
+               SET flight_hours = flight_hours + ?,
+                   landings = landings + 1
+               WHERE id = ?""",
+            (block_min / 60.0, rec["aircraft_id"]),
+        )
+    conn.commit()
+    return True
+
+
+def sync_completed_flight_accruals(conn, aircraft_id: int | None = None,
+                                   now: Any = None) -> int:
+    """Credit every completed flight not yet accrued (backfill + missed paths)."""
+    now = now or now_utc()
+    sql = "SELECT id FROM flight WHERE COALESCE(maintenance_accrued, 0) = 0"
+    params: tuple = ()
+    if aircraft_id is not None:
+        sql += " AND aircraft_id = ?"
+        params = (aircraft_id,)
+    credited = 0
+    for r in rows(conn, sql, params):
+        try:
+            if accrue_completed_flight(conn, r["id"], now):
+                credited += 1
+        except (TypeError, ValueError, KeyError):
+            continue
+    return credited
 
 
 # ---------------------------------------------------------------------------
@@ -679,6 +757,8 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
     """
     now = now or now_utc()
     today = now.date()
+    # Make sure completed flights have been credited before planning.
+    sync_completed_flight_accruals(conn, now=now)
     aircraft = rows(
         conn,
         """SELECT ac.id, ac.reg, ac.type_icao, ac.category, al.icao AS airline_icao

@@ -835,10 +835,11 @@ def maintenance_swaps() -> dict:
 def get_maintenance(reg: str) -> dict:
     """Maintenance status for one fleet aircraft (all four checks)."""
     with session() as conn:
-        aircraft = row(conn, "SELECT id, reg, type_icao, airline_id FROM aircraft WHERE reg = ?",
-                       (reg,))
+        aircraft = row(conn, "SELECT id, reg, type_icao, airline_id FROM aircraft WHERE UPPER(reg) = UPPER(?)",
+                       (reg.strip(),))
         if not aircraft:
             raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
+        maintenance_service.sync_completed_flight_accruals(conn, aircraft["id"])
         airline = row(conn, "SELECT icao FROM airline WHERE id = ?",
                       (aircraft["airline_id"],)) if aircraft["airline_id"] else None
         airline_icao = airline["icao"] if airline else None
@@ -866,6 +867,7 @@ def list_maintenance() -> dict:
                ORDER BY al.icao, ac.reg""",
         )
         out = []
+        maintenance_service.sync_completed_flight_accruals(conn)
         for a in aircraft:
             checks = maintenance_service.all_checks(conn, a["id"], a["airline_icao"])
             base = maintenance_service.maintenance_base_icao(
@@ -890,7 +892,7 @@ def complete_maintenance_check(reg: str, check_type: str) -> dict:
     if check_type not in maintenance_service.CHECK_TYPES:
         raise HTTPException(status_code=400, detail=f"Unknown check type: {check_type}")
     with session() as conn:
-        aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?", (reg,))
+        aircraft = row(conn, "SELECT id FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg.strip(),))
         if not aircraft:
             raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
         try:
@@ -908,7 +910,7 @@ def check_flight_maintenance(reg: str, block_min: int) -> dict:
     """Pre-flight check: would a flight of ``block_min`` minutes breach any
     maintenance check? Returns blocked/warning plus per-check detail."""
     with session() as conn:
-        aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?", (reg,))
+        aircraft = row(conn, "SELECT id FROM aircraft WHERE UPPER(reg) = UPPER(?)", (reg.strip(),))
         if not aircraft:
             raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
         result = maintenance_service.flight_would_expire_check(
@@ -1224,23 +1226,25 @@ def create_flight(payload: FlightIn, at: str | None = None) -> dict:
         with session() as conn:
             _cloud_pre(conn)
             # --- Maintenance pre-check: block if a check would expire before landing ---
-            aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?",
-                           (payload.aircraft,))
-            if aircraft:
-                block_min = payload.block_min or 0
-                if block_min > 0:
-                    mcheck = maintenance_service.flight_would_expire_check(
-                        conn, aircraft["id"], block_min)
-                    if mcheck["blocked"]:
-                        raise ValueError(
-                            "Filing blocked: a maintenance check would expire "
-                            "before landing. Service the aircraft first.")
-                    if mcheck["warning"]:
-                        payload.notes = (payload.notes or "") + (
-                            ("; " if payload.notes else "") +
-                            "MAINTENANCE WARNING: a check is due soon — "
-                            "plan a base visit after this flight.")
-            result = flights_service.create_flight(conn, payload.model_dump(), clock)
+            # Resolve the filing first so the check uses the real aircraft row and the
+            # block time (including the auto-estimated block when none was supplied).
+            data = payload.model_dump()
+            fields = flights_service._resolve_filing(conn, data)
+            ac_id = (fields.get("aircraft") or {}).get("id")
+            block_min = int(fields.get("block_min") or 0)
+            if ac_id and block_min > 0:
+                mcheck = maintenance_service.flight_would_expire_check(
+                    conn, ac_id, block_min)
+                if mcheck["blocked"]:
+                    raise ValueError(
+                        "Filing blocked: a maintenance check would expire "
+                        "before landing. Service the aircraft first.")
+                if mcheck["warning"]:
+                    data["notes"] = (data.get("notes") or "") + (
+                        ("; " if data.get("notes") else "") +
+                        "MAINTENANCE WARNING: a check is due soon — "
+                        "plan a base visit after this flight.")
+            result = flights_service.create_flight(conn, data, clock)
             result["cloud_error"] = _cloud_post(conn)
             return result
     except (LookupError, ValueError) as exc:
