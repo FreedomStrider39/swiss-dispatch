@@ -353,7 +353,10 @@ const state = {
   homeWeatherLineTimer: null,
   homeWeatherLineVariant: 0,
   homeWeatherLineSwapTimers: [],
-  homeWeatherAt: 0,
+  homeWeatherAt: 0,          // last fully successful home weather load
+  homeWeatherAtFail: 0,      // last failed attempt (retried sooner than a normal refresh)
+  homeWeatherLoading: false,
+  homeWeatherRetryTimer: null,
   heroStatsSig: '',
   gateSuggestion: null,
   gateSuggestionKey: '',
@@ -979,9 +982,16 @@ async function loadMetar({ force = false } = {}) {
   if (uiSuspended() && !force) return;
   try {
     const data = await api(`/api/metar${force ? '?force=true' : ''}`);
-    state.metar = data;
-    renderWeather(data);
+    if (data && data.weather) {
+      state.metar = data;
+      renderWeather(data);
+    } else if (!(state.metar && state.metar.weather)) {
+      // No good report on screen yet: show the error state once; a good one is never replaced.
+      state.metar = data;
+      renderWeather(data || { station: state.meta?.home?.icao || 'LSZH', raw: null, weather: null, error: 'unavailable' });
+    }
   } catch (e) {
+    if (state.metar && state.metar.weather) return; // keep the last good report on screen
     state.metar = null;
     renderWeather({
       station: state.meta?.home?.icao || 'LSZH',
@@ -4061,17 +4071,52 @@ function startHomeWeatherInfoColumns(entries) {
 
 async function loadHomeWeather(force = false) {
   const now = Date.now();
-  if (!force && state.homeWeatherAt && now - state.homeWeatherAt < 10 * 60000) return;
-  state.homeWeatherAt = now;
-  await Promise.all(HOME_WEATHER_CITIES.map(async (city) => {
-    try {
-      const data = await api(`/api/metar?station=${encodeURIComponent(city.code)}${force ? '&force=true' : ''}`, { timeout: 15000 });
-      state.metarData[city.code] = data;
-    } catch (e) {
-      state.metarData[city.code] = state.metarData[city.code] || { station: city.code, weather: null, error: e.message || 'unavailable' };
-    }
-  }));
+  const lastOk = state.homeWeatherAt || 0;
+  const lastFail = state.homeWeatherAtFail || 0;
+  // 10 minutes between good loads; after a failure retry in 20 s instead of leaving
+  // "Weather unavailable" on the welcome page for 10 minutes.
+  const wait = lastFail > lastOk ? 20000 : 10 * 60000;
+  if (!force && Math.max(lastOk, lastFail) && now - Math.max(lastOk, lastFail) < wait) return;
+  if (state.homeWeatherLoading) return;
+  state.homeWeatherLoading = true;
+  let failed = false;
+  try {
+    await Promise.all(HOME_WEATHER_CITIES.map(async (city) => {
+      try {
+        const data = await api(`/api/metar?station=${encodeURIComponent(city.code)}${force ? '&force=true' : ''}`, { timeout: 15000 });
+        const prev = state.metarData[city.code];
+        if (data && data.weather) {
+          // A real report (even a stale one the server flags with an error) beats "unavailable".
+          state.metarData[city.code] = data;
+          if (data.error || data.stale) failed = true;
+        } else if (prev && prev.weather) {
+          failed = true; // keep showing the last good report
+        } else {
+          state.metarData[city.code] = data || { station: city.code, weather: null, error: 'unavailable' };
+          failed = true;
+        }
+      } catch (e) {
+        failed = true;
+        const prev = state.metarData[city.code];
+        if (!(prev && prev.weather)) {
+          state.metarData[city.code] = prev || { station: city.code, weather: null, error: e.message || 'unavailable' };
+        }
+      }
+    }));
+  } finally {
+    state.homeWeatherLoading = false;
+  }
+  if (failed) state.homeWeatherAtFail = Date.now();
+  else { state.homeWeatherAt = Date.now(); state.homeWeatherAtFail = 0; }
   renderHomeWeather();
+  if (failed) {
+    clearTimeout(state.homeWeatherRetryTimer);
+    state.homeWeatherRetryTimer = setTimeout(() => {
+      state.homeWeatherRetryTimer = null;
+      if (document.hidden || state.activeTab !== 'home' || uiSuspended()) return;
+      loadHomeWeather().catch(() => {});
+    }, 20000);
+  }
 }
 
 function homeWeatherColumnHtml(city, data, mode) {

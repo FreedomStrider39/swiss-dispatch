@@ -753,8 +753,8 @@ def _location_label(f: dict) -> str:
     dest = f.get("dest") or {}
     return str(dest.get("city") or dest.get("name") or _iata(dest) or "").strip()
 
-def _is_flying(f: dict) -> bool:
-    """True when the flight is actually in the air / active, even if its DB status lags."""
+def _is_live(f: dict) -> bool:
+    """True while the app shows this flight LIVE (on stand, boarding, taxi, airborne, landed)."""
     if not isinstance(f, dict):
         return False
     status = str(f.get("status") or "").lower()
@@ -774,22 +774,211 @@ def _is_flying(f: dict) -> bool:
     return bool(fc.get("airborne"))
 
 
+def _flying(f: dict, fc: dict | None) -> bool:
+    """True ONLY when the aircraft is actually in the air (not parked on stand / taxiing).
+
+    Uses the same airborne rule as the app (flight_forecast): not landed and not on the ground
+    with a take-off time / airborne tracker state. A flight that is live only because the
+    tracker sees the aircraft parked on stand before pushback is NOT flying.
+    """
+    if not isinstance(f, dict):
+        return False
+    if str(f.get("status") or "").lower() in ("completed", "cancelled", "diverted"):
+        return False
+    track = f.get("track") if isinstance(f.get("track"), dict) else {}
+    if track.get("on_utc") or track.get("in_utc"):
+        return False
+    if isinstance(fc, dict) and fc.get("airborne"):
+        return True
+    pos = track.get("position") if isinstance(track.get("position"), dict) else {}
+    if pos.get("on_ground") in (True, 1, "1", "true", "True"):
+        return False
+    track_status = str(track.get("status") or "").lower()
+    if track_status == "airborne":
+        return True
+    return bool(track.get("off_utc"))
+
+
+def _track_ms(f: dict, key: str) -> float:
+    t = f.get("track") if isinstance(f.get("track"), dict) else {}
+    return _ms(t.get(key))
+
+
+def _gsx_payload(gsx: dict | None) -> dict:
+    """GSX status dict: the injected one, or the in-process live cache (best effort)."""
+    if isinstance(gsx, dict):
+        return gsx
+    if gsx is not None:
+        return {}
+    try:
+        from ..tracking import gsx as gsx_service
+
+        data = gsx_service.cached_status()
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _gsx_deboarding(gsx: dict | None) -> bool:
+    """True while GSX is actively deboarding (same signal the app uses for its DEBOARDING chip)."""
+    g = _gsx_payload(gsx)
+    if not (g.get("available") and g.get("running")):
+        return False
+    if "deboard" in str(g.get("phase") or "").strip().lower():
+        return True
+    services = g.get("services") if isinstance(g.get("services"), list) else []
+    for svc in services:
+        if not isinstance(svc, dict):
+            continue
+        if str(svc.get("id") or "").strip().lower() != "deboarding":
+            continue
+        state = str(svc.get("state") or "").strip().lower()
+        if svc.get("active") or state in ("requested", "in progress", "completing"):
+            return True
+    return False
+
+
+def _ground_phase(f: dict, gsx: dict | None = None) -> str:
+    """Ground status word for a LIVE flight that is not airborne — the same words the app's
+    My flight header shows: ON STAND / BOARDING / PUSHBACK / TAXI / LANDED / AT STAND (+ GSX).
+
+    ``gsx`` is the GSX status dict (available / running / phase); when omitted the in-process
+    live GSX cache is read (best effort)."""
+    t = f.get("track") if isinstance(f.get("track"), dict) else {}
+    track_status = str(t.get("status") or "").lower()
+    out_ms, off_ms = _track_ms(f, "out_utc"), _track_ms(f, "off_utc")
+    on_ms, in_ms = _track_ms(f, "on_utc"), _track_ms(f, "in_utc")
+    if math.isfinite(in_ms) or track_status == "in_block":
+        return "DEBOARDING" if _gsx_deboarding(gsx) else "AT STAND"
+    if math.isfinite(on_ms):
+        return "TAXI" if track_status == "taxi" else "LANDED"
+    if math.isfinite(off_ms):
+        # Take-off time recorded but the forecast has not flipped to airborne yet.
+        return "CLIMBING"
+    if math.isfinite(out_ms):
+        return "TAXI" if track_status == "taxi" else "PUSHBACK"
+    if track_status == "taxi":
+        return "TAXI"
+    if track_status == "airborne":
+        return "CLIMBING"
+    if track_status == "boarding":
+        return "BOARDING"
+    # GSX's live ground phase (same source the app uses while the aircraft is on stand).
+    gsx_data = _gsx_payload(gsx)
+    if (
+        gsx_data.get("available")
+        and gsx_data.get("running")
+        and gsx_data.get("phase")
+    ):
+        p = str(gsx_data["phase"]).strip()
+        low = p.lower()
+        if low in ("services completed", "gsx ready"):
+            return "PRE-BOARDING"
+        if low in ("pushback", "push-back"):
+            return "PUSHBACK"
+        if low in ("taxiing", "taxi"):
+            return "TAXI"
+        if low == "landing":
+            return "LANDING"
+        if low == "on blocks":
+            return "AT STAND"
+        if low not in ("on stand", "gpu", "jetway", "stairs"):
+            return p.upper()
+    if str(f.get("status") or "").lower() == "live":
+        return "ON STAND"
+    return "SCHEDULED"
+
+
+def _ground_states(f: dict, now_ms: float, gsx: dict | None = None) -> list[str]:
+    """Rotating lines for a live flight on the ground: status word (+ gate) and timing line."""
+    phase = _ground_phase(f, gsx)
+    gates = f.get("gates") if isinstance(f.get("gates"), dict) else {}
+    dep_gate = str(gates.get("departure") or "").strip()
+    arr_gate = str(gates.get("arrival") or "").strip()
+    timing = _timing_label(f)
+    on_ms, in_ms = _track_ms(f, "on_utc"), _track_ms(f, "in_utc")
+    landed = math.isfinite(on_ms) or math.isfinite(in_ms)
+    if landed:
+        first = phase
+        arrival_hm = _hm_utc(in_ms if math.isfinite(in_ms) else on_ms)
+        second = f"Arrived {arrival_hm}" + (f" \u00b7 Gate {arr_gate}" if arr_gate else "")
+        if timing and timing != "ON TIME":
+            second = f"{second} \u00b7 {timing}"
+    else:
+        first = f"{phase} \u00b7 Gate {dep_gate}" if dep_gate and phase in ("ON STAND", "BOARDING", "PRE-BOARDING") else phase
+        etd_ms = _ms(f.get("etd_utc"))
+        if math.isfinite(etd_ms):
+            second = f"{timing} \u00b7 Departs {_hm_utc(etd_ms)}"
+        else:
+            second = timing
+    states: list[str] = []
+    for s in (first, second):
+        text = str(s or "").strip()
+        if text and text not in states:
+            states.append(text)
+    return states or [phase]
+
+
 def build_activity(flights: list[dict], now_ms: float | None = None,
-                   tracker_name: str = "elevatex") -> dict:
-    """Discord presence: live flight or next flight / idle lines."""
+                   tracker_name: str = "elevatex", gsx: dict | None = None) -> dict:
+    """Discord presence, tuned to the app's own live status:
+
+    * aircraft actually in the air -> live flight (remaining NM / Overhead place / ETE + timer)
+    * flight live on the ground (on stand, boarding, pushback, taxi, landed) -> ground status
+      words (never "Overhead ..."); GSX's live ground phase is used while on stand
+    * no live flight -> idle: next flight info, or the idle messages between flights.
+    """
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
-    # NEVER show the idle lines while the pilot is flying: any active/airborne flight wins.
-    live = [f for f in (flights or []) if _is_flying(f)]
-    live.sort(key=lambda f: (str(f.get("status") or "") != "live", str(f.get("etd_utc") or "")))
-    if not live:
-        return idle_activity(now_ms, flights, tracker_name=tracker_name)
-    f = live[0]
     try:
         from .mobile import flight_forecast
-
-        fc = flight_forecast(f, now_ms) or {}
     except Exception:  # noqa: BLE001
-        fc = {}
+        flight_forecast = None  # type: ignore[assignment]
+
+    def forecast_for(flight: dict) -> dict:
+        if flight_forecast is None:
+            return {}
+        try:
+            return flight_forecast(flight, now_ms) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    active: list[tuple[dict, dict]] = []
+    for candidate in flights or []:
+        if not _is_live(candidate):
+            continue
+        active.append((candidate, forecast_for(candidate)))
+    if not active:
+        return idle_activity(now_ms, flights, tracker_name=tracker_name)
+    flying = [pair for pair in active if _flying(pair[0], pair[1])]
+    flying.sort(key=lambda pair: (str(pair[0].get("etd_utc") or ""), int(pair[0].get("id") or 0)))
+    if not flying:
+        # Live, but on the ground (on stand / boarding / pushback / taxi / landed).
+        ground = sorted(
+            active,
+            key=lambda pair: (str(pair[0].get("status") or "") != "live", str(pair[0].get("etd_utc") or "")),
+        )
+        f, fc = ground[0]
+        flight_no = str(f.get("flight_number") or f.get("callsign") or "LX").strip()
+        origin = _iata(f.get("origin"))
+        dest = _iata(f.get("dest"))
+        ac = f.get("aircraft") if isinstance(f.get("aircraft"), dict) else {}
+        ac_type = str(ac.get("type_icao") or ac.get("type") or "").strip()
+        reg = str(ac.get("reg") or "").strip()
+        aircraft_txt = f"{ac_type} ({reg})" if ac_type and reg else (reg or ac_type)
+        details = f"{flight_no} \u00b7 {origin}-{dest}"
+        if aircraft_txt:
+            details = f"{details} \u00b7 {aircraft_txt}"
+        states = _ground_states(f, now_ms, gsx)
+        state = states[int(now_ms // 10000) % len(states)]
+        t = f.get("track") or {}
+        tracker = _tracker_key(t.get("source") or tracker_name)
+        return {
+            "details": _clip(details),
+            "state": _clip(state),
+            "assets": _assets(tracker),
+            "instance": False,
+        }
+    f, fc = flying[0]
     flight_no = str(f.get("flight_number") or f.get("callsign") or "LX").strip()
     origin = _iata(f.get("origin"))
     dest = _iata(f.get("dest"))

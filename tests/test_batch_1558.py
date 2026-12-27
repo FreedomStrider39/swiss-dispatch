@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1662" in html
+    assert "/static/style.css?v=1663" in html
     assert "var(--red)" not in seg
 
 
@@ -1326,13 +1326,21 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert '_cache["ttl"] = 3.5 if active else 30.0' in gsx_py
     assert "def _collect_and_cache(now: datetime) -> dict:" in gsx_py
     assert "with _collect_lock:" in gsx_py
-    # METAR: 10 min cache, stale-while-revalidate background refresh, bounded HTTP timeouts.
+    # METAR: 10 min cache, stale-while-revalidate background refresh, bounded HTTP timeouts,
+    # last-known report persisted across app restarts so a slow upstream never shows "unavailable".
     metar_py = Path("app/services/metar.py").read_text(encoding="utf-8")
     assert "CACHE_TTL_SEC = 600" in metar_py
-    assert "HTTP_TIMEOUT_SEC = 5.0" in metar_py
+    assert "HTTP_TIMEOUT_SEC = 8.0" in metar_py and "FORECAST_TIMEOUT_SEC = 3.5" in metar_py
     assert "async def _refresh_metar_background(station: str)" in metar_py
     assert "def _schedule_metar_refresh(station: str)" in metar_py
     assert "return cached[1]" in metar_py.split("async def fetch_metar")[1]
+    assert "def _read_persisted(station: str)" in metar_py and "def _write_persisted(station: str, result: dict)" in metar_py
+    assert "_read_persisted(station)" in metar_py.split("async def fetch_metar")[1]
+    # Welcome-page weather: a failed load retries in 20 s instead of 10 minutes, and a good
+    # report already on screen is never replaced by an error payload.
+    assert "const wait = lastFail > lastOk ? 20000 : 10 * 60000;" in js
+    assert "state.homeWeatherAtFail = Date.now();" in js and "state.homeWeatherLoading = true;" in js
+    assert "if (state.metar && state.metar.weather) return; // keep the last good report on screen" in js
     # Update check endpoint returns immediately and downloads in a background thread.
     updater_py = Path("app/updater.py").read_text(encoding="utf-8")
     assert "def start_check_for_update(download: bool = True) -> dict:" in updater_py

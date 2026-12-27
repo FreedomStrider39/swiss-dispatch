@@ -7,21 +7,26 @@ visibility, QNH, dew point, clouds, flight category).
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from .. import config
 from .times import iso, now_utc, parse_iso
 
 METAR_URL = "https://aviationweather.gov/api/data/metar"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 CACHE_TTL_SEC = 600          # fresh for 10 minutes
 METAR_REFRESH_MIN_SEC = 30.0  # after a failed background refresh, wait before retrying
-HTTP_TIMEOUT_SEC = 5.0
+HTTP_TIMEOUT_SEC = 8.0       # aviationweather.gov can be slow at peak times
+FORECAST_TIMEOUT_SEC = 3.5   # Open-Meteo is best effort: never let it eat the METAR budget
+PERSIST_MAX_AGE_SEC = 24 * 3600  # last-known report kept on disk for cold starts
 SOURCE = "aviationweather.gov"
 FORECAST_SOURCE = "open-meteo.com"
 
@@ -45,6 +50,50 @@ _WMO_CONDITIONS = {
 _cache: dict[str, tuple[float, dict]] = {}
 _refreshing: set[str] = set()
 _last_attempt: dict[str, float] = {}
+
+
+def _persist_path(station: str) -> Path:
+    """Last-known METAR file next to the database (survives app restarts / updates)."""
+    base = Path(config.DB_PATH).resolve().parent if config.DB_PATH else Path.cwd()
+    return base / "cache" / f"metar-{station}.json"
+
+
+def _read_persisted(station: str) -> dict | None:
+    try:
+        path = _persist_path(station)
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("weather"), dict):
+            return None
+        fetched = parse_iso(str(data.get("fetched_at") or ""))
+        age = (now_utc() - fetched).total_seconds()
+        if age > PERSIST_MAX_AGE_SEC:
+            return None
+        return data
+    except Exception:  # noqa: BLE001 - persisted cache is best effort
+        return None
+
+
+def _write_persisted(station: str, result: dict) -> None:
+    if not isinstance(result, dict) or not isinstance(result.get("weather"), dict):
+        return
+    try:
+        path = _persist_path(station)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        # Keep the cache folder tidy: drop reports for other stations older than 48 h.
+        cutoff = time.time() - 2 * PERSIST_MAX_AGE_SEC
+        for old in path.parent.glob("metar-*.json"):
+            try:
+                if old != path and old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001 - persisted cache is best effort
+        pass
 
 _STATUTE_MILE_KM = 1.609344
 
@@ -412,7 +461,7 @@ async def fetch_daily_forecast(station: str) -> list[dict]:
         return []
     lat, lon = coords
     try:
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=FORECAST_TIMEOUT_SEC, follow_redirects=True) as client:
             response = await client.get(
                 FORECAST_URL,
                 params={
@@ -491,10 +540,12 @@ async def _load_metar_remote(station: str, cached_data: dict | None) -> dict:
         result["daily"] = daily
         result["forecast_source"] = FORECAST_SOURCE
         _cache[station] = (time.monotonic(), result)
+        _write_persisted(station, result)
         return result
     except (httpx.HTTPError, MetarError) as exc:
-        if cached_data:
-            return {**cached_data, "stale": True, "error": f"METAR refresh failed: {exc}"}
+        fallback = cached_data or _read_persisted(station)
+        if fallback and fallback.get("weather"):
+            return {**fallback, "stale": True, "error": f"METAR refresh failed: {exc}"}
         return {
             "station": station,
             "raw": None,
@@ -546,5 +597,17 @@ async def fetch_metar(station: str = "LSZH", force: bool = False) -> dict:
         # Serve last-known weather immediately and refresh in the background (single-flight).
         _schedule_metar_refresh(station)
         return cached[1]
+    if not cached and not force:
+        # Cold start (fresh app launch / just after an update): the in-memory cache is empty.
+        # Serve the last persisted report immediately and refresh in the background, so a
+        # slow aviationweather.gov response never makes the home base look "unavailable".
+        persisted = _read_persisted(station)
+        if persisted:
+            stale = {**persisted, "stale": True}
+            _cache[station] = (now_mono - CACHE_TTL_SEC, stale)
+            _schedule_metar_refresh(station)
+            return stale
     _last_attempt[station] = now_mono
-    return await _load_metar_remote(station, cached[1] if cached else None)
+    return await _load_metar_remote(
+        station, cached[1] if cached else _read_persisted(station)
+    )

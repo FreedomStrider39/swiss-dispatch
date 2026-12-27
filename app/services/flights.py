@@ -1912,29 +1912,42 @@ def _validate_aircraft_route(
         prev = f
 
 
-def _has_open_previous_flight(
-    conn: sqlite3.Connection, record: dict, now: datetime
-) -> bool:
-    """True when the same aircraft has an earlier flight that is still open.
+def blocked_rotation_ids(
+    conn: sqlite3.Connection, aircraft_id: Any, now: datetime
+) -> set:
+    """Ids of the aircraft's later rotations that cannot be the active leg yet.
 
     One aircraft has one active leg: the next rotation cannot be LIVE (or start) before the
     previous flight of that aircraft is completed or cancelled — the aircraft and pilot are
-    not at the next flight's departure airport yet. Cancelled flights never block the chain.
+    not at the next flight's departure airport yet. Walks the active chain (cancelled flights
+    are already excluded) in filed order: after the first flight that is still open
+    (live / upcoming), every later flight is blocked. One query for the whole aircraft.
     """
-    aircraft_id = record.get("aircraft_id")
-    own_id = record.get("id")
-    if not aircraft_id or own_id is None:
-        return False
+    blocked: set = set()
+    if not aircraft_id:
+        return blocked
     try:
         legs = chain.chain_flights(conn, aircraft_id)
     except Exception:  # noqa: BLE001 - rotation guard is best effort
-        return False
+        return blocked
+    seen_open = False
     for leg in legs:
-        if leg.get("id") == own_id:
-            return False
-        if _flight_status(now, leg) in ("live", "upcoming"):
-            return True
-    return False
+        if seen_open:
+            blocked.add(leg.get("id"))
+        elif _flight_status(now, leg) in ("live", "upcoming"):
+            seen_open = True
+    return blocked
+
+
+def _has_open_previous_flight(
+    conn: sqlite3.Connection, record: dict, now: datetime
+) -> bool:
+    """True when the same aircraft has an earlier flight that is still open (so this later
+    rotation is blocked). Uses the same rule as :func:`blocked_rotation_ids`."""
+    own_id = record.get("id")
+    if own_id is None:
+        return False
+    return own_id in blocked_rotation_ids(conn, record.get("aircraft_id"), now)
 
 
 def _is_live_flight(record: dict, now: datetime) -> bool:

@@ -145,3 +145,62 @@ def test_metar_weather_parses_raw_fallbacks_and_conditions():
     assert rain["flight_category"] == "IFR"  # ceiling 900 ft
     assert rain["clouds"] == [{"cover": "OVC", "base_ft": 900}]
 
+
+
+def test_metar_cold_start_uses_persisted_last_known_report_then_refreshes(monkeypatch, tmp_path):
+    # App just launched / updated: the in-memory cache is empty. The last persisted report is
+    # served instantly (stale) while a background refresh runs, so a slow aviationweather.gov
+    # never turns the home base into "Weather unavailable".
+    import asyncio
+
+    monkeypatch.setattr(metar_service.config, "DB_PATH", tmp_path / "dispatch.db")
+    metar_service._cache.clear()
+    metar_service._refreshing.discard("LSZH")
+    metar_service._last_attempt.pop("LSZH", None)
+    good = metar_service._from_item(LSZH_ITEM, "LSZH")
+    metar_service._write_persisted("LSZH", good)
+    calls = []
+
+    async def fake_remote(station, cached):
+        calls.append((station, bool(cached and cached.get("weather"))))
+        return {**good, "daily": [], "stale": False}
+
+    monkeypatch.setattr(metar_service, "_load_metar_remote", fake_remote)
+
+    async def run():
+        data = await metar_service.fetch_metar("LSZH")
+        await asyncio.sleep(0.05)
+        return data
+
+    try:
+        data = asyncio.run(run())
+        assert data["weather"]["condition"] == "partly_cloudy"
+        assert data["stale"] is True
+        assert calls and calls[0] == ("LSZH", True)
+    finally:
+        metar_service._cache.clear()
+        metar_service._refreshing.discard("LSZH")
+        metar_service._last_attempt.pop("LSZH", None)
+
+
+def test_metar_remote_failure_falls_back_to_last_known_instead_of_unavailable(monkeypatch, tmp_path):
+    import asyncio
+
+    import httpx
+
+    monkeypatch.setattr(metar_service.config, "DB_PATH", tmp_path / "dispatch.db")
+    metar_service._cache.clear()
+    metar_service._write_persisted("LSZH", metar_service._from_item(LSZH_ITEM, "LSZH"))
+
+    class BoomClient(_FakeClient):
+        async def get(self, url, params=None, headers=None):
+            raise httpx.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(metar_service.httpx, "AsyncClient", BoomClient)
+    try:
+        data = asyncio.run(metar_service.fetch_metar("LSZH", force=True))
+    finally:
+        metar_service._cache.clear()
+    assert data["weather"]["condition"] == "partly_cloudy"
+    assert data["stale"] is True
+    assert "refresh failed" in (data.get("error") or "")

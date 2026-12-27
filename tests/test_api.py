@@ -2857,6 +2857,117 @@ def test_next_rotation_cannot_go_live_until_previous_flight_of_same_aircraft_is_
         assert client.get(f"/api/flights/{back['id']}?at=2027-06-15T04:00:00Z&track=false").json()["status"] == "live"
 
 
+def test_tracker_matching_guards_later_rotations_and_cancelled_predecessors():
+    # Three legs on HB-IJL: A done, B open (current), C later. The tracker can only drive B;
+    # a state naming C (even with a callsign suffix) is ignored, a state with no identity still
+    # matches B, and cancelling B unblocks C.
+    with TestClient(app) as client:
+        a = file_flight(client)
+        b = file_flight(
+            client, flight_number="LX1023", callsign="SWR1023", origin="EDDB", dest="LSZH",
+            etd_local="09:30", block_min=75,
+        )
+        c = file_flight(
+            client, flight_number="LX1024", callsign="SWR1024", origin="LSZH", dest="EDDB",
+            etd_local="12:30", block_min=70,
+        )
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_out_utc='2027-06-15T02:25:00Z', actual_off_utc='2027-06-15T02:35:00Z', "
+                "actual_on_utc='2027-06-15T03:20:00Z', actual_in_utc='2027-06-15T03:25:00Z', track_status='in_block' "
+                "WHERE id = ?",
+                (a["id"],),
+            )
+            conn.commit()
+        t1 = parse_iso("2027-06-15T07:50:00Z")  # A completed, B's window active, C blocked
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            # 1) Callsign with the tracker's usual trailing suffix, naming the blocked C.
+            assert apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1024P", status="scheduled", lat=47.46, lon=8.55,
+                on_ground=True, source="elevatex",
+            ), t1) is None
+            # 2) Explicit flight number of the blocked C.
+            assert apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1024", flight_number="LX1024", status="scheduled",
+                lat=47.46, lon=8.55, on_ground=True, source="elevatex",
+            ), t1) is None
+            conn.commit()
+            with session() as chk:
+                statuses = {
+                    r["id"]: r["track_status"]
+                    for r in chk.execute(
+                        "SELECT id, track_status FROM flight WHERE id IN (?, ?)", (b["id"], c["id"])
+                    ).fetchall()
+                }
+            assert statuses == {b["id"]: None, c["id"]: None}
+            # 3) A state with no identity at all falls back to the single open leg in its window (B).
+            ev = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", status="scheduled", lat=47.4647, lon=8.5492, alt_ft=1417,
+                ground_speed_kt=0, on_ground=True, source="elevatex",
+            ), t1)
+            conn.commit()
+            assert ev is not None and ev.get("flight_id") == b["id"]
+        t1s = "2027-06-15T07:50:00Z"
+        assert client.get(f"/api/flights/{b['id']}?at={t1s}&track=false").json()["status"] == "live"
+        assert client.get(f"/api/flights/{c['id']}?at={t1s}&track=false").json()["status"] == "upcoming"
+        # 4) Cancelling the open leg unblocks the next rotation for the tracker.
+        cancelled = client.patch(f"/api/flights/{b['id']}?at={t1s}", json={"cancelled": True})
+        assert cancelled.status_code == 200, cancelled.text
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            ev2 = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1024", flight_number="LX1024", status="scheduled",
+                lat=47.46, lon=8.55, on_ground=True, source="elevatex",
+            ), t1)
+            conn.commit()
+            assert ev2 is not None and ev2.get("flight_id") == c["id"]
+        assert client.get(f"/api/flights/{c['id']}?at={t1s}&track=false").json()["status"] == "live"
+
+
+def test_tracker_steady_state_does_not_leave_an_open_write_transaction(monkeypatch):
+    # Regression: a steady-state tracker poll (same state, nothing changed) could leave an
+    # uncommitted write transaction open, holding SQLite's write lock for the rest of the
+    # caller's session (which awaits network calls) → "database is locked" elsewhere.
+    import app.tracking.service as tracking_service
+
+    class _FakeTracker:
+        name = "elevatex"
+
+        async def get_states(self, conn, aircraft, now):
+            return [TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="scheduled",
+                lat=47.4647, lon=8.5492, alt_ft=1417, ground_speed_kt=0, on_ground=True,
+                source="elevatex",
+            )]
+
+    monkeypatch.setattr(tracking_service, "get_tracker", lambda name: _FakeTracker())
+    with TestClient(app) as client:
+        first_f = file_flight(client)
+        second_f = file_flight(
+            client, flight_number="LX1023", callsign="SWR1023", origin="EDDB", dest="LSZH",
+            etd_local="09:30", block_min=75,
+        )
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            one = asyncio.run(tracking_service.poll_tracker(conn, aircraft, parse_iso(AT)))
+            assert one["events"] and conn.in_transaction is False
+            # Steady state: the identical state again → no event and NO open write transaction.
+            two = asyncio.run(tracking_service.poll_tracker(conn, aircraft, parse_iso(AT)))
+            assert two["events"] == []
+            assert conn.in_transaction is False
+            # A stale predeparture flag on the sibling is cleared on the next poll and committed.
+            conn.execute(
+                "UPDATE flight SET track_status = 'scheduled', track_source = 'elevatex' WHERE id = ?",
+                (second_f["id"],),
+            )
+            conn.commit()
+            three = asyncio.run(tracking_service.poll_tracker(conn, aircraft, parse_iso(AT)))
+            assert conn.in_transaction is False, "poll_tracker left an uncommitted write"
+            assert row(conn, "SELECT track_status FROM flight WHERE id = ?", (second_f["id"],))["track_status"] is None
+        assert client.get(f"/api/flights/{first_f['id']}?at={AT}&track=false").json()["status"] == "live"
+
+
 def test_delay_reason_saved_without_voiding_release_and_used_in_phone_notifications():
     from app.services import mobile as mobile_service
 

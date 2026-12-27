@@ -129,10 +129,11 @@ def _match_flight(
     # flight of the same aircraft is still open (not completed / cancelled), a later flight
     # cannot match the live feed — the aircraft is not at that flight's departure airport yet
     # (e.g. the BEG->ZRH return cannot go live while the ZRH->BEG outbound is still open).
+    # One chain scan for the whole aircraft (same helper the flight status uses).
     from ..services import flights as flights_service
 
-    blocked = [c for c in candidates if flights_service._has_open_previous_flight(conn, c, now)]
-    blocked_ids = {c.get("id") for c in blocked}
+    blocked_ids = flights_service.blocked_rotation_ids(conn, aircraft.get("id"), now)
+    blocked = [c for c in candidates if c.get("id") in blocked_ids]
     if blocked_ids:
         candidates = [c for c in candidates if c.get("id") not in blocked_ids]
         if not candidates:
@@ -225,13 +226,22 @@ def apply_state(
     # aircraft still marked "scheduled"/"boarding" by the tracker is a stale predeparture
     # report (e.g. the pilot switched to another flight of the rotation without departing the
     # previous one): clear it so it does not stay LIVE from the gate until its ETA.
+    # Only write when there actually is something to clear: an UPDATE would open a write
+    # transaction even when it matches no row, and callers commit only when there is an event.
     if flight.get("aircraft_id"):
-        conn.execute(
-            "UPDATE flight SET track_status = NULL WHERE aircraft_id = ? AND id <> ? "
+        clear_sql = (
+            "WHERE aircraft_id = ? AND id <> ? "
             "AND LOWER(COALESCE(track_status, '')) IN ('scheduled', 'boarding') "
-            "AND actual_out_utc IS NULL AND actual_off_utc IS NULL",
-            (flight["aircraft_id"], flight["id"]),
+            "AND actual_out_utc IS NULL AND actual_off_utc IS NULL"
         )
+        stale = conn.execute(
+            f"SELECT id FROM flight {clear_sql}", (flight["aircraft_id"], flight["id"])
+        ).fetchall()
+        if stale:
+            conn.execute(
+                f"UPDATE flight SET track_status = NULL {clear_sql}",
+                (flight["aircraft_id"], flight["id"]),
+            )
 
     # Some feeds (notably ElevateX) report verticalSpeed = 0 even in a real climb or
     # descent. Derive it from the altitude change since the previous sample so the
@@ -710,6 +720,10 @@ async def poll_tracker(
         event = apply_state(conn, aircraft, state, now)
         if event:
             events.append(event)
-    if events:
+    if states:
+        # Commit whenever states were processed, not only when an event was returned:
+        # apply_state may have cleared a stale predeparture flag on a sibling flight without
+        # producing an event, and an uncommitted write would keep SQLite's write lock for the
+        # rest of the caller's session (network awaits inside it) → "database is locked".
         conn.commit()
     return {"tracker": tracker.name, "states": len(states), "events": events}

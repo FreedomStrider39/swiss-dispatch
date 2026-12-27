@@ -167,3 +167,124 @@ def test_discord_presence_only_shows_signed_in_pilots_flights():
     assert "LX100" in act["details"] and "LX200" not in act["details"]
     # Signed out / local mode: another owner's cloud flight must still never appear.
     assert [f["id"] for f in _own_flights_for_presence([theirs, legacy], "")] == [3]
+
+
+def _ground_live_flight(**overrides):
+    base = _live_flight()
+    base["etd_utc"] = "2026-12-22T11:30:00Z"
+    base["eta_utc"] = "2026-12-22T12:40:00Z"
+    base["gates"] = {"departure": "A48", "arrival": "B12"}
+    base["track"] = {
+        "status": "scheduled",
+        "position": {"on_ground": 1, "lat": 47.46, "lon": 8.55, "gs_kt": 0},
+    }
+    base.update(overrides)
+    return base
+
+
+def _states_over_window(flight, base_ms, step=10000, count=4):
+    return {build_activity([flight], base_ms + i * step)["state"] for i in range(count)}
+
+
+def test_discord_ground_live_flight_shows_ground_status_never_overhead():
+    now = 1766400000000.0  # fixed clock
+    f = _ground_live_flight()
+    act = build_activity([f], now)
+    assert act["details"].startswith("LX1165 \u00b7 STR-ZRH")
+    assert "timestamps" not in act
+    states = _states_over_window(f, now)
+    assert all("Overhead" not in s and "NM remaining" not in s and "Estimated time" not in s for s in states)
+    assert any(s.startswith("ON STAND") and "Gate A48" in s for s in states)
+    assert any("Departs 11:30Z" in s for s in states)
+
+    boarding = _ground_live_flight(track={"status": "boarding", "position": {"on_ground": 1}})
+    assert any("BOARDING" in s for s in _states_over_window(boarding, now))
+    taxi = _ground_live_flight(track={"status": "taxi", "position": {"on_ground": 1}})
+    assert any(s.startswith("TAXI") for s in _states_over_window(taxi, now))
+    push = _ground_live_flight(track={
+        "status": "taxi", "out_utc": "2026-12-22T11:20:00Z", "position": {"on_ground": 1},
+    })
+    assert any(s.startswith("TAXI") for s in _states_over_window(push, now))
+    push2 = _ground_live_flight(track={"status": "scheduled", "out_utc": "2026-12-22T11:20:00Z"})
+    assert any(s.startswith("PUSHBACK") for s in _states_over_window(push2, now))
+    landed = _ground_live_flight(track={
+        "status": "landed", "off_utc": "2026-12-22T11:34:00Z", "on_utc": "2026-12-22T12:35:00Z",
+        "position": {"on_ground": 1},
+    })
+    landed_states = _states_over_window(landed, now)
+    assert any(s.startswith("LANDED") for s in landed_states)
+    assert any("Arrived 12:35Z" in s and "Gate B12" in s for s in landed_states)
+    at_stand = _ground_live_flight(track={
+        "status": "in_block", "off_utc": "2026-12-22T11:34:00Z", "on_utc": "2026-12-22T12:35:00Z",
+        "in_utc": "2026-12-22T12:40:00Z", "position": {"on_ground": 1},
+    })
+    assert any(s.startswith("AT STAND") for s in _states_over_window(at_stand, now))
+
+
+def test_discord_airborne_flight_wins_over_live_on_ground_and_idle_keeps_lines():
+    now = 1766400000000.0
+    ground = _ground_live_flight(etd_utc="2026-12-22T09:00:00Z")
+    airborne = _live_flight()
+    act = build_activity([ground, airborne], now)
+    assert act["details"].startswith("LX1165 \u00b7 STR-ZRH")
+    states = _states_over_window(airborne, now)
+    assert any("NM remaining" in s for s in states)
+    # No live flight at all -> idle (next-flight block when one is upcoming, else idle lines).
+    upcoming = _ground_live_flight(status="upcoming", track={"status": "scheduled"})
+    idle_next = build_activity([upcoming], now)
+    assert idle_next["details"].startswith("Next: LX1165")
+    assert idle_next["state"] not in IDLE_LINES
+    none = build_activity([], now)
+    assert none["details"].startswith("At the terminal \u00b7 LSZH \u00b7")
+    assert none["state"] in IDLE_LINES
+
+
+def test_discord_ground_presence_uses_gsx_phase_while_on_stand():
+    now = 1766400000000.0
+    f = _ground_live_flight()
+    for phase, want in (
+        ("Boarding", "BOARDING"), ("Pushback", "PUSHBACK"), ("Deboarding", "DEBOARDING"),
+        ("Refueling", "REFUELING"), ("Catering", "CATERING"), ("Services completed", "PRE-BOARDING"),
+        ("On stand", "ON STAND"),
+    ):
+        gsx = {"available": True, "running": True, "phase": phase}
+        states = {build_activity([f], now + i * 10000, gsx=gsx)["state"] for i in range(2)}
+        assert any(s.startswith(want) for s in states), (phase, states)
+    # GSX idle / unavailable -> tracker-only wording (never the GSX phase).
+    for gsx in ({"available": True, "running": False, "phase": "Boarding"}, {"available": False}, {}):
+        states = {build_activity([f], now + i * 10000, gsx=gsx)["state"] for i in range(2)}
+        assert any(s.startswith("ON STAND") for s in states), (gsx, states)
+    # Tracker movement wins over GSX's stand phase.
+    taxi = _ground_live_flight(track={"status": "taxi", "out_utc": "2026-12-22T11:20:00Z"})
+    states = {build_activity([taxi], now + i * 10000, gsx={"available": True, "running": True, "phase": "Boarding"})["state"] for i in range(2)}
+    assert any(s.startswith("TAXI") for s in states), states
+
+
+def test_discord_at_stand_shows_deboarding_when_gsx_is_deboarding():
+    now = 1766400000000.0
+    landed_at_gate = {
+        **_ground_live_flight(),
+        "track": {
+            "status": "in_block", "off_utc": "2026-12-22T11:34:00Z",
+            "on_utc": "2026-12-22T12:35:00Z", "in_utc": "2026-12-22T12:40:00Z",
+            "position": {"on_ground": 1},
+        },
+    }
+    states = {build_activity([landed_at_gate], now + i * 10000)["state"] for i in range(2)}
+    assert any(s.startswith("AT STAND") for s in states), states
+    gsx_phase = {"available": True, "running": True, "phase": "Deboarding"}
+    states = {build_activity([landed_at_gate], now + i * 10000, gsx=gsx_phase)["state"] for i in range(2)}
+    assert any(s.startswith("DEBOARDING") for s in states), states
+    gsx_svc = {
+        "available": True, "running": True, "phase": "On stand",
+        "services": [{"id": "Deboarding", "active": True, "state": "In progress"}],
+    }
+    states = {build_activity([landed_at_gate], now + i * 10000, gsx=gsx_svc)["state"] for i in range(2)}
+    assert any(s.startswith("DEBOARDING") for s in states), states
+    # Deboarding service only requested/inactive does not count.
+    idle_svc = {
+        "available": True, "running": True, "phase": "On stand",
+        "services": [{"id": "Deboarding", "active": False, "state": "Completed"}],
+    }
+    states = {build_activity([landed_at_gate], now + i * 10000, gsx=idle_svc)["state"] for i in range(2)}
+    assert any(s.startswith("AT STAND") for s in states), states

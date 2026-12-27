@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.74": {
+        "title": "Database lock fix, weather reliability + Discord presence",
+        "message": "Fixes the periodic 'database is locked' stalls, keeps the last known weather across restarts and tunes Discord Rich Presence to the app's real status (ground words, deboarding, airborne, idle).",
+        "highlights": [
+            {"kind": "fixed", "text": "Database locks: steady-state tracker polls no longer leave an open write transaction holding SQLite's write lock across network calls — the 16-second 'database is locked' failures every minute are gone."},
+            {"kind": "fixed", "text": "Weather: the last good METAR is saved on disk and served instantly after an app start or update while a refresh runs in the background; the welcome page retries a failed weather load after 20 s instead of showing 'Weather unavailable' for 10 minutes, and never replaces a good report with an error."},
+            {"kind": "fixed", "text": "Discord Rich Presence: on the ground it now shows the app's own ground status (ON STAND / BOARDING / PUSHBACK / TAXI / LANDED / AT STAND / DEBOARDING with gate and departure time) instead of 'Overhead ...'; the in-flight lines (NM remaining / Overhead / ETE + timer) only appear when the aircraft is really airborne; idle shows the next flight or the idle lines."},
+            {"kind": "improved", "text": "Rotation guard: one shared single-scan helper for the tracker matching, flight status, release and live lock; a tracker state naming a later rotation (even with a callsign suffix) is ignored, cancelled flights unblock the next leg."},
+        ],
+    },
     "0.16.73": {
         "title": "Live map tab + smarter live flight rules",
         "message": "New Live map tab with a satellite map, weather radar overlay, aircraft labels and flight hover card; one aircraft can only have one live leg, and My flight always shows the active flight.",
