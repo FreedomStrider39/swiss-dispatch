@@ -9,11 +9,11 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
-    "0.16.69": {
-        "title": "Closing photo on the homepage",
-        "message": "A full-width SWISS-on-approach-over-the-Alps photo now closes the homepage, right under the download section.",
+    "0.16.70": {
+        "title": "Homepage cleanup",
+        "message": "The closing photo at the bottom of the homepage was removed; the page ends with the download cards and footer.",
         "highlights": [
-            {"kind": "new", "text": "Homepage ends with a wide approach shot above the footer, placed under the Windows and phone download cards."},
+            {"kind": "improved", "text": "Removed the bottom approach photo so the homepage ends cleanly with the download section and footer."},
         ],
     },
     "0.16.68": {

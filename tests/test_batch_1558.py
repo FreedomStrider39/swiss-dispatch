@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1658" in html
+    assert "/static/style.css?v=1659" in html
     assert "var(--red)" not in seg
 
 
@@ -1663,11 +1663,9 @@ def test_github_pages_homepage_compact_and_clean():
     # Features described once (8 cards); no long old install/steps sections.
     assert html.count('class="card"') == 8
     assert "photo-band" not in html
-    # Closing approach photo sits at the bottom of the page, after the download section.
-    assert 'class="closing-photo"' in html and "assets/mountains.png" in html
-    assert Path("docs/assets/mountains.png").exists()
-    assert html.index('id="download"') < html.index('class="closing-photo"') < html.index("<footer>")
-    assert ".closing-photo" in css
+    # No closing photo band after the download section.
+    assert "closing-photo" not in html and "mountains.png" not in html
+    assert not Path("docs/assets/mountains.png").exists()
     assert "SWISS VIRTUAL · OCC DISPATCH" not in html
     assert "object-position: 50% 32%" in css
     assert 'id="install"' not in html and 'class="steps"' not in html

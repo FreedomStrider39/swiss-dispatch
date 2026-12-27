@@ -215,10 +215,6 @@ h1, h2, h3, .brand, .foot-brand, .btn { font-family: "SwissHead", "SwissText", "
 .fine-print a { color: var(--red); font-weight: 600; text-decoration: none; }
 .fine-print a:hover { text-decoration: underline; }
 
-/* ---------- closing photo (bottom of page, under the downloads) ---------- */
-.closing-photo { margin: 0; overflow: hidden; background: var(--dark); }
-.closing-photo img { display: block; width: 100%; aspect-ratio: 16 / 8; max-height: 600px; object-fit: cover; object-position: 50% 42%; }
-
 /* ---------- footer ---------- */
 footer { background: var(--dark); color: rgba(255, 255, 255, 0.62); padding: 30px 28px 34px; }
 .foot-inner { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
