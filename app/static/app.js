@@ -3,7 +3,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-const TAB_IDS = ['home', 'rotation', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet', 'news'];
+const TAB_IDS = ['home', 'rotation', 'livemap', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet', 'news'];
 
 const STATUS_LABEL = {
   upcoming: 'SCHEDULED',
@@ -633,6 +633,7 @@ function resumeUiWork() {
 function releaseAllMaps() {
   // Free every Leaflet/Protomaps map while the window is minimised or hidden.
   destroyHomeFlightMap();
+  destroyLiveTabMap();
   destroyMyFlightRouteMap();
   destroyFleetMap();
 }
@@ -642,13 +643,11 @@ function restoreActiveTabMaps() {
   const tab = state.activeTab;
   if (tab === 'home') {
     if (typeof LIVE_MAP.syncMapVisibility === 'function') LIVE_MAP.syncMapVisibility();
+  } else if (tab === 'livemap') {
+    renderLiveMapTab();
   } else if (tab === 'myflight') {
     if ((state.mfView || 'overview') !== 'overview') return;
-    const mine = myFlightsList();
-    const f = state.myFlightId
-      ? mine.find((x) => String(x.id) === String(state.myFlightId) && x.status !== 'completed')
-      : null;
-    const picked = f || pickMyFlight();
+    const picked = pickMyFlight();
     if (picked) updateMyFlightRouteMap(withEffectiveStatus(picked));
   } else if (tab === 'fleet') {
     if (state.fleetView === 'map') renderFleet();
@@ -727,11 +726,13 @@ function setTab(tab, { push = true } = {}) {
   // other tab maps when leaving them (they recreate lazily when opened again). This keeps
   // hidden Leaflet tile canvases/DOM out of RAM.
   if (tab !== 'home') destroyHomeFlightMap();
+  if (tab !== 'livemap') destroyLiveTabMap();
   if (tab !== 'myflight') destroyMyFlightRouteMap();
   if (tab !== 'fleet') destroyFleetMap();
   if (changed) {
     // Release heavy hidden-tab DOM/images/charts; each tab rebuilds from state when reopened.
     if (prevTab === 'fleet') { const el = $('#fleet-board'); if (el) el.innerHTML = ''; }
+    if (prevTab === 'livemap') { const el = $('#lv-card'); if (el) { el.innerHTML = ''; el.dataset.html = ''; } }
     if (prevTab === 'recap') { const el = $('#recap-page'); if (el) el.innerHTML = '<div class="empty">Select a completed flight from Flights or My schedule to view its recap.</div>'; }
     if (prevTab === 'myflight') {
       const el = $('#myflight-page'); if (el) { el.innerHTML = ''; el.dataset.rendered = '0'; }
@@ -748,6 +749,7 @@ function setTab(tab, { push = true } = {}) {
     if (!state.newsLoading && Date.now() - (state.newsLastFetch || 0) > 60000) loadNews();
   }
   if (tab === 'flightplan') { updateTypeField(); updateEtdHint(); checkLiveFlightAutofill(); }
+  if (tab === 'livemap') renderLiveMapTab();
   if (tab === 'rotation') { renderChain(); renderWatch(); }
   if (tab === 'myflight') renderMyFlightPage();
   if (tab === 'recap') {
@@ -4420,6 +4422,7 @@ async function loadFlights({ force = false } = {}) {
       renderHome();
       refreshLiveMapAfterFlights();
     }
+    if (activeTabNow === 'livemap') updateLiveTab();
     if (activeTabNow === 'myflight' && !holdCancelButton) renderMyFlightPage();
     if (activeTabNow === 'myschedule' && !holdCancelButton) renderMySchedulePage();
     if (activeTabNow === 'fleet') renderFleet();
@@ -4450,6 +4453,7 @@ async function loadFlights({ force = false } = {}) {
       const tabNow = state.activeTab;
       if (tabNow === 'rotation') { renderChain(); renderWatch(); }
       if (tabNow === 'home') { renderHome(); refreshLiveMapAfterFlights(); }
+      if (tabNow === 'livemap') updateLiveTab();
       if (tabNow === 'myflight' && !holdCancelButton) renderMyFlightPage();
       if (tabNow === 'myschedule' && !holdCancelButton) renderMySchedulePage();
       if (tabNow === 'fleet') renderFleet();
@@ -9114,16 +9118,14 @@ function flightDepartureMs(f) {
   return Number.isFinite(ms) ? ms : Infinity;
 }
 function pickMyFlight() {
-  const mine = myFlightsList().filter((f) => f.status === 'live' || f.status === 'upcoming');
-  if (!mine.length) return null;
-  // An active flight always wins. Otherwise My flight is always the upcoming flight
-  // with the closest departure time (never the last one clicked/filed).
-  const live = mine.filter((f) => f.status === 'live')
+  // The active flight is always the EARLIEST of my flights that is still open — i.e. neither
+  // completed nor cancelled. A later flight flagged live must never jump ahead of an earlier
+  // flight that has not completed yet: running late for ZRH->BEG with the return BEG->ZRH
+  // already filed keeps ZRH->BEG as My flight until it actually completes (or is cancelled).
+  const open = myFlightsList()
+    .filter((f) => f.status === 'live' || f.status === 'upcoming')
     .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
-  if (live.length) return live[0];
-  const upcoming = mine.filter((f) => f.status === 'upcoming')
-    .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));
-  return upcoming[0] || null;
+  return open[0] || null;
 }
 
 function myFlightWeatherCard(f, orig, destIata) {
@@ -9621,12 +9623,12 @@ function renderMyFlightPage() {
   const host = $('#myflight-page');
   if (!host) return;
   if (host.dataset.rendered === '1' && myFlightFormBusy()) return;
-  const mine = myFlightsList();
   const signedIn = !!(state.meta?.auth?.configured && state.meta?.auth?.authenticated);
-  const selectedMine = state.myFlightId
-    ? mine.find((x) => String(x.id) === String(state.myFlightId) && x.status !== 'completed')
-    : null;
-  const pickedFlight = selectedMine || pickMyFlight();
+  // My flight ALWAYS shows the active flight: the earliest own flight that is neither
+  // completed nor cancelled (see pickMyFlight). It is never pinned to whatever was last
+  // filed or clicked, and a later flight flagged live never takes over — e.g. running late
+  // for ZRH->BEG with the return BEG->ZRH already filed keeps ZRH->BEG as My flight.
+  const pickedFlight = pickMyFlight();
   const f = pickedFlight ? withEffectiveStatus(pickedFlight) : null;
   const canCompleteNow = Boolean(f && f.status === 'live' && flightHasLanded(f));
   const head = `
@@ -15628,12 +15630,16 @@ function flightMapTipHtml(a) {
 }
 
 // White airliner silhouette with a red stripe on the tail/rudder (no outline).
-function flightMapPlaneIcon(a, { size = 24, selected = false } = {}) {
+// Optional `label` HTML (callsign / flight level + trend arrow / speed / squawk) rides inside the
+// icon box, so it stays glued to the aircraft and moves with the marker — no extra layer or DOM node.
+function flightMapPlaneIcon(a, { size = 24, selected = false, label = '' } = {}) {
   const html = `<div class="fmap-plane fmap-${a.status}${selected ? ' is-selected' : ''}">`
     + `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" style="transform:rotate(${Number(a.heading) || 0}deg)">`
     + '<path class="fp-body" d="M12 0.9c1.05 0 1.7 1.45 1.7 3.7v4.25l8.9 5.3v2.15l-8.9-2.65v5.15l2.65 1.9v1.8L12 21.45l-4.35 1.05v-1.8l2.65-1.9v-5.15L1.4 16.3v-2.15l8.9-5.3V4.6C10.3 2.35 10.95 0.9 12 0.9z"/>'
     + '<path class="fp-tail" d="M8.85 20.05 12 18.9l3.15 1.15 1.35 1.75-4.5-.75-4.5.75z"/>'
-    + '</svg></div>';
+    + '</svg>'
+    + (label || '')
+    + '</div>';
   return L.divIcon({
     className: 'fmap-icon',
     html,
@@ -15830,10 +15836,13 @@ async function ensureFlightMapTrail(flightId, { force = false } = {}) {
     drawFlightMapSelection();
     renderLiveMapSelected();
   }
+  if (state.activeTab === 'livemap') {
+    try { updateLiveTab(); } catch { /* ignore */ }
+  }
   if (state.activeTab === 'rotation' && Number(state.selectedId) === Number(key)) {
     try { renderWatch(); } catch (e) { /* ignore */ }
   }
-  if (state.activeTab === 'myflight' && Number(state.myFlightId || pickMyFlight()?.id) === Number(key)) {
+  if (state.activeTab === 'myflight' && Number(pickMyFlight()?.id) === Number(key)) {
     try {
       const mf = pickMyFlight();
       if (mf) updateMyFlightRouteMap(mf);
@@ -16106,6 +16115,7 @@ function ensureAircraftAge(ac) {
   api(`/api/airframes/lookup?reg=${encodeURIComponent(reg)}`).then(async () => {
     await refreshMeta();
     try { if (state.activeTab === 'home') renderLiveMapSelected(); } catch { /* ignore */ }
+    try { if (state.activeTab === 'livemap') liveTabRenderCard(true); } catch { /* ignore */ }
     try { if (state.activeTab === 'rotation') renderWatch(); } catch { /* ignore */ }
     try { renderFleet(); } catch { /* ignore */ }
   }).catch(() => {});
@@ -16340,6 +16350,15 @@ function renderLiveMapSelected() {
     }
     return;
   }
+  const selectedHtml = liveMapCardHtml(a, LIVE_MAP.dropOpen);
+  if (host.dataset.mapSelSig === selectedHtml) return;
+  host.dataset.mapSelSig = selectedHtml;
+  host.innerHTML = selectedHtml;
+  host.classList.remove('hidden');
+}
+
+// Flightradar-style flight card for a map record (shared by the Home map, My flight route map and the Live map tab).
+function liveMapCardHtml(a, dropOpen = LIVE_MAP.dropOpen) {
   const f = a.ref;
   const o = a.origin, d = a.dest;
   const origC = o?.iata || o?.icao || '\u2014';
@@ -16400,7 +16419,7 @@ function renderLiveMapSelected() {
       ? Number(f.landing_fpm)
       : landingFpmFromPoints(trailPoints, Date.parse(track.on_utc || track.in_utc || '')))
     : null;
-  const selectedHtml = `
+  return `
     <div class="fr-top">
       <div class="fr-top-left">
         <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
@@ -16440,17 +16459,13 @@ function renderLiveMapSelected() {
       <div><span>HDG</span><b>${esc(hdgTxt)}</b></div>
       <div><span>V/S</span><b>${esc(vsTxt)}</b></div>
       <div><span>SQUAWK</span><b>${esc(squawk)}</b></div>
-    </div>`, LIVE_MAP.dropOpen?.data !== false)}
-    ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), LIVE_MAP.dropOpen?.graph === true)}
-    ${mapMoreInfoHtml(f, ac, landingFpm, LIVE_MAP.dropOpen?.more === true, f.landing_g)}
+    </div>`, dropOpen?.data !== false)}
+    ${frDropHtml('graph', 'Speed & alt graph', frGraphSvg(trailPoints, oTz), dropOpen?.graph === true)}
+    ${mapMoreInfoHtml(f, ac, landingFpm, dropOpen?.more === true, f.landing_g)}
     <div class="map-sel-actions">
       <button type="button" class="btn tiny ${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'primary' : 'ghost'}" data-map-follow="${f.id}">${state.followFlightId != null && String(state.followFlightId) === String(f.id) ? 'Following \u2713 \u00b7 Stop' : 'Follow'}</button>
       <button type="button" class="btn tiny ghost" data-map-open-flight="${f.id}">Open flight \u2192</button>
     </div>`;
-  if (host.dataset.mapSelSig === selectedHtml) return;
-  host.dataset.mapSelSig = selectedHtml;
-  host.innerHTML = selectedHtml;
-  host.classList.remove('hidden');
 }
 
 function renderLiveMapSide() {
@@ -16537,6 +16552,7 @@ async function toggleFollowFlight(id) {
     renderLiveMapSide();
     updateLiveMapChrome();
     redrawFlightMap();
+    if (state.activeTab === 'livemap') updateLiveTab();
   } catch (e) {
     toast(e.message || 'Could not update follow mode', 'error');
   }
@@ -16889,11 +16905,655 @@ function destroyFleetMap() {
 // Stop map tile loading / free map resources when the page/window closes.
 function disposeDesktopMaps() {
   destroyHomeFlightMap();
+  destroyLiveTabMap();
   destroyMyFlightRouteMap();
   destroyFleetMap();
 }
 window.addEventListener('pagehide', disposeDesktopMaps);
 window.addEventListener('beforeunload', disposeDesktopMaps);
+
+/* ---------- Live map tab: live flights only + weather radar overlay (mirrors the phone Live map) ---------- */
+
+const LIVE_TAB = {
+  map: null,
+  baseLayer: null,
+  trailsLayer: null,
+  routesLayer: null,
+  selectedLayer: null,
+  markersLayer: null,
+  markerCache: null,
+  trailLayers: null,
+  resizeObserver: null,
+  flights: [],
+  selectedId: null,
+  builtAt: 0,
+  fitKey: '',
+  lastSize: '',
+  dropOpen: { data: true, graph: false, more: false },
+  radarOn: false,
+  radarData: null,
+  radarDataAt: 0,
+  radarFrames: [],
+  radarIdx: 0,
+  radarLayer: null,
+  radarTimer: 0,
+};
+
+const LIVE_WX_REFRESH_MS = 5 * 60000;
+
+function liveTabLiveFlights() {
+  return (state.flights || []).map(withEffectiveStatus).filter((f) => f && f.status === 'live');
+}
+
+function liveTabRecords() {
+  const now = Date.now();
+  const records = [];
+  for (const f of liveTabLiveFlights()) {
+    try {
+      const rec = liveMapRecordFromFlight(f, now);
+      if (rec) records.push(rec);
+    } catch { /* skip malformed flight */ }
+  }
+  return records;
+}
+
+function updateLiveTabMinZoom() {
+  const map = LIVE_TAB.map;
+  if (!map) return;
+  const size = map.getSize();
+  if (size.x < 20 || size.y < 20) return;
+  const world = L.latLngBounds([[-85, -180], [85, 180]]);
+  map.setMaxBounds(world);
+  const fitZoom = map.getBoundsZoom(world, true);
+  map.setMinZoom(fitZoom);
+  if (map.getZoom() < fitZoom) map.setZoom(fitZoom);
+}
+
+function ensureLiveTabMap() {
+  if (LIVE_TAB.map) return LIVE_TAB.map;
+  // Never build the map while the tab is not visible / the window is hidden or minimised.
+  if (state.activeTab !== 'livemap' || document.hidden || uiSuspended() || !window.L) return null;
+  const el = $('#lv-map');
+  if (!el) return null;
+  const map = L.map(el, {
+    zoomControl: false,
+    attributionControl: true,
+    worldCopyJump: true,
+    maxBounds: [[-85, -180], [85, 180]],
+    maxBoundsViscosity: 1.0,
+    minZoom: 1,
+    maxZoom: 16,
+    center: [47.46, 8.55],
+    zoom: 5,
+    zoomSnap: 1,
+    zoomDelta: 1,
+    wheelPxPerZoomLevel: 120,
+    wheelDebounceTime: 100,
+  });
+  if (map.attributionControl) map.attributionControl.setPrefix(false);
+  // Panes: satellite tiles (tilePane, 200) -> weather radar (420) -> routes/trails (430) -> planes (markerPane, 600).
+  map.createPane('lvRadar');
+  map.getPane('lvRadar').style.zIndex = 420;
+  map.getPane('lvRadar').style.pointerEvents = 'none';
+  map.createPane('lvRoutes');
+  map.getPane('lvRoutes').style.zIndex = 430;
+  map.getPane('lvRoutes').style.pointerEvents = 'none';
+  // Satellite imagery only (Esri World Imagery): plain raster tiles, no vector canvas, so the tab stays light on CPU/GPU.
+  LIVE_TAB.baseLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 18,
+    maxNativeZoom: 18,
+    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+  });
+  LIVE_TAB.baseLayer.addTo(map);
+  LIVE_TAB.map = map;
+  LIVE_TAB.trailsLayer = L.layerGroup().addTo(map);
+  LIVE_TAB.routesLayer = L.layerGroup().addTo(map);
+  LIVE_TAB.selectedLayer = L.layerGroup().addTo(map);
+  LIVE_TAB.markersLayer = L.layerGroup().addTo(map);
+  LIVE_TAB.markerCache = new Map();
+  LIVE_TAB.trailLayers = {};
+  try { el.style.background = '#0c1015'; } catch { /* ignore */ }
+  map.on('zoomend', updateLiveTabLabels);
+  updateLiveTabMinZoom();
+  updateLiveTabLabels();
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => {
+      if (LIVE_TAB.map !== map) return;
+      const sizeKey = `${el.clientWidth}x${el.clientHeight}`;
+      if (sizeKey === LIVE_TAB.lastSize) return;
+      LIVE_TAB.lastSize = sizeKey;
+      try { map.invalidateSize(); } catch { /* ignore */ }
+      updateLiveTabMinZoom();
+    });
+    ro.observe(el);
+    LIVE_TAB.resizeObserver = ro;
+  }
+  return map;
+}
+
+function destroyLiveTabMap() {
+  closeLiveTabMenu();
+  if (LIVE_TAB.radarTimer) { clearInterval(LIVE_TAB.radarTimer); LIVE_TAB.radarTimer = 0; }
+  try { if (LIVE_TAB.resizeObserver) LIVE_TAB.resizeObserver.disconnect(); } catch { /* ignore */ }
+  LIVE_TAB.resizeObserver = null;
+  try { if (LIVE_TAB.map) LIVE_TAB.map.remove(); } catch { /* ignore */ }
+  LIVE_TAB.map = null;
+  LIVE_TAB.baseLayer = null;
+  LIVE_TAB.trailsLayer = null;
+  LIVE_TAB.routesLayer = null;
+  LIVE_TAB.selectedLayer = null;
+  LIVE_TAB.markersLayer = null;
+  LIVE_TAB.markerCache = null;
+  LIVE_TAB.trailLayers = null;
+  LIVE_TAB.radarLayer = null;
+  LIVE_TAB.flights = [];
+  LIVE_TAB.builtAt = 0;
+  LIVE_TAB.fitKey = '';
+  LIVE_TAB.lastSize = '';
+}
+
+/* ---------- weather radar overlay (RainViewer frames, animated loop) ---------- */
+
+function liveTabFrameLabel(frame) {
+  if (!frame) return '';
+  try { return `${fmtZulu(new Date(frame.time * 1000).toISOString()).replace('Z', '')} UTC`; } catch { return ''; }
+}
+
+async function liveTabLoadWeather() {
+  if (LIVE_TAB.radarData && Date.now() - LIVE_TAB.radarDataAt < LIVE_WX_REFRESH_MS) return LIVE_TAB.radarData;
+  const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+  if (!res.ok) throw new Error(`RainViewer HTTP ${res.status}`);
+  const data = await res.json();
+  const host = data.host || 'https://tilecache.rainviewer.com';
+  const past = (data?.radar?.past || []).filter((f) => f && f.path);
+  const nowcast = (data?.radar?.nowcast || []).filter((f) => f && f.path);
+  const frames = [
+    ...past.map((f) => ({ time: f.time, path: f.path, nowcast: false })),
+    ...nowcast.map((f) => ({ time: f.time, path: f.path, nowcast: true })),
+  ];
+  if (!frames.length) throw new Error('RainViewer returned no radar frames');
+  LIVE_TAB.radarData = { host };
+  LIVE_TAB.radarDataAt = Date.now();
+  LIVE_TAB.radarFrames = frames;
+  // Start on the latest observed frame (not the forecast).
+  LIVE_TAB.radarIdx = Math.max(0, past.length - 1);
+  return LIVE_TAB.radarData;
+}
+
+function liveTabRadarFrame() {
+  const frames = LIVE_TAB.radarFrames;
+  if (!frames.length) return null;
+  return frames[((LIVE_TAB.radarIdx % frames.length) + frames.length) % frames.length];
+}
+
+function liveTabRadarTileUrl(frame) {
+  const host = (LIVE_TAB.radarData && LIVE_TAB.radarData.host) || 'https://tilecache.rainviewer.com';
+  return `${host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`;
+}
+
+function liveTabRenderRadarFrame() {
+  const frame = liveTabRadarFrame();
+  if (!frame || !LIVE_TAB.radarLayer) return;
+  LIVE_TAB.radarLayer.setUrl(liveTabRadarTileUrl(frame), false);
+  liveTabUpdateWxLabel();
+}
+
+function liveTabUpdateWxLabel() {
+  const label = $('#lv-wx-time');
+  if (!label) return;
+  if (!LIVE_TAB.radarOn) { label.textContent = ''; label.classList.remove('on'); return; }
+  const frame = liveTabRadarFrame();
+  label.textContent = frame ? `Radar ${liveTabFrameLabel(frame)}${frame.nowcast ? ' \u00b7 forecast' : ''}` : 'Radar';
+  label.classList.add('on');
+}
+
+function liveTabScheduleRadar() {
+  if (LIVE_TAB.radarTimer) { clearInterval(LIVE_TAB.radarTimer); LIVE_TAB.radarTimer = 0; }
+  if (!LIVE_TAB.radarOn) return;
+  LIVE_TAB.radarTimer = setInterval(() => {
+    if (!LIVE_TAB.radarOn || state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;
+    const frames = LIVE_TAB.radarFrames;
+    if (frames.length < 2 || !LIVE_TAB.radarLayer) return;
+    LIVE_TAB.radarIdx = (LIVE_TAB.radarIdx + 1) % frames.length;
+    liveTabRenderRadarFrame();
+  }, 750);
+}
+
+function liveTabAttachRadar() {
+  if (!LIVE_TAB.map || !LIVE_TAB.radarData) return;
+  if (LIVE_TAB.radarLayer && LIVE_TAB.map.hasLayer(LIVE_TAB.radarLayer)) LIVE_TAB.map.removeLayer(LIVE_TAB.radarLayer);
+  const frame = liveTabRadarFrame();
+  if (!frame) return;
+  LIVE_TAB.radarLayer = L.tileLayer(liveTabRadarTileUrl(frame), {
+    pane: 'lvRadar',
+    opacity: 0.68,
+    maxNativeZoom: 7,
+    maxZoom: 12,
+    zIndex: 5,
+    attribution: 'Radar &copy; <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>',
+  });
+  LIVE_TAB.radarLayer.addTo(LIVE_TAB.map);
+  liveTabRenderRadarFrame();
+}
+
+async function liveTabEnsureRadar() {
+  if (!LIVE_TAB.radarOn) return;
+  try {
+    await liveTabLoadWeather();
+  } catch (e) {
+    LIVE_TAB.radarOn = false;
+    toast(`Weather overlay unavailable: ${e.message || e}`);
+    liveTabUpdateChrome();
+    liveTabUpdateWxLabel();
+    return;
+  }
+  if (!LIVE_TAB.radarOn || !LIVE_TAB.map || state.activeTab !== 'livemap' || document.hidden || uiSuspended()) {
+    liveTabUpdateChrome();
+    return;
+  }
+  liveTabAttachRadar();
+  liveTabScheduleRadar();
+  liveTabUpdateChrome();
+  liveTabUpdateWxLabel();
+}
+
+function toggleLiveTabRadar() {
+  LIVE_TAB.radarOn = !LIVE_TAB.radarOn;
+  const btn = $('#lv-radar-btn');
+  if (LIVE_TAB.radarOn) {
+    btn?.classList.add('is-loading');
+    liveTabEnsureRadar().finally(() => btn?.classList.remove('is-loading'));
+    liveTabUpdateChrome();
+    return;
+  }
+  if (LIVE_TAB.radarTimer) { clearInterval(LIVE_TAB.radarTimer); LIVE_TAB.radarTimer = 0; }
+  if (LIVE_TAB.radarLayer && LIVE_TAB.map && LIVE_TAB.map.hasLayer(LIVE_TAB.radarLayer)) LIVE_TAB.map.removeLayer(LIVE_TAB.radarLayer);
+  LIVE_TAB.radarLayer = null;
+  liveTabUpdateWxLabel();
+  liveTabUpdateChrome();
+}
+
+function liveTabUpdateChrome() {
+  const btn = $('#lv-radar-btn');
+  if (btn) {
+    btn.classList.toggle('active', LIVE_TAB.radarOn);
+    btn.setAttribute('aria-pressed', LIVE_TAB.radarOn ? 'true' : 'false');
+  }
+  const upd = $('#lv-updated');
+  if (upd) {
+    const n = LIVE_TAB.flights.length;
+    upd.textContent = `${n} live flight${n === 1 ? '' : 's'} \u00b7 updated ${LIVE_TAB.builtAt ? fmtZulu(new Date(LIVE_TAB.builtAt).toISOString()) : 'N/A'}`;
+  }
+}
+
+/* ---------- live map: zoom-in flight labels + Flightradar-style hover card ---------- */
+
+// Labels only appear once zoomed in a bit, so a continent-wide view stays clean.
+const LIVE_LABEL_MIN_ZOOM = 6;
+
+function updateLiveTabLabels() {
+  const el = $('#lv-map');
+  if (!el) return;
+  el.classList.toggle('lv-labels-on', Boolean(LIVE_TAB.map && LIVE_TAB.map.getZoom() >= LIVE_LABEL_MIN_ZOOM));
+}
+
+function liveTabSquawk(a) {
+  const x = a.ref?.track?.position?.xpdr;
+  const s = x != null && String(x).trim() !== '' ? String(x).trim() : '';
+  return s || '\u2014\u2014\u2014\u2014';
+}
+
+// Always-on label next to a live plane: callsign / flight level + climb-descend arrow + speed / squawk.
+function liveTabLabelHtml(a) {
+  const alt = Number(a.alt_ft);
+  if (a.alt_ft == null || !Number.isFinite(alt)) return '';
+  const fl = alt >= 1000 ? `FL${String(Math.max(0, Math.round(alt / 100))).padStart(3, '0')}` : `${Math.round(alt)} ft`;
+  const vs = Number(a.vertical_fpm);
+  const arrow = Number.isFinite(vs) ? (vs > 100 ? '\u2191' : (vs < -100 ? '\u2193' : '')) : '';
+  const gs = Number(a.gs_kt);
+  const spd = a.gs_kt != null && Number.isFinite(gs) ? ` ${Math.round(gs)} KT` : '';
+  const cs = a.callsign || a.flight || '';
+  return `<span class="fmap-label" aria-hidden="true"><i class="fmap-label-line"></i><span class="fmap-label-txt">`
+    + `<b>${esc(cs)}</b>`
+    + `<span>${esc(fl)}${arrow ? `<em class="fmap-label-arr">${arrow}</em>` : ''}${esc(spd)}</span>`
+    + `<span>${esc(liveTabSquawk(a))}</span>`
+    + `</span></span>`;
+}
+
+// Hover card over a live plane: flight + callsign/reg, airline logo + type, route, timing + distance to go,
+// ALT / GS / XPDR and "Click for details".
+function liveTabTipHtml(a) {
+  const f = a.ref || {};
+  const o = a.origin || {}, d = a.dest || {};
+  const orig = o.iata || o.icao || '?';
+  const dest = d.iata || d.icao || '?';
+  const ac = { ...(f.aircraft || {}), ...(findFleetAircraft(a.reg) || {}) };
+  const timingCode = ['on_time', 'delayed', 'late'].includes(f.timing?.code) ? f.timing.code : 'on_time';
+  const timingLabel = f.timing?.label || 'ON TIME';
+  let totalNm = NaN;
+  let remainingNm = NaN;
+  try {
+    const fc = flightForecast(f, Date.now());
+    totalNm = Number(fc.totalNm);
+    remainingNm = Number(fc.remainingNm);
+  } catch { /* forecast is best effort */ }
+  if (!Number.isFinite(totalNm)) totalNm = Number(a.totalNm);
+  if (!Number.isFinite(remainingNm) && Number.isFinite(totalNm)) {
+    remainingNm = totalNm * (1 - Math.max(0, Math.min(1, Number(a.frac) || 0)));
+  }
+  const togo = Number.isFinite(remainingNm) ? `${Math.round(Math.max(0, remainingNm)).toLocaleString('en-US')} nm to go` : '';
+  const alt = a.alt_ft != null && Number.isFinite(Number(a.alt_ft)) ? `${Math.round(Number(a.alt_ft)).toLocaleString('en-US')} ft` : '\u2014';
+  const gs = a.gs_kt != null && Number.isFinite(Number(a.gs_kt)) ? `${Math.round(Number(a.gs_kt))} kt` : '\u2014';
+  const xpdr = liveTabSquawk(a);
+  const flightNo = a.flight || f.flight_number || a.callsign || '';
+  const callsign = a.callsign || f.callsign || '';
+  const reg = a.reg || ac.reg || '';
+  const typeTxt = String(ac.type_icao || a.type || ac.type_name || '').trim().toUpperCase();
+  const sub = [callsign && callsign !== flightNo ? callsign : '', reg].filter(Boolean).join(' \u00b7 ');
+  const logo = airlineLogoChip(ac);
+  return `<div class="lvt">`
+    + `<div class="lvt-top"><div class="lvt-id"><b>${esc(flightNo)}</b><span>${esc(sub || '\u2014')}</span></div>`
+    + `<div class="lvt-right">${logo ? `<span class="lvt-logo">${logo}</span>` : ''}<span class="lvt-type">${esc(typeTxt || '\u2014')}</span></div></div>`
+    + `<div class="lvt-route"><b>${esc(orig)}</b><div class="lvt-mid"><span class="lvt-status lvt-${esc(timingCode)}">${esc(timingLabel)}</span>${togo ? `<span class="lvt-togo">${esc(togo)}</span>` : ''}</div><b>${esc(dest)}</b></div>`
+    + `<div class="lvt-stats"><div><span>ALT</span><b>${esc(alt)}</b></div><div><span>GS</span><b>${esc(gs)}</b></div><div><span>XPDR</span><b class="lvt-sq">${esc(xpdr)}</b></div></div>`
+    + `<div class="lvt-foot">Click for details</div>`
+    + `</div>`;
+}
+
+function addLiveTabAirportLabel(layer, ap, dir) {
+  const lat = Number(ap && ap.lat), lon = Number(ap && ap.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  L.circleMarker([lat, lon], {
+    pane: 'lvRoutes', radius: 5, color: '#ffffff', weight: 2, fillColor: '#07111a', fillOpacity: 1, interactive: false,
+  }).addTo(layer).bindTooltip(ap.iata || ap.icao || '', {
+    permanent: true, direction: dir, offset: [0, dir === 'top' ? -6 : 6], className: 'fmap-airport-tip',
+  });
+}
+
+function liveTabDraw() {
+  const map = LIVE_TAB.map;
+  const trails = LIVE_TAB.trailsLayer;
+  const routes = LIVE_TAB.routesLayer;
+  const selLayer = LIVE_TAB.selectedLayer;
+  const markers = LIVE_TAB.markersLayer;
+  if (!map || !trails || !routes || !selLayer || !markers) return;
+  routes.clearLayers();
+  selLayer.clearLayers();
+  if (!LIVE_TAB.trailLayers) LIVE_TAB.trailLayers = {};
+  const records = LIVE_TAB.flights;
+  const selected = records.find((r) => r.id === LIVE_TAB.selectedId) || null;
+
+  // Flown trails (altitude-coloured path from the tracker snapshots): one layer group per flight,
+  // rebuilt only when that flight's trail snapshot, point count or selected weight actually changes —
+  // polls that don't bring a new trail snapshot leave the polylines untouched.
+  const trailKeep = new Set(records.map((r) => String(r.flightId)));
+  for (const id of Object.keys(LIVE_TAB.trailLayers)) {
+    if (trailKeep.has(id)) continue;
+    try { trails.removeLayer(LIVE_TAB.trailLayers[id].layer); } catch { /* ignore */ }
+    delete LIVE_TAB.trailLayers[id];
+  }
+  for (const rec of records) {
+    const isSel = Boolean(selected && rec.id === selected.id);
+    const key = String(rec.flightId);
+    const trailEntry = LIVE_MAP.trailCache[key];
+    const trailPts = (trailEntry?.points || []).filter((p) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)));
+    const sig = `${trailEntry?.at || 0}:${trailPts.length}:${isSel ? 1 : 0}`;
+    const prev = LIVE_TAB.trailLayers[key];
+    if (prev && prev.sig === sig) continue;
+    if (prev) { try { trails.removeLayer(prev.layer); } catch { /* ignore */ } }
+    const layer = L.layerGroup();
+    if (trailPts.length > 1) {
+      const maxPts = 420;
+      const step = Math.max(1, Math.ceil(trailPts.length / maxPts));
+      const sampled = [];
+      for (let i = 0; i < trailPts.length; i += step) sampled.push(trailPts[i]);
+      if (sampled[sampled.length - 1] !== trailPts[trailPts.length - 1]) sampled.push(trailPts[trailPts.length - 1]);
+      for (let i = 1; i < sampled.length; i += 1) {
+        const p1 = sampled[i - 1], p2 = sampled[i];
+        const lat1 = Number(p1.lat), lon1 = Number(p1.lon), lat2 = Number(p2.lat), lon2 = Number(p2.lon);
+        if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) continue;
+        const alt1 = Number(p1.alt_ft), alt2 = Number(p2.alt_ft);
+        const alt = Number.isFinite(alt1) && Number.isFinite(alt2)
+          ? (alt1 + alt2) / 2
+          : (Number.isFinite(alt1) ? alt1 : (Number.isFinite(alt2) ? alt2 : null));
+        L.polyline([[lat1, lon1], [lat2, lon2]], {
+          pane: 'lvRoutes', color: flightMapAltColor(alt), weight: isSel ? 3.4 : 2.4, opacity: 0.95,
+          lineCap: 'round', lineJoin: 'round', interactive: false,
+        }).addTo(layer);
+      }
+    }
+    layer.addTo(trails);
+    LIVE_TAB.trailLayers[key] = { sig, layer };
+  }
+
+  for (const rec of records) {
+    const isSel = Boolean(selected && rec.id === selected.id);
+    // Airports: grey circle with a small red dot (departure / arrival).
+    for (const ap of [rec.origin, rec.dest]) {
+      const lat = Number(ap && ap.lat), lon = Number(ap && ap.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      L.circleMarker([lat, lon], { pane: 'lvRoutes', radius: 5, stroke: false, fill: true, fillColor: '#8b9299', fillOpacity: 0.95, interactive: false }).addTo(routes);
+      L.circleMarker([lat, lon], { pane: 'lvRoutes', radius: 2, stroke: false, fill: true, fillColor: '#e60005', fillOpacity: 1, interactive: false }).addTo(routes);
+    }
+    if (!isSel) continue;
+    // Selected flight: its SimBrief OFP route in white, with airport code labels.
+    const pts = flightMapSimpleCurve(rec);
+    if (pts.length > 1) {
+      addFlightMapRoute(routes, pts, {
+        pane: 'lvRoutes', color: '#ffffff', weight: 2.4, opacity: 0.95,
+        lineCap: 'round', lineJoin: 'round', interactive: false,
+      });
+    }
+    if (rec.origin) addLiveTabAirportLabel(selLayer, rec.origin, 'top');
+    if (rec.dest) addLiveTabAirportLabel(selLayer, rec.dest, 'bottom');
+  }
+  // Planes: one cached marker per flight, moved in place between polls (never cleared/recreated).
+  if (!LIVE_TAB.markerCache) LIVE_TAB.markerCache = new Map();
+  const keep = new Set(records.map((r) => r.id));
+  for (const [id, marker] of Array.from(LIVE_TAB.markerCache.entries())) {
+    if (keep.has(id)) continue;
+    try { markers.removeLayer(marker); } catch { /* ignore */ }
+    LIVE_TAB.markerCache.delete(id);
+  }
+  for (const a of records) {
+    const isSel = Boolean(selected && selected.id === a.id);
+    const size = isSel ? 32 : 25;
+    const iconKey = `${size}:${isSel ? 1 : 0}`;
+    const labelHtml = liveTabLabelHtml(a);
+    let marker = LIVE_TAB.markerCache.get(a.id);
+    if (!marker) {
+      marker = L.marker([a.lat, a.lon], {
+        icon: flightMapPlaneIcon(a, { size, selected: isSel, label: labelHtml }),
+        zIndexOffset: isSel ? 2000 : 1000,
+        riseOnHover: false,
+        keyboard: false,
+      });
+      // Content is a function so every hover renders the latest poll data without rebuilding the tooltip.
+      marker.bindTooltip(() => liveTabTipHtml(marker._record || a), {
+        direction: 'top', offset: [0, -(size / 2 + 12)], opacity: 1, className: 'lv-plane-tip',
+      });
+      marker.on('click', () => { LIVE_TAB.selectedId = a.id; updateLiveTab(); });
+      marker.addTo(markers);
+      marker._lvIconKey = iconKey;
+      marker._lvLabelHtml = labelHtml;
+      LIVE_TAB.markerCache.set(a.id, marker);
+    } else {
+      marker.setLatLng([a.lat, a.lon]);
+      marker.setZIndexOffset(isSel ? 2000 : 1000);
+      if (marker._lvIconKey !== iconKey || marker._lvLabelHtml !== labelHtml) {
+        marker.setIcon(flightMapPlaneIcon(a, { size, selected: isSel, label: labelHtml }));
+        marker._lvIconKey = iconKey;
+        marker._lvLabelHtml = labelHtml;
+      } else {
+        const svg = marker.getElement()?.querySelector('svg');
+        if (svg) svg.style.transform = `rotate(${Number(a.heading) || 0}deg)`;
+      }
+    }
+    marker._record = a;
+  }
+  updateLiveTabLabels();
+}
+
+function fitLiveTabMap({ animate = true } = {}) {
+  const map = LIVE_TAB.map;
+  if (!map) return;
+  const points = [];
+  for (const a of LIVE_TAB.flights) {
+    const route = flightMapRoutePoints(a);
+    if (route.length) route.forEach((p) => points.push([p.lat, p.lon]));
+    else if (a.origin) points.push([a.origin.lat, a.origin.lon]);
+    if (a.dest) points.push([a.dest.lat, a.dest.lon]);
+  }
+  if (!points.length) { map.setView([47.46, 8.55], 5, { animate }); updateLiveTabLabels(); return; }
+  const bounds = L.latLngBounds(points);
+  if (bounds.getNorth() - bounds.getSouth() < 0.2 && bounds.getEast() - bounds.getWest() < 0.2) {
+    map.setView(points[0], 5, { animate });
+  } else {
+    map.fitBounds(bounds.pad(0.12), { maxZoom: 6, animate });
+  }
+  updateLiveTabLabels();
+}
+
+function liveTabRenderCard(force = false) {
+  const host = $('#lv-card');
+  if (!host) return;
+  const a = LIVE_TAB.flights.find((x) => x.id === LIVE_TAB.selectedId) || null;
+  const html = a
+    ? liveMapCardHtml(a, LIVE_TAB.dropOpen)
+    : '<div class="lv-empty-card"><b>No live flights right now</b><span>When a flight goes live, its live position, route and flight card appear here automatically.</span></div>';
+  if (!force && host.dataset.html === html) return;
+  host.dataset.html = html;
+  host.innerHTML = html;
+}
+
+function updateLiveTab(forceFit = false) {
+  if (state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;
+  const map = ensureLiveTabMap();
+  if (!map) return;
+  const records = liveTabRecords();
+  LIVE_TAB.flights = records;
+  LIVE_TAB.builtAt = Date.now();
+  if (!records.some((r) => r.id === LIVE_TAB.selectedId)) {
+    LIVE_TAB.selectedId = records.length ? records[0].id : null;
+  }
+  const selected = records.find((r) => r.id === LIVE_TAB.selectedId) || null;
+  const chips = $('#lv-chips');
+  if (chips) {
+    const chipsHtml = records.map((r) => {
+      const o = r.origin?.iata || r.origin?.icao || '?';
+      const d = r.dest?.iata || r.dest?.icao || '?';
+      const on = Boolean(selected && r.id === selected.id);
+      return `<button type="button" class="lv-chip${on ? ' active' : ''}" data-lv-select="${esc(r.id)}" role="tab" aria-selected="${on ? 'true' : 'false'}"><b class="mono">${esc(r.flight || r.callsign || 'Flight')}</b><span>${esc(o)} &rarr; ${esc(d)}</span></button>`;
+    }).join('');
+    if (chips.dataset.html !== chipsHtml) { chips.dataset.html = chipsHtml; chips.innerHTML = chipsHtml; }
+  }
+  for (const r of records) {
+    ensureFlightMapTrail(r.flightId);   // altitude trail (flown path) for every live flight
+    if (r.ref) ensureOfpPlan(r.ref);    // SimBrief OFP navlog route when missing
+  }
+  liveTabDraw();
+  const fitKey = records.map((r) => r.id).join(',');
+  if (forceFit || fitKey !== LIVE_TAB.fitKey) {
+    LIVE_TAB.fitKey = fitKey;
+    if (records.length) setTimeout(() => { if (LIVE_TAB.map === map && state.activeTab === 'livemap') fitLiveTabMap({ animate: false }); }, 90);
+    else map.setView([47.46, 8.55], 5, { animate: false });
+  }
+  liveTabRenderCard();
+  liveTabUpdateChrome();
+  liveTabUpdateWxLabel();
+  updateLiveTabLabels();
+}
+
+function renderLiveMapTab() {
+  if (state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;
+  const map = ensureLiveTabMap();
+  if (!map) return;
+  try { map.invalidateSize(); } catch { /* ignore */ }
+  updateLiveTab(true);
+  if (LIVE_TAB.radarOn && !LIVE_TAB.radarLayer) {
+    $('#lv-radar-btn')?.classList.add('is-loading');
+    liveTabEnsureRadar().finally(() => $('#lv-radar-btn')?.classList.remove('is-loading'));
+  }
+  setTimeout(() => {
+    if (LIVE_TAB.map !== map) return;
+    try { map.invalidateSize(); } catch { /* ignore */ }
+    updateLiveTabMinZoom();
+  }, 80);
+  liveTabUpdateChrome();
+  liveTabUpdateWxLabel();
+}
+
+function closeLiveTabMenu() {
+  const menu = $('#lv-menu');
+  const gear = $('#lv-gear-btn');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  gear?.setAttribute('aria-expanded', 'false');
+  gear?.classList.remove('active');
+}
+
+(function initLiveTabEvents() {
+  const root = $('#tab-livemap');
+  if (!root) return;
+  root.addEventListener('click', (ev) => {
+    const gearBtn = ev.target.closest('#lv-gear-btn');
+    if (gearBtn) {
+      const menu = $('#lv-menu');
+      if (!menu) return;
+      const open = menu.hidden;
+      menu.hidden = !open;
+      gearBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      gearBtn.classList.toggle('active', open);
+      return;
+    }
+    const selectBtn = ev.target.closest('[data-lv-select]');
+    if (selectBtn) {
+      closeLiveTabMenu();
+      LIVE_TAB.selectedId = selectBtn.dataset.lvSelect;
+      updateLiveTab();
+      return;
+    }
+    const zoomBtn = ev.target.closest('[data-lv-zoom]');
+    if (zoomBtn && LIVE_TAB.map) {
+      const action = zoomBtn.dataset.lvZoom;
+      if (action === 'in') LIVE_TAB.map.zoomIn();
+      else if (action === 'out') LIVE_TAB.map.zoomOut();
+      else { fitLiveTabMap({ animate: true }); closeLiveTabMenu(); }
+      return;
+    }
+    const layerBtn = ev.target.closest('[data-lv-layer]');
+    if (layerBtn) {
+      if (layerBtn.dataset.lvLayer === 'radar') { toggleLiveTabRadar(); closeLiveTabMenu(); }
+      return;
+    }
+    const dropBtn = ev.target.closest('[data-fr-toggle]');
+    if (dropBtn) {
+      const drop = dropBtn.closest('[data-fr-drop]');
+      const key = dropBtn.dataset.frToggle;
+      const isOpen = !(drop && drop.classList.contains('open'));
+      if (LIVE_TAB.dropOpen) LIVE_TAB.dropOpen[key] = isOpen;
+      if (drop) drop.classList.toggle('open', isOpen);
+      dropBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      const body = drop?.querySelector('.fr-drop-body');
+      if (body) body.hidden = !isOpen;
+      return;
+    }
+    const followBtn = ev.target.closest('[data-map-follow]');
+    if (followBtn) { toggleFollowFlight(followBtn.dataset.mapFollow); return; }
+    const openBtn = ev.target.closest('[data-map-open-flight]');
+    if (openBtn) { openFlightInRotation(openBtn.dataset.mapOpenFlight); return; }
+  });
+  // Close the gear menu on any click outside it, or on Escape.
+  document.addEventListener('click', (ev) => {
+    const menu = $('#lv-menu');
+    if (!menu || menu.hidden) return;
+    if (ev.target.closest('#lv-menu') || ev.target.closest('#lv-gear-btn')) return;
+    closeLiveTabMenu();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeLiveTabMenu();
+  });
+})();
 
 async function init() {
   clientLog('INFO', 'UI boot start', `href=${location.href}`);

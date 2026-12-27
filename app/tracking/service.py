@@ -125,9 +125,41 @@ def _match_flight(
             return True
         return _window_gap(candidate, state_window) <= MATCH_TOLERANCE
 
+    # Rotation guard: the tracker can only drive the aircraft's CURRENT leg. While an earlier
+    # flight of the same aircraft is still open (not completed / cancelled), a later flight
+    # cannot match the live feed — the aircraft is not at that flight's departure airport yet
+    # (e.g. the BEG->ZRH return cannot go live while the ZRH->BEG outbound is still open).
+    from ..services import flights as flights_service
+
+    blocked = [c for c in candidates if flights_service._has_open_previous_flight(conn, c, now)]
+    blocked_ids = {c.get("id") for c in blocked}
+    if blocked_ids:
+        candidates = [c for c in candidates if c.get("id") not in blocked_ids]
+        if not candidates:
+            return None
+
     state_reg = str(state.reg or "").strip().upper()
     ac_reg = str(aircraft.get("reg") or "").strip().upper()
     reg_mismatch = bool(state_reg and ac_reg and state_reg != ac_reg)
+
+    def blocked_identity_hit() -> bool:
+        """The feed's callsign / flight number names a blocked later rotation of this aircraft."""
+        if not blocked_ids:
+            return False
+        wanted_callsign = str(state.callsign or "").strip().upper()
+        if wanted_callsign:
+            for c in blocked:
+                if callsign_matches(c.get("callsign"), wanted_callsign):
+                    return True
+        wanted_digits = "".join(ch for ch in str(state.flight_number or "") if ch.isdigit())
+        if wanted_digits:
+            for c in blocked:
+                c_digits = "".join(ch for ch in (c.get("flight_number") or "") if ch.isdigit())
+                if not c_digits:
+                    continue
+                if (wanted_digits == c_digits) if reg_mismatch else (wanted_digits in c_digits):
+                    return True
+        return False
 
     if state.callsign:
         wanted = state.callsign.strip().upper()
@@ -157,6 +189,10 @@ def _match_flight(
     # never fall through to the blind active-window fallback: it needs an explicit match.
     if reg_mismatch:
         return None
+    # The feed's identity names a blocked later rotation of this aircraft: never hand that
+    # state to the current leg through the window fallback.
+    if blocked_identity_hit():
+        return None
 
     # No identity in the feed: only match if exactly one flight is in its active window.
     active = []
@@ -184,6 +220,18 @@ def apply_state(
         and (flight.get("actual_out_utc") or flight.get("actual_off_utc"))
     ):
         return None
+
+    # The sim only ever has ONE flight of a registration loaded. Any other flight of the same
+    # aircraft still marked "scheduled"/"boarding" by the tracker is a stale predeparture
+    # report (e.g. the pilot switched to another flight of the rotation without departing the
+    # previous one): clear it so it does not stay LIVE from the gate until its ETA.
+    if flight.get("aircraft_id"):
+        conn.execute(
+            "UPDATE flight SET track_status = NULL WHERE aircraft_id = ? AND id <> ? "
+            "AND LOWER(COALESCE(track_status, '')) IN ('scheduled', 'boarding') "
+            "AND actual_out_utc IS NULL AND actual_off_utc IS NULL",
+            (flight["aircraft_id"], flight["id"]),
+        )
 
     # Some feeds (notably ElevateX) report verticalSpeed = 0 even in a real climb or
     # descent. Derive it from the altitude change since the previous sample so the

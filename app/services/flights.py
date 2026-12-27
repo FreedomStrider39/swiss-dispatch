@@ -1912,6 +1912,31 @@ def _validate_aircraft_route(
         prev = f
 
 
+def _has_open_previous_flight(
+    conn: sqlite3.Connection, record: dict, now: datetime
+) -> bool:
+    """True when the same aircraft has an earlier flight that is still open.
+
+    One aircraft has one active leg: the next rotation cannot be LIVE (or start) before the
+    previous flight of that aircraft is completed or cancelled — the aircraft and pilot are
+    not at the next flight's departure airport yet. Cancelled flights never block the chain.
+    """
+    aircraft_id = record.get("aircraft_id")
+    own_id = record.get("id")
+    if not aircraft_id or own_id is None:
+        return False
+    try:
+        legs = chain.chain_flights(conn, aircraft_id)
+    except Exception:  # noqa: BLE001 - rotation guard is best effort
+        return False
+    for leg in legs:
+        if leg.get("id") == own_id:
+            return False
+        if _flight_status(now, leg) in ("live", "upcoming"):
+            return True
+    return False
+
+
 def _is_live_flight(record: dict, now: datetime) -> bool:
     """True while the tracker/GSX says this own flight is still active."""
     actual_in = record.get("actual_in_utc")
@@ -1956,18 +1981,25 @@ def live_floors(
     """
     now = now or now_utc()
     active_by_aircraft: dict[int, dict] = {}
+    # Same rotation guard as the flight status: an aircraft's only eligible live leg is its
+    # earliest open flight (chain order). A later flight flagged live while an earlier one is
+    # still open never counts as the active flight.
+    open_aircraft: set[int] = set()
     for record in rows(
         conn,
-        "SELECT id, aircraft_id, flight_number, callsign, etd_utc, eta_utc, track_status, "
-        "actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, simbrief_params_json, "
-        "deboarding_required, deboarding_done_utc "
-        "FROM flight ORDER BY etd_utc, id",
+        "SELECT id, aircraft_id, flight_number, callsign, filed_etd_utc, etd_utc, eta_utc, "
+        "track_status, track_source, position_json, actual_out_utc, actual_off_utc, "
+        "actual_on_utc, actual_in_utc, simbrief_params_json, deboarding_required, "
+        "deboarding_done_utc FROM flight ORDER BY filed_etd_utc, id",
     ):
         if opsmeta.is_cancelled(record.get("simbrief_params_json")):
             continue
-        if not _is_live_flight(record, now):
-            continue
-        active_by_aircraft[int(record["aircraft_id"])] = record
+        aircraft_id = int(record["aircraft_id"])
+        status = _flight_status(now, record)
+        if status == "live" and aircraft_id not in open_aircraft:
+            active_by_aircraft[aircraft_id] = record
+        if status in ("live", "upcoming"):
+            open_aircraft.add(aircraft_id)
     out: list[dict] = []
     for aircraft_id, live in active_by_aircraft.items():
         ac_row = row(conn, "SELECT * FROM aircraft WHERE id = ?", (aircraft_id,))
@@ -2289,6 +2321,11 @@ def flight_payload(
     if pf.get("track_status") in ("airborne", "landed", "taxi") or pf.get("actual_off_utc"):
         vertical_trend = _sustained_vertical_trend(conn, pf["id"], now)
     flight_status = "cancelled" if cancelled else _flight_status(now, pf)
+    if flight_status == "live" and _has_open_previous_flight(conn, pf, now):
+        # Same aircraft, earlier flight still open: the next rotation cannot be LIVE yet (the
+        # aircraft is not at this flight's departure airport). It becomes live only once the
+        # previous flight is completed or cancelled and this is the aircraft's current leg.
+        flight_status = "upcoming"
     auto_complete_due = (not cancelled) and _auto_complete_due(now, pf)
     landing_metrics = {}
     if flight_status == "completed" or pf.get("actual_on_utc") or pf.get("actual_in_utc"):
@@ -2856,6 +2893,10 @@ def sign_release(
     # Record the PIC's canonical pilot name, not the raw typing/casing.
     signed_name, image = validate_release_request(base, signature, expected_pilot, signature_image)
     status = _flight_status(now, base)
+    if status == "live" and _has_open_previous_flight(conn, base, now):
+        # Same aircraft: a later rotation is not the active leg while an earlier flight of
+        # this aircraft is still open, so it cannot be released yet.
+        status = "upcoming"
     if status == "completed":
         raise ValueError(
             "This flight is already completed - a flight release can no longer be signed."

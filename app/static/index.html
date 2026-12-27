@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1661" />
+  <link rel="stylesheet" href="/static/style.css?v=1662" />
 </head>
 <body>
   <header class="topbar">
@@ -78,6 +78,10 @@
         <button type="button" class="nav-tab" role="tab" id="nav-rotation" data-tab="rotation" aria-controls="tab-rotation" aria-selected="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
           Flights
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="nav-livemap" data-tab="livemap" aria-controls="tab-livemap" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 6.5v13.5L9 17.5l6 3 6-2.5V4.5L15 7z"/><path d="M9 4v13.5M15 7v13.5"/></svg>
+          Live map
         </button>
         <button type="button" class="nav-tab" role="tab" id="nav-myflight" data-tab="myflight" aria-controls="tab-myflight" aria-selected="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>
@@ -185,6 +189,57 @@
           </div>
           <div class="map-foot">SWISS Dispatch flight history &middot; curved routes from Zurich and Geneva to every flown destination &middot; hover a route to see its flights</div>
         </section>
+      </div>
+    </section>
+
+    <!-- ============================== LIVE MAP ============================== -->
+    <section id="tab-livemap" class="tab-panel" role="tabpanel" aria-labelledby="nav-livemap">
+      <div class="lv-page">
+        <div class="lv-head">
+          <div>
+            <span class="today-eyebrow">Live tracking</span>
+            <h2 id="lv-title">Live map</h2>
+            <p class="lv-sub">Live flights only &middot; real tracker positions and altitude-coloured trail on the planned SimBrief OFP route &middot; satellite map with weather radar overlay</p>
+          </div>
+          <div class="lv-head-meta" id="lv-updated" aria-live="polite"></div>
+        </div>
+        <div class="lv-chips" id="lv-chips" role="tablist" aria-label="Live flights"></div>
+        <div class="lv-layout">
+          <div class="lv-stage">
+            <div id="lv-map" class="flight-map lv-map" aria-label="Live flight map"></div>
+            <button type="button" class="map-gear-btn lv-gear-btn" id="lv-gear-btn" aria-haspopup="true" aria-expanded="false" aria-controls="lv-menu" aria-label="Map options" title="Map options">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.58 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.58a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.65a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.42 9c.14.47.5.83 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+            </button>
+            <div class="map-menu lv-menu" id="lv-menu" hidden>
+              <div class="map-menu-section">
+                <span class="map-menu-label">Zoom</span>
+                <div class="map-menu-row">
+                  <button type="button" class="map-btn" data-lv-zoom="in" title="Zoom in">+ Zoom in</button>
+                  <button type="button" class="map-btn" data-lv-zoom="out" title="Zoom out">&minus; Zoom out</button>
+                  <button type="button" class="map-btn" data-lv-zoom="fit" title="Fit all live flights">Fit live flights</button>
+                </div>
+              </div>
+              <div class="map-menu-section">
+                <span class="map-menu-label">Weather overlay</span>
+                <div class="map-menu-row">
+                  <button type="button" class="map-btn lv-wx-btn" id="lv-radar-btn" data-lv-layer="radar" aria-pressed="false" title="Animated weather radar overlay">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 15.5H8a5 5 0 1 1 4.6-7h1.9a3.6 3.6 0 1 1 0 7.2"/><path d="M9 19.5 8 21M13 19.5 12 21M17 19.5 16 21"/></svg>
+                    <span>Radar</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="lv-legend" id="lv-legend" aria-hidden="true">
+              <span><i class="lv-lg-line"></i>SimBrief route</span>
+              <span><i class="lv-lg-trail"></i>Flown trail</span>
+              <span id="lv-wx-time" class="lv-wx-time"></span>
+            </div>
+          </div>
+          <aside class="lv-side" aria-label="Selected live flight">
+            <div id="lv-card" class="lv-card" aria-live="polite"></div>
+          </aside>
+        </div>
+        <div class="lv-foot">Live map &middot; only live flights appear here &middot; white line is the planned SimBrief route, the coloured trail is the flown path (red low to purple high) &middot; satellite imagery Esri &middot; weather radar &copy; RainViewer</div>
       </div>
     </section>
 
@@ -841,6 +896,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1661"></script>
+  <script src="/static/app.js?v=1662"></script>
 </body>
 </html>

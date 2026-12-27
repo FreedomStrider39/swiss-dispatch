@@ -1357,14 +1357,19 @@
     const diff = flightRecencyMs(b) - flightRecencyMs(a);
     return diff || Number((b && b.id) || 0) - Number((a && a.id) || 0);
   }
+  // The active own flight is always the EARLIEST one still open (live or upcoming). A later
+  // flight flagged live must never jump ahead of an earlier flight that is not completed or
+  // cancelled yet (e.g. running late for ZRH->BEG with the return BEG->ZRH already filed).
+  function pickOpenOwnFlight(mine) {
+    return sortByEtd(mine.filter((f) => f.status === 'live' || f.status === 'upcoming'))[0] || null;
+  }
   function pickLiveFlight() {
     const mine = ownFlights();
     if (state.selectedId != null) {
       const picked = mine.find((f) => String(f.id) === String(state.selectedId)) || allFlights().find((f) => String(f.id) === String(state.selectedId));
       if (picked) return picked;
     }
-    return mine.find((f) => f.status === 'live')
-      || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0]
+    return pickOpenOwnFlight(mine)
       || sortByEtd(mine.filter((f) => f.status === 'completed')).slice(-1)[0]
       || null;
   }
@@ -1969,12 +1974,10 @@
       || 'Pilot';
   }
   function heroFlight() {
-    const mine = ownFlights();
-    return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
+    return pickOpenOwnFlight(ownFlights());
   }
   function pickHomeFlight() {
-    const mine = ownFlights();
-    return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;
+    return pickOpenOwnFlight(ownFlights());
   }
   function heroWeekStats() {
     const s = (state.snap && state.snap.pilot_stats) || {};

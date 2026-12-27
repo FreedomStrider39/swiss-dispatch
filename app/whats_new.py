@@ -9,6 +9,17 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.73": {
+        "title": "Live map tab + smarter live flight rules",
+        "message": "New Live map tab with a satellite map, weather radar overlay, aircraft labels and flight hover card; one aircraft can only have one live leg, and My flight always shows the active flight.",
+        "highlights": [
+            {"kind": "new", "text": "Live map tab: satellite map with live flights only, flight chips, white SimBrief route, altitude-coloured flown trail following the aircraft, hover card (flight, airline logo, type, route, timing, distance to go, ALT/GS/XPDR) and zoom-in labels (callsign, flight level with climb/descend arrow, speed, squawk)."},
+            {"kind": "new", "text": "Weather radar overlay: toggle it from the gear menu on the Live map for an animated precipitation loop; the map unloads completely when you leave the tab or hide the window to keep CPU and memory low."},
+            {"kind": "fixed", "text": "One aircraft, one live leg: the next rotation (e.g. BEG to ZRH) can no longer be shown or tracked as LIVE while the earlier flight of the same aircraft (ZRH to BEG) is still open — it becomes live once that flight is completed or cancelled."},
+            {"kind": "fixed", "text": "My flight always shows the active flight: the earliest own flight that is not completed or cancelled, even when running late or when a later flight was flagged live — on PC and phone."},
+            {"kind": "fixed", "text": "A stale predeparture state on the next rotation of the same aircraft is cleared as soon as the tracker matches the current flight."},
+        ],
+    },
     "0.16.72": {
         "title": "Simpler Android download label",
         "message": "The homepage buttons now just say 'Download for Android' instead of showing the APK file name.",

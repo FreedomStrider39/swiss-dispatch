@@ -1392,3 +1392,60 @@ def test_news_notification_pref_default_and_group():
     js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert "news: true" in js
     assert "['news', 'Latest news'" in js
+
+
+def test_broadcast_delivers_live_alerts_to_subscribed_phones_only_and_prunes_dead_ones(monkeypatch):
+    # End of the live alert pipeline: a due event (e.g. 10 NM from TOD) is fanned out to the
+    # Web Push subscriptions that want it, dead subscriptions (404/410) are removed, muted /
+    # different-threshold devices are skipped, and the 410 device does not count as sent.
+    import asyncio
+
+    calls = []
+
+    def fake_push_sync(subscription, payload, private_pem):
+        calls.append((subscription.get("endpoint"), payload.get("kind"), payload.get("title"), private_pem))
+        if subscription.get("endpoint") == "https://push.example/dead":
+            return False, 410
+        return True, None
+
+    deleted = []
+
+    async def fake_delete_event(client, row_id):
+        deleted.append(row_id)
+
+    monkeypatch.setattr(mobile, "_send_push_sync", fake_push_sync)
+    monkeypatch.setattr(mobile, "_delete_event", fake_delete_event)
+
+    def sub(sid, endpoint, prefs=None):
+        return {
+            "id": sid,
+            "subscription": {"endpoint": endpoint, "keys": {"p256dh": "x", "auth": "y"}},
+            "prefs": prefs or {},
+        }
+
+    subs = [
+        sub("ok-1", "https://push.example/ok"),
+        sub("dead", "https://push.example/dead"),
+        sub("muted", "https://push.example/muted", {"tod10": False}),
+        sub("far", "https://push.example/far", {"tod10_nm": 20}),
+    ]
+    payload = {"kind": "tod10", "title": "10 NM from TOD", "body": "Flight LX123 from ZRH to GVA", "threshold": 10}
+    sent = asyncio.run(mobile._broadcast(None, subs, payload, "vpem"))
+    assert sent == 1
+    assert [(c[0], c[1]) for c in calls] == [
+        ("https://push.example/ok", "tod10"),
+        ("https://push.example/dead", "tod10"),
+    ]
+    assert deleted == ["dead"]
+
+    # Without a VAPID private key nothing is delivered.
+    assert asyncio.run(mobile._broadcast(None, subs[:1], payload, "")) == 0
+
+    # A test push ignores notification prefs and reaches every subscribed device.
+    calls.clear()
+    deleted.clear()
+    sent_test = asyncio.run(
+        mobile._broadcast(None, [subs[0], subs[2], subs[3]], {"kind": "test", "title": "SWISS Dispatch test", "body": "..."}, "vpem")
+    )
+    assert sent_test == 3
+    assert len(calls) == 3

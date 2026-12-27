@@ -2761,6 +2761,102 @@ def test_flight_detected_on_stand_is_live_and_release_only_on_stand():
         assert "on stand" in offstand.json()["detail"]
 
 
+def test_tracker_on_stand_state_clears_stale_predeparture_on_other_flight_of_same_aircraft():
+    # A pilot may load a flight in the sim on stand after the tracker had earlier reported the
+    # next rotation of the same aircraft as loaded too. Only the flight actually in the sim
+    # stays LIVE on stand; the other one must drop back to upcoming instead of staying live
+    # until its ETA (which would also keep it on the live map).
+    with TestClient(app) as client:
+        first = file_flight(client)
+        second = file_flight(
+            client, flight_number="LX1023", callsign="SWR1023", origin="EDDB", dest="LSZH",
+            etd_local="09:30", block_min=75,
+        )
+        assert second["id"] != first["id"]
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET track_status = 'scheduled', track_source = 'elevatex', track_updated_at = ? "
+                "WHERE id = ?",
+                ("2027-06-15T02:50:00Z", second["id"]),
+            )
+            conn.commit()
+        # Rotation guard: the later rotation is not LIVE while the earlier flight of the same
+        # aircraft is still open (the aircraft is not at its departure airport yet).
+        early = client.get(f"/api/flights/{second['id']}?at={AT}&track=false").json()
+        assert early["status"] == "upcoming"
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="scheduled",
+                lat=47.4647, lon=8.5492, alt_ft=1417, ground_speed_kt=0, on_ground=True,
+                source="elevatex",
+            ), parse_iso("2027-06-15T03:10:00Z"))
+            conn.commit()
+        live = client.get(f"/api/flights/{first['id']}?at={AT}&track=false").json()
+        assert live["status"] == "live" and live["track"]["status"] == "scheduled"
+        stale = client.get(f"/api/flights/{second['id']}?at={AT}&track=false").json()
+        assert stale["status"] == "upcoming"
+        assert not (stale.get("track") or {}).get("status")
+        with session() as conn:
+            # The stale predeparture flag on the return flight is cleared from the database too.
+            assert row(conn, "SELECT track_status FROM flight WHERE id = ?", (second["id"],))["track_status"] is None
+
+
+def test_next_rotation_cannot_go_live_until_previous_flight_of_same_aircraft_is_done():
+    # One aircraft, one active leg: the return BEG->ZRH cannot be LIVE while the outbound
+    # ZRH->BEG is still open — the aircraft/pilot are not at the return's departure yet.
+    with TestClient(app) as client:
+        out = file_flight(client)
+        back = file_flight(
+            client, flight_number="LX1023", callsign="SWR1023", origin="EDDB", dest="LSZH",
+            etd_local="09:30", block_min=75,
+        )
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            # Tracker reports the RETURN flight loaded on stand while the outbound is open.
+            ignored = apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1023", flight_number="LX1023", status="scheduled",
+                lat=52.36, lon=13.5, alt_ft=100, ground_speed_kt=0, on_ground=True, source="elevatex",
+            ), parse_iso(AT))
+            conn.commit()
+            assert ignored is None
+            assert row(conn, "SELECT track_status FROM flight WHERE id = ?", (back["id"],))["track_status"] is None
+        r = client.get(f"/api/flights/{back['id']}?at={AT}&track=false").json()
+        assert r["status"] == "upcoming"
+        # The outbound is the aircraft's current leg: the tracker drives it normally.
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="scheduled",
+                lat=47.4647, lon=8.5492, alt_ft=1417, ground_speed_kt=0, on_ground=True, source="elevatex",
+            ), parse_iso(AT))
+            conn.commit()
+        assert client.get(f"/api/flights/{out['id']}?at={AT}&track=false").json()["status"] == "live"
+        assert client.get(f"/api/flights/{back['id']}?at={AT}&track=false").json()["status"] == "upcoming"
+        # Even a stored live-looking status on the return leg is not LIVE while the outbound is open.
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET track_status='airborne', track_source='volanta', "
+                "actual_out_utc='2027-06-15T03:05:00Z', actual_off_utc='2027-06-15T03:10:00Z' WHERE id = ?",
+                (back["id"],),
+            )
+            conn.commit()
+        assert client.get(f"/api/flights/{back['id']}?at={AT}&track=false").json()["status"] == "upcoming"
+        # The return leg cannot be released while the outbound is still open either.
+        release = client.post(f"/api/flights/{back['id']}/release?at={AT}", json={"signature": "Test Pilot"})
+        assert release.status_code == 400
+        # Completing the outbound unlocks the return leg: it is live again.
+        with session() as conn:
+            conn.execute(
+                "UPDATE flight SET actual_on_utc='2027-06-15T03:40:00Z', actual_in_utc='2027-06-15T03:45:00Z', "
+                "track_status='in_block' WHERE id = ?",
+                (out["id"],),
+            )
+            conn.commit()
+        assert client.get(f"/api/flights/{out['id']}?at=2027-06-15T04:00:00Z&track=false").json()["status"] == "completed"
+        assert client.get(f"/api/flights/{back['id']}?at=2027-06-15T04:00:00Z&track=false").json()["status"] == "live"
+
+
 def test_delay_reason_saved_without_voiding_release_and_used_in_phone_notifications():
     from app.services import mobile as mobile_service
 

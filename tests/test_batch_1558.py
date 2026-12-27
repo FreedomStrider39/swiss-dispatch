@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1661" in html
+    assert "/static/style.css?v=1662" in html
     assert "var(--red)" not in seg
 
 
@@ -790,7 +790,9 @@ def test_landing_g_integrated_in_desktop_and_phone_more_info():
     py = Path("app/services/mobile.py").read_text(encoding="utf-8")
     assert "landingG = null" in desktop and "LANDING G" in desktop
     assert "mapMoreInfoHtml(f, ac, landingFpm, open.more === true, f.landing_g)" in desktop
-    assert "mapMoreInfoHtml(f, ac, landingFpm, LIVE_MAP.dropOpen?.more === true, f.landing_g)" in desktop
+    # The shared flight card builder takes the drop-down state as a parameter (Home map + Live map tab).
+    assert "mapMoreInfoHtml(f, ac, landingFpm, dropOpen?.more === true, f.landing_g)" in desktop
+    assert "const selectedHtml = liveMapCardHtml(a, LIVE_MAP.dropOpen);" in desktop
     assert "landing_g" in phone and "LANDING G" in phone and "landToFixed" not in phone
     assert 'heavy["landing_g"] = metrics["g"]' in py
     assert 'if metrics.get("fpm") is None:' in py
@@ -1024,7 +1026,9 @@ def test_v0165_discord_weather_phone_deboarding_filing_and_review_batch():
 
     # 10) Completed own flight closes from My flight and opens its review.
     assert "completedNow" in js and "openFlightRecap(completedNow.id, state.activeTab)" in js
-    assert "x.status !== 'completed'" in js
+    # My flight always renders the active (earliest open) own flight — no pinned myFlightId override.
+    assert "const pickedFlight = pickMyFlight();" in js and "selectedMine" not in js
+    assert "if (state.activeTab === 'myflight' && Number(pickMyFlight()?.id) === Number(key)) {" in js
 
 def test_v0165_phone_brand_review_sections_pills_and_thin_bottom_bar():
     html = Path("docs/mobile/index.html").read_text(encoding="utf-8")
@@ -1677,3 +1681,110 @@ def test_github_pages_homepage_compact_and_clean():
     assert "SWISS VIRTUAL · OCC DISPATCH" not in html
     assert "object-position: 50% 32%" in css
     assert 'id="install"' not in html and 'class="steps"' not in html
+
+
+def test_pc_live_map_tab_with_weather_overlay():
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    # New nav tab + panel, between Flights and My flight.
+    assert 'id="nav-livemap" data-tab="livemap" aria-controls="tab-livemap"' in html
+    assert 'id="tab-livemap"' in html and 'id="lv-map"' in html
+    assert html.index('data-tab="rotation"') < html.index('data-tab="livemap"') < html.index('data-tab="myflight"')
+    assert "'livemap'" in js.split("const TAB_IDS = [", 1)[1].split("]", 1)[0]
+    # Phone-style live map: live flights only, chips, zoom/fit, plane markers, trails, route, flight card, follow.
+    for needle in (
+        "function updateLiveTab", "function liveTabDraw", "function fitLiveTabMap", "function liveMapCardHtml",
+        "data-lv-select", "data-lv-zoom", "data-lv-layer", "function toggleLiveTabRadar",
+        "api.rainviewer.com/public/weather-maps.json", "function destroyLiveTabMap",
+        "if (tab === 'livemap') renderLiveMapTab()", "if (tab !== 'livemap') destroyLiveTabMap()",
+        "if (activeTabNow === 'livemap') updateLiveTab()", "if (tab === 'livemap') renderLiveMapTab();",
+    ):
+        assert needle in js, needle
+    # Live map shows live flights only.
+    assert "filter((f) => f && f.status === 'live')" in js
+    # Weather radar overlay: radar button, legend timestamp, radar pane above the base map & below routes.
+    assert 'id="lv-radar-btn"' in html and 'id="lv-wx-time"' in html and 'data-lv-layer="radar"' in html
+    assert "map.createPane('lvRadar')" in js and "pane: 'lvRadar'" in js
+    assert "map.getPane('lvRadar').style.zIndex = 420" in js and "map.getPane('lvRoutes').style.zIndex = 430" in js
+    # Satellite-only live map (Esri World Imagery raster tiles, no Protomaps vector map on this tab).
+    lv_init = js.split("function ensureLiveTabMap()", 1)[1].split("function destroyLiveTabMap()", 1)[0]
+    assert "World_Imagery/MapServer/tile/{z}/{y}/{x}" in lv_init and "protomapsL" not in lv_init
+    assert "LIVE_TAB.baseLayer = L.tileLayer(" in lv_init
+    # No "no live flights" overlay on top of the map; empty message lives in the side card only.
+    assert 'id="lv-empty"' not in html and ".lv-empty " not in css and "lv-empty " not in html
+    assert "lv-empty-card" in js
+    # Zoom / fit / weather live in the gear dropdown (no +/-/Fit/Weather buttons on the map).
+    assert 'id="lv-gear-btn"' in html and 'id="lv-menu"' in html and 'data-lv-zoom="in"' in html
+    assert "data-lv-zoom=\"fit\"" in html and 'class="lv-ctl' not in html and "lv-controls" not in html
+    assert "function closeLiveTabMenu()" in js and "closeLiveTabMenu()" in js
+    # CSS for the new tab.
+    for sel in (".lv-page", ".lv-stage", ".lv-legend", ".lv-card", ".lv-chip", ".lv-gear-btn", ".lv-menu"):
+        assert sel in css, sel
+    # Zoom-in flight labels: ride inside the plane icon (follow the aircraft), hidden below zoom 6,
+    # callsign / flight level + climb-descend arrow (none when cruising) + speed / squawk.
+    for needle in (
+        "const LIVE_LABEL_MIN_ZOOM = 6", "function updateLiveTabLabels", "function liveTabLabelHtml", "function liveTabTipHtml",
+        "function liveTabSquawk", "lv-labels-on", "map.on('zoomend', updateLiveTabLabels)",
+        "vs > 100 ? '\\u2191' : (vs < -100 ? '\\u2193' : '')", "FL${String(Math.max(0, Math.round(alt / 100))).padStart(3, '0')}",
+        "label: labelHtml", "marker._lvLabelHtml !== labelHtml",
+    ):
+        assert needle in js, needle
+    assert 'class="fmap-label"' in js and 'class="lvt"' in js and 'Click for details' in js
+    # Flightradar-style hover card: logo chip, type, timing + nm to go, ALT / GS / XPDR.
+    for needle in ("lvt-logo", "lvt-type", "lvt-status", "nm to go", "lvt-stats", "XPDR", "airlineLogoChip(ac)"):
+        assert needle in js, needle
+    assert "marker.bindTooltip(() => liveTabTipHtml(marker._record || a)" in js
+    for sel in (".lv-map .fmap-label", ".lv-map.lv-labels-on .fmap-label", ".fmap-label-txt", ".fmap-label-arr",
+                ".leaflet-tooltip.lv-plane-tip", ".lvt-top", ".lvt-route", ".lvt-stats", ".lvt-foot"):
+        assert sel in css, sel
+    # Unloads and stays light: the map, trails, markers, card and radar timer are freed when leaving
+    # the tab, losing focus, hiding / minimising the window or closing the app.
+    destroy = js.split("function destroyLiveTabMap()", 1)[1].split("function liveTabFrameLabel", 1)[0]
+    for needle in (
+        "closeLiveTabMenu()", "clearInterval(LIVE_TAB.radarTimer)", "resizeObserver.disconnect()",
+        "LIVE_TAB.map.remove()", "LIVE_TAB.trailsLayer = null", "LIVE_TAB.routesLayer = null",
+        "LIVE_TAB.markerCache = null", "LIVE_TAB.trailLayers = null", "LIVE_TAB.radarLayer = null",
+        "LIVE_TAB.flights = []", "LIVE_TAB.builtAt = 0",
+    ):
+        assert needle in destroy, needle
+    assert "if (tab !== 'livemap') destroyLiveTabMap();" in js
+    assert "destroyHomeFlightMap();\n  destroyLiveTabMap();" in js  # releaseAllMaps + disposeDesktopMaps
+    # No map work while hidden / minimised / on another tab.
+    assert "if (state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;" in js
+    assert "if (state.activeTab !== 'livemap' || document.hidden || uiSuspended() || !window.L) return null;" in js
+    assert "if (state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;\n  const map = ensureLiveTabMap();" in js
+    # Trails are rebuilt only when the trail snapshot, point count or selected weight changes
+    # (no per-poll polyline churn while the plane moves between tracker snapshots).
+    assert "if (prev && prev.sig === sig) continue;" in js
+    assert "LIVE_TAB.trailLayers[key] = { sig, layer };" in js
+    assert "const sig = `${trailEntry?.at || 0}:${trailPts.length}:${isSel ? 1 : 0}`;" in js
+
+
+def test_my_flight_always_shows_the_earliest_open_own_flight():
+    # Running late for ZRH->BEG with the return BEG->ZRH already filed: the earlier flight
+    # (not yet completed/cancelled) must stay the active My flight. A later flight flagged
+    # live, or the last filed/clicked flight, must never take over.
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    phone = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    pick = js.split("function pickMyFlight()", 1)[1].split("function myFlightWeatherCard", 1)[0]
+    assert "const open = myFlightsList()" in pick
+    assert "f.status === 'live' || f.status === 'upcoming'" in pick
+    assert ".sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id));" in pick
+    assert "return open[0] || null;" in pick
+    assert "if (live.length) return live[0];" not in pick
+    # The My flight page always renders pickMyFlight() — no pinned myFlightId override.
+    page = js.split("function renderMyFlightPage()", 1)[1].split("const orig = f.origin.iata", 1)[0]
+    assert "const pickedFlight = pickMyFlight();" in page
+    assert "selectedMine" not in page
+    # Route map + trail refresh follow the same active flight.
+    assert "const picked = pickMyFlight();\n    if (picked) updateMyFlightRouteMap(withEffectiveStatus(picked));" in js
+    assert "if (state.activeTab === 'myflight' && Number(pickMyFlight()?.id) === Number(key)) {" in js
+    # Phone Home / detail pick the same earliest open own flight (no live-first shortcut).
+    ph = phone.split("function pickOpenOwnFlight(mine)", 1)[1].split("function pickLiveFlight()", 1)[0]
+    assert "sortByEtd(mine.filter((f) => f.status === 'live' || f.status === 'upcoming'))[0] || null" in ph
+    assert "mine.find((f) => f.status === 'live')\n      || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0]" not in phone
+    assert "return mine.find((f) => f.status === 'live') || sortByEtd(mine.filter((f) => f.status === 'upcoming'))[0] || null;" not in phone
+    for name in ("heroFlight", "pickHomeFlight"):
+        body = phone.split(f"function {name}()", 1)[1].split("}", 1)[0]
+        assert "return pickOpenOwnFlight(ownFlights());" in body, name
