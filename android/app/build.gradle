@@ -10,8 +10,8 @@ android {
         applicationId "com.swissdispatch.mobile"
         minSdk 26
         targetSdk 34
-        versionCode 1654
-        versionName "0.16.66"
+        versionCode 1655
+        versionName "0.16.67"
     }
 
     signingConfigs {

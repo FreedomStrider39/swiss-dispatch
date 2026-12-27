@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1655" in html
+    assert "/static/style.css?v=1656" in html
     assert "var(--red)" not in seg
 
 
@@ -1646,9 +1646,10 @@ def test_github_pages_homepage_compact_and_clean():
     # Same SWISS web fonts as the app / mobile PWA.
     assert 'font-family: "SwissText"' in css and 'font-family: "SwissHead"' in css
     assert 'mobile/fonts/chsans-regular-webfont.woff' in css
-    # The three hero photos are used.
-    for img in ("assets/home-0.jpg", "assets/home-1.jpg", "assets/home-2.jpg"):
-        assert img in html and Path("docs/" + img).exists()
+    # The hero uses the gate photo on the left and copy on the right.
+    assert "assets/home-0.jpg" in html and Path("docs/assets/home-0.jpg").exists()
+    assert html.index('class="hero-photo"') < html.index('class="hero-copy"')
+    assert "grid-template-columns: minmax(0, 46%) minmax(0, 54%)" in css
     # Main SWISS logo + Edelweiss + Helvetic logos.
     assert "assets/swiss-logo-official.svg" in html
     assert "assets/airline-edelweiss.svg" in html and "assets/airline-helvetic.svg" in html
@@ -1661,6 +1662,5 @@ def test_github_pages_homepage_compact_and_clean():
     assert "accounts are connected" in html
     # Features described once (8 cards); no long old install/steps sections.
     assert html.count('class="card"') == 8
-    assert 'class="photo-band"' in html and "hero-photos" not in html
-    assert ".photo-band" in css and "border-radius: 0" in css
+    assert "photo-band" not in html
     assert 'id="install"' not in html and 'class="steps"' not in html

@@ -92,21 +92,34 @@ h1, h2, h3, .brand, .foot-brand, .btn { font-family: "SwissHead", "SwissText", "
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(60% 80% at 88% 15%, rgba(204, 0, 0, 0.30), transparent 70%),
-    radial-gradient(50% 60% at 8% 100%, rgba(204, 0, 0, 0.12), transparent 70%);
+    radial-gradient(55% 80% at 88% 12%, rgba(204, 0, 0, 0.30), transparent 70%),
+    radial-gradient(45% 60% at 55% 100%, rgba(204, 0, 0, 0.10), transparent 70%);
   pointer-events: none;
 }
 .hero-inner {
   position: relative;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 58px 28px 46px;
+  display: grid;
+  grid-template-columns: minmax(0, 46%) minmax(0, 54%);
+  align-items: stretch;
+  min-height: clamp(560px, 74vh, 720px);
+}
+.hero-photo { position: relative; margin: 0; overflow: hidden; background: #111; min-height: 480px; }
+.hero-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%; display: block; }
+.hero-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(11, 14, 20, 0) 62%, rgba(11, 14, 20, 0.92) 100%);
+  pointer-events: none;
+}
+.hero-copy {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 34px;
+  justify-content: center;
+  align-items: flex-start;
+  max-width: 760px;
+  padding: 56px clamp(28px, 5.5vw, 84px) 56px clamp(28px, 4vw, 56px);
 }
-.hero-copy { max-width: 760px; }
 .eyebrow {
   display: inline-block;
   font-size: 11px;
@@ -161,11 +174,6 @@ h1, h2, h3, .brand, .foot-brand, .btn { font-family: "SwissHead", "SwissText", "
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 .logo-chip img { display: block; height: 100%; width: auto; max-width: 110px; object-fit: contain; }
-
-/* full-bleed photo band: edge-to-edge, no gaps, no rounded corners */
-.photo-band { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; width: 100%; background: #111; }
-.ph { margin: 0; overflow: hidden; border-radius: 0; background: #111; aspect-ratio: 2 / 3; }
-.ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 /* ---------- features ---------- */
 .section { max-width: 1180px; margin: 0 auto; padding: 62px 28px 18px; }
@@ -223,7 +231,10 @@ footer a:hover { color: #fff; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 980px) {
-  .hero-inner { padding: 44px 22px 40px; gap: 26px; }
+  .hero-inner { grid-template-columns: 1fr; min-height: 0; }
+  .hero-photo { min-height: 0; aspect-ratio: 16 / 10; }
+  .hero-photo::after { background: linear-gradient(180deg, rgba(11, 14, 20, 0) 70%, rgba(11, 14, 20, 0.92) 100%); }
+  .hero-copy { padding: 34px 22px 42px; max-width: none; }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
