@@ -147,14 +147,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.16.57", None)
-    assert payload["version"] == "0.16.57"
+    payload = whats_new.notes_for("0.16.58", None)
+    assert payload["version"] == "0.16.58"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.16.57" in versions
-    newer = whats_new.notes_for("0.16.57", "0.16.56")
-    assert [e["version"] for e in newer["entries"]] == ["0.16.57"]
-    assert whats_new.notes_for("0.16.57", "0.16.57")["entries"] == []
-    generic = whats_new.notes_for("0.16.99", "0.16.57")
+    assert "0.16.58" in versions
+    newer = whats_new.notes_for("0.16.58", "0.16.57")
+    assert [e["version"] for e in newer["entries"]] == ["0.16.58"]
+    assert whats_new.notes_for("0.16.58", "0.16.58")["entries"] == []
+    generic = whats_new.notes_for("0.16.99", "0.16.58")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -401,3 +401,43 @@ def test_filing_blocked_by_maintenance_check_via_api():
         r2 = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
         assert r2.status_code == 200, r2.text
         assert r2.json()["flight"]["ferry"] is False
+
+
+def test_maintenance_assignment_roundtrip():
+    with TestClient(app) as client:
+        with session() as conn:
+            _add_aircraft_with_c_due(conn, "HB-ASG", "A359", "2027-04-10")
+
+        def plan_row():
+            plan = client.get("/api/maintenance/swaps").json()
+            return next(r for g in plan["groups"] for ch in g["chains"] for r in ch
+                        if r["reg"] == "HB-ASG")
+
+        assert plan_row()["assigned_to"] is None
+        r = client.post("/api/maintenance/assignments", json={
+            "reg": "HB-ASG", "check_type": "c", "user_id": "u-1", "user_name": "Etienne VERDET"})
+        assert r.status_code == 200, r.text
+        assert r.json()["assignment"]["user_name"] == "Etienne VERDET"
+        row = plan_row()
+        assert row["assigned_to"] == "Etienne VERDET" and row["assigned_user_id"] == "u-1"
+        # Clearing with an empty name removes the assignment (registration is case-insensitive).
+        r2 = client.post("/api/maintenance/assignments", json={
+            "reg": "hb-asg", "check_type": "c", "user_name": ""})
+        assert r2.status_code == 200
+        assert plan_row()["assigned_to"] is None
+        # Validation
+        assert client.post("/api/maintenance/assignments", json={
+            "reg": "HB-ASG", "check_type": "zzz", "user_name": "X"}).status_code == 400
+        assert client.post("/api/maintenance/assignments", json={
+            "reg": "NOPE", "check_type": "c", "user_name": "X"}).status_code == 404
+
+
+def test_pilots_roster_endpoint():
+    with TestClient(app) as client:
+        r = client.get("/api/pilots")
+        assert r.status_code == 200
+        body = r.json()
+        assert "pilots" in body and body["count"] == len(body["pilots"])
+        assert all(p.get("name") for p in body["pilots"])
+        names = [p["name"].lower() for p in body["pilots"]]
+        assert "test pilot" in names  # configured pilot name is always offered

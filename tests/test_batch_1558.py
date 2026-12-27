@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1646" in html
+    assert "/static/style.css?v=1647" in html
     assert "var(--red)" not in seg
 
 
@@ -1533,17 +1533,26 @@ def test_fleet_maintenance_tab_planning_ui():
     assert '/api/maintenance' in js
     assert "if (view === 'maintenance')" in js
     assert "$('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance')" in js
-    assert "['map', 'maintenance', 'swap'].includes(wanted) ? wanted : 'list'" in js
-    # Swap plan has its own tab (table layout) and a per-aircraft block in the drawer.
-    assert 'data-fleet-view="swap"' in html and 'id="fleet-swap-view"' in html
+    assert "['map', 'maintenance'].includes(wanted) ? wanted : 'list'" in js
+    # Maintenance + Swap plan live in the same tab (no separate swap view/tab).
+    assert 'data-fleet-view="swap"' not in html and 'id="fleet-swap-view"' not in html
+    assert 'id="maint-swap-panel"' in html
     assert 'id="maint-swap-board"' in html and 'id="maint-swap-refresh"' in html
     assert 'function maintSwapRowFor(reg)' in js and 'refreshMaintDrawerSwap' in js
     assert 'id="maint-drawer-swap"' in js
     assert 'function swapCampaignEvents(chain, group)' in js
-    assert '.swap-timeline' in css and '.swap-event' in css and '.fleet-swap-view' in css
+    assert '.swap-timeline' in css and '.swap-event' in css and '.maint-swap-panel' in css
     # One clearly separated section per maintenance airport, switched via airport tabs.
     assert 'swap-airport-tabs' in js and 'data-swap-airport' in js
     assert 'id="swap-group-${esc(g.base)}"' in js and '.swap-airport-tabs' in css and '.swap-group-body' in css
+    # Aircraft type is mentioned on the swap plan (events, period header, drawer).
+    assert 'const typeTxt = row.type_icao' in js
+    assert "· ${esc(row.type_icao || '')} · ${esc(group.base)}" in js
+    # Maintenance flights can be assigned to a pilot/user.
+    assert 'function fetchMaintPilots()' in js and '/api/pilots' in js
+    assert 'function swapAssignSelect(row, pilots)' in js and 'assignSwapFlight' in js
+    assert '/api/maintenance/assignments' in js and 'data-swap-assign' in js
+    assert '.swap-assign-select' in css
     # Wording: maintenance period, not "campaign"; crew deadhead home.
     assert 'Maintenance period ${idx + 1}' in js
     assert 'Campaign ${' not in js and 'campaign complete' not in js

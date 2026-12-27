@@ -10938,7 +10938,7 @@ function renderFleet() {
   const airlineFiltersEl = $('#fleet-airline-filters');
   const mapViewEl = $('#fleet-map-view');
   if (!board) return;
-  const view = ['map', 'maintenance', 'swap'].includes(state.fleetView) ? state.fleetView : 'list';
+  const view = ['map', 'maintenance'].includes(state.fleetView) ? state.fleetView : 'list';
   if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();
   $$('[data-fleet-view]').forEach((btn) => {
     const on = btn.dataset.fleetView === view;
@@ -10949,7 +10949,6 @@ function renderFleet() {
     board.classList.toggle('hidden', view !== 'list');
     mapViewEl?.classList.toggle('hidden', view !== 'map');
     $('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance');
-    $('#fleet-swap-view')?.classList.toggle('hidden', view !== 'swap');
   };
   const airlines = fleetAirlines();
   const fleet = allFleetAircraft();
@@ -10959,12 +10958,6 @@ function renderFleet() {
     if (countEl) countEl.textContent = `${fleet.length} aircraft`;
     setFleetViewState();
     renderMaintenance();
-    return;
-  }
-  if (view === 'swap') {
-    if (countEl) countEl.textContent = `${fleet.length} aircraft`;
-    setFleetViewState();
-    renderMaintSwapPlan();
     return;
   }
 
@@ -11587,6 +11580,7 @@ async function renderMaintenance() {
   if (!board) return;
   const title = $('#maint-title');
   const sub = $('#maint-sub');
+  renderMaintSwapPlan().catch(() => {});
   try {
     const data = await fetchMaintenance();
     const all = data.aircraft || [];
@@ -11605,15 +11599,15 @@ async function renderMaintenance() {
     const expiredCount = items.filter((x) => x.worst === 'expired').length;
     const criticalCount = items.filter((x) => x.worst === 'critical').length;
     const warnCount = items.filter((x) => x.worst === 'warning').length;
-    if (title) title.textContent = `Aircraft Maintenance (${items.length})`;
+    if (title) title.textContent = `Checks due soon (${items.length})`;
     if (sub) {
       const parts = [];
       if (expiredCount) parts.push(`<strong>${expiredCount} overdue</strong>`);
       if (criticalCount) parts.push(`<strong>${criticalCount} due now</strong>`);
       if (warnCount) parts.push(`<strong>${warnCount} check due</strong>`);
       sub.innerHTML = items.length
-        ? `Checks due soon · ${parts.join(' · ')} · idle aircraft hidden.`
-        : 'No checks due soon · idle aircraft hidden.';
+        ? `${parts.join(' · ')} · idle aircraft hidden.`
+        : 'All active aircraft are current · idle aircraft hidden.';
     }
     if (MAINT_DRAWER_REG) {
       const cur = MAINT_ITEMS_BY_REG.get(MAINT_DRAWER_REG);
@@ -11633,6 +11627,64 @@ async function renderMaintenance() {
 /* ---------- Maintenance swap plan (deliveries timed with hangar exits) ---------- */
 
 let MAINT_SWAP_CACHE = null;
+let MAINT_PILOTS_CACHE = null;
+
+async function fetchMaintPilots() {
+  if (MAINT_PILOTS_CACHE) return MAINT_PILOTS_CACHE;
+  try {
+    const data = await api('/api/pilots');
+    MAINT_PILOTS_CACHE = Array.isArray(data && data.pilots) ? data.pilots : [];
+  } catch {
+    MAINT_PILOTS_CACHE = [];
+  }
+  return MAINT_PILOTS_CACHE;
+}
+
+function swapAssignSelect(row, pilots) {
+  const current = String(row.assigned_to || '');
+  const list = Array.isArray(pilots) ? pilots : [];
+  const seen = new Set();
+  const options = ['<option value="">— Unassigned —</option>'];
+  for (const p of list) {
+    const name = String(p.name || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const sel = name === current ? ' selected' : '';
+    options.push(`<option value="${esc(name)}" data-uid="${esc(p.id || '')}"${sel}>${esc(name)}</option>`);
+  }
+  if (current && !seen.has(current.toLowerCase())) {
+    options.push(`<option value="${esc(current)}" data-uid="${esc(row.assigned_user_id || '')}" selected>${esc(current)}</option>`);
+  }
+  return `<select class="swap-assign-select" data-swap-assign="${esc(row.reg)}|${esc(row.check_type)}" aria-label="Assign pilot for ${esc(row.reg)}">${options.join('')}</select>`;
+}
+
+function swapAssignHtml(row, pilots) {
+  return `<div class="swap-event-assign"><span class="maint-k">Assigned to</span>${swapAssignSelect(row, pilots)}</div>`;
+}
+
+async function assignSwapFlight(sel) {
+  const [reg, checkType] = String(sel.dataset.swapAssign || '').split('|');
+  if (!reg || !checkType) return;
+  const name = sel.value || '';
+  const opt = sel.options[sel.selectedIndex];
+  const userId = name && opt ? (opt.dataset.uid || '') : '';
+  sel.disabled = true;
+  try {
+    await api('/api/maintenance/assignments', {
+      method: 'POST',
+      body: JSON.stringify({ reg, check_type: checkType, user_id: userId, user_name: name }),
+    });
+    MAINT_SWAP_CACHE = null;
+    await renderMaintSwapPlan();
+    if (MAINT_DRAWER_REG) await refreshMaintDrawerSwap();
+    toast(name ? `${reg} delivery assigned to ${name}` : `${reg} delivery unassigned`, 'ok');
+  } catch (err) {
+    sel.disabled = false;
+    toast(String(err && err.message ? err.message : err));
+  }
+}
 
 async function fetchSwapPlan() {
   if (MAINT_SWAP_CACHE) return MAINT_SWAP_CACHE;
@@ -11691,7 +11743,7 @@ function maintSwapSectionInner(reg) {
   return `
     <div class="mcheck mdrawer-swap">
       <div class="mcheck-head">
-        <span class="mcheck-name">${esc(row.check_name)} · ${esc(group.base)}${group.base_name ? ` · ${esc(group.base_name)}` : ''}</span>
+        <span class="mcheck-name">${esc(row.check_name)} · ${esc(row.type_icao || '')} · ${esc(group.base)}${group.base_name ? ` · ${esc(group.base_name)}` : ''}</span>
         <span>${flags.join(' ')}</span>
       </div>
       <dl class="mcheck-facts">
@@ -11699,6 +11751,7 @@ function maintSwapSectionInner(reg) {
         <div><dt>Goes in</dt><dd>${goesIn}</dd></div>
         <div><dt>Comes out</dt><dd>${esc(fmtSwapDate(row.out_date))} <span class="muted">· ${swapDays(row.duration_days)} in the hangar</span></dd></div>
         <div><dt>Crew</dt><dd>${esc(swapCrewLine(row))}</dd></div>
+        <div><dt>Assigned to</dt><dd>${swapAssignSelect(row, MAINT_PILOTS_CACHE || [])}</dd></div>
       </dl>
     </div>`;
 }
@@ -11706,7 +11759,7 @@ function maintSwapSectionInner(reg) {
 async function refreshMaintDrawerSwap() {
   const reg = MAINT_DRAWER_REG;
   if (!reg) return;
-  try { await fetchSwapPlan(); } catch { return; }
+  try { await Promise.all([fetchSwapPlan(), fetchMaintPilots()]); } catch { return; }
   if (MAINT_DRAWER_REG !== reg) return;
   const el = $('#maint-drawer-swap');
   if (el) el.innerHTML = maintSwapSectionInner(reg);
@@ -11719,10 +11772,11 @@ function swapCampaignEvents(chain, group) {
   chain.forEach((row, i) => {
     const prev = i > 0 ? chain[i - 1] : null;
     const check = String(row.check_name || 'check');
+    const typeTxt = row.type_icao ? ` (${row.type_icao})` : '';
     const dueTxt = fmtSwapDate(row.due_date);
     const head = prev
-      ? `${row.reg} goes in for its ${check} — the same day ${prev.reg} comes out of the hangar.`
-      : `${row.reg} flies to ${baseName} for its ${check}.`;
+      ? `${row.reg}${typeTxt} goes in for its ${check} — the same day ${prev.reg}${prev.type_icao ? ` (${prev.type_icao})` : ''} comes out of the hangar.`
+      : `${row.reg}${typeTxt} flies to ${baseName} for its ${check}.`;
     const lines = [];
     if (row.overdue) lines.push(`Check is overdue — it was due ${dueTxt}.`);
     else if (row.early_days > 0) lines.push(`${swapDays(row.early_days)} before its due date (${dueTxt}).`);
@@ -11734,12 +11788,16 @@ function swapCampaignEvents(chain, group) {
       lines,
       crew: swapCrewLine(row),
       kind: 'in',
+      reg: row.reg,
+      check_type: row.check_type,
+      assigned_to: row.assigned_to || '',
+      assigned_user_id: row.assigned_user_id || '',
     });
   });
   const last = chain[chain.length - 1];
   events.push({
     date: last.out_date,
-    head: `${last.reg} comes out of the hangar — maintenance period complete.`,
+    head: `${last.reg}${last.type_icao ? ` (${last.type_icao})` : ''} comes out of the hangar — maintenance period complete.`,
     lines: [],
     crew: '',
     kind: 'out',
@@ -11749,12 +11807,12 @@ function swapCampaignEvents(chain, group) {
 
 let SWAP_AIRPORT = null;
 
-function swapGroupSectionHtml(g) {
+function swapGroupSectionHtml(g, pilots) {
   const chainsInGroup = g.chains || [];
   const periods = chainsInGroup.length;
   const checkNames = [...new Set(chainsInGroup.flat().map((r) => r.check_name))].join(' / ');
   const campaigns = chainsInGroup.map((chain, idx) => {
-    const order = chain.map((r) => r.reg).join(' → ');
+    const order = chain.map((r) => `${r.reg}${r.type_icao ? ` (${r.type_icao})` : ''}`).join(' → ');
     const names = [...new Set(chain.map((r) => r.check_name))].join(' / ');
     const durs = [...new Set(chain.map((r) => r.duration_days))].join(' / ');
     const each = chain.length > 1 ? ' each' : '';
@@ -11767,6 +11825,7 @@ function swapGroupSectionHtml(g) {
           <div class="swap-event-head">${esc(ev.head)}</div>
           ${ev.lines.map((l) => `<div class="swap-event-line">${esc(l)}</div>`).join('')}
           ${ev.crew ? `<div class="swap-event-line swap-event-crew">${esc(ev.crew)}</div>` : ''}
+          ${ev.kind === 'in' ? swapAssignHtml(ev, pilots) : ''}
         </div>
       </li>`).join('');
     return `
@@ -11793,6 +11852,7 @@ async function renderMaintSwapPlan() {
   if (!board) return;
   try {
     const plan = await fetchSwapPlan();
+    const pilots = await fetchMaintPilots();
     const groups = plan.groups || [];
     if (!groups.length) {
       board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet (idle aircraft are excluded).</div>';
@@ -11807,7 +11867,7 @@ async function renderMaintSwapPlan() {
       }).join('')}
     </div>`;
     const active = groups.find((g) => g.base === SWAP_AIRPORT) || groups[0];
-    board.innerHTML = tabs + swapGroupSectionHtml(active);
+    board.innerHTML = tabs + swapGroupSectionHtml(active, pilots);
   } catch (err) {
     board.innerHTML = `<div class="empty error">Failed to load swap plan: ${esc(String(err))}</div>`;
   }
@@ -13684,6 +13744,10 @@ function bindEvents() {
       if (MAINT_DRAWER_REG) saveMaintHangar(MAINT_DRAWER_REG, target.value);
     }
   });
+  $('#maint-drawer')?.addEventListener('change', (ev) => {
+    const sel = ev.target.closest('[data-swap-assign]');
+    if (sel) assignSwapFlight(sel);
+  });
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && $('#maint-drawer')?.classList.contains('open')) {
       closeMaintDrawer();
@@ -13692,10 +13756,12 @@ function bindEvents() {
   $('#maint-refresh')?.addEventListener('click', () => {
     MAINTENANCE_CACHE = null;
     MAINT_SWAP_CACHE = null;
+    MAINT_PILOTS_CACHE = null;
     renderMaintenance();
   });
   $('#maint-swap-refresh')?.addEventListener('click', () => {
     MAINT_SWAP_CACHE = null;
+    MAINT_PILOTS_CACHE = null;
     renderMaintSwapPlan();
   });
   $('#maint-swap-board')?.addEventListener('click', (ev) => {
@@ -13704,11 +13770,15 @@ function bindEvents() {
     SWAP_AIRPORT = tab.dataset.swapAirport;
     renderMaintSwapPlan();
   });
+  $('#maint-swap-board')?.addEventListener('change', (ev) => {
+    const sel = ev.target.closest('[data-swap-assign]');
+    if (sel) assignSwapFlight(sel);
+  });
 
   $$('[data-fleet-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const wanted = btn.dataset.fleetView;
-      state.fleetView = ['map', 'maintenance', 'swap'].includes(wanted) ? wanted : 'list';
+      state.fleetView = ['map', 'maintenance'].includes(wanted) ? wanted : 'list';
       renderFleet();
     });
   });

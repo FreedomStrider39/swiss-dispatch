@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.58": {
+        "title": "Maintenance & Swap plan together, with pilot assignment",
+        "message": "The Swap plan is back inside the Maintenance tab, shows the aircraft type, and each maintenance delivery can now be assigned to a pilot.",
+        "highlights": [
+            {"kind": "improved", "text": "Maintenance tab now holds both: due checks on top, Swap plan below (with airport tabs). No separate Swap plan tab and no repeated headings."},
+            {"kind": "improved", "text": "Swap plan mentions the aircraft type on every event, in the period header and in the drawer."},
+            {"kind": "new", "text": "Assign each maintenance delivery to a pilot from the 'Assigned to' dropdown on the timeline or in the aircraft drawer."},
+        ],
+    },
     "0.16.57": {
         "title": "Maintenance logic fixes & fleet data set up",
         "message": "Flight hours and landings now accrue exactly once for every completed flight, smaller checks reset cleanly, and the live fleet has all its maintenance checks initialised.",

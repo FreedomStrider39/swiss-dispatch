@@ -8081,10 +8081,11 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   vertical-align: middle;
 }
 
-/* Swap plan tab (C/D deliveries timed with hangar exits) */
-.fleet-swap-view { margin-top: 14px; }
-.fleet-swap-view.hidden { display: none; }
-.fleet-swap-view .fleet-maintenance-toolbar { margin-bottom: 12px; }
+/* Swap plan section (inside the Maintenance tab below the due-checks list) */
+.maint-swap-panel { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; }
+.maint-swap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.maint-swap-head h3 { margin: 0 0 3px; font-size: 19px; letter-spacing: -0.01em; }
+.maint-swap-head p { margin: 0; max-width: 80ch; }
 .swap-airport-tabs { flex-wrap: wrap; align-self: flex-start; }
 .swap-airport-count { margin-left: 7px; font-size: 11px; font-weight: 600; color: var(--muted-2); }
 .fleet-view-tab.active .swap-airport-count { color: var(--muted); }
@@ -8114,6 +8115,19 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .swap-event-line { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .swap-event-crew { color: var(--ink); font-weight: 600; }
 .swap-event--out .swap-event-head { color: var(--muted); font-weight: 600; font-size: 13px; }
+.swap-event-assign { display: flex; align-items: center; gap: 8px; margin-top: 3px; flex-wrap: wrap; }
+.swap-assign-select {
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-family: inherit;
+  max-width: 230px;
+}
+.swap-assign-select:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 2px var(--red-soft); }
+.swap-assign-select:disabled { opacity: .6; }
 .swap-early { font-size: 11px; font-weight: 700; color: var(--amber-ink); white-space: nowrap; }
 @media (max-width: 820px) {
   .swap-event { grid-template-columns: 1fr; gap: 2px; }

@@ -224,6 +224,14 @@ class AircraftPatch(BaseModel):
     maint_location: str | None = None
 
 
+class MaintenanceAssignIn(BaseModel):
+    """Assign (or clear, with an empty user_name) the pilot for a maintenance delivery."""
+    reg: str
+    check_type: str
+    user_id: str | None = None
+    user_name: str | None = None
+
+
 class AuthCredentials(BaseModel):
     email: str
     password: str
@@ -466,6 +474,53 @@ def health() -> dict:
 def whats_new(since: str | None = None) -> dict:
     """Release notes for the What's New popup (versions newer than ``since``)."""
     return whats_new_service.notes_for(app_version(), since)
+
+
+@app.get("/api/pilots")
+def list_pilots() -> dict:
+    """Known pilots/users that maintenance deliveries can be assigned to."""
+    with session() as conn:
+        seen: dict[str, dict] = {}
+
+        def add(uid, name) -> None:
+            uid = str(uid or "").strip()
+            name = " ".join(str(name or "").split())
+            if not name:
+                return
+            key = name.lower()
+            cur = seen.get(key)
+            if cur is None:
+                seen[key] = {"id": uid, "name": name}
+            elif not cur["id"] and uid:
+                cur["id"] = uid  # prefer the entry that carries an id
+
+        user = cloud_service.current_user(conn) or {}
+        if user.get("id") or user.get("display_name"):
+            add(user.get("id") or "",
+                user.get("display_name") or runtime_settings.pilot_name(conn) or "")
+        local_name = runtime_settings.pilot_name(conn)
+        if local_name:
+            add("", local_name)
+        for r in rows(
+            conn,
+            "SELECT DISTINCT owner_id, owner_name FROM flight "
+            "WHERE COALESCE(owner_name, '') <> ''",
+        ):
+            add(r.get("owner_id") or "", r.get("owner_name") or "")
+        # Shared cloud pilot profiles (best-effort, only when signed in).
+        if cloud_service.configured() and cloud_service.authenticated(conn):
+            try:
+                res = cloud_service.rest(
+                    conn, "GET", "profiles", params={"select": "id,display_name"})
+                profiles = res.json()
+                if isinstance(profiles, list):
+                    for p in profiles:
+                        if isinstance(p, dict):
+                            add(p.get("id") or "", p.get("display_name") or "")
+            except Exception:  # noqa: BLE001 - roster is best-effort
+                pass
+        pilots = sorted(seen.values(), key=lambda p: (p["name"].lower(), p["id"]))
+    return {"pilots": pilots, "count": len(pilots)}
 
 
 @app.get("/health")
@@ -822,6 +877,22 @@ def remove_aircraft(reg: str) -> dict:
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
     return {**result, "cloud_error": cloud_error}
+
+
+@app.post("/api/maintenance/assignments")
+def assign_maintenance_flight(payload: MaintenanceAssignIn) -> dict:
+    """Assign (or clear) the pilot responsible for an aircraft's maintenance delivery."""
+    with session() as conn:
+        try:
+            result = maintenance_service.set_assignment(
+                conn, payload.reg, payload.check_type,
+                user_id=payload.user_id, user_name=payload.user_name,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "assignment": result}
 
 
 @app.get("/api/maintenance/swaps")

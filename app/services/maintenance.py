@@ -724,6 +724,65 @@ def estimated_due_date(conn, aircraft_id: int, check: dict,
     return None, None
 
 
+def assignments_for_plan(conn) -> dict[tuple[str, str], dict]:
+    """Pilot assignments for maintenance deliveries: (reg, check_type) -> assignment."""
+    out: dict[tuple[str, str], dict] = {}
+    try:
+        recs = rows(
+            conn,
+            "SELECT aircraft_reg, check_type, user_id, user_name, assigned_at "
+            "FROM maintenance_assignment",
+        )
+    except Exception:  # noqa: BLE001 - table may not exist on a very old DB
+        return out
+    for r in recs:
+        out[(str(r["aircraft_reg"]).upper(), r["check_type"])] = {
+            "user_id": r.get("user_id") or "",
+            "user_name": r.get("user_name") or "",
+            "assigned_at": r.get("assigned_at"),
+        }
+    return out
+
+
+def set_assignment(conn, reg: str, check_type: str, user_id: str | None = None,
+                   user_name: str | None = None, now: Any = None) -> dict:
+    """Assign (or clear) the pilot for an aircraft's next maintenance delivery.
+
+    Keyed by aircraft registration + check type.  An empty ``user_name`` clears
+    the assignment.
+    """
+    if check_type not in CHECK_TYPES:
+        raise ValueError(f"Unknown check type: {check_type}")
+    clean_reg = str(reg or "").strip().upper()
+    ac = row(conn, "SELECT id FROM aircraft WHERE UPPER(reg) = ?", (clean_reg,))
+    if not ac:
+        raise LookupError(f"Unknown registration: {clean_reg}")
+    now = now or now_utc()
+    name = " ".join(str(user_name or "").split())[:80]
+    if not name:
+        conn.execute(
+            "DELETE FROM maintenance_assignment WHERE aircraft_reg = ? AND check_type = ?",
+            (clean_reg, check_type),
+        )
+        conn.commit()
+        return {"reg": clean_reg, "check_type": check_type, "user_id": "",
+                "user_name": "", "assigned_at": None}
+    uid = str(user_id or "").strip()[:64]
+    conn.execute(
+        """INSERT INTO maintenance_assignment
+           (aircraft_reg, check_type, user_id, user_name, assigned_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(aircraft_reg, check_type) DO UPDATE SET
+             user_id = excluded.user_id,
+             user_name = excluded.user_name,
+             assigned_at = excluded.assigned_at""",
+        (clean_reg, check_type, uid, name, iso(now)),
+    )
+    conn.commit()
+    return {"reg": clean_reg, "check_type": check_type, "user_id": uid,
+            "user_name": name, "assigned_at": iso(now)}
+
+
 def _active_aircraft_ids(conn, now: datetime) -> set[int]:
     """Aircraft that are not idle: at least one live, upcoming or completed flight."""
     from . import flights as flights_service
@@ -802,6 +861,7 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
         by_base.setdefault(item["base"], []).append(item)
 
     out_groups: list[dict] = []
+    assigned = assignments_for_plan(conn)
     for base, members in sorted(by_base.items()):
         members.sort(key=lambda x: (x["due_date"], x["reg"]))
         # Walk backwards from the latest due date.
@@ -838,6 +898,7 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
             for i, m in enumerate(ch):
                 prev_m = ch[i - 1] if i > 0 else None
                 next_m = ch[i + 1] if i + 1 < len(ch) else None
+                assignment = assigned.get((str(m["reg"]).upper(), m["check_type"])) or {}
                 out_rows.append({
                     "reg": m["reg"],
                     "type_icao": m["type_icao"],
@@ -852,6 +913,9 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
                     "duration_days": m["duration_days"],
                     "early_days": m["early_days"],
                     "overdue": bool(m["due_date"] < today),
+                    # Pilot assigned to fly this aircraft in for its check.
+                    "assigned_to": assignment.get("user_name") or None,
+                    "assigned_user_id": assignment.get("user_id") or None,
                     # The aircraft coming OUT on this aircraft's go-in date: the crew
                     # fly it home after delivering this one (None → crew deadhead).
                     "brings_home": prev_m["reg"] if prev_m else None,

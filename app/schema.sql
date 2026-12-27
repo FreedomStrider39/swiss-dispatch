@@ -198,6 +198,17 @@ CREATE TABLE IF NOT EXISTS track_snapshot (
     raw_json    TEXT
 );
 
+-- Pilot assigned to fly an aircraft in for its maintenance check (swap plan).
+CREATE TABLE IF NOT EXISTS maintenance_assignment (
+    id           INTEGER PRIMARY KEY,
+    aircraft_reg TEXT NOT NULL,
+    check_type   TEXT NOT NULL,
+    user_id      TEXT,
+    user_name    TEXT NOT NULL,
+    assigned_at  TEXT NOT NULL,
+    UNIQUE (aircraft_reg, check_type)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
