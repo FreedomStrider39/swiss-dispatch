@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.64": {
+        "title": "New GitHub Pages homepage",
+        "message": "The website has been rebuilt as a compact, clean homepage with the three photos, SWISS fonts, airline logos and a clear two-client download.",
+        "highlights": [
+            {"kind": "improved", "text": "Shorter one-page site: hero with the SWISS / Edelweiss / Helvetic logos and three photos, 8 concise feature cards, and two download cards."},
+            {"kind": "new", "text": "Download Windows client and Download phone client up front, with the note that the phone client needs the Windows app running and accounts connected."},
+        ],
+    },
     "0.16.63": {
         "title": "Flights page strips reorganized",
         "message": "Flight strips now have the status pill top-right with the pilot name under it, and a bigger flight number that fades to the callsign.",

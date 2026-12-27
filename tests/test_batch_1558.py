@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1652" in html
+    assert "/static/style.css?v=1653" in html
     assert "var(--red)" not in seg
 
 
@@ -1638,3 +1638,27 @@ def test_flights_strip_redesign_callsign_fade_and_side_column():
     assert 'data-flt-cycle' in js and 'flt-face' in js and 'flt-ghost' in js
     assert '.flt-cycle' in css and '.flt-cycle.is-swapping .flt-face { opacity: 0; }' in css
     assert '.leg-side .st-pill' in css and 'minmax(132px, 168px)' in css
+
+
+def test_github_pages_homepage_compact_and_clean():
+    html = Path("docs/index.html").read_text(encoding="utf-8")
+    css = Path("docs/style.css").read_text(encoding="utf-8")
+    # Same SWISS web fonts as the app / mobile PWA.
+    assert 'font-family: "SwissText"' in css and 'font-family: "SwissHead"' in css
+    assert 'mobile/fonts/chsans-regular-webfont.woff' in css
+    # The three hero photos are used.
+    for img in ("assets/home-0.jpg", "assets/home-1.jpg", "assets/home-2.jpg"):
+        assert img in html and Path("docs/" + img).exists()
+    # Main SWISS logo + Edelweiss + Helvetic logos.
+    assert "assets/swiss-logo-official.svg" in html
+    assert "assets/airline-edelweiss.svg" in html and "assets/airline-helvetic.svg" in html
+    assert Path("docs/assets/airline-edelweiss.svg").exists()
+    assert Path("docs/assets/airline-helvetic.svg").exists()
+    # Download Windows client + phone client, with the companion requirement.
+    assert "releases/latest/download/SWISS-Dispatch.exe" in html
+    assert "releases/latest/download/LX-Dispatch-android.apk" in html
+    assert "can't work unless the Windows app is running" in html
+    assert "accounts are connected" in html
+    # Features described once (8 cards); no long old install/steps sections.
+    assert html.count('class="card"') == 8
+    assert 'id="install"' not in html and 'class="steps"' not in html
