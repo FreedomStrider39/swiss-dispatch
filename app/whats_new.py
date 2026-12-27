@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.59": {
+        "title": "Refresh icon fixed",
+        "message": "The Refresh buttons in Maintenance now show the proper circular-arrows refresh icon.",
+        "highlights": [
+            {"kind": "fixed", "text": "Refresh icon on the Maintenance / Swap plan buttons is now the standard spinning-arrows refresh symbol."},
+        ],
+    },
     "0.16.58": {
         "title": "Maintenance & Swap plan together, with pilot assignment",
         "message": "The Swap plan is back inside the Maintenance tab, shows the aircraft type, and each maintenance delivery can now be assigned to a pilot.",

@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1647" in html
+    assert "/static/style.css?v=1648" in html
     assert "var(--red)" not in seg
 
 
@@ -1553,6 +1553,10 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'function swapAssignSelect(row, pilots)' in js and 'assignSwapFlight' in js
     assert '/api/maintenance/assignments' in js and 'data-swap-assign' in js
     assert '.swap-assign-select' in css
+    # Refresh buttons use the circular-arrows refresh icon (proper viewBox, not the old clipped path).
+    assert 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10' in html
+    assert 'M20 12h-7v-7l7 7zm-8 7V9l-7 7h7v7z' not in html
+    assert 'class="icon" width="16" height="16" viewBox="0 0 24 24"' in html
     # Wording: maintenance period, not "campaign"; crew deadhead home.
     assert 'Maintenance period ${idx + 1}' in js
     assert 'Campaign ${' not in js and 'campaign complete' not in js
