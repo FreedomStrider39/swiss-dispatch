@@ -166,6 +166,14 @@ def clean_profile_photo(value: Any) -> str:
     return text
 
 
+def _safe_meta_photo(value: Any) -> str:
+    """Profile photo data URL from account metadata (never raises on bad/size values)."""
+    text = str(value or "").strip()
+    if not text or len(text) > MAX_PHOTO_CHARS or not _PHOTO_RE.match(text):
+        return ""
+    return text
+
+
 def _metadata_from_user(user: dict) -> dict:
     meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
     return {
@@ -173,6 +181,7 @@ def _metadata_from_user(user: dict) -> dict:
         "full_name": " ".join(str(meta.get("full_name") or "").split())[:80],
         "date_of_birth": _clean(meta.get("date_of_birth"))[:10],
         "simbrief_user": _clean(meta.get("simbrief_user"))[:20],
+        "photo": _safe_meta_photo(meta.get("photo")),
     }
 
 
@@ -183,6 +192,9 @@ def _push_user_metadata(conn: sqlite3.Connection, uid: str, meta: dict) -> None:
         "full_name": meta.get("full_name") or meta.get("display_name") or "Pilot",
         "date_of_birth": meta.get("date_of_birth") or "",
         "simbrief_user": meta.get("simbrief_user") or "",
+        # Profile picture (resized JPEG data URL) rides in account metadata so it follows
+        # the account across devices (the shared profiles table has no photo column).
+        "photo": _safe_meta_photo(meta.get("photo")),
     }
     if config.SUPABASE_SERVICE_ROLE_KEY:
         response = _request(
@@ -267,6 +279,7 @@ def current_user(conn: sqlite3.Connection) -> dict | None:
         "full_name": _get(conn, PROFILE_FULL_NAME_KEY) or display,
         "date_of_birth": _get(conn, PROFILE_DOB_KEY),
         "simbrief_user": _get(conn, "simbrief_user"),
+        "photo": _get(conn, PROFILE_PHOTO_KEY),
     }
 
 
@@ -314,8 +327,23 @@ def _save_session(conn: sqlite3.Connection, data: dict, display_name_hint: str |
         set_setting(conn, "simbrief_user", meta["simbrief_user"])
     elif switching:
         set_setting(conn, "simbrief_user", "")
-    if switching:
+    # Profile photo syncs through account metadata: signing in on another device (or a
+    # token refresh) restores it; a photo removed elsewhere clears it locally.
+    raw_meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
+    local_photo = _get(conn, PROFILE_PHOTO_KEY)
+    if meta["photo"]:
+        set_setting(conn, PROFILE_PHOTO_KEY, meta["photo"])
+    elif switching or "photo" in raw_meta:
         set_setting(conn, PROFILE_PHOTO_KEY, "")
+    elif local_photo and (meta.get("display_name") or meta.get("full_name")):
+        # First upgrade after photo sync was added: upload the photo already set on this
+        # device to the account metadata once, so other devices/friends receive it.
+        try:
+            _push_user_metadata(
+                conn, _clean(user.get("id")), {**meta, "photo": local_photo}
+            )
+        except CloudError:
+            pass
     return user
 
 
@@ -543,6 +571,7 @@ def update_profile(
             "full_name": _clean(user.get("full_name")) or _clean(user.get("display_name")),
             "date_of_birth": _clean(user.get("date_of_birth")),
             "simbrief_user": _clean(user.get("simbrief_user")),
+            "photo": _clean(user.get("photo")) or _get(conn, PROFILE_PHOTO_KEY),
         }
         if new_display:
             meta["display_name"] = new_display
@@ -552,7 +581,9 @@ def update_profile(
             meta["date_of_birth"] = dob
         if sim is not None:
             meta["simbrief_user"] = sim
-        if new_display or dob is not None or sim is not None or full_name is not None:
+        if photo is not None:
+            meta["photo"] = photo_clean or ""
+        if new_display or dob is not None or sim is not None or full_name is not None or photo is not None:
             _push_user_metadata(conn, user["id"], meta)
         if new_display:
             rest(

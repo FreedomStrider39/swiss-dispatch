@@ -176,6 +176,9 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         prof = patched_profile.json()["profile"]
         assert prof["simbrief_user"] == "497098" and prof["photo"] == photo
         assert fake.metadata["simbrief_user"] == "497098" and fake.metadata["full_name"] == "Etienne Muster"
+        # The profile photo is synced through the account metadata so it follows the
+        # pilot to another device (the shared profiles table has no photo column).
+        assert fake.metadata["photo"] == photo
         assert client.get("/api/settings").json()["values"]["simbrief_user"] == "497098"
         assert client.get("/api/meta").json()["auth"]["user"]["simbrief_user"] == "497098"
         assert client.patch("/api/auth/profile", json={"simbrief_user": "abc"}).status_code == 400
@@ -311,9 +314,15 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
 
         wrong = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "wrong-password"})
         assert wrong.status_code == 401
+        # Simulate signing in on a fresh device: the local photo setting is gone, the
+        # account metadata restores it on login.
+        with session() as conn:
+            conn.execute("DELETE FROM settings WHERE key = 'profile_photo'")
+            conn.commit()
         good = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "secret1"})
         assert good.status_code == 200
         login_user = good.json()["user"]
+        assert login_user["photo"] == photo
         assert login_user["display_name"] == "Captain Test"
         assert login_user["full_name"] == "Etienne M. Pilot"
         assert login_user["date_of_birth"] == "1990-05-12"
@@ -321,4 +330,26 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         relogged = client.get("/api/meta").json()["profile"]
         assert relogged["full_name"] == "Etienne M. Pilot" and relogged["date_of_birth"] == "1990-05-12"
         assert relogged["simbrief_user"] == "497098" and relogged["photo"] == photo
+        # Removing the photo propagates through metadata and stays removed after re-login.
+        removed = client.patch("/api/auth/profile", json={"photo": ""})
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["profile"]["photo"] == ""
+        assert fake.metadata["photo"] == ""
+        client.post("/api/auth/logout")
+        again = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "secret1"})
+        assert again.status_code == 200, again.text
+        assert again.json()["user"]["photo"] == ""
+        # Upgrade path: a device that already holds a local photo (account metadata has no
+        # photo key yet) uploads it to the account on the next sign-in.
+        fake.metadata.pop("photo", None)
+        with session() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('profile_photo', ?)",
+                (photo,),
+            )
+            conn.commit()
+        client.post("/api/auth/logout")
+        upgraded = client.post("/api/auth/login", json={"email": "pilot@test.ch", "password": "secret1"})
+        assert upgraded.status_code == 200, upgraded.text
+        assert fake.metadata["photo"] == photo
     # Session cleanup is handled by conftest; fake state is in-memory only.
