@@ -11651,15 +11651,15 @@ function fmtSwapDate(isoDate) {
   } catch { return String(isoDate); }
 }
 
-function swapRowNote(row) {
-  const parts = [];
-  if (row.brings_home) {
-    parts.push(`Delivered on the day ${row.brings_home} comes out — the crew fly ${row.brings_home} home.`);
-  } else {
-    parts.push('No aircraft comes out on its go-in day — crew return as passengers.');
-  }
-  if (row.flies_home_with) parts.push(`${row.flies_home_with} is delivered on its out day.`);
-  return parts.join(' ');
+function swapDays(n) {
+  const value = Number(n) || 0;
+  return `${value} day${value === 1 ? '' : 's'}`;
+}
+
+function swapCrewLine(row) {
+  return row.brings_home
+    ? `The crew fly ${row.reg} in and take ${row.brings_home} home.`
+    : 'No aircraft comes out of the hangar that day, so the crew travel home as passengers.';
 }
 
 function maintSwapRowFor(reg) {
@@ -11687,6 +11687,7 @@ function maintSwapSectionInner(reg) {
   if (row.overdue) flags.push('<span class="chip expired">OVERDUE</span>');
   else if (row.early_days > 0) flags.push(`<span class="swap-early">${row.early_days} d early</span>`);
   const camp = (group.chains || []).indexOf(chain) + 1;
+  const goesIn = `${esc(fmtSwapDate(row.go_in_date))}${row.brings_home ? ` — the day ${esc(row.brings_home)} comes out of the hangar` : ''}${row.early_days > 0 ? ` <span class="muted">(${swapDays(row.early_days)} early)</span>` : ''}`;
   return `
     <div class="mcheck mdrawer-swap">
       <div class="mcheck-head">
@@ -11695,9 +11696,9 @@ function maintSwapSectionInner(reg) {
       </div>
       <dl class="mcheck-facts">
         <div><dt>Due</dt><dd>${esc(fmtSwapDate(row.due_date))} <span class="muted">· Campaign ${camp}</span></dd></div>
-        <div><dt>Goes in</dt><dd>${esc(fmtSwapDate(row.go_in_date))}</dd></div>
-        <div><dt>Comes out</dt><dd>${esc(fmtSwapDate(row.out_date))} <span class="muted">· ${row.duration_days} d in hangar</span></dd></div>
-        <div><dt>Crew</dt><dd>${esc(swapRowNote(row))}</dd></div>
+        <div><dt>Goes in</dt><dd>${goesIn}</dd></div>
+        <div><dt>Comes out</dt><dd>${esc(fmtSwapDate(row.out_date))} <span class="muted">· ${swapDays(row.duration_days)} in the hangar</span></dd></div>
+        <div><dt>Crew</dt><dd>${esc(swapCrewLine(row))}</dd></div>
       </dl>
     </div>`;
 }
@@ -11709,6 +11710,41 @@ async function refreshMaintDrawerSwap() {
   if (MAINT_DRAWER_REG !== reg) return;
   const el = $('#maint-drawer-swap');
   if (el) el.innerHTML = maintSwapSectionInner(reg);
+}
+
+// Build the plain-English, chronological story of one swap campaign.
+function swapCampaignEvents(chain, group) {
+  const baseName = group.base_name || group.base || 'the base';
+  const events = [];
+  chain.forEach((row, i) => {
+    const prev = i > 0 ? chain[i - 1] : null;
+    const check = String(row.check_name || 'check');
+    const dueTxt = fmtSwapDate(row.due_date);
+    const head = prev
+      ? `${row.reg} goes in for its ${check} — the same day ${prev.reg} comes out of the hangar.`
+      : `${row.reg} flies to ${baseName} for its ${check}.`;
+    const lines = [];
+    if (row.overdue) lines.push(`Check is overdue — it was due ${dueTxt}.`);
+    else if (row.early_days > 0) lines.push(`${swapDays(row.early_days)} before its due date (${dueTxt}).`);
+    else lines.push(`On its due date (${dueTxt}).`);
+    lines.push(`${swapDays(row.duration_days)} in the hangar — ready again ${fmtSwapDate(row.out_date)}.`);
+    events.push({
+      date: row.go_in_date,
+      head,
+      lines,
+      crew: swapCrewLine(row),
+      kind: 'in',
+    });
+  });
+  const last = chain[chain.length - 1];
+  events.push({
+    date: last.out_date,
+    head: `${last.reg} comes out of the hangar — campaign complete.`,
+    lines: [],
+    crew: '',
+    kind: 'out',
+  });
+  return events;
 }
 
 async function renderMaintSwapPlan() {
@@ -11723,44 +11759,28 @@ async function renderMaintSwapPlan() {
     }
     board.innerHTML = groups.map((g) => {
       const campaigns = (g.chains || []).map((chain, idx) => {
-        const regs = chain.map((r) => r.reg);
-        const summary = chain.length > 1
-          ? `${regs.join(' → ')} — each aircraft goes in on the day the previous one comes out.`
-          : `${regs[0]} goes in alone on its due date — crew return as passengers.`;
-        const rows = chain.map((row) => {
-          let dueExtra = '';
-          if (row.overdue) dueExtra = ' <span class="chip expired">OVERDUE</span>';
-          else if (row.early_days > 0) dueExtra = ` <span class="swap-early">${row.early_days} d early</span>`;
-          const crew = row.brings_home
-            ? `<strong>Fly ${esc(row.brings_home)} home</strong>`
-            : 'Return as passengers';
-          return `
-            <div class="swap-tr" role="row">
-              <span class="swap-td swap-td-reg"><b class="mono">${esc(row.reg)}</b><small class="mono">${esc(row.type_icao || '')}</small></span>
-              <span class="swap-td">${esc(row.check_name || '')}</span>
-              <span class="swap-td">${esc(fmtSwapDate(row.due_date))}${dueExtra}</span>
-              <span class="swap-td">${esc(fmtSwapDate(row.go_in_date))}</span>
-              <span class="swap-td">${esc(fmtSwapDate(row.out_date))}<small>${esc(String(row.duration_days))} d in hangar</small></span>
-              <span class="swap-td swap-td-crew">${crew}</span>
-            </div>`;
-        }).join('');
+        const order = chain.map((r) => r.reg).join(' → ');
+        const names = [...new Set(chain.map((r) => r.check_name))].join(' / ');
+        const durs = [...new Set(chain.map((r) => r.duration_days))].join(' / ');
+        const each = chain.length > 1 ? ' each' : '';
+        const camMeta = `${order} · ${names} · ${durs} days in the hangar${each}`;
+        const events = swapCampaignEvents(chain, g);
+        const evHtml = events.map((ev) => `
+          <li class="swap-event swap-event--${ev.kind}">
+            <div class="swap-event-date">${esc(fmtSwapDate(ev.date))}</div>
+            <div class="swap-event-body">
+              <div class="swap-event-head">${esc(ev.head)}</div>
+              ${ev.lines.map((l) => `<div class="swap-event-line">${esc(l)}</div>`).join('')}
+              ${ev.crew ? `<div class="swap-event-line swap-event-crew">${esc(ev.crew)}</div>` : ''}
+            </div>
+          </li>`).join('');
         return `
           <div class="swap-campaign">
             <div class="swap-campaign-head">
-              <span class="swap-campaign-title">Campaign ${idx + 1} · ${chain.length} aircraft</span>
-              <span class="swap-campaign-meta">${esc(summary)}</span>
+              <span class="swap-campaign-title">Campaign ${idx + 1}</span>
+              <span class="swap-campaign-meta">${esc(camMeta)}</span>
             </div>
-            <div class="swap-table" role="table" aria-label="Swap campaign ${idx + 1}">
-              <div class="swap-tr swap-tr--head" role="row">
-                <span class="swap-td">Aircraft</span>
-                <span class="swap-td">Check</span>
-                <span class="swap-td">Due</span>
-                <span class="swap-td">Goes in</span>
-                <span class="swap-td">Comes out</span>
-                <span class="swap-td">Crew</span>
-              </div>
-              ${rows}
-            </div>
+            <ol class="swap-timeline" aria-label="Swap campaign ${idx + 1} timeline">${evHtml}</ol>
           </div>`;
       }).join('');
       return `

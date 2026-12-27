@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1640" in html
+    assert "/static/style.css?v=1641" in html
     assert "var(--red)" not in seg
 
 
@@ -1539,7 +1539,8 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'id="maint-swap-board"' in html and 'id="maint-swap-refresh"' in html
     assert 'function maintSwapRowFor(reg)' in js and 'refreshMaintDrawerSwap' in js
     assert 'id="maint-drawer-swap"' in js
-    assert '.swap-tr--head' in css and '.fleet-swap-view' in css
+    assert 'function swapCampaignEvents(chain, group)' in js
+    assert '.swap-timeline' in css and '.swap-event' in css and '.fleet-swap-view' in css
     # Maintenance tab only lists aircraft with a check due soon (not ok), and
     # hides idle aircraft; entries render as fleet-style strips with photos.
     assert "x.worst !== 'ok' && x.activity.active" in js
