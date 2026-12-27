@@ -3714,14 +3714,19 @@ body { padding-bottom: 50px; }
   display: block;
   width: 100%;
   height: 100%;
-  /* Fill the whole slot edge to edge (cover + centre crop) so the photo takes the
-     entire height of the strip instead of letterboxing inside it. */
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  /* Fill the whole slot edge to edge WITHOUT stretching: object-fit: cover keeps the
+     photo's natural aspect ratio and centre-crops the overflow, so the aircraft is
+     never distorted. No hover scale transform either. */
   object-fit: cover;
   object-position: center center;
+  transform: none;
   filter: saturate(1.04) contrast(1.02);
-  transition: transform 0.45s ease;
 }
-.fleet-row:hover > .fleet-thumb img { transform: scale(1.04); }
+.fleet-row:hover > .fleet-thumb img { transform: none; }
 .fleet-row > .fleet-thumb svg { width: 24px; height: 24px; }
 .fleet-row-content {
   display: flex;

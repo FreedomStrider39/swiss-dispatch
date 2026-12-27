@@ -11042,7 +11042,11 @@ function renderFleet() {
     const locSub = loc.kind === 'home' ? 'Home base · ZRH / GVA' : loc.sub;
     const timingFlight = liveAir || liveGround || upcoming;
     const pilotName = timingFlight?.pilot?.name || last?.pilot?.name || '';
-    const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${ac.photo_thumb_url ? `<img src="${esc(ac.photo_thumb_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}</span>`;
+    // Prefer the full-size airframe photo in the wide strip (crisp with cover); fall back
+    // to the thumbnail when only that is available. CSS uses object-fit: cover so the
+    // natural aspect ratio is preserved (centre-cropped, never stretched).
+    const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';
+    const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
     let mapLat = NaN, mapLon = NaN;
     const pos = (live && live.track && live.track.position) || {};
     const posLat = Number(pos.lat), posLon = Number(pos.lon);
