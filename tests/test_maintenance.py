@@ -144,14 +144,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.16.48", None)
-    assert payload["version"] == "0.16.48"
+    payload = whats_new.notes_for("0.16.49", None)
+    assert payload["version"] == "0.16.49"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.16.48" in versions
-    newer = whats_new.notes_for("0.16.48", "0.16.47")
-    assert [e["version"] for e in newer["entries"]] == ["0.16.48"]
-    assert whats_new.notes_for("0.16.48", "0.16.48")["entries"] == []
-    generic = whats_new.notes_for("0.16.99", "0.16.48")
+    assert "0.16.49" in versions
+    newer = whats_new.notes_for("0.16.49", "0.16.48")
+    assert [e["version"] for e in newer["entries"]] == ["0.16.49"]
+    assert whats_new.notes_for("0.16.49", "0.16.49")["entries"] == []
+    generic = whats_new.notes_for("0.16.99", "0.16.49")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -190,3 +190,137 @@ def test_maintenance_api_endpoints():
 
         chk = client.post("/api/maintenance/HB-API/check/bogus")
         assert chk.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Served network / ferry logic / swap planner
+# ---------------------------------------------------------------------------
+
+def _add_aircraft_with_c_due(conn, reg, type_icao, due_iso, category="heavy"):
+    airline = conn.execute("SELECT id FROM airline WHERE icao = 'SWR'").fetchone()
+    conn.execute(
+        "INSERT INTO aircraft (airline_id, reg, type_icao, type_name, min_turn, category, active, "
+        "flight_hours, landings) VALUES (?, ?, ?, ?, 75, ?, 1, 0, 0)",
+        (airline["id"], reg, type_icao, type_icao, category),
+    )
+    conn.commit()
+    ac_id = conn.execute("SELECT id FROM aircraft WHERE reg = ?", (reg,)).fetchone()["id"]
+    maintenance.init_checks_for_aircraft(conn, ac_id, type_icao)
+    conn.execute(
+        "UPDATE aircraft_check SET due_utc = ? WHERE aircraft_id = ? AND check_type = 'c'",
+        (f"{due_iso}T00:00:00Z", ac_id),
+    )
+    # A flight on file so the aircraft is not idle (idle aircraft are excluded from maintenance).
+    ap = conn.execute("SELECT id FROM airport WHERE icao = 'LSZH'").fetchone()["id"]
+    conn.execute(
+        "INSERT INTO flight (aircraft_id, flight_number, origin_id, dest_id, block_min, "
+        "filed_etd_utc, etd_utc, eta_utc, actual_in_utc, created_at, updated_at) "
+        "VALUES (?, 'LX900', ?, ?, 120, '2027-01-02T10:00:00Z', '2027-01-02T10:00:00Z', "
+        "'2027-01-02T12:00:00Z', '2027-01-02T12:00:00Z', '2027-01-02T10:00:00Z', '2027-01-02T12:00:00Z')",
+        (ac_id, ap, ap),
+    )
+    conn.commit()
+    return ac_id
+
+
+def test_network_served_airports():
+    from app.services import network
+    assert network.is_served("LSZH") and network.is_served("LSGG")
+    assert network.is_served("VHHH") and network.is_served("LMML")
+    assert not network.is_served("EHBK") and not network.is_served("LZIB") and not network.is_served("EGSH")
+    assert network.flight_mode("VHHH") == "normal"
+    assert network.flight_mode("EHBK") == "ferry"
+
+
+def test_location_modes_ferry_vs_normal():
+    # A350 C/D at Hong Kong (served) -> normal flight, stop for maintenance on arrival.
+    modes = {m["icao"]: m["mode"] for m in maintenance.check_location_modes("c", "A359")}
+    assert modes == {"VHHH": "normal"}
+    # A220 C check at Maastricht (not served) -> ferry (empty positioning flight).
+    modes = {m["icao"]: m["mode"] for m in maintenance.check_location_modes("c", "BCS3")}
+    assert modes == {"EHBK": "ferry"}
+    # A320 weekly line checks: ZRH and GVA both served -> normal.
+    modes = {m["icao"]: m["mode"] for m in maintenance.check_location_modes("weekly", "A320")}
+    assert modes == {"LSZH": "normal", "LSGG": "normal"}
+    # Halifax-style unserved station for a small check would be a ferry too.
+    assert maintenance.check_duration_days("c", "heavy") == 21
+    assert maintenance.check_duration_days("c", "medium") == 10
+    assert maintenance.check_duration_days("d", "heavy") == 42
+    assert maintenance.check_duration_days("d", "medium") == 28
+
+
+def test_flight_payload_marks_ferry_to_unserved_destination():
+    with TestClient(app) as client:
+        payload = {
+            "aircraft": "HB-IJL", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
+            "date": "2027-06-15", "etd_local": "06:30", "block_min": 70,
+        }
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert r.status_code == 200, r.text
+        assert r.json()["flight"]["ferry"] is False
+        payload["dest"] = "EHBK"
+        payload["origin"] = "EDDB"   # continue from where the aircraft landed
+        payload["flight_number"] = "LX1023"
+        payload["etd_local"] = "09:00"
+        r2 = client.post("/api/flights?at=2027-06-15T06:00:00Z", json=payload)
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["flight"]["ferry"] is True
+
+
+def test_plan_swaps_backward_from_due_dates():
+    from app.services.times import parse_iso
+    with TestClient(app):
+        with session() as conn:
+            # Example: A due 1 Mar, B due 10 Apr, C due 1 May (A350, C check = 21 days at VHHH).
+            _add_aircraft_with_c_due(conn, "HB-SWA", "A359", "2027-03-01")
+            _add_aircraft_with_c_due(conn, "HB-SWB", "A359", "2027-04-10")
+            _add_aircraft_with_c_due(conn, "HB-SWC", "A359", "2027-05-01")
+            plan = maintenance.plan_swaps(conn, now=parse_iso("2027-01-01T00:00:00Z"))
+            by_reg = {r["reg"]: r for g in plan["groups"] for ch in g["chains"] for r in ch}
+            a, b, c = by_reg["HB-SWA"], by_reg["HB-SWB"], by_reg["HB-SWC"]
+            # C goes in on 1 May — the day B comes out.
+            assert b["go_in_date"] == "2027-04-10" and b["out_date"] == "2027-05-01"
+            assert c["go_in_date"] == "2027-05-01" and c["out_date"] == "2027-05-22"
+            # B is delivered with no aircraft coming out -> crew return as passengers;
+            # C is delivered on B's out day -> crew fly B home.
+            assert b["brings_home"] is None and b["flies_home_with"] == "HB-SWC"
+            assert c["brings_home"] == "HB-SWB" and c["flies_home_with"] is None
+            # A is too early to pair without going overdue -> alone.
+            assert a["go_in_date"] == "2027-03-01" and a["out_date"] == "2027-03-22"
+            assert a["brings_home"] is None and a["flies_home_with"] is None
+            chain_b = next(ch for g in plan["groups"] for ch in g["chains"]
+                           if any(r["reg"] == "HB-SWB" for r in ch))
+            assert [r["reg"] for r in chain_b] == ["HB-SWB", "HB-SWC"]
+            chain_a = next(ch for g in plan["groups"] for ch in g["chains"]
+                           if any(r["reg"] == "HB-SWA" for r in ch))
+            assert [r["reg"] for r in chain_a] == ["HB-SWA"]
+            grp = next(g for g in plan["groups"] if any(r["reg"] == "HB-SWB" for ch in g["chains"] for r in ch))
+            assert grp["base"] == "VHHH"
+
+
+def test_plan_swaps_narrow_duration_and_early_days():
+    from app.services.times import parse_iso
+    with TestClient(app):
+        with session() as conn:
+            # A320 (narrow): C check = 10 days. Due dates 7 days apart -> go in 3 days early.
+            _add_aircraft_with_c_due(conn, "HB-SWD", "A320", "2027-04-10", category="medium")
+            _add_aircraft_with_c_due(conn, "HB-SWE", "A320", "2027-04-17", category="medium")
+            plan = maintenance.plan_swaps(conn, now=parse_iso("2027-01-01T00:00:00Z"))
+            by_reg = {r["reg"]: r for g in plan["groups"] for ch in g["chains"] for r in ch}
+            d, e = by_reg["HB-SWD"], by_reg["HB-SWE"]
+            assert e["go_in_date"] == "2027-04-17" and e["out_date"] == "2027-04-27"
+            assert d["go_in_date"] == "2027-04-07" and d["out_date"] == "2027-04-17"
+            assert d["early_days"] == 3
+            assert d["duration_days"] == 10
+            assert d["flies_home_with"] == "HB-SWE" and e["brings_home"] == "HB-SWD"
+            grp = next(g for g in plan["groups"] if any(r["reg"] == "HB-SWD" for ch in g["chains"] for r in ch))
+            assert grp["base"] == "LMML"
+
+
+def test_maintenance_swaps_api():
+    with TestClient(app) as client:
+        r = client.get("/api/maintenance/swaps")
+        assert r.status_code == 200
+        body = r.json()
+        assert "groups" in body and "early_limit_days" in body
+        assert body["early_limit_days"] == 60

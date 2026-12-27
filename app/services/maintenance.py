@@ -18,7 +18,7 @@ C and D checks at the type's maintenance base.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from ..db import row, rows
@@ -251,6 +251,7 @@ def all_checks(conn, aircraft_id: int, airline_icao: str | None = None) -> list[
            for c in checks]
     for c in out:
         c["locations"] = check_locations(c["check_type"], type_icao, airline_icao)
+        c["location_modes"] = check_location_modes(c["check_type"], type_icao, airline_icao)
     return out
 
 
@@ -553,3 +554,242 @@ def check_locations(check_type: str, type_icao: str | None,
         return locations
     base = maintenance_base_icao(type_icao, airline_icao)
     return [base] if base else []
+
+
+def check_location_modes(check_type: str, type_icao: str | None,
+                         airline_icao: str | None = None) -> list[dict]:
+    """How each allowed station is reached for this check.
+
+    ``normal`` — the airline serves the station, so a normal scheduled flight
+    can be flown and the aircraft is stopped for maintenance on arrival.
+    ``ferry`` — the station is not on the airline's network; the aircraft has
+    to be positioned there on an empty ferry flight.
+    """
+    from .network import is_served
+    out: list[dict] = []
+    for icao in check_locations(check_type, type_icao, airline_icao):
+        served = is_served(icao, airline_icao)
+        out.append({"icao": icao, "mode": "normal" if served else "ferry", "served": served})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Swap planner — deliveries timed for the day another aircraft comes out
+# ---------------------------------------------------------------------------
+
+# Aircraft may be sent in early (up to this many days before the due date) to
+# make a swap with the aircraft coming out that day.
+EARLY_SWAP_MAX_DAYS = 60
+
+# Time out of service for the heavy checks, in days: (narrow-body, wide-body).
+CHECK_DURATION_DAYS: dict[str, tuple[int, int]] = {
+    "c": (10, 21),   # C check: 10 days narrow / 21 days wide
+    "d": (28, 42),   # D check: 4 weeks narrow / 6 weeks wide
+}
+
+BASE_NAMES: dict[str, str] = {
+    "LSZH": "Zurich", "LSGG": "Geneva", "EHBK": "Maastricht", "LMML": "Malta",
+    "VHHH": "Hong Kong", "LZIB": "Bratislava", "EGSH": "Norwich",
+}
+
+
+def check_duration_days(check_type: str, category: str | None) -> int | None:
+    """Days out of service for a C/D check, by airframe width (narrow / wide)."""
+    pair = CHECK_DURATION_DAYS.get(check_type)
+    if not pair:
+        return None
+    wide = (category or "").lower() == "heavy"
+    return pair[1] if wide else pair[0]
+
+
+def fh_per_day(conn, aircraft_id: int, now: datetime | None = None,
+               window_days: int = 90) -> float:
+    """Recent flight-hour utilisation of one airframe (FH per day, last ``window_days``)."""
+    now = now or now_utc()
+    since = iso(now - timedelta(days=window_days))
+    recs = rows(
+        conn,
+        """SELECT block_min, actual_out_utc, actual_in_utc
+           FROM flight
+           WHERE aircraft_id = ? AND actual_in_utc IS NOT NULL AND actual_in_utc >= ?""",
+        (aircraft_id, since),
+    )
+    hours = 0.0
+    for r in recs:
+        try:
+            if r.get("actual_out_utc") and r.get("actual_in_utc"):
+                hours += max(0.0, (parse_iso(r["actual_in_utc"]) - parse_iso(r["actual_out_utc"]))
+                             .total_seconds() / 3600.0)
+            else:
+                hours += float(r.get("block_min") or 0) / 60.0
+        except (TypeError, ValueError):
+            continue
+    return hours / window_days if hours > 0 else 0.0
+
+
+def estimated_due_date(conn, aircraft_id: int, check: dict,
+                       now: datetime | None = None) -> tuple[date | None, str | None]:
+    """Due date of a check: calendar due date, or FH-based projected from utilisation.
+
+    Returns ``(date, basis)`` where basis is ``"calendar"``, ``"utilisation"`` or None.
+    """
+    now = now or now_utc()
+    if check.get("due_utc"):
+        dt = _parse_dt(check.get("due_utc"))
+        if dt is not None:
+            return dt.date(), "calendar"
+    if check.get("due_fh") is not None and check.get("remaining_fh") is not None:
+        usage = fh_per_day(conn, aircraft_id, now)
+        if usage > 0:
+            days = max(0.0, float(check["remaining_fh"]) / usage)
+            return (now + timedelta(days=days)).date(), "utilisation"
+    return None, None
+
+
+def _active_aircraft_ids(conn, now: datetime) -> set[int]:
+    """Aircraft that are not idle: at least one live, upcoming or completed flight."""
+    from . import flights as flights_service
+    from . import opsmeta
+    active: set[int] = set()
+    for rec in rows(conn, "SELECT * FROM flight"):
+        if opsmeta.is_cancelled(rec.get("simbrief_params_json")):
+            continue
+        try:
+            status = flights_service._flight_status(now, rec)
+        except (TypeError, ValueError, KeyError):
+            continue
+        if status in ("upcoming", "live", "completed"):
+            active.add(rec["aircraft_id"])
+    return active
+
+
+def plan_swaps(conn, now: datetime | None = None) -> dict:
+    """Plan maintenance deliveries, pairing each with the day another aircraft comes out.
+
+    Works backwards from the C/D due dates, **per maintenance base**:
+
+    * an aircraft is never sent late (go-in on or before its due date);
+    * it may go up to ``EARLY_SWAP_MAX_DAYS`` early to make a swap;
+    * if the dates are too far apart, there is no swap and the crew travel
+      home as passengers.
+
+    Output: groups per base, each with a list of chains (campaigns).  Each
+    row has the due date, go-in/out dates, hangar duration, early days and
+    the swap links (``brings_home`` / ``flies_home_with``).
+    """
+    now = now or now_utc()
+    today = now.date()
+    aircraft = rows(
+        conn,
+        """SELECT ac.id, ac.reg, ac.type_icao, ac.category, al.icao AS airline_icao
+           FROM aircraft ac JOIN airline al ON al.id = ac.airline_id
+           WHERE ac.active = 1 ORDER BY ac.reg""",
+    )
+    planned: list[dict] = []
+    skipped: list[dict] = []
+    active_ids = _active_aircraft_ids(conn, now)
+    for a in aircraft:
+        if a["id"] not in active_ids:
+            skipped.append({"reg": a["reg"], "reason": "Idle aircraft"})
+            continue
+        checks = all_checks(conn, a["id"], a.get("airline_icao"))
+        candidates: list[dict] = []
+        for c in checks:
+            if c["check_type"] not in ("c", "d"):
+                continue
+            due_date, basis = estimated_due_date(conn, a["id"], c, now)
+            if due_date is None:
+                continue
+            duration = check_duration_days(c["check_type"], a.get("category"))
+            locs = c.get("locations") or []
+            base = locs[0] if locs else None
+            if not base or not duration:
+                continue
+            candidates.append({
+                "reg": a["reg"], "type_icao": a["type_icao"], "category": a.get("category"),
+                "check_type": c["check_type"], "check_name": f"{c['check_type'].upper()} check",
+                "status": c["status"], "due_date": due_date, "due_basis": basis,
+                "duration_days": duration, "base": base,
+            })
+        if not candidates:
+            skipped.append({"reg": a["reg"], "reason": "No C/D check with an estimable due date"})
+            continue
+        candidates.sort(key=lambda x: (x["due_date"], x["check_type"]))
+        planned.append(candidates[0])
+
+    by_base: dict[str, list[dict]] = {}
+    for item in planned:
+        by_base.setdefault(item["base"], []).append(item)
+
+    out_groups: list[dict] = []
+    for base, members in sorted(by_base.items()):
+        members.sort(key=lambda x: (x["due_date"], x["reg"]))
+        # Walk backwards from the latest due date.
+        chains: list[list[dict]] = []
+        current: list[dict] = []
+        nxt: dict | None = None
+        for m in reversed(members):
+            if nxt is None:
+                m["go_in"] = m["due_date"]
+                m["early_days"] = 0
+            else:
+                candidate = nxt["go_in"] - timedelta(days=m["duration_days"])
+                early = (m["due_date"] - candidate).days
+                if candidate <= m["due_date"] and early <= EARLY_SWAP_MAX_DAYS:
+                    m["go_in"] = candidate
+                    m["early_days"] = max(0, early)
+                else:
+                    # Too far apart: close the current chain, start a new one on the due date.
+                    m["go_in"] = m["due_date"]
+                    m["early_days"] = 0
+                    chains.append(current)
+                    current = []
+            m["out"] = m["go_in"] + timedelta(days=m["duration_days"])
+            current.append(m)
+            nxt = m
+        if current:
+            chains.append(current)
+
+        normalised: list[list[dict]] = [list(reversed(ch)) for ch in chains if ch]
+        normalised.sort(key=lambda ch: (ch[0]["go_in"], ch[0]["reg"]))
+        out_chains: list[list[dict]] = []
+        for ch in normalised:
+            out_rows: list[dict] = []
+            for i, m in enumerate(ch):
+                prev_m = ch[i - 1] if i > 0 else None
+                next_m = ch[i + 1] if i + 1 < len(ch) else None
+                out_rows.append({
+                    "reg": m["reg"],
+                    "type_icao": m["type_icao"],
+                    "category": m["category"],
+                    "check_type": m["check_type"],
+                    "check_name": m["check_name"],
+                    "status": m["status"],
+                    "due_date": m["due_date"].isoformat(),
+                    "due_basis": m["due_basis"],
+                    "go_in_date": m["go_in"].isoformat(),
+                    "out_date": m["out"].isoformat(),
+                    "duration_days": m["duration_days"],
+                    "early_days": m["early_days"],
+                    "overdue": bool(m["due_date"] < today),
+                    # The aircraft coming OUT on this aircraft's go-in date: the crew
+                    # fly it home after delivering this one (None → passengers).
+                    "brings_home": prev_m["reg"] if prev_m else None,
+                    # The aircraft delivered on this aircraft's out date: the crew
+                    # bring this one home (None → nothing goes in that day).
+                    "flies_home_with": next_m["reg"] if next_m else None,
+                })
+            out_chains.append(out_rows)
+        out_groups.append({
+            "base": base,
+            "base_name": BASE_NAMES.get(base, base),
+            "aircraft_count": len(members),
+            "chains": out_chains,
+        })
+
+    return {
+        "as_of": iso(now),
+        "early_limit_days": EARLY_SWAP_MAX_DAYS,
+        "groups": out_groups,
+        "skipped": skipped,
+    }

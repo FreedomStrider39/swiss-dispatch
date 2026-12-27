@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1637" in html
+    assert "/static/style.css?v=1638" in html
     assert "var(--red)" not in seg
 
 
@@ -1549,8 +1549,13 @@ def test_fleet_maintenance_tab_planning_ui():
     assert 'maint-strip-needs' not in js and 'maint-strip-needs' not in css
     assert '.maint-drawer.open' in css and 'translateX(100%)' in css
     # Maintenance CSS styles present.
-    assert ".maint-check" in css
+    assert ".mcheck" in css and ".mcheck-mode--ferry" in css
     assert ".chip.ok" in css and ".chip.expired" in css
+    assert ".chip.ferry" in css and ".ferry-tag" in css
+    # Drawer check cards + served-network / ferry logic.
+    assert 'function maintCheckCard(c, acReg)' in js
+    assert 'Ferry · empty flight' in js and 'Normal flight' in js
+    assert 'maint-strip-loc' in js and 'maint-mode--ferry' in js
     # Aviation wording on the maintenance status chips (no plain "CRITICAL").
     assert "ok: { label: 'AIRWORTHY'" in js
     assert "warning: { label: 'CHECK DUE'" in js

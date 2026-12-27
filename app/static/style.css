@@ -7863,30 +7863,6 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 .fleet-maintenance-board { display: flex; flex-direction: column; gap: 10px; }
 
-.maint-aircraft { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); }
-.maint-aircraft--expired { border-color: var(--red-line); background: var(--red-tint); }
-.maint-aircraft--critical { border-color: var(--amber-line); background: rgba(230, 160, 0, .08); }
-.maint-aircraft--warning { border-color: var(--amber-line); background: rgba(230, 160, 0, .04); }
-
-.maint-aircraft-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.maint-aircraft-id { display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
-.maint-reg { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
-.maint-type { font-size: 12px; opacity: .7; }
-.maint-aircraft-status { margin-left: auto; font-size: 11px; }
-.maint-aircraft-base { margin-left: auto; margin-right: 16px; font-size: 11px; opacity: .7; white-space: nowrap; }
-
-.maint-checks { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
-
-.maint-check { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; }
-.maint-check-label { display: flex; align-items: center; gap: 8px; min-width: 150px; }
-.maint-check-type { font-weight: 600; width: 52px; }
-.maint-check-detail { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.maint-check-remaining { font-weight: 700; font-size: 13px; }
-.maint-check-meta { font-size: 11px; opacity: .65; }
-.maint-check-action { display: flex; align-items: center; gap: 6px; }
-
-.maint-check-noop { font-size: 11px; opacity: .4; }
-
 /* Maintenance strips reuse the Fleet list strip (photo slot + content). */
 .maint-strip { cursor: pointer; }
 .maint-strip--expired { border-color: var(--red-line); border-left-color: var(--red); background: linear-gradient(90deg, var(--red-tint), var(--surface) 55%); }
@@ -7961,7 +7937,7 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   z-index: 2401;
   display: flex;
   flex-direction: column;
-  width: min(460px, 100vw);
+  width: min(480px, 100vw);
   background: var(--surface);
   border-left: 1px solid var(--line);
   box-shadow: -24px 0 60px -34px rgba(0, 0, 0, 0.65);
@@ -7976,49 +7952,143 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 18px 12px;
+  padding: 16px 20px 12px;
   border-bottom: 1px solid var(--line);
 }
-.maint-drawer-head h2 { margin: 2px 0; font-size: 18px; letter-spacing: -0.01em; }
+.maint-drawer-head .page-eyebrow { font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 800; color: var(--red); }
+.maint-drawer-head h2 { margin: 3px 0 2px; font-size: 19px; letter-spacing: -0.01em; }
+.maint-drawer-head p { margin: 0; font-size: 12.5px; }
 .maint-drawer-body {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 18px 24px;
+  gap: 16px;
+  padding: 16px 20px 24px;
 }
-.maint-drawer-photo { height: 170px; border-radius: 12px; overflow: hidden; background: #14161a; }
+.maint-drawer-photo { height: 180px; border-radius: 12px; overflow: hidden; background: #14161a; }
 .maint-drawer-photo img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
 .maint-drawer-status { display: flex; flex-wrap: wrap; gap: 6px; }
+.maint-drawer-status .chip { font-size: 12px; padding: 4px 12px; }
+.maint-drawer-section { display: flex; flex-direction: column; gap: 10px; }
+.maint-drawer-section-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.maint-drawer-section-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .maint-drawer-meta {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: 10px 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
   margin: 0;
 }
+.maint-drawer-meta > div { min-width: 0; }
+.maint-drawer-meta > div.is-wide { grid-column: 1 / -1; }
 .maint-drawer-meta dt {
-  margin-bottom: 2px;
-  font-size: 9.5px;
+  margin-bottom: 3px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.11em;
   text-transform: uppercase;
   color: var(--muted-2);
 }
-.maint-drawer-meta dd { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
-.maint-drawer-section-title {
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
-  color: var(--muted-2);
-}
-.maint-drawer-checks { display: flex; flex-direction: column; gap: 0; }
-.maint-drawer .maint-check { padding: 8px 0; border-bottom: 1px solid var(--line); }
-.maint-drawer .maint-check:last-child { border-bottom: 0; }
-.maint-drawer .maint-check-label { min-width: 120px; }
-.maint-drawer .maint-check-type { width: 44px; }
+.maint-drawer-meta dd { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+.maint-drawer-meta dd strong { font-size: 14px; }
+.maint-drawer-meta dd .mono { font-size: 13px; }
+.maint-drawer-meta dd .muted { font-size: 12px; }
+.maint-drawer-checks { display: flex; flex-direction: column; gap: 10px; }
 .maint-drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+
+/* Check cards inside the drawer */
+.mcheck {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.mcheck--expired { border-color: var(--red-line); background: var(--red-tint); }
+.mcheck--critical { border-color: var(--amber-line); background: rgba(255, 116, 0, 0.06); }
+.mcheck--warning { border-color: var(--amber-line); background: rgba(255, 116, 0, 0.03); }
+.mcheck-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcheck-name { font-size: 13px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
+.mcheck-main { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mcheck-remaining { font-size: 21px; font-weight: 800; letter-spacing: -0.01em; color: var(--ink); line-height: 1.15; }
+.mcheck-due { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.mcheck-facts { display: flex; flex-direction: column; gap: 5px; margin: 0; }
+.mcheck-facts > div { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.mcheck-facts dt { font-size: 10px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted-2); }
+.mcheck-facts dd { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mcheck-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.mcheck-action { display: flex; justify-content: flex-end; }
+
+/* Mode tags — how the aircraft gets to the maintenance station. */
+.maint-mode, .mcheck-mode {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.maint-mode--ferry, .mcheck-mode--ferry { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-line); }
+.mcheck-mode--normal { background: var(--green-soft); color: var(--green-ink); border: 1px solid var(--green-line); }
+
+/* Ferry flight badge on flight cards / chain rows. */
+.chip.ferry { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-line); }
+.ferry-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-line);
+  vertical-align: middle;
+}
+
+/* Swap plan panel (C/D deliveries timed with hangar exits) */
+.maint-swap-panel { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
+.maint-swap-head .page-eyebrow { font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; opacity: .7; }
+.maint-swap-head h3 { margin: 2px 0; font-size: 18px; letter-spacing: -0.01em; }
+.maint-swap-head p { margin: 0; }
+.maint-swap-board { display: flex; flex-direction: column; gap: 16px; }
+.swap-group { display: flex; flex-direction: column; gap: 8px; }
+.swap-group-head { display: flex; align-items: baseline; gap: 10px; }
+.swap-group-head h4 { margin: 0; font-size: 15px; letter-spacing: 0.01em; }
+.swap-group-head span { font-size: 12px; color: var(--muted); }
+.swap-campaign { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 10px 14px; display: flex; flex-direction: column; gap: 0; }
+.swap-campaign-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.swap-campaign-title { font-size: 10.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted-2); }
+.swap-campaign-meta { font-size: 11.5px; color: var(--muted); }
+.swap-row { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.swap-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.swap-row-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.swap-reg { font-size: 15px; font-weight: 800; letter-spacing: 0.03em; }
+.swap-type { font-size: 11.5px; color: var(--muted-2); }
+.swap-check { font-size: 12.5px; font-weight: 700; }
+.swap-due { font-size: 12.5px; color: var(--muted); }
+.swap-early { font-size: 11px; font-weight: 700; color: var(--amber-ink); }
+.swap-row-dates { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 13px; color: var(--ink); }
+.swap-date i { font-style: normal; font-size: 9.5px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted-2); margin-right: 4px; }
+.swap-arrow { color: var(--muted-2); }
+.swap-hangar { font-size: 11.5px; color: var(--muted); }
+.swap-row-note { font-size: 12px; color: var(--muted); line-height: 1.4; }
 
 .chip.ok { background: var(--green-soft); color: var(--green-ink); border-color: var(--green-line); }
 .chip.warning { background: var(--amber-soft); color: var(--amber-ink); border-color: var(--amber-line); }

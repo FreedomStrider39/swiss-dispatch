@@ -822,6 +822,13 @@ def remove_aircraft(reg: str) -> dict:
     return {**result, "cloud_error": cloud_error}
 
 
+@app.get("/api/maintenance/swaps")
+def maintenance_swaps() -> dict:
+    """Maintenance swap plan: deliveries timed for the day another aircraft comes out."""
+    with session() as conn:
+        return maintenance_service.plan_swaps(conn)
+
+
 @app.get("/api/maintenance/{reg}")
 def get_maintenance(reg: str) -> dict:
     """Maintenance status for one fleet aircraft (all four checks)."""

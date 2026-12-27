@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from .. import config
 from ..db import row, rows
 from . import chain
+from . import network
 from . import opsmeta
 from . import settings as runtime_settings
 from .simbrief import (
@@ -2359,6 +2360,8 @@ def flight_payload(
         "flight_level": pf["flight_level"],
         "cost_index": pf["cost_index"],
         "pax": pf["pax"],
+        # Ferry = empty positioning flight: destination is not on the SWISS Group network.
+        "ferry": not network.is_served(pf["dest_icao"], pf.get("al_icao")),
         "simbrief_params": simbrief_params,
         # Compact SimBrief navlog (winds, TOD, times) for the live ETA/TOD forecast, and the
         # per-flight minimum turnaround override (minutes) after this flight.

@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.49": {
+        "title": "Maintenance drawer & ferry rules, plus the swap plan",
+        "message": "The maintenance drawer is reorganised, maintenance stations follow the airline's network, and a swap planner times deliveries with the day another aircraft comes out.",
+        "highlights": [
+            {"kind": "improved", "text": "Drawer redesigned: Location & next flight section, then one clean card per check with time left, due date, check location and how to get there."},
+            {"kind": "new", "text": "Served stations (Hong Kong, Malta, Zurich, Geneva) are normal flights and the aircraft stops for maintenance on arrival; unserved stations (Maastricht, Bratislava, Norwich) need an empty ferry flight — tagged FERRY on flight cards and rows."},
+            {"kind": "new", "text": "Swap plan in the Maintenance tab: C/D deliveries timed for the day another aircraft comes out — grouped per base, never late, up to 60 days early, crew return as passengers when no swap fits."},
+        ],
+    },
     "0.16.48": {
         "title": "A clearer maintenance strip",
         "message": "The maintenance strip now reads like a proper line item — check type, time left, due info, check location and current location — in bigger, easier-to-read type.",

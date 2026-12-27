@@ -4864,7 +4864,7 @@ function renderRow(f) {
       </div>
       <div class="leg-main">
         <div class="leg-head">
-          <span class="flt">${flightNoHtml(f.flight_number)}</span>
+          <span class="flt">${flightNoHtml(f.flight_number)}</span>${f.ferry ? ' <span class="ferry-tag" title="Ferry flight — empty positioning, destination not served by the airline">FERRY</span>' : ''}
           <span class="route" title="${esc(f.origin.icao)} → ${esc(f.dest.icao)}">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
           <span class="leg-op" title="Operating aircraft and airline">
             <span class="leg-reg mono">${esc(f.aircraft.reg)}</span>
@@ -10522,7 +10522,7 @@ function renderWatchFlightCard(f) {
           <b class="fr-flight mono">${flightNoHtml(f.flight_number || '')}</b>
           ${f.callsign ? `<span class="fr-callsign mono">${esc(f.callsign)}</span>` : ''}
         </div>
-        <div class="chip-row">${statusChip}</div>
+        <div class="chip-row">${f.ferry ? '<span class="chip ferry">FERRY</span>' : ''}${statusChip}</div>
       </div>
       <div class="fr-sub"><span>${esc(flightAirlineLabel(f))}</span></div>
       ${mapPhotoHtml(ac)}
@@ -11331,35 +11331,48 @@ function maintNextFlight(activity) {
   return { main: 'N/A', sub: 'Nothing scheduled' };
 }
 
-function maintCheckRow(c, acReg) {
+// One check as a clean card inside the maintenance drawer.
+function maintCheckCard(c, acReg) {
   const blocked = c.status === 'expired' || c.status === 'critical';
   const canComplete = c.status !== 'ok';
+  const name = `${MAINT_TYPE_NAMES[c.check_type] || c.check_type} check`;
   const remaining = fmtRemaining(c);
-  const last = c.last_done_utc ? `Last ${shortDateTime(c.last_done_utc)}` : 'Never';
   const due = maintDueText(c);
-  const loc = maintLocLabel(c.locations);
-  const metaParts = [last, due, loc];
-  metaParts.push(`${c.fh_since != null ? c.fh_since : 0} FH since`);
-  metaParts.push(`${c.landings_since != null ? c.landings_since : 0} LDG since`);
-  const btnLabel = c.status === 'expired' ? 'Service now'
-    : c.status === 'critical' ? 'Service now'
-    : c.status === 'warning' ? 'Complete check'
-    : '—';
+  const loc = maintLocLabel(c.locations) || '—';
+  const modes = c.location_modes || [];
+  const primaryMode = modes.length ? (modes[0].mode || 'normal') : 'normal';
+  const modeTag = primaryMode === 'ferry'
+    ? '<span class="mcheck-mode mcheck-mode--ferry">Ferry · empty flight</span>'
+    : '<span class="mcheck-mode mcheck-mode--normal">Normal flight</span>';
+  let note;
+  if (primaryMode === 'ferry') {
+    note = 'Station not served by the airline — position the aircraft on an empty ferry flight.';
+  } else if (c.check_type === 'c' || c.check_type === 'd') {
+    note = 'Station served by the airline — fly a normal flight and stop the aircraft for maintenance on arrival.';
+  } else {
+    note = 'Line check at a served station — normal scheduled flight.';
+  }
+  const since = `${c.fh_since != null ? c.fh_since : 0} FH · ${c.landings_since != null ? c.landings_since : 0} landings since last check`;
+  const last = c.last_done_utc ? shortDateTime(c.last_done_utc) : 'Never';
+  const btn = canComplete
+    ? `<button type="button" class="btn small ${blocked ? 'primary' : 'ghost'}" data-maint-complete="${esc(acReg)}|${esc(c.check_type)}">${c.status === 'warning' ? 'Complete check' : 'Service now'}</button>`
+    : '';
   return `
-    <div class="maint-check" data-check="${c.check_type}" data-reg="${esc(acReg)}">
-      <div class="maint-check-label">
-        <span class="maint-check-type">${esc(c.check_type).toUpperCase()}</span>
+    <div class="mcheck mcheck--${c.status}" data-check="${c.check_type}" data-reg="${esc(acReg)}">
+      <div class="mcheck-head">
+        <span class="mcheck-name">${esc(name)}</span>
         ${checkStatusChip(c.status)}
       </div>
-      <div class="maint-check-detail">
-        <span class="maint-check-remaining">${esc(remaining)} left</span>
-        <span class="maint-check-meta">${metaParts.filter(Boolean).map(esc).join(' · ')}</span>
+      <div class="mcheck-main">
+        <span class="mcheck-remaining">${esc(remaining)} left</span>
+        ${due ? `<span class="mcheck-due">${esc(due)}</span>` : ''}
       </div>
-      <div class="maint-check-action">
-        ${canComplete
-          ? `<button type="button" class="btn tiny ${blocked ? 'primary' : 'ghost'}" data-maint-complete="${esc(acReg)}|${esc(c.check_type)}" title="${esc(btnLabel)} for ${esc(acReg)}">${esc(btnLabel)}</button>`
-          : `<span class="maint-check-noop">—</span>`}
-      </div>
+      <dl class="mcheck-facts">
+        <div><dt>Check location</dt><dd>${esc(loc)} ${modeTag}</dd></div>
+        <div><dt>Last done</dt><dd>${esc(last)} · ${esc(since)}</dd></div>
+      </dl>
+      <p class="mcheck-note">${esc(note)}</p>
+      ${btn ? `<div class="mcheck-action">${btn}</div>` : ''}
     </div>`;
 }
 
@@ -11404,6 +11417,8 @@ function maintStrip(entry, ac) {
   const more = dueCount > 1 ? ` · +${dueCount - 1} more` : '';
   const checkLoc = maintLocLabel(top?.locations)
     || (entry.maintenance_base ? (MAINT_LOC_LABELS[entry.maintenance_base] || entry.maintenance_base) : '—');
+  const topMode = (top?.location_modes || [])[0]?.mode || 'normal';
+  const modeTag = topMode === 'ferry' ? ' <span class="maint-mode maint-mode--ferry">FERRY</span>' : '';
   return `
     <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" role="button" aria-label="Open maintenance details for ${esc(reg)}">
       ${thumb}
@@ -11422,7 +11437,7 @@ function maintStrip(entry, ac) {
               <span class="maint-strip-remaining">${esc(remaining)} left</span>
             </div>
             <div class="maint-strip-info">${esc(info)}${esc(more)}</div>
-            <div class="maint-strip-loc"><span class="maint-k">Check location</span> <span>${esc(checkLoc)}</span></div>
+            <div class="maint-strip-loc"><span class="maint-k">Check location</span> <span>${esc(checkLoc)}</span>${modeTag}</div>
           </div>
           <div class="maint-strip-now">
             <span class="maint-k">Current location</span>
@@ -11458,21 +11473,26 @@ function renderMaintDrawer(item) {
   const lineLoc = maintLocLabel(weeklyCheck?.locations) || 'ZRH';
   if (title) title.textContent = `${reg} · ${typeName}`;
   if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
-  const checksHtml = (item.checks || []).map((c) => maintCheckRow(c, reg)).join('');
+  const checksHtml = (item.checks || []).map((c) => maintCheckCard(c, reg)).join('');
   body.innerHTML = `
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
     <div class="maint-drawer-status">${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
-    <dl class="maint-drawer-meta">
-      <div><dt>Current location</dt><dd>${esc(nowLabel)}<br><span class="muted">${esc(nowLoc?.sub || '')}</span></dd></div>
-      <div><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
-      <div><dt>Weekly / A checks</dt><dd>${esc(lineLoc)}</dd></div>
-      <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
-    </dl>
-    <div class="maint-drawer-section-title">Checks</div>
-    <div class="maint-drawer-checks">${checksHtml}</div>
+    <section class="maint-drawer-section">
+      <h3 class="maint-drawer-section-title">Location &amp; next flight</h3>
+      <dl class="maint-drawer-meta">
+        <div class="is-wide"><dt>Current location</dt><dd><strong>${esc(nowLabel)}</strong>${nowLoc?.sub ? `<br><span class="muted">${esc(nowLoc.sub)}</span>` : ''}</dd></div>
+        <div class="is-wide"><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
+        <div><dt>Weekly / A line</dt><dd>${esc(lineLoc)}</dd></div>
+        <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
+      </dl>
+    </section>
+    <section class="maint-drawer-section">
+      <h3 class="maint-drawer-section-title">Checks</h3>
+      <div class="maint-drawer-checks">${checksHtml}</div>
+    </section>
     <div class="maint-drawer-actions">
-      <button type="button" class="btn tiny ghost" data-fleet-profile="${esc(reg)}">Open profile</button>
-      <button type="button" class="btn tiny ghost" data-fleet-schedule="${esc(reg)}">Schedule</button>
+      <button type="button" class="btn small ghost" data-fleet-profile="${esc(reg)}">Open profile</button>
+      <button type="button" class="btn small ghost" data-fleet-schedule="${esc(reg)}">Schedule</button>
     </div>`;
 }
 
@@ -11506,6 +11526,7 @@ async function maintCompleteCheck(btn) {
   try {
     await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
     MAINTENANCE_CACHE = null;
+    MAINT_SWAP_CACHE = null;
     await renderMaintenance();
     if (MAINT_DRAWER_REG === reg) {
       const updated = MAINT_ITEMS_BY_REG.get(reg);
@@ -11524,6 +11545,7 @@ async function renderMaintenance() {
   if (!board) return;
   const title = $('#maint-title');
   const sub = $('#maint-sub');
+  renderMaintSwapPlan().catch(() => {});
   try {
     const data = await fetchMaintenance();
     const all = data.aircraft || [];
@@ -11564,6 +11586,95 @@ async function renderMaintenance() {
     board.innerHTML = items.map((x) => maintStrip(x, x.ac)).join('');
   } catch (err) {
     board.innerHTML = `<div class="empty error">Failed to load maintenance status: ${esc(String(err))}</div>`;
+  }
+}
+
+/* ---------- Maintenance swap plan (deliveries timed with hangar exits) ---------- */
+
+let MAINT_SWAP_CACHE = null;
+
+async function fetchSwapPlan() {
+  if (MAINT_SWAP_CACHE) return MAINT_SWAP_CACHE;
+  MAINT_SWAP_CACHE = await api('/api/maintenance/swaps');
+  return MAINT_SWAP_CACHE;
+}
+
+function fmtSwapDate(isoDate) {
+  if (!isoDate) return '—';
+  try {
+    const d = new Date(`${isoDate}T00:00:00Z`);
+    const now = new Date();
+    const opts = { day: 'numeric', month: 'short', timeZone: 'UTC' };
+    if (d.getUTCFullYear() !== now.getUTCFullYear()) opts.year = 'numeric';
+    return d.toLocaleDateString(undefined, opts);
+  } catch { return String(isoDate); }
+}
+
+function swapRowNote(row) {
+  const parts = [];
+  if (row.brings_home) {
+    parts.push(`Delivered on the day ${row.brings_home} comes out — the crew fly ${row.brings_home} home.`);
+  } else {
+    parts.push('No aircraft comes out on its go-in day — crew return as passengers.');
+  }
+  if (row.flies_home_with) parts.push(`${row.flies_home_with} is delivered on its out day.`);
+  return parts.join(' ');
+}
+
+async function renderMaintSwapPlan() {
+  const board = $('#maint-swap-board');
+  if (!board) return;
+  try {
+    const plan = await fetchSwapPlan();
+    const groups = plan.groups || [];
+    if (!groups.length) {
+      board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet.</div>';
+      return;
+    }
+    board.innerHTML = groups.map((g) => {
+      const campaigns = (g.chains || []).map((chain, idx) => {
+        const rows = chain.map((row) => {
+          const bits = [];
+          if (row.overdue) bits.push('<span class="chip expired">OVERDUE</span>');
+          else if (row.early_days > 0) bits.push(`<span class="swap-early">${row.early_days} d early</span>`);
+          return `
+            <div class="swap-row">
+              <div class="swap-row-main">
+                <span class="swap-reg mono">${esc(row.reg)}</span>
+                <span class="swap-type mono">${esc(row.type_icao || '')}</span>
+                <span class="swap-check">${esc(row.check_name || '')}</span>
+                <span class="swap-due">Due ${esc(fmtSwapDate(row.due_date))}</span>
+                ${bits.join(' ')}
+              </div>
+              <div class="swap-row-dates">
+                <span class="swap-date"><i>Goes in</i> ${esc(fmtSwapDate(row.go_in_date))}</span>
+                <span class="swap-arrow" aria-hidden="true">→</span>
+                <span class="swap-date"><i>Comes out</i> ${esc(fmtSwapDate(row.out_date))}</span>
+                <span class="swap-hangar">${esc(String(row.duration_days))} d in hangar</span>
+              </div>
+              <div class="swap-row-note">${esc(swapRowNote(row))}</div>
+            </div>`;
+        }).join('');
+        const meta = chain.length > 1
+          ? `${chain.length} aircraft · back-to-back swaps`
+          : '1 aircraft · no swap';
+        return `<div class="swap-campaign">
+            <div class="swap-campaign-head">
+              <span class="swap-campaign-title">Campaign ${idx + 1}</span>
+              <span class="swap-campaign-meta">${esc(meta)}</span>
+            </div>${rows}
+          </div>`;
+      }).join('');
+      return `<section class="swap-group">
+          <header class="swap-group-head">
+            <h4>${esc(g.base)} · ${esc(g.base_name || '')}</h4>
+            <span>${esc(String(g.aircraft_count || 0))} aircraft</span>
+          </header>
+          ${campaigns}
+        </section>`;
+    }).join('');
+  } catch (err) {
+    board.innerHTML = `<div class="empty error">Failed to load swap plan: ${esc(String(err))}</div>`;
   }
 }
 
@@ -13431,6 +13542,7 @@ function bindEvents() {
   });
   $('#maint-refresh')?.addEventListener('click', () => {
     MAINTENANCE_CACHE = null;
+    MAINT_SWAP_CACHE = null;
     renderMaintenance();
   });
 
