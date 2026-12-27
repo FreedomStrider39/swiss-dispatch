@@ -45,6 +45,20 @@ def test_maintenance_bases():
     assert maintenance.maintenance_base_icao("E195", "OAW") == "LSZH"  # Helvetic → Zurich
 
 
+def test_check_locations():
+    # Weekly and A: Zurich always; Geneva only for A320-family / A220 short-haul.
+    assert maintenance.check_locations("weekly", "A320") == ["LSZH", "LSGG"]
+    assert maintenance.check_locations("weekly", "BCS3") == ["LSZH", "LSGG"]
+    assert maintenance.check_locations("a", "A20N") == ["LSZH", "LSGG"]
+    assert maintenance.check_locations("weekly", "A359") == ["LSZH"]
+    assert maintenance.check_locations("a", "B77W") == ["LSZH"]
+    assert maintenance.check_locations("a", "E195", "OAW") == ["LSZH"]
+    # C/D: the type's base (Helvetic → Zurich).
+    assert maintenance.check_locations("c", "A320") == ["LMML"]
+    assert maintenance.check_locations("d", "BCS3") == ["EHBK"]
+    assert maintenance.check_locations("c", "E195", "OAW") == ["LSZH"]
+
+
 def test_init_checks_and_status_ok():
     with TestClient(app):
         with session() as conn:
@@ -130,14 +144,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.16.46", None)
-    assert payload["version"] == "0.16.46"
+    payload = whats_new.notes_for("0.16.47", None)
+    assert payload["version"] == "0.16.47"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.16.46" in versions
-    newer = whats_new.notes_for("0.16.46", "0.16.45")
-    assert [e["version"] for e in newer["entries"]] == ["0.16.46"]
-    assert whats_new.notes_for("0.16.46", "0.16.46")["entries"] == []
-    generic = whats_new.notes_for("0.16.99", "0.16.46")
+    assert "0.16.47" in versions
+    newer = whats_new.notes_for("0.16.47", "0.16.46")
+    assert [e["version"] for e in newer["entries"]] == ["0.16.47"]
+    assert whats_new.notes_for("0.16.47", "0.16.47")["entries"] == []
+    generic = whats_new.notes_for("0.16.99", "0.16.47")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -161,6 +175,10 @@ def test_maintenance_api_endpoints():
         reg = next(a for a in data["aircraft"] if a["reg"] == "HB-API")
         assert {c["check_type"] for c in reg["checks"]} == {"weekly", "a", "c", "d"}
         assert reg["maintenance_base"] == "LMML"
+        weekly = next(c for c in reg["checks"] if c["check_type"] == "weekly")
+        assert weekly["locations"] == ["LSZH", "LSGG"]  # A320: Zurich + Geneva
+        ccheck = next(c for c in reg["checks"] if c["check_type"] == "c")
+        assert ccheck["locations"] == ["LMML"]
 
         one = client.get("/api/maintenance/HB-API")
         assert one.status_code == 200

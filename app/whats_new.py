@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.47": {
+        "title": "Where and when to service",
+        "message": "Maintenance strips now show where the aircraft is, where the check can be done, and when it is due — with remaining time in flight hours instead of percentages.",
+        "highlights": [
+            {"kind": "improved", "text": "No more % left: remaining time is shown in flight hours (or days for calendar checks)."},
+            {"kind": "improved", "text": "The strip now shows the due date (or due flight hours), where the aircraft is now, and where the check needs to be done."},
+            {"kind": "improved", "text": "Weekly and A checks: Zurich for all aircraft, plus Geneva for A320-family and A220 short-haul aircraft."},
+        ],
+    },
     "0.16.46": {
         "title": "Cleaner maintenance strips",
         "message": "Maintenance strips now show only the essentials — click one and the full detail slides in from the side.",

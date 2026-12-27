@@ -830,11 +830,12 @@ def get_maintenance(reg: str) -> dict:
                        (reg,))
         if not aircraft:
             raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
-        checks = maintenance_service.all_checks(conn, aircraft["id"])
         airline = row(conn, "SELECT icao FROM airline WHERE id = ?",
                       (aircraft["airline_id"],)) if aircraft["airline_id"] else None
+        airline_icao = airline["icao"] if airline else None
+        checks = maintenance_service.all_checks(conn, aircraft["id"], airline_icao)
         base = maintenance_service.maintenance_base_icao(
-            aircraft["type_icao"], airline["icao"] if airline else None)
+            aircraft["type_icao"], airline_icao)
     return {
         "reg": reg,
         "type_icao": aircraft["type_icao"],
@@ -857,7 +858,7 @@ def list_maintenance() -> dict:
         )
         out = []
         for a in aircraft:
-            checks = maintenance_service.all_checks(conn, a["id"])
+            checks = maintenance_service.all_checks(conn, a["id"], a["airline_icao"])
             base = maintenance_service.maintenance_base_icao(
                 a["type_icao"], a["airline_icao"])
             out.append({

@@ -11250,7 +11250,29 @@ const MAINT_BASE_NAMES = {
   EHBK: 'Maastricht', LMML: 'Malta', VHHH: 'Hong Kong',
   LZIB: 'Bratislava', EGSH: 'Norwich', LSZH: 'Zurich',
 };
+// Short station labels for maintenance locations (weekly/A line + C/D base).
+const MAINT_LOC_LABELS = {
+  LSZH: 'ZRH', LSGG: 'GVA',
+  EHBK: 'EHBK · Maastricht', LMML: 'LMML · Malta', VHHH: 'VHHH · Hong Kong',
+  LZIB: 'LZIB · Bratislava', EGSH: 'EGSH · Norwich',
+};
+const MAINT_TYPE_NAMES = { weekly: 'Weekly', a: 'A', c: 'C', d: 'D' };
+const MAINT_STATUS_WORDS = { expired: 'overdue', critical: 'due now', warning: 'check due' };
 const MAINT_STATUS_ORDER = { expired: 4, critical: 3, warning: 2, ok: 1 };
+
+function maintLocLabel(locations) {
+  const list = locations || [];
+  if (!list.length) return '';
+  return list.map((l) => MAINT_LOC_LABELS[l] || l).join(' / ');
+}
+
+function maintDueText(c) {
+  if (c.due_fh !== null && c.due_fh !== undefined) {
+    return `Due at ${Math.max(0, Math.round(Number(c.due_fh)))} FH`;
+  }
+  if (c.due_utc) return `Due ${shortDateTime(c.due_utc)}`;
+  return '';
+}
 
 function maintWorstStatus(checks) {
   let worst = 'ok';
@@ -11312,14 +11334,13 @@ function maintNextFlight(activity) {
 function maintCheckRow(c, acReg) {
   const blocked = c.status === 'expired' || c.status === 'critical';
   const canComplete = c.status !== 'ok';
-  const pct = c.pct_remaining != null ? ` · ${c.pct_remaining}% left` : '';
   const remaining = fmtRemaining(c);
-  const last = c.last_done_utc ? `Last: ${shortDateTime(c.last_done_utc)}` : 'Never';
-  const due = (c.due_fh !== null && c.due_fh !== undefined)
-    ? `Due at ${Number(c.due_fh).toFixed(0)} FH`
-    : (c.due_utc ? `Due: ${shortDateTime(c.due_utc)}` : '—');
-  const fhSince = c.fh_since != null ? ` · ${c.fh_since} FH since` : '';
-  const ldgSince = c.landings_since != null ? ` · ${c.landings_since} LDG since` : '';
+  const last = c.last_done_utc ? `Last ${shortDateTime(c.last_done_utc)}` : 'Never';
+  const due = maintDueText(c);
+  const loc = maintLocLabel(c.locations);
+  const metaParts = [last, due, loc];
+  metaParts.push(`${c.fh_since != null ? c.fh_since : 0} FH since`);
+  metaParts.push(`${c.landings_since != null ? c.landings_since : 0} LDG since`);
   const btnLabel = c.status === 'expired' ? 'Service now'
     : c.status === 'critical' ? 'Service now'
     : c.status === 'warning' ? 'Complete check'
@@ -11331,8 +11352,8 @@ function maintCheckRow(c, acReg) {
         ${checkStatusChip(c.status)}
       </div>
       <div class="maint-check-detail">
-        <span class="maint-check-remaining">${esc(remaining)}${esc(pct)}</span>
-        <span class="maint-check-meta">${esc(last)} · ${esc(due)}${esc(fhSince)}${esc(ldgSince)}</span>
+        <span class="maint-check-remaining">${esc(remaining)} left</span>
+        <span class="maint-check-meta">${metaParts.filter(Boolean).map(esc).join(' · ')}</span>
       </div>
       <div class="maint-check-action">
         ${canComplete
@@ -11351,17 +11372,25 @@ function shortDateTime(isoStr) {
 }
 
 // Minimal maintenance strip: 300px photo slot + only the essentials
-// (registration, type, status, which check is due and time left).
+// (registration, type, status, which check is due with time left, due date,
+// current location and where the check needs to be done).
 // Full details live in the slide-in drawer opened when the strip is clicked.
-function maintDueSummary(entry) {
+function maintTopDue(entry) {
+  const due = (entry.checks || []).filter((c) => c.status !== 'ok');
+  if (!due.length) return null;
+  due.sort((a, b) => (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0));
+  return due[0];
+}
+
+function maintDueLine(entry) {
   const due = (entry.checks || []).filter((c) => c.status !== 'ok');
   if (!due.length) return '';
   due.sort((a, b) => (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0));
   const top = due[0];
-  const names = { weekly: 'Weekly', a: 'A', c: 'C', d: 'D' };
-  const words = { expired: 'overdue', critical: 'due now', warning: 'check due' };
+  const head = `${MAINT_TYPE_NAMES[top.check_type] || top.check_type} check ${MAINT_STATUS_WORDS[top.status] || ''}`;
+  const parts = [head, `${fmtRemaining(top)} left`, maintDueText(top)].filter(Boolean);
   const more = due.length > 1 ? ` · +${due.length - 1} more` : '';
-  return `${esc(names[top.check_type] || top.check_type)} check ${esc(words[top.status] || '')} · ${esc(fmtRemaining(top))} left${esc(more)}`;
+  return esc(parts.join(' · ')) + esc(more);
 }
 
 function maintStrip(entry, ac) {
@@ -11370,6 +11399,12 @@ function maintStrip(entry, ac) {
   const stripPhoto = ac.photo_url || ac.photo_thumb_url || '';
   const thumb = `<span class="fleet-thumb">${FLEET_PLANE_SVG}${stripPhoto ? `<img src="${esc(stripPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(this.dataset.fb){this.remove();}else{this.dataset.fb='1';this.src='${esc(ac.photo_thumb_url || '')}';}" />` : ''}</span>`;
   const typeName = ac.type_name || ac.type_icao || entry.type_icao || '';
+  const top = maintTopDue(entry);
+  const nowLoc = locationSummary(activity.flights || []);
+  const nowLabel = nowLoc?.title || '—';
+  const needsLabel = maintLocLabel(top?.locations)
+    || (entry.maintenance_base ? (MAINT_LOC_LABELS[entry.maintenance_base] || entry.maintenance_base) : '—');
+  const dueLine = maintDueLine(entry);
   return `
     <article class="fleet-row maint-strip maint-strip--${entry.worst}" data-maint-reg="${esc(reg)}" tabindex="0" role="button" aria-label="Open maintenance details for ${esc(reg)}">
       ${thumb}
@@ -11379,8 +11414,14 @@ function maintStrip(entry, ac) {
           <span class="fleet-model">${esc(typeName)}</span>
         </div>
         <div class="maint-strip-status">${checkStatusChip(entry.worst)}${maintStateChip(activity)}</div>
-        <div class="maint-strip-summary">${maintDueSummary(entry)}</div>
         <span class="maint-strip-chevron" aria-hidden="true">&#8250;</span>
+        <div class="maint-strip-summary">
+          <div class="maint-strip-due">${dueLine}</div>
+          <div class="maint-strip-route">
+            <span class="maint-strip-now"><span class="maint-k">Now</span> ${esc(nowLabel)}</span>
+            <span class="maint-strip-needs"><span class="maint-arrow" aria-hidden="true">→</span> <span class="maint-k">Needs</span> ${esc(needsLabel)}</span>
+          </div>
+        </div>
       </div>
     </article>`;
 }
@@ -11404,6 +11445,10 @@ function renderMaintDrawer(item) {
   const typeCode = ac.type_icao || item.type_icao || '';
   const next = maintNextFlight(activity);
   const photo = ac.photo_url || ac.photo_thumb_url || '';
+  const nowLoc = locationSummary(activity.flights || []);
+  const nowLabel = nowLoc?.title || '—';
+  const weeklyCheck = (item.checks || []).find((c) => c.check_type === 'weekly');
+  const lineLoc = maintLocLabel(weeklyCheck?.locations) || 'ZRH';
   if (title) title.textContent = `${reg} · ${typeName}`;
   if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
   const checksHtml = (item.checks || []).map((c) => maintCheckRow(c, reg)).join('');
@@ -11411,7 +11456,9 @@ function renderMaintDrawer(item) {
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
     <div class="maint-drawer-status">${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
     <dl class="maint-drawer-meta">
+      <div><dt>Current location</dt><dd>${esc(nowLabel)}<br><span class="muted">${esc(nowLoc?.sub || '')}</span></dd></div>
       <div><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
+      <div><dt>Weekly / A checks</dt><dd>${esc(lineLoc)}</dd></div>
       <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
     </dl>
     <div class="maint-drawer-section-title">Checks</div>

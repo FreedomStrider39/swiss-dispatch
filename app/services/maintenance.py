@@ -118,6 +118,13 @@ C_D_BASE_ICAO: dict[str, str] = {
 }
 HELVETIC_BASE_ICAO = "LSZH"
 
+# Short-haul types that may use Geneva (LSGG) for weekly/A line checks.
+# Zurich (LSZH) does all aircraft; Geneva only handles these types.
+GENEVA_TYPES: set[str] = {
+    "A318", "A319", "A320", "A321", "A20N", "A21N",   # A320 family
+    "BCS1", "BCS2", "BCS3",                             # A220 short-haul
+}
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -223,7 +230,7 @@ def _fetch_check(conn, aircraft_id: int, check_type: str) -> dict | None:
     )
 
 
-def all_checks(conn, aircraft_id: int) -> list[dict]:
+def all_checks(conn, aircraft_id: int, airline_icao: str | None = None) -> list[dict]:
     ac = row(conn, "SELECT flight_hours, landings, type_icao FROM aircraft WHERE id = ?",
              (aircraft_id,))
     if not ac:
@@ -240,8 +247,11 @@ def all_checks(conn, aircraft_id: int) -> list[dict]:
         (aircraft_id,),
     )
     now = now_utc()
-    return [_check_status(dict(c), type_icao, total_fh, total_landings, now)
-            for c in checks]
+    out = [_check_status(dict(c), type_icao, total_fh, total_landings, now)
+           for c in checks]
+    for c in out:
+        c["locations"] = check_locations(c["check_type"], type_icao, airline_icao)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -519,10 +529,27 @@ def accrue_flight(conn, aircraft_id: int, block_min: int, landings: int = 1,
 def maintenance_base_icao(type_icao: str | None, airline_icao: str | None = None) -> str | None:
     """Return the ICAO code of the C/D maintenance base for a type.
 
-    Weekly and A checks are done at the home bases (LSZH/LSGG) and are not
-    listed here.  Helvetic (OAW) aircraft go to Zurich.
+    Helvetic (OAW) aircraft go to Zurich.
     """
     t = (type_icao or "").upper()
     if airline_icao and airline_icao.upper() == "OAW":
         return HELVETIC_BASE_ICAO
     return C_D_BASE_ICAO.get(t)
+
+
+def check_locations(check_type: str, type_icao: str | None,
+                    airline_icao: str | None = None) -> list[str]:
+    """Where a given check can be carried out.
+
+    Weekly and A line checks: Zurich (LSZH) for every aircraft; Geneva (LSGG)
+    additionally for the A320 family and A220 short-haul types.
+    C and D checks: the type's C/D base (Helvetic → Zurich).
+    """
+    t = (type_icao or "").upper()
+    if check_type in ("weekly", "a"):
+        locations = ["LSZH"]
+        if t in GENEVA_TYPES:
+            locations.append("LSGG")
+        return locations
+    base = maintenance_base_icao(type_icao, airline_icao)
+    return [base] if base else []
