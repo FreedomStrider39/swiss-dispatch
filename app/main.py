@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import mimetypes
 import re
 import sys
@@ -478,35 +479,67 @@ def whats_new(since: str | None = None) -> dict:
 
 @app.get("/api/pilots")
 def list_pilots() -> dict:
-    """Known pilots/users that maintenance deliveries can be assigned to."""
-    with session() as conn:
-        seen: dict[str, dict] = {}
+    """Known pilots/users that maintenance deliveries can be assigned to.
 
-        def add(uid, name) -> None:
+    Each entry: ``{"id": cloud user id or "", "name": display name, "simbrief": SimBrief ID}``.
+    SimBrief IDs come from the pilot's own flights (``pid`` in the SimBrief params) and
+    the current pilot's configured SimBrief user.
+    """
+    with session() as conn:
+        roster: dict[str, dict] = {}
+
+        def upsert(uid, name=None, simbrief=None) -> dict | None:
             uid = str(uid or "").strip()
             name = " ".join(str(name or "").split())
-            if not name:
-                return
-            key = name.lower()
-            cur = seen.get(key)
-            if cur is None:
-                seen[key] = {"id": uid, "name": name}
-            elif not cur["id"] and uid:
-                cur["id"] = uid  # prefer the entry that carries an id
+            sb = str(simbrief or "").strip()
+            if not uid and not name:
+                return None
+            key = uid or name.lower()
+            entry = roster.get(key)
+            if entry is None:
+                entry = {"id": uid, "name": name, "simbrief": ""}
+                roster[key] = entry
+            if name and not entry["name"]:
+                entry["name"] = name
+            if sb and not entry["simbrief"]:
+                entry["simbrief"] = sb
+            return entry
 
         user = cloud_service.current_user(conn) or {}
+        local_sb = (runtime_settings.simbrief_user(conn) or "").strip()
         if user.get("id") or user.get("display_name"):
-            add(user.get("id") or "",
-                user.get("display_name") or runtime_settings.pilot_name(conn) or "")
-        local_name = runtime_settings.pilot_name(conn)
-        if local_name:
-            add("", local_name)
+            upsert(user.get("id") or "",
+                   user.get("display_name") or runtime_settings.pilot_name(conn) or "",
+                   local_sb)
+        # Flights on file: owner (id/name) + the SimBrief pilot id stored in the flight's
+        # SimBrief params.  Newest first, so the latest display name / id wins.
         for r in rows(
             conn,
-            "SELECT DISTINCT owner_id, owner_name FROM flight "
-            "WHERE COALESCE(owner_name, '') <> ''",
+            "SELECT owner_id, owner_name, simbrief_params_json FROM flight "
+            "WHERE COALESCE(owner_name, '') <> '' OR COALESCE(owner_id, '') <> '' "
+            "ORDER BY id DESC",
         ):
-            add(r.get("owner_id") or "", r.get("owner_name") or "")
+            uid = str(r.get("owner_id") or "").strip()
+            name = " ".join(str(r.get("owner_name") or "").split())
+            sb = ""
+            raw = r.get("simbrief_params_json")
+            if raw:
+                try:
+                    params = json.loads(raw) if isinstance(raw, str) else raw
+                    if isinstance(params, dict):
+                        sb = str(params.get("pid") or params.get("userid")
+                                 or params.get("username") or "").strip()
+                except (TypeError, ValueError):
+                    sb = ""
+            if uid:
+                upsert(uid, name, sb)
+            elif name:
+                upsert("", name, sb)
+        # Offline / local pilot name (only if not already covered by a named account).
+        local_name = runtime_settings.pilot_name(conn)
+        if local_name and not any(p["name"].lower() == local_name.lower()
+                                  for p in roster.values()):
+            upsert("", local_name, local_sb)
         # Shared cloud pilot profiles (best-effort, only when signed in).
         if cloud_service.configured() and cloud_service.authenticated(conn):
             try:
@@ -516,10 +549,13 @@ def list_pilots() -> dict:
                 if isinstance(profiles, list):
                     for p in profiles:
                         if isinstance(p, dict):
-                            add(p.get("id") or "", p.get("display_name") or "")
+                            upsert(p.get("id") or "", p.get("display_name") or "")
             except Exception:  # noqa: BLE001 - roster is best-effort
                 pass
-        pilots = sorted(seen.values(), key=lambda p: (p["name"].lower(), p["id"]))
+        pilots = sorted(
+            (p for p in roster.values() if p.get("name")),
+            key=lambda p: (p["name"].lower(), p["id"]),
+        )
     return {"pilots": pilots, "count": len(pilots)}
 
 
@@ -1304,6 +1340,9 @@ def create_flight(payload: FlightIn, at: str | None = None) -> dict:
             ac_id = (fields.get("aircraft") or {}).get("id")
             block_min = int(fields.get("block_min") or 0)
             if ac_id and block_min > 0:
+                if not maintenance_service.aircraft_is_active(conn, ac_id, clock):
+                    # Previously idle airframe: its maintenance schedule starts now.
+                    maintenance_service.activate_schedule(conn, ac_id, clock)
                 mcheck = maintenance_service.flight_would_expire_check(
                     conn, ac_id, block_min)
                 if mcheck["blocked"]:

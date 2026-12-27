@@ -71,6 +71,7 @@ def test_init_checks_and_status_ok():
             assert checks["weekly"]["interval_days"] == 8
             assert checks["a"]["interval_hours"] == 750
             assert checks["c"]["interval_months"] == 36
+            assert "est_due_utc" in checks["a"]
 
 
 def test_flight_blocked_when_check_expires_before_landing():
@@ -147,14 +148,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.16.60", None)
-    assert payload["version"] == "0.16.60"
+    payload = whats_new.notes_for("0.16.61", None)
+    assert payload["version"] == "0.16.61"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.16.60" in versions
-    newer = whats_new.notes_for("0.16.60", "0.16.59")
-    assert [e["version"] for e in newer["entries"]] == ["0.16.60"]
-    assert whats_new.notes_for("0.16.60", "0.16.60")["entries"] == []
-    generic = whats_new.notes_for("0.16.99", "0.16.60")
+    assert "0.16.61" in versions
+    newer = whats_new.notes_for("0.16.61", "0.16.60")
+    assert [e["version"] for e in newer["entries"]] == ["0.16.61"]
+    assert whats_new.notes_for("0.16.61", "0.16.61")["entries"] == []
+    generic = whats_new.notes_for("0.16.99", "0.16.61")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -387,6 +388,16 @@ def test_filing_blocked_by_maintenance_check_via_api():
             # 749.9 FH flown on an A320 (A check due at 750 FH) -> 0.1 FH left.
             ac_id = _add_aircraft(conn, "HB-BLK", "A320", fh=749.9)
             maintenance.init_checks_for_aircraft(conn, ac_id, "A320")
+            # The aircraft is active (has a flight on file), so its checks count down.
+            ap = conn.execute("SELECT id FROM airport WHERE icao = 'LSZH'").fetchone()["id"]
+            conn.execute(
+                "INSERT INTO flight (aircraft_id, flight_number, origin_id, dest_id, block_min, "
+                "filed_etd_utc, etd_utc, eta_utc, actual_in_utc, created_at, updated_at) "
+                "VALUES (?, 'LX900', ?, ?, 120, '2027-01-02T10:00:00Z', '2027-01-02T10:00:00Z', "
+                "'2027-01-02T12:00:00Z', '2027-01-02T12:00:00Z', '2027-01-02T10:00:00Z', "
+                "'2027-01-02T12:00:00Z')",
+                (ac_id, ap, ap),
+            )
             conn.commit()
         payload = {
             "aircraft": "hb-blk", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
@@ -434,10 +445,55 @@ def test_maintenance_assignment_roundtrip():
 
 def test_pilots_roster_endpoint():
     with TestClient(app) as client:
+        with session() as conn:
+            ac_id = _add_aircraft(conn, "HB-SBF", "A320")
+            ap = conn.execute("SELECT id FROM airport WHERE icao = 'LSZH'").fetchone()["id"]
+            conn.execute(
+                "INSERT INTO flight (aircraft_id, flight_number, owner_id, owner_name, origin_id, "
+                "dest_id, block_min, filed_etd_utc, etd_utc, eta_utc, simbrief_params_json, "
+                "created_at, updated_at) VALUES (?, 'LX700', 'u-capt', 'Capt Example', ?, ?, 60, "
+                "'2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z', '2026-12-20T11:00:00Z', "
+                "'{\"pid\": \"497098\"}', '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z')",
+                (ac_id, ap, ap),
+            )
+            conn.commit()
         r = client.get("/api/pilots")
         assert r.status_code == 200
         body = r.json()
         assert "pilots" in body and body["count"] == len(body["pilots"])
         assert all(p.get("name") for p in body["pilots"])
+        assert all("simbrief" in p for p in body["pilots"])
         names = [p["name"].lower() for p in body["pilots"]]
         assert "test pilot" in names  # configured pilot name is always offered
+        capt = next(p for p in body["pilots"] if p["name"] == "Capt Example")
+        assert capt["simbrief"] == "497098" and capt["id"] == "u-capt"
+
+
+def test_idle_aircraft_enters_schedule_on_first_flight():
+    with TestClient(app) as client:
+        with session() as conn:
+            ac_id = _add_aircraft(conn, "HB-IDL", "A320")
+            maintenance.init_checks_for_aircraft(conn, ac_id, "A320")
+            # Parked for ages: every check is overdue while it has no flights.
+            conn.execute(
+                "UPDATE aircraft_check SET due_utc='2020-01-01T00:00:00Z', due_fh=0 "
+                "WHERE aircraft_id = ?", (ac_id,))
+            conn.commit()
+        # Idle aircraft are not in the swap plan.
+        before = client.get("/api/maintenance/swaps").json()
+        assert not any(r["reg"] == "HB-IDL" for g in before["groups"]
+                       for ch in g["chains"] for r in ch)
+        payload = {"aircraft": "HB-IDL", "flight_number": "LX2001", "origin": "LSZH",
+                   "dest": "EDDB", "date": "2027-06-15", "etd_local": "06:30", "block_min": 70}
+        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        assert r.status_code == 200, r.text
+        # Its schedule started fresh at activation instead of being overdue.
+        with session() as conn:
+            checks = {c["check_type"]: c for c in maintenance.all_checks(conn, ac_id)}
+        assert checks["weekly"]["status"] == "ok"
+        assert checks["a"]["status"] == "ok"
+        assert checks["c"]["status"] == "ok"
+        # Now that it has a flight it appears in the swap plan.
+        after = client.get("/api/maintenance/swaps").json()
+        assert any(r["reg"] == "HB-IDL" for g in after["groups"]
+                   for ch in g["chains"] for r in ch)

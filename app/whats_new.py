@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.61": {
+        "title": "Schedule keeps up, ordered by soonest, SimBrief IDs",
+        "message": "Idle aircraft that start flying get a fresh maintenance schedule, checks and strips are ordered soonest-first, and the pilot dropdown shows 'SimBrief ID - Name'.",
+        "highlights": [
+            {"kind": "improved", "text": "A previously idle aircraft enters the maintenance schedule automatically on its first flight — its checks start counting from then, not overdue from parking."},
+            {"kind": "improved", "text": "Maintenance strips and the drawer's check cards are ordered soonest due event first, furthest last."},
+            {"kind": "improved", "text": "Assigned-to dropdown shows 'SimBrief ID - Name' (e.g. 497098 - Etienne VERDET)."},
+        ],
+    },
     "0.16.60": {
         "title": "Airline logos on the maintenance strips",
         "message": "Each aircraft on the maintenance strip now shows its airline's logo — SWISS, Edelweiss or Helvetic — so you know the company at a glance.",

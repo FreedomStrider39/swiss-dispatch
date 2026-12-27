@@ -249,9 +249,19 @@ def all_checks(conn, aircraft_id: int, airline_icao: str | None = None) -> list[
     now = now_utc()
     out = [_check_status(dict(c), type_icao, total_fh, total_landings, now)
            for c in checks]
+    usage = None
     for c in out:
         c["locations"] = check_locations(c["check_type"], type_icao, airline_icao)
         c["location_modes"] = check_location_modes(c["check_type"], type_icao, airline_icao)
+        c["est_due_utc"] = None
+        if c.get("due_utc") is None and c.get("remaining_fh") is not None:
+            # Flight-hour checks have no calendar due date: project one from recent
+            # utilisation so checks/deliveries can be ordered chronologically.
+            if usage is None:
+                usage = fh_per_day(conn, aircraft_id, now)
+            if usage > 0:
+                days = max(0.0, float(c["remaining_fh"]) / usage)
+                c["est_due_utc"] = iso(now + timedelta(days=days))
     return out
 
 
@@ -781,6 +791,62 @@ def set_assignment(conn, reg: str, check_type: str, user_id: str | None = None,
     conn.commit()
     return {"reg": clean_reg, "check_type": check_type, "user_id": uid,
             "user_name": name, "assigned_at": iso(now)}
+
+
+def aircraft_is_active(conn, aircraft_id: int, now: datetime | None = None) -> bool:
+    """Active (not idle) = at least one live, upcoming or completed flight on file."""
+    from . import flights as flights_service
+    from . import opsmeta
+    now = now or now_utc()
+    for rec in rows(conn, "SELECT * FROM flight WHERE aircraft_id = ?", (aircraft_id,)):
+        if opsmeta.is_cancelled(rec.get("simbrief_params_json")):
+            continue
+        try:
+            if flights_service._flight_status(now, rec) in ("upcoming", "live", "completed"):
+                return True
+        except (TypeError, ValueError, KeyError):
+            continue
+    return False
+
+
+def activate_schedule(conn, aircraft_id: int, now: datetime | None = None) -> None:
+    """Fresh maintenance baseline for a previously idle aircraft entering service.
+
+    Idle aircraft don't count down their checks.  When one is filed for its first
+    flight, the schedule starts from that moment instead of being overdue from
+    when the airframe was parked.
+    """
+    now = now or now_utc()
+    arow = row(conn, "SELECT type_icao, flight_hours, landings FROM aircraft WHERE id = ?",
+               (aircraft_id,))
+    if not arow:
+        return
+    type_icao = arow["type_icao"]
+    total_fh = float(arow["flight_hours"] or 0)
+    total_landings = int(arow["landings"] or 0)
+    for check_type in CHECK_TYPES:
+        interval = check_interval(check_type, type_icao)
+        due_utc = iso(now + timedelta(days=interval["days"])) if interval["days"] is not None else None
+        due_fh = (total_fh + interval["hours"]) if interval["hours"] is not None else None
+        conn.execute(
+            """INSERT INTO aircraft_check
+               (aircraft_id, check_type, interval_hours, interval_days,
+                last_done_utc, last_done_fh, last_done_landings,
+                due_utc, due_fh, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(aircraft_id, check_type) DO UPDATE SET
+                interval_hours = excluded.interval_hours,
+                interval_days = excluded.interval_days,
+                last_done_utc = excluded.last_done_utc,
+                last_done_fh = excluded.last_done_fh,
+                last_done_landings = excluded.last_done_landings,
+                due_utc = excluded.due_utc,
+                due_fh = excluded.due_fh,
+                updated_at = excluded.updated_at""",
+            (aircraft_id, check_type, interval["hours"], interval["days"],
+             iso(now), total_fh, total_landings, due_utc, due_fh, iso(now)),
+        )
+    conn.commit()
 
 
 def _active_aircraft_ids(conn, now: datetime) -> set[int]:

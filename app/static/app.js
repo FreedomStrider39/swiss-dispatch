@@ -11274,6 +11274,20 @@ function maintDueText(c) {
   return '';
 }
 
+// Chronological ordering key for a check: its due moment (calendar due date, or the
+// projected due time of a flight-hour check).  Soonest first, unknown last.
+function maintCheckDueMs(c) {
+  const iso = (c && (c.est_due_utc || c.due_utc)) || '';
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
+}
+
+function maintEarliestDueMs(entry) {
+  let best = Number.POSITIVE_INFINITY;
+  for (const c of (entry && entry.checks) || []) best = Math.min(best, maintCheckDueMs(c));
+  return best;
+}
+
 function maintWorstStatus(checks) {
   let worst = 'ok';
   for (const c of checks || []) {
@@ -11391,7 +11405,12 @@ function shortDateTime(isoStr) {
 function maintTopDue(entry) {
   const due = (entry.checks || []).filter((c) => c.status !== 'ok');
   if (!due.length) return null;
-  due.sort((a, b) => (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0));
+  due.sort((a, b) => {
+    const da = maintCheckDueMs(a);
+    const db = maintCheckDueMs(b);
+    if (da !== db) return da - db;
+    return (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0);
+  });
   return due[0];
 }
 
@@ -11489,7 +11508,13 @@ function renderMaintDrawer(item) {
   const hangar = String(ac.maint_location || '').trim();
   if (title) title.textContent = `${reg} · ${typeName}`;
   if (sub) sub.textContent = `${typeCode}${ac.msn ? ` · MSN ${ac.msn}` : ''}`;
-  const checksHtml = (item.checks || []).map((c) => maintCheckCard(c, reg)).join('');
+  const orderedChecks = (item.checks || []).slice().sort((a, b) => {
+    const da = maintCheckDueMs(a);
+    const db = maintCheckDueMs(b);
+    if (da !== db) return da - db;
+    return (MAINT_STATUS_ORDER[b.status] || 0) - (MAINT_STATUS_ORDER[a.status] || 0);
+  });
+  const checksHtml = orderedChecks.map((c) => maintCheckCard(c, reg)).join('');
   body.innerHTML = `
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
     <div class="maint-drawer-status">${airlineLogoChip(ac)}${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
@@ -11606,7 +11631,12 @@ async function renderMaintenance() {
       worst: maintWorstStatus(a.checks),
       activity: maintAircraftActivity(a.reg),
     })).filter((x) => x.worst !== 'ok' && x.activity.active);
-    items.sort((a, b) => (MAINT_STATUS_ORDER[b.worst] || 0) - (MAINT_STATUS_ORDER[a.worst] || 0));
+    items.sort((a, b) => {
+      const da = maintEarliestDueMs(a);
+      const db = maintEarliestDueMs(b);
+      if (da !== db) return da - db;
+      return (MAINT_STATUS_ORDER[b.worst] || 0) - (MAINT_STATUS_ORDER[a.worst] || 0);
+    });
     MAINT_ITEMS_BY_REG = new Map(items.map((x) => [x.reg, x]));
 
     const expiredCount = items.filter((x) => x.worst === 'expired').length;
@@ -11664,8 +11694,10 @@ function swapAssignSelect(row, pilots) {
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    const sb = String(p.simbrief || '').trim();
+    const label = sb ? `${sb} - ${name}` : name;
     const sel = name === current ? ' selected' : '';
-    options.push(`<option value="${esc(name)}" data-uid="${esc(p.id || '')}"${sel}>${esc(name)}</option>`);
+    options.push(`<option value="${esc(name)}" data-uid="${esc(p.id || '')}" data-simbrief="${esc(sb)}"${sel}>${esc(label)}</option>`);
   }
   if (current && !seen.has(current.toLowerCase())) {
     options.push(`<option value="${esc(current)}" data-uid="${esc(row.assigned_user_id || '')}" selected>${esc(current)}</option>`);
