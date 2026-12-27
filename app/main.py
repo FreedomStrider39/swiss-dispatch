@@ -26,6 +26,7 @@ from .services import applog
 from .services import cloud as cloud_service
 from .services import discord_rpc as discord_rpc_service
 from .services import flights as flights_service
+from .services import maintenance as maintenance_service
 from .services import metar as metar_service
 from .services import news as news_service
 from .services import mobile as mobile_service
@@ -45,6 +46,7 @@ from .tracking.service import (
     tracker_health,
 )
 from .version import app_version
+from . import whats_new as whats_new_service
 
 STATIC_DIR = Path(__file__).parent / "static"
 # SWISS web fonts (SwissHead / SwissText) are served from /static/fonts/swiss.
@@ -458,6 +460,12 @@ def health() -> dict:
     return {"ok": True, "tracker": tracker, "now_utc": iso(now_utc()), "version": app_version()}
 
 
+@app.get("/api/whats-new")
+def whats_new(since: str | None = None) -> dict:
+    """Release notes for the What's New popup (versions newer than ``since``)."""
+    return whats_new_service.notes_for(app_version(), since)
+
+
 @app.get("/health")
 def health_alias() -> dict:
     """Cheap liveness probe for external tools that request /health instead of /api/health."""
@@ -814,6 +822,90 @@ def remove_aircraft(reg: str) -> dict:
     return {**result, "cloud_error": cloud_error}
 
 
+@app.get("/api/maintenance/{reg}")
+def get_maintenance(reg: str) -> dict:
+    """Maintenance status for one fleet aircraft (all four checks)."""
+    with session() as conn:
+        aircraft = row(conn, "SELECT id, reg, type_icao, airline_id FROM aircraft WHERE reg = ?",
+                       (reg,))
+        if not aircraft:
+            raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
+        checks = maintenance_service.all_checks(conn, aircraft["id"])
+        airline = row(conn, "SELECT icao FROM airline WHERE id = ?",
+                      (aircraft["airline_id"],)) if aircraft["airline_id"] else None
+        base = maintenance_service.maintenance_base_icao(
+            aircraft["type_icao"], airline["icao"] if airline else None)
+    return {
+        "reg": reg,
+        "type_icao": aircraft["type_icao"],
+        "checks": checks,
+        "maintenance_base": base,
+    }
+
+
+@app.get("/api/maintenance")
+def list_maintenance() -> dict:
+    """Maintenance status for every active fleet aircraft."""
+    with session() as conn:
+        aircraft = rows(
+            conn,
+            """SELECT ac.id, ac.reg, ac.type_icao, al.icao AS airline_icao
+               FROM aircraft ac
+               JOIN airline al ON al.id = ac.airline_id
+               WHERE ac.active = 1
+               ORDER BY al.icao, ac.reg""",
+        )
+        out = []
+        for a in aircraft:
+            checks = maintenance_service.all_checks(conn, a["id"])
+            base = maintenance_service.maintenance_base_icao(
+                a["type_icao"], a["airline_icao"])
+            out.append({
+                "reg": a["reg"],
+                "type_icao": a["type_icao"],
+                "checks": checks,
+                "maintenance_base": base,
+                "blocked": any(c["status"] == "expired" for c in checks),
+                "any_warning": any(c["status"] in ("warning", "critical") for c in checks),
+            })
+    return {"aircraft": out, "count": len(out)}
+
+
+@app.post("/api/maintenance/{reg}/check/{check_type}")
+def complete_maintenance_check(reg: str, check_type: str) -> dict:
+    """Mark a maintenance check as complete for an aircraft.
+
+    Resets the check's due point and resets the smaller checks.
+    """
+    if check_type not in maintenance_service.CHECK_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unknown check type: {check_type}")
+    with session() as conn:
+        aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?", (reg,))
+        if not aircraft:
+            raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
+        try:
+            result = maintenance_service.complete_check(
+                conn, aircraft["id"], check_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cloud_error = _cloud_post(conn) if cloud_service.configured() else None
+    return {"ok": True, "reg": reg, "check_type": check_type, **result,
+            "cloud_error": cloud_error}
+
+
+@app.get("/api/maintenance/check-flight/{reg}")
+def check_flight_maintenance(reg: str, block_min: int) -> dict:
+    """Pre-flight check: would a flight of ``block_min`` minutes breach any
+    maintenance check? Returns blocked/warning plus per-check detail."""
+    with session() as conn:
+        aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?", (reg,))
+        if not aircraft:
+            raise HTTPException(status_code=404, detail=f"Unknown registration: {reg}")
+        result = maintenance_service.flight_would_expire_check(
+            conn, aircraft["id"], block_min)
+    return {"reg": reg, "block_min": block_min, **result}
+
+
 @app.get("/api/gsx")
 async def gsx_status() -> dict:
     """GSX ground status on this PC (GSX Remote API, with a Couatl log fallback)."""
@@ -1121,6 +1213,23 @@ def create_flight(payload: FlightIn, at: str | None = None) -> dict:
     try:
         with session() as conn:
             _cloud_pre(conn)
+            # --- Maintenance pre-check: block if a check would expire before landing ---
+            aircraft = row(conn, "SELECT id FROM aircraft WHERE reg = ?",
+                           (payload.aircraft,))
+            if aircraft:
+                block_min = payload.block_min or 0
+                if block_min > 0:
+                    mcheck = maintenance_service.flight_would_expire_check(
+                        conn, aircraft["id"], block_min)
+                    if mcheck["blocked"]:
+                        raise ValueError(
+                            "Filing blocked: a maintenance check would expire "
+                            "before landing. Service the aircraft first.")
+                    if mcheck["warning"]:
+                        payload.notes = (payload.notes or "") + (
+                            ("; " if payload.notes else "") +
+                            "MAINTENANCE WARNING: a check is due soon — "
+                            "plan a base visit after this flight.")
             result = flights_service.create_flight(conn, payload.model_dump(), clock)
             result["cloud_error"] = _cloud_post(conn)
             return result

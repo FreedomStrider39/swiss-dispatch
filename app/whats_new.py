@@ -1,0 +1,123 @@
+"""Release notes shown in the post-update "What's new" popup.
+
+Add an entry here for each new release (keyed by version string).  The UI
+shows the popup once per version and can aggregate every release newer than
+the last version the pilot saw.
+"""
+from __future__ import annotations
+
+from .updater import is_newer, parse_version
+
+RELEASES: dict[str, dict] = {
+    "0.16.42": {
+        "title": "Aircraft maintenance is here",
+        "message": (
+            "Periodic checks are now tracked for every airframe — with clear "
+            "warnings and filing blocks so no aircraft flies past a check."
+        ),
+        "highlights": [
+            {
+                "kind": "new",
+                "text": "Fleet → Maintenance: live status for the weekly, A, C and D "
+                        "checks per aircraft, including remaining hours/days and the C/D base.",
+            },
+            {
+                "kind": "new",
+                "text": "Flight filing is blocked if a check would run out before landing, "
+                        "and released with a warning when little time is left.",
+            },
+            {
+                "kind": "new",
+                "text": "Completing a check resets the smaller ones "
+                        "(D → C/A/weekly, C → A/weekly, A → weekly).",
+            },
+            {
+                "kind": "new",
+                "text": "A warm What's New popup now greets you after every update.",
+            },
+        ],
+    },
+    "0.16.41": {
+        "title": "Fleet photos, wide and undistorted",
+        "message": "Aircraft photos in the fleet strip now fill the full slot height without ever stretching.",
+        "highlights": [
+            {"kind": "improved", "text": "Fleet strip photo slot widened to 300 px on desktop."},
+            {"kind": "improved", "text": "Photos keep their natural aspect ratio (centre-cropped cover); no zoom scaling."},
+            {"kind": "improved", "text": "The full-size airframe photo is used, with the thumbnail as fallback."},
+        ],
+    },
+    "0.16.36": {
+        "title": "Profile pictures everywhere",
+        "message": "Your profile photo now travels with you across devices and accounts.",
+        "highlights": [
+            {"kind": "new", "text": "Profile pictures are stored on the Cloudflare Worker edge (D1) and synced automatically."},
+            {"kind": "improved", "text": "No photo bytes are kept in Supabase account metadata anymore."},
+        ],
+    },
+    "0.16.34": {
+        "title": "GSX deboarding, properly finished",
+        "message": "Landed flights now wait for GSX deboarding before completing, and the state is shared with friends.",
+        "highlights": [
+            {"kind": "new", "text": "GSX Deboarding is mandatory for landed flights when GSX is available."},
+            {"kind": "new", "text": "Complete now bypasses the wait if you need to wrap up immediately."},
+            {"kind": "improved", "text": "The owner's deboarding state syncs to shared flights."},
+        ],
+    },
+    "0.16.32": {
+        "title": "Smarter live-flight planning",
+        "message": "A big planning pass: releases, delays, chain timing and phone alerts are now stricter and clearer.",
+        "highlights": [
+            {"kind": "new", "text": "Release is only allowed when the aircraft is LIVE and on stand."},
+            {"kind": "new", "text": "Pick a delay/late reason on My Flight — it is included in phone notifications."},
+            {"kind": "improved", "text": "Connecting flights re-time only from an airborne (or later) previous flight."},
+            {"kind": "improved", "text": "Overdue schedule timing, live ETA anchoring and a live-flight autofill banner."},
+            {"kind": "fixed", "text": "Pushback without a signed release shows a warning; GSX boarding alerts only fire for the live flight."},
+        ],
+    },
+    "0.16.30": {
+        "title": "Tracker matching, locked to your flight",
+        "message": "ElevateX and Volanta now follow the Dispatch-selected flight, whatever is painted on the sim airframe.",
+        "highlights": [
+            {"kind": "fixed", "text": "Callsign matching tolerates trailing suffix letters (EDW215P ≡ EDW215)."},
+            {"kind": "fixed", "text": "Volanta public fallback matches the selected flight instead of the tracker registration."},
+            {"kind": "fixed", "text": "The same aircraft-registration independence applies to the own tracker."},
+        ],
+    },
+    "0.16.29": {
+        "title": "Delay timing you can trust",
+        "message": "Delay predictions now use the actual or live-projected arrival against your coordinated schedule.",
+        "highlights": [
+            {"kind": "improved", "text": "Live ETA and off-blocks are anchored to the observation time."},
+            {"kind": "improved", "text": "Overdue delays remain visible for six hours after arrival."},
+        ],
+    },
+}
+
+
+def notes_for(current_version: str, since: str | None = None) -> dict:
+    """Return release notes for versions newer than ``since`` up to ``current_version``."""
+    current = str(current_version or "").strip().lstrip("vV")
+    since_clean = str(since or "").strip().lstrip("vV")
+    since_ok = bool(since_clean and parse_version(since_clean))
+    versions = sorted(RELEASES.keys(), key=parse_version)
+    entries: list[dict] = []
+    for version in versions:
+        if is_newer(version, current):
+            continue
+        if since_ok and not is_newer(version, since_clean):
+            continue
+        entries.append({"version": version, **RELEASES[version]})
+    # If the current version has no explicit notes yet, still show a warm generic
+    # popup — but only when this is a genuine upgrade (or a first seen).
+    if not entries and current and (not since_ok or is_newer(current, since_clean)):
+        entries.append(
+            {
+                "version": current,
+                "title": "Thanks for updating!",
+                "message": "A new version of SWISS Dispatch has been installed.",
+                "highlights": [
+                    {"kind": "improved", "text": "Bug fixes and under-the-hood improvements."},
+                ],
+            }
+        )
+    return {"version": current, "entries": entries}

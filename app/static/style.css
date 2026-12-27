@@ -7851,11 +7851,172 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .live-detect-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 
-/* Fleet - Maintenance tab (placeholder INOP until periodic maintenance planning is integrated) */
+/* Fleet - Maintenance tab: periodic checks per aircraft */
 .fleet-maintenance-view { margin-top: 14px; }
 .fleet-maintenance-view.hidden { display: none; }
-.fleet-maintenance-inop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 48px 20px; border-radius: 16px; border: 1px dashed rgba(128, 128, 128, .38); background: rgba(128, 128, 128, .06); }
-.fleet-maintenance-inop .inop-badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: #d71920; color: #fff; font-weight: 800; letter-spacing: .08em; font-size: 12px; }
-.fleet-maintenance-inop h3 { margin: 4px 0 0; font-size: 22px; }
-.fleet-maintenance-inop p { margin: 0; max-width: 520px; opacity: .75; }
 
+.fleet-maintenance-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.fleet-maintenance-toolbar .page-eyebrow { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; opacity: .7; margin: 0; }
+.fleet-maintenance-toolbar h2 { margin: 0 0 2px 0; font-size: 19px; letter-spacing: -.01em; }
+.fleet-maintenance-toolbar .page-sub { margin: 0; font-size: 12px; opacity: .7; }
+.fleet-maintenance-toolbar .maint-actions { margin-left: auto; }
+
+.fleet-maintenance-board { display: flex; flex-direction: column; gap: 10px; }
+
+.maint-aircraft { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); }
+.maint-aircraft--expired { border-color: var(--red-line); background: var(--red-tint); }
+.maint-aircraft--critical { border-color: var(--amber-line); background: rgba(230, 160, 0, .08); }
+.maint-aircraft--warning { border-color: var(--amber-line); background: rgba(230, 160, 0, .04); }
+
+.maint-aircraft-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.maint-aircraft-id { display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
+.maint-reg { font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
+.maint-type { font-size: 12px; opacity: .7; }
+.maint-aircraft-status { margin-left: auto; font-size: 11px; }
+.maint-aircraft-base { margin-left: auto; margin-right: 16px; font-size: 11px; opacity: .7; white-space: nowrap; }
+
+.maint-checks { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+
+.maint-check { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; }
+.maint-check-label { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.maint-check-type { font-weight: 600; width: 52px; }
+.maint-check-detail { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.maint-check-remaining { font-weight: 700; font-size: 13px; }
+.maint-check-meta { font-size: 11px; opacity: .65; }
+.maint-check-action { display: flex; align-items: center; gap: 6px; }
+
+.maint-check-noop { font-size: 11px; opacity: .4; }
+
+.chip.ok { background: var(--green-soft); color: var(--green-ink); border-color: var(--green-line); }
+.chip.warning { background: var(--amber-soft); color: var(--amber-ink); border-color: var(--amber-line); }
+.chip.critical { background: var(--red-soft); color: var(--red-dark); border-color: var(--red-line); }
+.chip.expired { background: #d71920; color: #fff; }
+
+.empty.error { border-color: var(--red-line); color: var(--red-dark); background: var(--red-tint); }
+
+/* Ensure check chips work in maintenance context too */
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+
+
+/* ---------- What's New popup (post-update) ---------- */
+.modal-card.whats-new-card {
+  width: min(560px, 100%);
+  padding: 0;
+  border-radius: 16px;
+  border-top: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+.whats-new-banner {
+  position: relative;
+  height: 210px;
+  background: #14161a;
+  overflow: hidden;
+}
+.whats-new-banner img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 42%;
+}
+.whats-new-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(10, 12, 16, 0) 52%, rgba(10, 12, 16, 0.62) 100%);
+  pointer-events: none;
+}
+.whats-new-version {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 1;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 14, 18, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.whats-new-version:empty { display: none; }
+.whats-new-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 22px 20px;
+}
+.whats-new-body .page-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--red);
+  font-weight: 800;
+}
+.whats-new-body h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.whats-new-body > p { margin: 0; line-height: 1.45; }
+.whats-new-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 6px;
+  max-height: 42vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.whats-new-entry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.whats-new-entry-head .mono { font-size: 11px; color: var(--muted-2); }
+.whats-new-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.whats-new-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.42;
+  color: var(--ink);
+}
+.whats-new-kind {
+  flex: none;
+  margin-top: 1px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.whats-new-kind.kind-new { background: var(--green-soft); color: var(--green-ink); border: 1px solid var(--green-line); }
+.whats-new-kind.kind-improved { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid var(--amber-line); }
+.whats-new-kind.kind-fixed { background: var(--red-soft); color: var(--red-dark); border: 1px solid var(--red-line); }
+.whats-new-body .modal-actions { margin-top: 12px; padding-top: 0; }
+@media (max-width: 620px) {
+  .whats-new-banner { height: 150px; }
+  .whats-new-body { padding: 14px 16px 16px; }
+  .whats-new-body h2 { font-size: 20px; }
+}

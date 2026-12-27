@@ -1,0 +1,528 @@
+"""Periodic aircraft maintenance planning for the SWISS fleet.
+
+Tracks flight hours, landings and the due state of the four recurring checks
+(weekly, A, C, D) per airframe.  Implements the dispatch rules:
+
+* Warn when a check has 10 % or less of its interval remaining.
+* Block filing a flight if a check would run out before landing.
+* Release with a warning when little time is left to reach the maintenance base
+  after landing.
+* After the last leg home, booking a check takes the aircraft out of public
+  service until the check is done and the aircraft is flown home.
+* Finishing a check resets the smaller ones (D→C/A/weekly, C→A/weekly, A→weekly).
+
+Check intervals and narrow/wide timeouts are defined per aircraft type family.
+Weekly and A checks are performed at the home bases (Zurich LSZH / Geneva LSGG);
+C and D checks at the type's maintenance base.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from ..db import row, rows
+from .times import iso, now_utc, parse_iso
+
+CHECK_TYPES = ("weekly", "a", "c", "d")
+
+# Smaller checks reset when a larger one is completed.
+SMALLER_CHECKS: dict[str, tuple[str, ...]] = {
+    "d": ("c", "a", "weekly"),
+    "c": ("a", "weekly"),
+    "a": ("weekly",),
+    "weekly": (),
+}
+
+# 10 % remaining triggers a warning on every check.
+WARN_PCT = 0.10
+
+# ---------------------------------------------------------------------------
+# Check intervals by aircraft type family (ICAO type code → interval data)
+# ---------------------------------------------------------------------------
+# A check: flight-hours interval (by type).
+A_CHECK_FH: dict[str, float] = {
+    # A220 family
+    "BCS1": 850, "BCS2": 850, "BCS3": 850,
+    # A320 / A321 family
+    "A318": 750, "A319": 750, "A320": 750, "A321": 750,
+    "A20N": 750, "A21N": 750,
+    # A330 family
+    "A332": 800, "A333": 800, "A338": 800, "A339": 800,
+    # A340 family
+    "A342": 800, "A343": 800, "A345": 800, "A346": 800,
+    # A350 family
+    "A359": 1200, "A35K": 1200,
+    # 777 family
+    "B772": 1000, "B77L": 1000, "B773": 1000, "B77W": 1000,
+    # Q400
+    "DH8D": 600,
+    # RJ100 family (Helvetic)
+    "E190": 500, "E195": 500, "E290": 500, "E295": 500,
+}
+
+# C check: flight-hours interval (None = calendar-based).
+C_CHECK_FH: dict[str, float | None] = {
+    "BCS1": 8500, "BCS2": 8500, "BCS3": 8500,   # A220 → 8,500 FH
+    "DH8D": 6000,                                 # Q400 → 6,000 FH
+}
+
+# C check: calendar interval in months (None = flight-hours based).
+C_CHECK_MONTHS: dict[str, int | None] = {
+    "A318": 36, "A319": 36, "A320": 36, "A321": 36,
+    "A20N": 36, "A21N": 36,
+    "A332": 36, "A333": 36, "A338": 36, "A339": 36,
+    "A342": 24, "A343": 24, "A345": 24, "A346": 24,
+    "A359": 36, "A35K": 36,
+    "B772": 36, "B77L": 36, "B773": 36, "B77W": 36,
+    "E190": 24, "E195": 24, "E290": 24, "E295": 24,
+}
+
+# D check: ~8 years.
+D_CHECK_DAYS = 8 * 365  # 2,920 days
+
+# Weekly: every 8 days.
+WEEKLY_DAYS = 8
+
+# Narrow / wide remaining-time thresholds.
+# Narrow = block threshold (flight not released if less would remain).
+# Wide   = warning threshold (release with warning if less would remain).
+# For FH-based checks these are flight hours; for day-based checks they are
+# timedelta values.
+NARROW: dict[str, timedelta | float] = {
+    "weekly": timedelta(hours=3),
+    "a": 8.0,        # flight hours
+    "c": timedelta(days=10),
+    "d": timedelta(weeks=4),
+}
+WIDE: dict[str, timedelta | float] = {
+    "weekly": timedelta(hours=4),
+    "a": 12.0,       # flight hours
+    "c": timedelta(days=21),
+    "d": timedelta(weeks=6),
+}
+
+# Maintenance base (ICAO) for C and D checks, by aircraft type family.
+# Weekly and A checks are done at the home bases (LSZH / LSGG) and are not
+# listed here.  Helvetic (OAW) aircraft go to Zurich.
+C_D_BASE_ICAO: dict[str, str] = {
+    "BCS1": "EHBK", "BCS2": "EHBK", "BCS3": "EHBK",     # A220 → Maastricht
+    "A318": "LMML", "A319": "LMML", "A320": "LMML", "A321": "LMML",
+    "A20N": "LMML", "A21N": "LMML",                      # A320/A321 → Malta
+    "A332": "VHHH", "A333": "VHHH", "A338": "VHHH", "A339": "VHHH",
+    "A342": "VHHH", "A343": "VHHH", "A345": "VHHH", "A346": "VHHH",
+    "A359": "VHHH", "A35K": "VHHH",                      # A330/A340/A350/777 → Hong Kong
+    "B772": "VHHH", "B77L": "VHHH", "B773": "VHHH", "B77W": "VHHH",
+    "DH8D": "LZIB",                                       # Q400 → Bratislava
+    "E190": "EGSH", "E195": "EGSH", "E290": "EGSH", "E295": "EGSH",  # RJ100 → Norwich
+}
+HELVETIC_BASE_ICAO = "LSZH"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def check_interval(check_type: str, type_icao: str | None) -> dict[str, Any]:
+    """Return the interval definition for a check type on a given aircraft type.
+
+    Keys: ``hours`` (float or None), ``days`` (int or None),
+    ``months`` (int or None).  Exactly one is meaningful per check type.
+    """
+    t = (type_icao or "").upper()
+    if check_type == "weekly":
+        return {"hours": None, "days": WEEKLY_DAYS, "months": None}
+    if check_type == "a":
+        return {"hours": A_CHECK_FH.get(t), "days": None, "months": None}
+    if check_type == "c":
+        fh = C_CHECK_FH.get(t)
+        months = C_CHECK_MONTHS.get(t)
+        if fh is not None:
+            return {"hours": fh, "days": None, "months": None}
+        if months is not None:
+            # Calendar months → days (average month length) for due-date maths.
+            return {"hours": None, "days": int(round(months * 30.4375)), "months": months}
+        return {"hours": None, "days": None, "months": None}
+    if check_type == "d":
+        return {"hours": None, "days": D_CHECK_DAYS, "months": None}
+    return {"hours": None, "days": None, "months": None}
+
+
+def _parse_dt(value: Any) -> Any:
+    if value is None or value == "":
+        return None
+    try:
+        return parse_iso(value)
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Check initialisation for a new aircraft
+# ---------------------------------------------------------------------------
+
+
+def init_checks_for_aircraft(conn, aircraft_id: int, type_icao: str | None,
+                             now: Any = None) -> None:
+    """Insert a due-state row for each of the four checks on a new aircraft."""
+    now = now or now_utc()
+    for check_type in CHECK_TYPES:
+        interval = check_interval(check_type, type_icao)
+        due_utc = None
+        due_fh = None
+        if interval["days"] is not None:
+            due_utc = iso(now + timedelta(days=interval["days"]))
+        if interval["hours"] is not None:
+            due_fh = interval["hours"]
+        conn.execute(
+            """INSERT OR IGNORE INTO aircraft_check
+               (aircraft_id, check_type, interval_hours, interval_days,
+                last_done_fh, last_done_landings, due_utc, due_fh, updated_at)
+               VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)""",
+            (aircraft_id, check_type,
+             interval["hours"], interval["days"],
+             due_utc, due_fh, iso(now)),
+        )
+
+
+def ensure_checks(conn, aircraft_id: int, type_icao: str | None,
+                  now: Any = None) -> None:
+    """Make sure every check type has a row for this aircraft (backfill for old fleets)."""
+    existing = {
+        r["check_type"]
+        for r in rows(conn, "SELECT check_type FROM aircraft_check WHERE aircraft_id = ?",
+                      (aircraft_id,))
+    }
+    missing = [t for t in CHECK_TYPES if t not in existing]
+    if missing:
+        now = now or now_utc()
+        for check_type in missing:
+            interval = check_interval(check_type, type_icao)
+            due_utc = iso(now + timedelta(days=interval["days"])) if interval["days"] is not None else None
+            due_fh = interval["hours"]
+            conn.execute(
+                """INSERT OR IGNORE INTO aircraft_check
+                   (aircraft_id, check_type, interval_hours, interval_days,
+                    last_done_fh, last_done_landings, due_utc, due_fh, updated_at)
+                   VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)""",
+                (aircraft_id, check_type, interval["hours"], interval["days"],
+                 due_utc, due_fh, iso(now)),
+            )
+        conn.commit()
+
+
+def _fetch_check(conn, aircraft_id: int, check_type: str) -> dict | None:
+    return row(
+        conn,
+        """SELECT ac.*, a.type_icao
+           FROM aircraft_check ac
+           JOIN aircraft a ON a.id = ac.aircraft_id
+           WHERE ac.aircraft_id = ? AND ac.check_type = ?
+           ORDER BY ac.id DESC LIMIT 1""",
+        (aircraft_id, check_type),
+    )
+
+
+def all_checks(conn, aircraft_id: int) -> list[dict]:
+    ac = row(conn, "SELECT flight_hours, landings, type_icao FROM aircraft WHERE id = ?",
+             (aircraft_id,))
+    if not ac:
+        return []
+    total_fh = float(ac["flight_hours"] or 0)
+    total_landings = int(ac["landings"] or 0)
+    type_icao = ac["type_icao"]
+    ensure_checks(conn, aircraft_id, type_icao)
+    checks = rows(
+        conn,
+        """SELECT * FROM aircraft_check WHERE aircraft_id = ? ORDER BY
+           CASE check_type WHEN 'weekly' THEN 0 WHEN 'a' THEN 1
+                           WHEN 'c' THEN 2 WHEN 'd' THEN 3 ELSE 4 END""",
+        (aircraft_id,),
+    )
+    now = now_utc()
+    return [_check_status(dict(c), type_icao, total_fh, total_landings, now)
+            for c in checks]
+
+
+# ---------------------------------------------------------------------------
+# Check status computation
+# ---------------------------------------------------------------------------
+
+
+def _check_status(c: dict, type_icao: str | None, total_fh: float,
+                  total_landings: int, now: Any) -> dict:
+    check_type = c["check_type"]
+    interval = check_interval(check_type, type_icao)
+    last_done = _parse_dt(c.get("last_done_utc"))
+    last_fh = float(c.get("last_done_fh") or 0)
+    last_landings = int(c.get("last_done_landings") or 0)
+
+    fh_since = total_fh - last_fh
+    landings_since = total_landings - last_landings
+
+    remaining_td: Any = None
+    remaining_fh: float | None = None
+    pct_remaining: float | None = None
+
+    due_utc = _parse_dt(c.get("due_utc"))
+    due_fh_raw = c.get("due_fh")
+    due_fh = (
+        float(due_fh_raw)
+        if due_fh_raw is not None and interval["hours"] is not None
+        else None
+    )
+
+    if due_utc is not None:
+        remaining_td = due_utc - now
+        if interval["days"] and interval["days"] > 0:
+            pct_days = max(0.0, min(1.0,
+                remaining_td.total_seconds() / (interval["days"] * 86400.0)))
+            pct_remaining = pct_days if pct_remaining is None else min(pct_remaining, pct_days)
+
+    if due_fh is not None:
+        remaining_fh = due_fh - total_fh
+        if interval["hours"] and interval["hours"] > 0:
+            pct_fh = max(0.0, min(1.0, remaining_fh / interval["hours"]))
+            pct_remaining = pct_fh if pct_remaining is None else min(pct_remaining, pct_fh)
+
+    expired = False
+    critical = False
+    warning = False
+    if remaining_td is not None and remaining_td.total_seconds() <= 0:
+        expired = True
+    if remaining_fh is not None and remaining_fh <= 0:
+        expired = True
+
+    if not expired:
+        narrow = NARROW.get(check_type)
+        wide = WIDE.get(check_type)
+        if remaining_td is not None and isinstance(narrow, timedelta):
+            if remaining_td <= narrow:
+                critical = True
+            elif remaining_td <= wide:
+                warning = True
+        if remaining_fh is not None and isinstance(narrow, (int, float)):
+            if remaining_fh <= narrow:
+                critical = True
+            elif remaining_fh <= wide:
+                warning = True
+        if pct_remaining is not None and pct_remaining <= WARN_PCT:
+            warning = True
+
+    status = "expired" if expired else ("critical" if critical else
+                                         ("warning" if warning else "ok"))
+
+    return {
+        "check_type": check_type,
+        "status": status,
+        "expired": expired,
+        "critical": critical,
+        "warning": warning,
+        "pct_remaining": round(pct_remaining * 100, 1) if pct_remaining is not None else None,
+        "remaining_seconds": round(remaining_td.total_seconds(), 1)
+        if remaining_td is not None else None,
+        "remaining_fh": round(remaining_fh, 1) if remaining_fh is not None else None,
+        "fh_since": round(fh_since, 1),
+        "landings_since": landings_since,
+        "last_done_utc": c.get("last_done_utc"),
+        "due_utc": c.get("due_utc"),
+        "due_fh": due_fh,
+        "interval_hours": interval["hours"],
+        "interval_days": interval["days"],
+        "interval_months": interval["months"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Flight impact: would filing this flight breach any check?
+# ---------------------------------------------------------------------------
+
+
+def flight_would_expire_check(conn, aircraft_id: int, block_min: int,
+                              now: Any = None) -> dict[str, Any]:
+    """Assess whether a flight of ``block_min`` minutes would breach any check.
+
+    Returns ``{"blocked": bool, "warning": bool, "checks": [...]}``.
+    A flight is blocked if any check would expire (reach 0 or below) before
+    landing, or would drop into the narrow (block) threshold.
+    """
+    now = now or now_utc()
+    checks = all_checks(conn, aircraft_id)
+    blocked = False
+    warning = False
+    block_hours = block_min / 60.0
+    block_td = timedelta(minutes=block_min)
+
+    for c in checks:
+        remaining_fh = c.get("remaining_fh")
+        remaining_sec = c.get("remaining_seconds")
+        block_sec = block_min * 60.0
+
+        new_remaining_fh = (remaining_fh - block_hours) if remaining_fh is not None else None
+        new_remaining_sec = (remaining_sec - block_sec) if remaining_sec is not None else None
+
+        will_expire = False
+        will_critical = False
+        will_warning = c.get("warning", False)
+
+        if new_remaining_fh is not None and new_remaining_fh <= 0:
+            will_expire = True
+        if new_remaining_sec is not None and new_remaining_sec <= 0:
+            will_expire = True
+
+        if not will_expire:
+            narrow = NARROW.get(c["check_type"])
+            wide = WIDE.get(c["check_type"])
+            if new_remaining_sec is not None and isinstance(narrow, timedelta):
+                if new_remaining_sec <= narrow.total_seconds():
+                    will_critical = True
+                elif new_remaining_sec <= wide.total_seconds():
+                    will_warning = True
+            if new_remaining_fh is not None and isinstance(narrow, (int, float)):
+                if new_remaining_fh <= narrow:
+                    will_critical = True
+                elif new_remaining_fh <= wide:
+                    will_warning = True
+
+        if will_expire or will_critical:
+            blocked = True
+        if will_warning:
+            warning = True
+
+        c["post_flight"] = {
+            "expire": will_expire,
+            "critical": will_critical,
+            "warning": will_warning,
+            "remaining_fh_after": round(new_remaining_fh, 1)
+            if new_remaining_fh is not None else None,
+            "remaining_seconds_after": round(new_remaining_sec, 1)
+            if new_remaining_sec is not None else None,
+        }
+
+    return {"blocked": blocked, "warning": warning, "checks": checks}
+
+
+# ---------------------------------------------------------------------------
+# Completing a check
+# ---------------------------------------------------------------------------
+
+
+def complete_check(conn, aircraft_id: int, check_type: str,
+                   now: Any = None) -> dict[str, Any]:
+    """Record that ``check_type`` has been completed for ``aircraft_id``.
+
+    Resets the check's due point to now + interval, and resets the smaller
+    checks (per ``SMALLER_CHECKS``).
+    """
+    now = now or now_utc()
+    arow = row(conn, "SELECT type_icao, flight_hours, landings FROM aircraft WHERE id = ?",
+               (aircraft_id,))
+    if not arow:
+        raise ValueError(f"Unknown aircraft id {aircraft_id}")
+    type_icao = arow["type_icao"]
+    total_fh = float(arow["flight_hours"] or 0)
+    total_landings = int(arow["landings"] or 0)
+
+    interval = check_interval(check_type, type_icao)
+    due_utc = None
+    due_fh = None
+    if interval["days"] is not None:
+        due_utc = iso(now + timedelta(days=interval["days"]))
+    if interval["hours"] is not None:
+        due_fh = total_fh + interval["hours"]
+
+    conn.execute(
+        """INSERT INTO aircraft_check
+           (aircraft_id, check_type, interval_hours, interval_days,
+            last_done_utc, last_done_fh, last_done_landings,
+            due_utc, due_fh, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(aircraft_id, check_type) DO UPDATE SET
+            interval_hours = excluded.interval_hours,
+            interval_days = excluded.interval_days,
+            last_done_utc = excluded.last_done_utc,
+            last_done_fh = excluded.last_done_fh,
+            last_done_landings = excluded.last_done_landings,
+            due_utc = excluded.due_utc,
+            due_fh = excluded.due_fh,
+            updated_at = excluded.updated_at""",
+        (aircraft_id, check_type,
+         interval["hours"], interval["days"],
+         iso(now), total_fh, total_landings,
+         due_utc, due_fh, iso(now)),
+    )
+
+    # Reset smaller checks.
+    for smaller in SMALLER_CHECKS.get(check_type, ()):
+        _reset_check(conn, aircraft_id, smaller, total_fh, total_landings, now)
+
+    conn.commit()
+    return {"ok": True, "check_type": check_type, "completed_at": iso(now)}
+
+
+def _reset_check(conn, aircraft_id: int, check_type: str, total_fh: float,
+                 total_landings: int, now: Any) -> None:
+    """Reset a smaller check to its full interval from now."""
+    interval = check_interval(check_type, None)  # type_icao not needed for defaults
+    # Re-resolve with the aircraft's actual type.
+    arow = row(conn, "SELECT type_icao FROM aircraft WHERE id = ?", (aircraft_id,))
+    if arow:
+        interval = check_interval(check_type, arow["type_icao"])
+    due_utc = iso(now + timedelta(days=interval["days"])) if interval["days"] is not None else None
+    due_fh = (total_fh + interval["hours"]) if interval["hours"] is not None else None
+    conn.execute(
+        """INSERT INTO aircraft_check
+           (aircraft_id, check_type, interval_hours, interval_days,
+            last_done_utc, last_done_fh, last_done_landings,
+            due_utc, due_fh, updated_at)
+           VALUES (?, ?, ?, ?, NULL, 0, 0, ?, ?, ?)
+           ON CONFLICT(aircraft_id, check_type) DO UPDATE SET
+            interval_hours = excluded.interval_hours,
+            interval_days = excluded.interval_days,
+            last_done_utc = excluded.last_done_utc,
+            last_done_fh = excluded.last_done_fh,
+            last_done_landings = excluded.last_done_landings,
+            due_utc = excluded.due_utc,
+            due_fh = excluded.due_fh,
+            updated_at = excluded.updated_at""",
+        (aircraft_id, check_type,
+         interval["hours"], interval["days"],
+         due_utc, due_fh, iso(now)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Flight hours / landings accrual
+# ---------------------------------------------------------------------------
+
+
+def accrue_flight(conn, aircraft_id: int, block_min: int, landings: int = 1,
+                  now: Any = None) -> None:
+    """Add flight hours and landings to an aircraft after a completed flight."""
+    now = now or now_utc()
+    block_hours = block_min / 60.0
+    conn.execute(
+        """UPDATE aircraft
+           SET flight_hours = flight_hours + ?,
+               landings = landings + ?
+           WHERE id = ?""",
+        (block_hours, landings, aircraft_id),
+    )
+    conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Maintenance base lookup
+# ---------------------------------------------------------------------------
+
+
+def maintenance_base_icao(type_icao: str | None, airline_icao: str | None = None) -> str | None:
+    """Return the ICAO code of the C/D maintenance base for a type.
+
+    Weekly and A checks are done at the home bases (LSZH/LSGG) and are not
+    listed here.  Helvetic (OAW) aircraft go to Zurich.
+    """
+    t = (type_icao or "").upper()
+    if airline_icao and airline_icao.upper() == "OAW":
+        return HELVETIC_BASE_ICAO
+    return C_D_BASE_ICAO.get(t)

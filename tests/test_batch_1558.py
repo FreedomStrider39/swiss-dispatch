@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1630" in html
+    assert "/static/style.css?v=1631" in html
     assert "var(--red)" not in seg
 
 
@@ -1520,17 +1520,24 @@ def test_v0166_no_first_flight_turnaround_early_confirm_and_no_premature_late():
     assert 'turn.early_turnaround' in js and 'Fast departure <b>authorized</b>' in js
 
 
-def test_fleet_maintenance_tab_placeholder_inop():
+def test_fleet_maintenance_tab_planning_ui():
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
     assert 'data-fleet-view="maintenance"' in html
     assert 'id="fleet-maintenance-view"' in html
-    assert "This page is currently INOP!" in html
-    assert "Sorry for the inconvenience." in html
-    assert "['map', 'maintenance'].includes(state.fleetView) ? state.fleetView : 'list'" in js
+    # INOP placeholder replaced by the live maintenance planning UI.
+    assert 'id="maint-board"' in html
+    assert 'id="maint-refresh"' in html
+    assert 'data-maint-complete' in js
+    assert '/api/maintenance' in js
     assert "if (view === 'maintenance')" in js
     assert "$('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance')" in js
     assert "['map', 'maintenance'].includes(wanted) ? wanted : 'list'" in js
+    # Maintenance CSS styles present.
+    assert ".maint-aircraft" in css
+    assert ".maint-check" in css
+    assert ".chip.ok" in css and ".chip.expired" in css
 
 
 def test_fleet_strip_photo_fills_full_slot_height():

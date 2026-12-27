@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1630" />
+  <link rel="stylesheet" href="/static/style.css?v=1631" />
 </head>
 <body>
   <header class="topbar">
@@ -430,10 +430,16 @@
         </div>
 
         <div id="fleet-maintenance-view" class="fleet-maintenance-view hidden">
-          <div class="fleet-maintenance-inop" role="status">
-            <span class="inop-badge">INOP</span>
-            <h3>This page is currently INOP!</h3>
-            <p>Sorry for the inconvenience. Periodic aircraft maintenance planning is coming soon.</p>
+          <div class="fleet-maintenance-toolbar">
+            <span class="page-eyebrow">SWISS · Fleet · Maintenance</span>
+            <h2 id="maint-title">Aircraft Maintenance</h2>
+            <p id="maint-sub" class="page-sub">Periodic checks: weekly · A · C · D. Aircraft with expired or critical checks are blocked from flight filing.</p>
+            <div class="maint-actions">
+              <button type="button" id="maint-refresh" class="btn ghost"><svg class="icon" width="16" height="16"><path d="M20 12h-7v-7l7 7zm-8 7V9l-7 7h7v7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Refresh</button>
+            </div>
+          </div>
+          <div id="maint-board" class="fleet-maintenance-board">
+            <div class="empty">Loading maintenance status…</div>
           </div>
         </div>
 
@@ -790,10 +796,28 @@
     </div>
   </div>
 
+  <div id="whats-new-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="whats-new-title">
+    <div class="modal-card whats-new-card">
+      <div class="whats-new-banner">
+        <img src="/static/whats-new-banner.jpg" alt="SWISS aircraft livery" />
+        <span class="whats-new-version" id="whats-new-version"></span>
+      </div>
+      <div class="whats-new-body">
+        <span class="page-eyebrow">What's new</span>
+        <h2 id="whats-new-title">Thanks for updating!</h2>
+        <p id="whats-new-message" class="muted small"></p>
+        <div id="whats-new-list" class="whats-new-list"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn primary" id="whats-new-ok">Let's fly</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1630"></script>
+  <script src="/static/app.js?v=1631"></script>
 </body>
 </html>

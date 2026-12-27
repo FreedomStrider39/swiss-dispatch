@@ -55,7 +55,11 @@ _AIRPORT_EXTRA_COLUMNS = (
     ("scheduled_service", "INTEGER NOT NULL DEFAULT 0"),
 )
 
-_AIRCRAFT_EXTRA_COLUMNS = (("category", "TEXT NOT NULL DEFAULT 'medium'"),)
+_AIRCRAFT_EXTRA_COLUMNS = (
+    ("category", "TEXT NOT NULL DEFAULT 'medium'"),
+    ("flight_hours", "REAL NOT NULL DEFAULT 0"),
+    ("landings", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 _TRACK_EXTRA_COLUMNS = (
     ("speed_kt", "REAL"),

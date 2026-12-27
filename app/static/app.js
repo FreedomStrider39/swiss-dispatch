@@ -10957,6 +10957,7 @@ function renderFleet() {
   if (view === 'maintenance') {
     if (countEl) countEl.textContent = `${fleet.length} aircraft`;
     setFleetViewState();
+    renderMaintenance();
     return;
   }
 
@@ -11202,6 +11203,143 @@ function renderFleet() {
       </section>`);
   });
   board.innerHTML = html.join('');
+}
+
+/* ---------- Fleet maintenance tab: periodic checks per aircraft ---------- */
+
+let MAINTENANCE_CACHE = null;
+let MAINTENANCE_FETCHING = false;
+
+async function fetchMaintenance() {
+  if (MAINTENANCE_FETCHING) return MAINTENANCE_CACHE;
+  MAINTENANCE_FETCHING = true;
+  try {
+    MAINTENANCE_CACHE = await api('/api/maintenance');
+  } finally {
+    MAINTENANCE_FETCHING = false;
+  }
+  return MAINTENANCE_CACHE;
+}
+
+function checkStatusChip(status) {
+  const map = {
+    ok: { label: 'OK', class: 'chip ok' },
+    warning: { label: 'DUE SOON', class: 'chip warning' },
+    critical: { label: 'CRITICAL', class: 'chip critical' },
+    expired: { label: 'EXPIRED', class: 'chip expired' },
+  };
+  const m = map[status] || map.ok;
+  return `<span class="${m.class}">${m.label}</span>`;
+}
+
+function fmtRemaining(c) {
+  if (c.remaining_fh !== null && c.remaining_fh !== undefined) {
+    return `${Math.max(0, Number(c.remaining_fh)).toFixed(1)} FH`;
+  }
+  if (c.remaining_seconds !== null && c.remaining_seconds !== undefined) {
+    const diffH = Math.max(0, Number(c.remaining_seconds) / 3600);
+    if (diffH < 24) return `${diffH.toFixed(1)} h`;
+    const diffD = diffH / 24;
+    if (diffD < 30) return `${Math.floor(diffD)} d`;
+    return `${(diffD / 30).toFixed(1)} mo`;
+  }
+  return '—';
+}
+
+function maintCheckRow(c, acReg) {
+  const blocked = c.status === 'expired' || c.status === 'critical';
+  const canComplete = c.status !== 'ok';
+  const pct = c.pct_remaining != null ? ` · ${c.pct_remaining}% left` : '';
+  const remaining = fmtRemaining(c);
+  const last = c.last_done_utc ? `Last: ${shortDateTime(c.last_done_utc)}` : 'Never';
+  const due = (c.due_fh !== null && c.due_fh !== undefined)
+    ? `Due at ${Number(c.due_fh).toFixed(0)} FH`
+    : (c.due_utc ? `Due: ${shortDateTime(c.due_utc)}` : '—');
+  const fhSince = c.fh_since != null ? ` · ${c.fh_since} FH since` : '';
+  const ldgSince = c.landings_since != null ? ` · ${c.landings_since} LDG since` : '';
+  const disabled = blocked ? '' : canComplete ? '' : 'disabled';
+  const btnLabel = c.status === 'expired' ? 'Service now'
+    : c.status === 'critical' ? 'Service now'
+    : c.status === 'warning' ? 'Complete check'
+    : '—';
+  return `
+    <div class="maint-check" data-check="${c.check_type}" data-reg="${esc(acReg)}">
+      <div class="maint-check-label">
+        <span class="maint-check-type">${esc(c.check_type).toUpperCase()}</span>
+        ${checkStatusChip(c.status)}
+      </div>
+      <div class="maint-check-detail">
+        <span class="maint-check-remaining">${esc(remaining)}${esc(pct)}</span>
+        <span class="maint-check-meta">${esc(last)} · ${esc(due)}${esc(fhSince)}${esc(ldgSince)}</span>
+      </div>
+      <div class="maint-check-action">
+        ${canComplete
+          ? `<button type="button" class="btn tiny ${blocked ? 'primary' : 'ghost'}" data-maint-complete="${esc(acReg)}|${esc(c.check_type)}" title="${esc(btnLabel)} for ${esc(acReg)}">${esc(btnLabel)}</button>`
+          : `<span class="maint-check-noop">—</span>`}
+      </div>
+    </div>`;
+}
+
+function shortDateTime(isoStr) {
+  if (!isoStr) return '—';
+  try {
+    const d = new Date(String(isoStr).replace('Z', '+00:00'));
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch { return String(isoStr); }
+}
+
+async function renderMaintenance() {
+  const board = $('#maint-board');
+  if (!board) return;
+  const title = $('#maint-title');
+  const sub = $('#maint-sub');
+  try {
+    const data = await fetchMaintenance();
+    const aircraft = data.aircraft || [];
+    if (title) title.textContent = `Aircraft Maintenance (${aircraft.length})`;
+    const blockedCount = aircraft.filter((a) => a.blocked).length;
+    const warnCount = aircraft.filter((a) => !a.blocked && a.any_warning).length;
+    if (sub) {
+      let parts = [];
+      if (blockedCount) parts.push(`<strong>${blockedCount} blocked</strong>`);
+      if (warnCount) parts.push(`<strong>${warnCount} warning</strong>`);
+      sub.innerHTML = parts.length
+        ? `Periodic checks: weekly · A · C · D. ${parts.join(' · ')}.`
+        : 'Periodic checks: weekly · A · C · D. All aircraft current.';
+    }
+    if (!aircraft.length) {
+      board.innerHTML = '<div class="empty">No aircraft in the fleet.</div>';
+      return;
+    }
+    const html = aircraft.map((a) => {
+      const worst = (() => {
+        const order = { expired: 4, critical: 3, warning: 2, ok: 1 };
+        let w = 'ok';
+        for (const c of a.checks) {
+          if (order[c.status] > (order[w] || 0)) w = c.status;
+        }
+        return w;
+      })();
+      const worstClass = `maint-aircraft--${worst}`;
+      const base = a.maintenance_base ? `Base: ${esc(a.maintenance_base)}` : 'Base: —';
+      const checksHtml = a.checks.map((c) => maintCheckRow(c, a.reg)).join('');
+      return `
+        <article class="maint-aircraft ${worstClass}" data-maint-reg="${esc(a.reg)}">
+          <div class="maint-aircraft-head">
+            <div class="maint-aircraft-id">
+              <span class="maint-reg mono">${esc(a.reg)}</span>
+              <span class="maint-type">${esc(a.type_icao)}</span>
+            </div>
+            <div class="maint-aircraft-status">${checkStatusChip(worst)}</div>
+            <div class="maint-aircraft-base">${esc(base)}</div>
+          </div>
+          <div class="maint-checks">${checksHtml}</div>
+        </article>`;
+    }).join('');
+    board.innerHTML = html;
+  } catch (err) {
+    board.innerHTML = `<div class="empty error">Failed to load maintenance status: ${esc(String(err))}</div>`;
+  }
 }
 
 /* ---------- Fleet map tab: active aircraft positions ---------- */
@@ -12716,6 +12854,73 @@ async function signOutPilot() {
   toast('Signed out', 'ok');
 }
 
+/* ---------- What's New popup (shown once after each update) ---------- */
+
+const WHATS_NEW_SEEN_KEY = 'swissDispatch.whatsNewSeen';
+let WHATS_NEW_SHOWN = false;
+let WHATS_NEW_PAYLOAD = null;
+
+function whatsNewSeenVersion() {
+  try { return localStorage.getItem(WHATS_NEW_SEEN_KEY) || ''; } catch { return ''; }
+}
+
+function markWhatsNewSeen(version) {
+  try { localStorage.setItem(WHATS_NEW_SEEN_KEY, String(version || '')); } catch { /* ignore */ }
+}
+
+function hideWhatsNew() {
+  const modal = $('#whats-new-modal');
+  if (modal) modal.classList.add('hidden');
+  if (WHATS_NEW_PAYLOAD?.version) markWhatsNewSeen(WHATS_NEW_PAYLOAD.version);
+}
+
+function renderWhatsNew(payload) {
+  const entries = (payload?.entries || []).slice().reverse(); // newest first
+  if (!entries.length) return false;
+  const current = payload?.version || '';
+  const seen = whatsNewSeenVersion();
+  const titleEl = $('#whats-new-title');
+  const msgEl = $('#whats-new-message');
+  const listEl = $('#whats-new-list');
+  const verEl = $('#whats-new-version');
+  if (verEl) verEl.textContent = current ? `v${current}` : '';
+  if (titleEl) titleEl.textContent = 'Thanks for updating!';
+  if (msgEl) {
+    msgEl.textContent = entries.length === 1
+      ? (entries[0].message || 'A new version of SWISS Dispatch has been installed.')
+      : `Here's everything new since ${seen ? `v${seen}` : 'your last version'}.`;
+  }
+  const kindLabel = { new: 'New', improved: 'Improved', fixed: 'Fixed' };
+  const html = entries.map((entry) => {
+    const items = (entry.highlights || []).map((h) => {
+      const kind = String(h.kind || 'new').toLowerCase();
+      return `<li class="whats-new-item"><span class="whats-new-kind kind-${esc(kind)}">${esc(kindLabel[kind] || 'New')}</span><span class="whats-new-text">${esc(h.text)}</span></li>`;
+    }).join('');
+    const head = `<div class="whats-new-entry-head"><strong>${esc(entry.title || 'Release notes')}</strong><span class="mono">v${esc(entry.version || '')}</span></div>`;
+    return `<div class="whats-new-entry">${head}<ul class="whats-new-items">${items}</ul></div>`;
+  }).join('');
+  if (listEl) listEl.innerHTML = html;
+  const modal = $('#whats-new-modal');
+  if (modal) modal.classList.remove('hidden');
+  WHATS_NEW_SHOWN = true;
+  return true;
+}
+
+async function maybeShowWhatsNew() {
+  if (WHATS_NEW_SHOWN) return;
+  const seen = whatsNewSeenVersion();
+  let payload = null;
+  try {
+    payload = await api(`/api/whats-new${seen ? `?since=${encodeURIComponent(seen)}` : ''}`);
+  } catch { return; }
+  const current = String(payload?.version || state.meta?.version || '');
+  if (!current) return;
+  if (seen === current) return; // already shown for this version
+  WHATS_NEW_PAYLOAD = payload;
+  if (!(payload?.entries || []).length) { markWhatsNewSeen(current); return; }
+  renderWhatsNew(payload);
+}
+
 async function startAppData() {
   if (state.appStarted) return;
   state.appStarted = true;
@@ -12728,12 +12933,20 @@ async function startAppData() {
   }
   await Promise.all([refreshSettingsCache(), loadFlights({ force: true }), loadMetar()]);
   refreshUpdateStatus().catch(() => {});
+  maybeShowWhatsNew().catch(() => {});
 }
 
 /* ---------- wiring ---------- */
 
 function bindEvents() {
   bindHoldCancelButtons();
+  $('#whats-new-ok')?.addEventListener('click', hideWhatsNew);
+  $('#whats-new-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) hideWhatsNew();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#whats-new-modal')?.classList.contains('hidden')) hideWhatsNew();
+  });
   $$('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => setTab(btn.dataset.tab));
   });
@@ -12955,6 +13168,29 @@ function bindEvents() {
     if (!row) return;
     ev.preventDefault();
     openAirframeProfile(row.dataset.fleetReg);
+  });
+
+  /* ---------- Maintenance tab: complete-check actions ---------- */
+  $('#maint-board')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-maint-complete]');
+    if (!btn) return;
+    const [reg, checkType] = String(btn.dataset.maintComplete || '').split('|');
+    if (!reg || !checkType) return;
+    btn.disabled = true;
+    btn.textContent = 'Working…';
+    try {
+      await api(`/api/maintenance/${encodeURIComponent(reg)}/check/${encodeURIComponent(checkType)}`, { method: 'POST' });
+      MAINTENANCE_CACHE = null;
+      renderMaintenance();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Retry';
+      clientLog('ERROR', `Maintenance complete failed for ${reg}/${checkType}`, String(err));
+    }
+  });
+  $('#maint-refresh')?.addEventListener('click', () => {
+    MAINTENANCE_CACHE = null;
+    renderMaintenance();
   });
 
   $$('[data-fleet-view]').forEach((btn) => {

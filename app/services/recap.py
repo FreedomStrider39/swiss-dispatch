@@ -426,4 +426,16 @@ def complete_flight(
     if not had_in:
         aircraft = chain.aircraft_record(conn, base["aircraft_id"])
         chain.coordinate_chain(conn, aircraft, now)
+    # --- Accrue flight hours and landings for maintenance tracking ---
+    block_min = int(base.get("block_min") or 0)
+    if block_min <= 0 and base.get("actual_out_utc") and base.get("actual_in_utc"):
+        try:
+            block_min = int(round(
+                (parse_iso(base["actual_in_utc"]) - parse_iso(base["actual_out_utc"]))
+                .total_seconds() / 60.0))
+        except (TypeError, ValueError):
+            block_min = 0
+    if block_min > 0:
+        from . import maintenance as maintenance_service
+        maintenance_service.accrue_flight(conn, base["aircraft_id"], block_min, landings=1, now=now)
     return {"flight": flights_service.flight_payload(conn, flight_id, now)}

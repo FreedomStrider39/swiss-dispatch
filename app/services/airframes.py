@@ -940,6 +940,13 @@ async def register_aircraft(
         (airline["id"], reg, icao24, type_icao, type_name, livery, min_turn, category, notes),
     )
     fleet = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
+    # Initialise the four maintenance checks for the new airframe.
+    try:
+        from . import maintenance as maintenance_service
+        maintenance_service.init_checks_for_aircraft(conn, fleet["id"], type_icao, now)
+        conn.commit()
+    except Exception:  # noqa: BLE001 - never block registration on maintenance init
+        pass
     profile = profile_from_rows(fleet, local, now=now)
     profile["in_fleet"] = True
     return profile

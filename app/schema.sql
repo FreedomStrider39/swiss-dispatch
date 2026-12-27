@@ -49,17 +49,37 @@ CREATE TABLE IF NOT EXISTS runway (
 );
 
 CREATE TABLE IF NOT EXISTS aircraft (
-    id         INTEGER PRIMARY KEY,
-    airline_id INTEGER REFERENCES airline(id),
-    reg        TEXT NOT NULL UNIQUE,
-    icao24     TEXT,
-    type_icao  TEXT NOT NULL,
-    type_name  TEXT,
-    livery     TEXT,
-    min_turn   INTEGER,
-    category   TEXT NOT NULL DEFAULT 'medium',
-    active     INTEGER NOT NULL DEFAULT 1,
-    notes      TEXT
+    id           INTEGER PRIMARY KEY,
+    airline_id   INTEGER REFERENCES airline(id),
+    reg          TEXT NOT NULL UNIQUE,
+    icao24       TEXT,
+    type_icao    TEXT NOT NULL,
+    type_name    TEXT,
+    livery       TEXT,
+    min_turn     INTEGER,
+    category     TEXT NOT NULL DEFAULT 'medium',
+    active       INTEGER NOT NULL DEFAULT 1,
+    notes        TEXT,
+    -- Lifetime airframe tracking for periodic maintenance planning.
+    flight_hours REAL NOT NULL DEFAULT 0,
+    landings     INTEGER NOT NULL DEFAULT 0
+);
+
+-- Periodic maintenance checks per aircraft (weekly / A / C / D).
+-- One row per check type; due_utc/due_fh are the next due point.
+CREATE TABLE IF NOT EXISTS aircraft_check (
+    id                 INTEGER PRIMARY KEY,
+    aircraft_id        INTEGER NOT NULL REFERENCES aircraft(id) ON DELETE CASCADE,
+    check_type         TEXT NOT NULL,          -- weekly | a | c | d
+    interval_hours     REAL,                    -- flight-hours interval (A, C-by-hours)
+    interval_days      INTEGER,                 -- calendar-days interval (weekly, C-by-months, D)
+    last_done_utc      TEXT,                    -- when the check was last completed
+    last_done_fh       REAL NOT NULL DEFAULT 0, -- flight hours at last completion
+    last_done_landings INTEGER NOT NULL DEFAULT 0,
+    due_utc            TEXT,                    -- next due (calendar, NULL for pure-FH checks)
+    due_fh             REAL,                    -- next due (flight hours, NULL for pure-day checks)
+    updated_at         TEXT NOT NULL,
+    UNIQUE(aircraft_id, check_type)
 );
 
 -- Reference airframe database (bundled Swiss registry + SWISS fleet snapshot,
