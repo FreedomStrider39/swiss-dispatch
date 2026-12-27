@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.65": {
+        "title": "Bigger photos on the homepage",
+        "message": "The three homepage photos now span the full width as a large triptych.",
+        "highlights": [
+            {"kind": "improved", "text": "Homepage hero photos are now a full-width triptych (~365 px each) instead of small thumbnails."},
+        ],
+    },
     "0.16.64": {
         "title": "New GitHub Pages homepage",
         "message": "The website has been rebuilt as a compact, clean homepage with the three photos, SWISS fonts, airline logos and a clear two-client download.",
