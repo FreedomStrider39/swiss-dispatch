@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.54": {
+        "title": "Crew deadhead home",
+        "message": "When no aircraft is coming out of the hangar on a delivery day, the crew are now said to deadhead home.",
+        "highlights": [
+            {"kind": "improved", "text": "Swap plan wording: 'the crew deadhead home' instead of 'travel home as passengers'."},
+        ],
+    },
     "0.16.53": {
         "title": "Swap plan wording",
         "message": "Each group of back-to-back checks in the Swap plan is now called a maintenance period.",
@@ -47,7 +54,7 @@ RELEASES: dict[str, dict] = {
         "highlights": [
             {"kind": "improved", "text": "Drawer redesigned: Location & next flight section, then one clean card per check with time left, due date, check location and how to get there."},
             {"kind": "new", "text": "Served stations (Hong Kong, Malta, Zurich, Geneva) are normal flights and the aircraft stops for maintenance on arrival; unserved stations (Maastricht, Bratislava, Norwich) need an empty ferry flight — tagged FERRY on flight cards and rows."},
-            {"kind": "new", "text": "Swap plan in the Maintenance tab: C/D deliveries timed for the day another aircraft comes out — grouped per base, never late, up to 60 days early, crew return as passengers when no swap fits."},
+            {"kind": "new", "text": "Swap plan in the Maintenance tab: C/D deliveries timed for the day another aircraft comes out — grouped per base, never late, up to 60 days early, crew deadhead home when no swap fits."},
         ],
     },
     "0.16.48": {

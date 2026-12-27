@@ -11659,7 +11659,7 @@ function swapDays(n) {
 function swapCrewLine(row) {
   return row.brings_home
     ? `The crew fly ${row.reg} in and take ${row.brings_home} home.`
-    : 'No aircraft comes out of the hangar that day, so the crew travel home as passengers.';
+    : 'No aircraft comes out of the hangar that day, so the crew deadhead home.';
 }
 
 function maintSwapRowFor(reg) {

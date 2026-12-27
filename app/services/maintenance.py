@@ -670,8 +670,8 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
 
     * an aircraft is never sent late (go-in on or before its due date);
     * it may go up to ``EARLY_SWAP_MAX_DAYS`` early to make a swap;
-    * if the dates are too far apart, there is no swap and the crew travel
-      home as passengers.
+    * if the dates are too far apart, there is no swap and the crew deadhead
+      home.
 
     Output: groups per base, each with a list of chains (maintenance periods).  Each
     row has the due date, go-in/out dates, hangar duration, early days and
@@ -773,7 +773,7 @@ def plan_swaps(conn, now: datetime | None = None) -> dict:
                     "early_days": m["early_days"],
                     "overdue": bool(m["due_date"] < today),
                     # The aircraft coming OUT on this aircraft's go-in date: the crew
-                    # fly it home after delivering this one (None → passengers).
+                    # fly it home after delivering this one (None → crew deadhead).
                     "brings_home": prev_m["reg"] if prev_m else None,
                     # The aircraft delivered on this aircraft's out date: the crew
                     # bring this one home (None → nothing goes in that day).
