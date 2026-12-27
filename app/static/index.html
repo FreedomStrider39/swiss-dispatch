@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1639" />
+  <link rel="stylesheet" href="/static/style.css?v=1640" />
 </head>
 <body>
   <header class="topbar">
@@ -420,6 +420,7 @@
           <button type="button" class="fleet-view-tab active" data-fleet-view="list" role="tab" aria-selected="true">List</button>
           <button type="button" class="fleet-view-tab" data-fleet-view="map" role="tab" aria-selected="false">Map</button>
           <button type="button" class="fleet-view-tab" data-fleet-view="maintenance" role="tab" aria-selected="false">Maintenance</button>
+          <button type="button" class="fleet-view-tab" data-fleet-view="swap" role="tab" aria-selected="false">Swap plan</button>
         </div>
 
         <div id="fleet-map-view" class="fleet-map-view hidden">
@@ -442,17 +443,6 @@
             <div class="empty">Loading maintenance status…</div>
           </div>
 
-          <section id="maint-swap-panel" class="maint-swap-panel" aria-labelledby="maint-swap-title">
-            <header class="maint-swap-head">
-              <div>
-                <span class="page-eyebrow">SWISS · Maintenance planning</span>
-                <h3 id="maint-swap-title">Swap plan</h3>
-                <p id="maint-swap-sub" class="page-sub">C and D checks — each delivery is timed for the day another aircraft comes out. Never late; up to 60 days early to make a swap; otherwise the crew return as passengers. Grouped by maintenance base.</p>
-              </div>
-            </header>
-            <div id="maint-swap-board" class="maint-swap-board"><div class="empty">Loading swap plan…</div></div>
-          </section>
-
           <div id="maint-drawer-backdrop" class="maint-drawer-backdrop hidden"></div>
           <aside id="maint-drawer" class="maint-drawer" aria-hidden="true" aria-label="Maintenance details">
             <div class="maint-drawer-head">
@@ -465,6 +455,18 @@
             </div>
             <div id="maint-drawer-body" class="maint-drawer-body"></div>
           </aside>
+        </div>
+
+        <div id="fleet-swap-view" class="fleet-swap-view hidden">
+          <div class="fleet-maintenance-toolbar">
+            <span class="page-eyebrow">SWISS · Fleet · Swap plan</span>
+            <h2 id="maint-swap-title">Swap plan</h2>
+            <p id="maint-swap-sub" class="page-sub">C and D checks — each delivery is timed for the day another aircraft comes out of the hangar, so the crew fly one in and the finished one home. Never late; up to 60 days early to make a swap; otherwise the crew return as passengers. Grouped by maintenance base; idle aircraft are excluded.</p>
+            <div class="maint-actions">
+              <button type="button" id="maint-swap-refresh" class="btn ghost"><svg class="icon" width="16" height="16"><path d="M20 12h-7v-7l7 7zm-8 7V9l-7 7h7v7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Refresh</button>
+            </div>
+          </div>
+          <div id="maint-swap-board" class="maint-swap-board"><div class="empty">Loading swap plan…</div></div>
         </div>
 
         <div id="fleet-board" class="fleet-groups"><div class="empty">Loading…</div></div>
@@ -842,6 +844,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1639"></script>
+  <script src="/static/app.js?v=1640"></script>
 </body>
 </html>

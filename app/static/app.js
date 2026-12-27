@@ -10938,7 +10938,7 @@ function renderFleet() {
   const airlineFiltersEl = $('#fleet-airline-filters');
   const mapViewEl = $('#fleet-map-view');
   if (!board) return;
-  const view = ['map', 'maintenance'].includes(state.fleetView) ? state.fleetView : 'list';
+  const view = ['map', 'maintenance', 'swap'].includes(state.fleetView) ? state.fleetView : 'list';
   if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();
   $$('[data-fleet-view]').forEach((btn) => {
     const on = btn.dataset.fleetView === view;
@@ -10949,6 +10949,7 @@ function renderFleet() {
     board.classList.toggle('hidden', view !== 'list');
     mapViewEl?.classList.toggle('hidden', view !== 'map');
     $('#fleet-maintenance-view')?.classList.toggle('hidden', view !== 'maintenance');
+    $('#fleet-swap-view')?.classList.toggle('hidden', view !== 'swap');
   };
   const airlines = fleetAirlines();
   const fleet = allFleetAircraft();
@@ -10958,6 +10959,12 @@ function renderFleet() {
     if (countEl) countEl.textContent = `${fleet.length} aircraft`;
     setFleetViewState();
     renderMaintenance();
+    return;
+  }
+  if (view === 'swap') {
+    if (countEl) countEl.textContent = `${fleet.length} aircraft`;
+    setFleetViewState();
+    renderMaintSwapPlan();
     return;
   }
 
@@ -11502,6 +11509,10 @@ function renderMaintDrawer(item) {
       <h3 class="maint-drawer-section-title">Checks</h3>
       <div class="maint-drawer-checks">${checksHtml}</div>
     </section>
+    <section class="maint-drawer-section" id="maint-drawer-swap">
+      <h3 class="maint-drawer-section-title">Swap plan</h3>
+      ${maintSwapSectionInner(reg)}
+    </section>
     <div class="maint-drawer-actions">
       <button type="button" class="btn small ghost" data-fleet-profile="${esc(reg)}">Open profile</button>
       <button type="button" class="btn small ghost" data-fleet-schedule="${esc(reg)}">Schedule</button>
@@ -11518,6 +11529,7 @@ function openMaintDrawer(reg) {
   drawer.classList.add('open');
   drawer.setAttribute('aria-hidden', 'false');
   backdrop?.classList.remove('hidden');
+  refreshMaintDrawerSwap().catch(() => {});
 }
 
 function closeMaintDrawer() {
@@ -11544,6 +11556,7 @@ async function maintCompleteCheck(btn) {
       const updated = MAINT_ITEMS_BY_REG.get(reg);
       if (updated) renderMaintDrawer(updated);
       else closeMaintDrawer(); // check reset — aircraft no longer due
+      refreshMaintDrawerSwap().catch(() => {});
     }
   } catch (err) {
     btn.disabled = false;
@@ -11574,7 +11587,6 @@ async function renderMaintenance() {
   if (!board) return;
   const title = $('#maint-title');
   const sub = $('#maint-sub');
-  renderMaintSwapPlan().catch(() => {});
   try {
     const data = await fetchMaintenance();
     const all = data.aircraft || [];
@@ -11650,6 +11662,55 @@ function swapRowNote(row) {
   return parts.join(' ');
 }
 
+function maintSwapRowFor(reg) {
+  const plan = MAINT_SWAP_CACHE;
+  if (!plan || !plan.groups) return null;
+  for (const g of plan.groups) {
+    for (const ch of (g.chains || [])) {
+      for (const row of ch) {
+        if (row.reg === reg) return { row, group: g, chain: ch };
+      }
+    }
+  }
+  return null;
+}
+
+// Per-aircraft swap-plan block inside the slide-in maintenance drawer.
+function maintSwapSectionInner(reg) {
+  if (!MAINT_SWAP_CACHE) return '<p class="muted small">Loading swap plan…</p>';
+  const found = maintSwapRowFor(reg);
+  if (!found) {
+    return '<p class="muted small">Not in a C/D swap campaign — no C/D check with an estimable due date.</p>';
+  }
+  const { row, group, chain } = found;
+  const flags = [];
+  if (row.overdue) flags.push('<span class="chip expired">OVERDUE</span>');
+  else if (row.early_days > 0) flags.push(`<span class="swap-early">${row.early_days} d early</span>`);
+  const camp = (group.chains || []).indexOf(chain) + 1;
+  return `
+    <div class="mcheck mdrawer-swap">
+      <div class="mcheck-head">
+        <span class="mcheck-name">${esc(row.check_name)} · ${esc(group.base)}${group.base_name ? ` · ${esc(group.base_name)}` : ''}</span>
+        <span>${flags.join(' ')}</span>
+      </div>
+      <dl class="mcheck-facts">
+        <div><dt>Due</dt><dd>${esc(fmtSwapDate(row.due_date))} <span class="muted">· Campaign ${camp}</span></dd></div>
+        <div><dt>Goes in</dt><dd>${esc(fmtSwapDate(row.go_in_date))}</dd></div>
+        <div><dt>Comes out</dt><dd>${esc(fmtSwapDate(row.out_date))} <span class="muted">· ${row.duration_days} d in hangar</span></dd></div>
+        <div><dt>Crew</dt><dd>${esc(swapRowNote(row))}</dd></div>
+      </dl>
+    </div>`;
+}
+
+async function refreshMaintDrawerSwap() {
+  const reg = MAINT_DRAWER_REG;
+  if (!reg) return;
+  try { await fetchSwapPlan(); } catch { return; }
+  if (MAINT_DRAWER_REG !== reg) return;
+  const el = $('#maint-drawer-swap');
+  if (el) el.innerHTML = maintSwapSectionInner(reg);
+}
+
 async function renderMaintSwapPlan() {
   const board = $('#maint-swap-board');
   if (!board) return;
@@ -11657,44 +11718,53 @@ async function renderMaintSwapPlan() {
     const plan = await fetchSwapPlan();
     const groups = plan.groups || [];
     if (!groups.length) {
-      board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet.</div>';
+      board.innerHTML = '<div class="empty">No upcoming C/D checks can be planned yet (idle aircraft are excluded).</div>';
       return;
     }
     board.innerHTML = groups.map((g) => {
       const campaigns = (g.chains || []).map((chain, idx) => {
+        const regs = chain.map((r) => r.reg);
+        const summary = chain.length > 1
+          ? `${regs.join(' → ')} — each aircraft goes in on the day the previous one comes out.`
+          : `${regs[0]} goes in alone on its due date — crew return as passengers.`;
         const rows = chain.map((row) => {
-          const bits = [];
-          if (row.overdue) bits.push('<span class="chip expired">OVERDUE</span>');
-          else if (row.early_days > 0) bits.push(`<span class="swap-early">${row.early_days} d early</span>`);
+          let dueExtra = '';
+          if (row.overdue) dueExtra = ' <span class="chip expired">OVERDUE</span>';
+          else if (row.early_days > 0) dueExtra = ` <span class="swap-early">${row.early_days} d early</span>`;
+          const crew = row.brings_home
+            ? `<strong>Fly ${esc(row.brings_home)} home</strong>`
+            : 'Return as passengers';
           return `
-            <div class="swap-row">
-              <div class="swap-row-main">
-                <span class="swap-reg mono">${esc(row.reg)}</span>
-                <span class="swap-type mono">${esc(row.type_icao || '')}</span>
-                <span class="swap-check">${esc(row.check_name || '')}</span>
-                <span class="swap-due">Due ${esc(fmtSwapDate(row.due_date))}</span>
-                ${bits.join(' ')}
-              </div>
-              <div class="swap-row-dates">
-                <span class="swap-date"><i>Goes in</i> ${esc(fmtSwapDate(row.go_in_date))}</span>
-                <span class="swap-arrow" aria-hidden="true">→</span>
-                <span class="swap-date"><i>Comes out</i> ${esc(fmtSwapDate(row.out_date))}</span>
-                <span class="swap-hangar">${esc(String(row.duration_days))} d in hangar</span>
-              </div>
-              <div class="swap-row-note">${esc(swapRowNote(row))}</div>
+            <div class="swap-tr" role="row">
+              <span class="swap-td swap-td-reg"><b class="mono">${esc(row.reg)}</b><small class="mono">${esc(row.type_icao || '')}</small></span>
+              <span class="swap-td">${esc(row.check_name || '')}</span>
+              <span class="swap-td">${esc(fmtSwapDate(row.due_date))}${dueExtra}</span>
+              <span class="swap-td">${esc(fmtSwapDate(row.go_in_date))}</span>
+              <span class="swap-td">${esc(fmtSwapDate(row.out_date))}<small>${esc(String(row.duration_days))} d in hangar</small></span>
+              <span class="swap-td swap-td-crew">${crew}</span>
             </div>`;
         }).join('');
-        const meta = chain.length > 1
-          ? `${chain.length} aircraft · back-to-back swaps`
-          : '1 aircraft · no swap';
-        return `<div class="swap-campaign">
+        return `
+          <div class="swap-campaign">
             <div class="swap-campaign-head">
-              <span class="swap-campaign-title">Campaign ${idx + 1}</span>
-              <span class="swap-campaign-meta">${esc(meta)}</span>
-            </div>${rows}
+              <span class="swap-campaign-title">Campaign ${idx + 1} · ${chain.length} aircraft</span>
+              <span class="swap-campaign-meta">${esc(summary)}</span>
+            </div>
+            <div class="swap-table" role="table" aria-label="Swap campaign ${idx + 1}">
+              <div class="swap-tr swap-tr--head" role="row">
+                <span class="swap-td">Aircraft</span>
+                <span class="swap-td">Check</span>
+                <span class="swap-td">Due</span>
+                <span class="swap-td">Goes in</span>
+                <span class="swap-td">Comes out</span>
+                <span class="swap-td">Crew</span>
+              </div>
+              ${rows}
+            </div>
           </div>`;
       }).join('');
-      return `<section class="swap-group">
+      return `
+        <section class="swap-group">
           <header class="swap-group-head">
             <h4>${esc(g.base)} · ${esc(g.base_name || '')}</h4>
             <span>${esc(String(g.aircraft_count || 0))} aircraft</span>
@@ -13588,11 +13658,15 @@ function bindEvents() {
     MAINT_SWAP_CACHE = null;
     renderMaintenance();
   });
+  $('#maint-swap-refresh')?.addEventListener('click', () => {
+    MAINT_SWAP_CACHE = null;
+    renderMaintSwapPlan();
+  });
 
   $$('[data-fleet-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const wanted = btn.dataset.fleetView;
-      state.fleetView = ['map', 'maintenance'].includes(wanted) ? wanted : 'list';
+      state.fleetView = ['map', 'maintenance', 'swap'].includes(wanted) ? wanted : 'list';
       renderFleet();
     });
   });

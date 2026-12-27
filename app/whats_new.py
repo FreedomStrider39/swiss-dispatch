@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.51": {
+        "title": "Swap plan: clearer, with its own tab",
+        "message": "The swap plan now has its own tab with a clear per-campaign table, and each aircraft's slide-in maintenance drawer shows its own swap-plan block.",
+        "highlights": [
+            {"kind": "new", "text": "Fleet → Swap plan tab: campaigns per maintenance base shown as a table — aircraft, check, due, goes in, comes out, crew."},
+            {"kind": "new", "text": "Every maintenance drawer now has a Swap plan section for that aircraft: due, goes in, comes out, hangar days and who the crew fly home."},
+            {"kind": "improved", "text": "The Maintenance tab is back to only the due aircraft list; swap planning lives in its own tab."},
+        ],
+    },
     "0.16.50": {
         "title": "Hangar / stand for maintenance aircraft",
         "message": "The maintenance drawer now has an entry for the hangar number or parking stand where the aircraft remains during maintenance.",
