@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1660" in html
+    assert "/static/style.css?v=1661" in html
     assert "var(--red)" not in seg
 
 
@@ -1658,6 +1658,9 @@ def test_github_pages_homepage_compact_and_clean():
     # Download Windows client + phone client, with the companion requirement.
     assert "releases/latest/download/SWISS-Dispatch.exe" in html
     assert "releases/latest/download/LX-Dispatch-android.apk" in html
+    assert "Download for Android" in html
+    assert ">Download LX-Dispatch-android.apk<" not in html
+    assert "Android APK" not in html
     assert "can't work unless the Windows app is running" in html
     assert "accounts are connected" in html
     # Features described once (8 cards); no long old install/steps sections.

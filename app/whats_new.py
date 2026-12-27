@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.72": {
+        "title": "Simpler Android download label",
+        "message": "The homepage buttons now just say 'Download for Android' instead of showing the APK file name.",
+        "highlights": [
+            {"kind": "improved", "text": "Homepage download buttons and phone card no longer mention the APK file name; the link still downloads the Android client."},
+        ],
+    },
     "0.16.71": {
         "title": "Homepage on phones",
         "message": "The homepage now adapts cleanly to phone screens: compact single-line header, taller hero photo, stacked full-width download buttons and airline logos in one row.",
