@@ -3956,3 +3956,16 @@ def test_simulated_flight_desktop_phone_snapshot_compare():
         assert desktop["gates"]["departure"] == phone["gates"]["departure"] == "A48"
         assert desktop["gates"]["arrival"] == phone["gates"]["arrival"] == "B12"
         assert phone["track"]["in_utc"] == desktop["track"]["in_utc"] == "2027-06-15T05:32:00Z"
+
+
+def test_profile_id_signature_saved_cleared_and_validated():
+    sig = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lQn4WQAAAABJRU5ErkJggg=="
+    with TestClient(app) as client:
+        r = client.patch("/api/auth/profile", json={"signature": sig})
+        assert r.status_code == 200, r.text
+        assert r.json()["profile"]["signature"] == sig
+        assert client.get("/api/meta").json()["profile"]["signature"] == sig
+        assert client.patch("/api/auth/profile", json={"signature": "javascript:alert(1)"}).status_code == 400
+        cleared = client.patch("/api/auth/profile", json={"signature": ""})
+        assert cleared.status_code == 200
+        assert cleared.json()["profile"]["signature"] == ""

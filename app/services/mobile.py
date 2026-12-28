@@ -1275,6 +1275,7 @@ def _profile_info(conn) -> dict:
         "date_of_birth": _setting(conn, "profile_dob"),
         "home_bases": list(config.HOME_AIRPORTS),
         "photo": _setting(conn, "profile_photo"),
+        "signature": _setting(conn, "profile_signature"),
     }
 
 
@@ -1705,7 +1706,8 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         except Exception:  # noqa: BLE001
             test_push = None
     profile = _profile_info(conn)
-    profile_public = {k: v for k, v in profile.items() if k != "photo"}
+    # Large binary profile assets (photo + ID signature) ride in their own profile row.
+    profile_public = {k: v for k, v in profile.items() if k not in ("photo", "signature")}
     profile_hash = hashlib.sha1(
         json.dumps(profile, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()
@@ -1721,6 +1723,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
         "test_push": test_push,
+        "sim_paused": _setting(conn, "sim_paused").strip() == "1",
         "follow_flight_id": followed_flight_id(conn),
         "flights": flight_snaps,
         "tracker": (
@@ -1848,11 +1851,34 @@ async def _publish_profile(
     # from a legacy pairing token to the pilot account, the existing row is re-keyed
     # so phones reading mobile_profile_<account> find the photo immediately.
     marker = f"{kind}|{profile_hash}"
+    now_mono = time.monotonic()
     with session() as conn:
         old_hash = _setting(conn, PROFILE_HASH_KEY)
         raw_id = _setting(conn, PROFILE_ROW_KEY)
-        if old_hash == marker and raw_id:
+    if old_hash == marker and raw_id:
+        # The local marker can outlive the relay row (row purged / removed remotely). Do a
+        # light existence check every 60 s and recreate the row when it is missing, so the
+        # phone gets the photo + signature again instead of silently showing initials.
+        checked = float(_runtime.get("profile_checked_at") or 0.0)
+        if now_mono - checked < 60.0:
             return
+        try:
+            probe = await client.get(
+                _rest(f"flight_events?id=eq.{raw_id}&select=id,kind&limit=1"),
+                headers=_headers(),
+            )
+            probe.raise_for_status()
+            rows_probe = probe.json() if isinstance(probe.json(), list) else []
+            exists = any(str(r.get("kind") or "") == kind for r in rows_probe if isinstance(r, dict))
+        except Exception:  # noqa: BLE001 - network hiccup: retry next cycle, never duplicate rows
+            return
+        if exists:
+            _runtime["profile_checked_at"] = now_mono
+            return
+        with session() as conn:
+            set_setting(conn, PROFILE_ROW_KEY, "")
+            set_setting(conn, PROFILE_HASH_KEY, "")
+        raw_id = ""
     detail = json.dumps(profile, separators=(",", ":"), ensure_ascii=False)
     row_id = int(raw_id) if raw_id.isdigit() else None
     headers = {**_headers(), "Prefer": "return=representation"}
@@ -1867,6 +1893,7 @@ async def _publish_profile(
         if res.json():
             with session() as conn:
                 set_setting(conn, PROFILE_HASH_KEY, marker)
+            _runtime["profile_checked_at"] = time.monotonic()
             return
         # Row was deleted remotely: fall through and create a fresh one.
     res = await client.post(
@@ -1880,6 +1907,7 @@ async def _publish_profile(
         with session() as conn:
             set_setting(conn, PROFILE_ROW_KEY, str(created[0]["id"]))
             set_setting(conn, PROFILE_HASH_KEY, marker)
+        _runtime["profile_checked_at"] = time.monotonic()
 
 
 async def _fetch_subscriptions(client: httpx.AsyncClient, token: str) -> list[dict]:
@@ -3454,6 +3482,13 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         ok, message = False, "Unknown command"
         if action in ("pause", "resume"):
             ok, message = await asyncio.to_thread(set_sim_pause, action == "pause")
+            if ok:
+                # Remember the sim pause state so the phone does not show the "start
+                # ElevateX / not connected" alert while MSFS is deliberately paused (ElevateX
+                # stops publishing a frozen aircraft) and the pause button stays in sync.
+                with session() as pause_conn:
+                    set_setting(pause_conn, "sim_paused", "1" if action == "pause" else "0")
+                    pause_conn.commit()
         elif action in ("follow", "unfollow"):
             with session() as cmd_conn:
                 if action == "unfollow":

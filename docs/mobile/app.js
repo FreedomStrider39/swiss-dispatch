@@ -937,6 +937,10 @@
         return null;
       }
       state.snap = snap;
+      if (typeof snap.sim_paused === 'boolean') {
+        state.simPaused = snap.sim_paused;
+        try { localStorage.setItem('lx_mobile_sim_paused_v1', state.simPaused ? '1' : '0'); } catch { /* ignore */ }
+      }
       maybeFireTestPush(snap);
       registerClientPresence().catch(() => {});
       syncDesktopFollow(snap);
@@ -1131,6 +1135,7 @@
       simbrief_user: d.simbrief_user || p.simbrief_user || '',
       date_of_birth: d.date_of_birth || p.date_of_birth || '',
       photo: d.photo || p.photo || '',
+      signature: d.signature || p.signature || '',
       hash: (state.snap && state.snap.profile_hash) || '',
     };
   }
@@ -1206,6 +1211,7 @@
     const d = state.profileDetail || {};
     const snapProf = (state.snap && state.snap.profile) || {};
     const photo = safePhoto(prof.photo);
+    const signature = safePhoto(prof.signature);
     const name = prof.full_name || prof.name || 'Pilot';
     const email = prof.email || '';
     const simbrief = prof.simbrief_user || '';
@@ -1269,8 +1275,8 @@
             <div class="idb-body">
               <div class="idb-sign-row">
                 <div class="idb-sign">
-                  <span class="idb-sign-name">${esc(name)}</span>
-                  <span class="idb-sign-label">Pilot signature</span>
+                  ${signature ? `<img class="idb-sign-img" src="${signature}" alt="Pilot signature" />` : `<span class="idb-sign-name mono">${esc(simbrief || 'N/A')}</span>`}
+                  <span class="idb-sign-label">Pilot ID / signature</span>
                 </div>
                 <div class="idb-holo"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.9"/></svg></div>
               </div>
@@ -1384,6 +1390,9 @@
   function liveTrackerMissing() {
     const tr = (state.snap && state.snap.tracker) || null;
     if (!tr || tr.detected !== false) return null;
+    // MSFS paused: ElevateX stops publishing a frozen aircraft, so an empty feed is
+    // expected - never show the "start ElevateX" alarm while the sim is paused.
+    if (state.simPaused || (state.snap && state.snap.sim_paused)) return null;
     const live = ownFlights().filter((f) => {
       if (f.status !== 'live') return false;
       const tr = f.track || {};
@@ -2463,8 +2472,23 @@
     const gates = f.gates || {};
     const depGate = gates.departure || 'N/A';
     const arrGate = gates.arrival || 'N/A';
-    const depLocal = fmtLocal(f.etd_utc, orig.tz);
-    const arrLocal = fmtLocal(f.eta_utc, dest.tz);
+    const schedDepIso = f.filed_etd_utc || f.etd_utc || '';
+    const schedArrIso = mapScheduledArrivalIso(f);
+    const detailTrack = f.track || {};
+    const actualDepIso = detailTrack.out_utc || detailTrack.off_utc || '';
+    const arrActualIso = detailTrack.in_utc || detailTrack.on_utc || '';
+    const fcEtaMs = fcNum(fc.etaMs);
+    const estArrIso = arrActualIso || (Number.isFinite(fcEtaMs) ? new Date(fcEtaMs).toISOString() : (f.eta_utc || ''));
+    const depTargetIso = actualDepIso || f.etd_utc || schedDepIso;
+    const arrTargetIso = estArrIso || f.eta_utc || schedArrIso;
+    const depChanged = Boolean(depTargetIso) && timesDiffer(schedDepIso, depTargetIso);
+    const arrChanged = Boolean(arrTargetIso) && timesDiffer(schedArrIso, arrTargetIso);
+    const depPrimaryIso = depChanged ? depTargetIso : schedDepIso;
+    const arrPrimaryIso = arrChanged ? arrTargetIso : schedArrIso;
+    const depLocal = fmtLocal(depPrimaryIso, orig.tz);
+    const arrLocal = fmtLocal(arrPrimaryIso, dest.tz);
+    const depSchedLocal = fmtLocal(schedDepIso, orig.tz);
+    const arrSchedLocal = fmtLocal(schedArrIso, dest.tz);
     const blockTxt = f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A';
     const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' · ') || 'N/A';
     const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
@@ -2503,8 +2527,8 @@
       <div class="card">
         <div class="card-head"><h3>Flight information</h3><span class="chip ${esc(f.status)}">${esc(statusLabel(f.status))}</span></div>
         <div class="grid-2">
-          <div class="stat"><span>DEPARTURE</span><b style="color:${tColor}">${esc(fmtZ(f.etd_utc))}</b><small>${esc(depLocal)} · ${esc(iata(orig))}</small></div>
-          <div class="stat"><span>ARRIVAL</span><b style="color:${tColor}">${esc(fmtZ(f.eta_utc))}</b><small>${esc(arrLocal)} · ${esc(iata(dest))}</small></div>
+          <div class="stat"><span>DEPARTURE</span><b style="color:${tColor}">${esc(fmtZ(depPrimaryIso))}</b>${depChanged ? `<small class="time-old-line"><s>${esc(depSchedLocal)} LT · ${esc(iata(orig))}</s></small><small>${esc(depLocal)} LT · ${esc(iata(orig))}</small>` : `<small>${esc(depLocal)} LT · ${esc(iata(orig))}</small>`}</div>
+          <div class="stat"><span>ARRIVAL</span><b style="color:${tColor}">${esc(fmtZ(arrPrimaryIso))}</b>${arrChanged ? `<small class="time-old-line"><s>${esc(arrSchedLocal)} LT · ${esc(iata(dest))}</s></small><small>${esc(arrLocal)} LT · ${esc(iata(dest))}</small>` : `<small>${esc(arrLocal)} LT · ${esc(iata(dest))}</small>`}</div>
           <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc(ac.operator || ac.manufacturer || 'SWISS fleet')}</small></div>
           <div class="stat"><span>TYPE</span><b class="txt">${esc(typeTxt)}</b></div>
           <div class="stat"><span>CALLSIGN</span><b>${esc(f.callsign || 'N/A')}</b></div>
@@ -3684,6 +3708,10 @@
     }
     return f.eta_utc || '';
   }
+  function timesDiffer(aIso, bIso) {
+    const a = Date.parse(aIso || ''), b = Date.parse(bIso || '');
+    return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
+  }
   function mapAgeLabel(built) {
     if (!built) return 'N/A';
     const m = String(built).match(/(\d{4})/);
@@ -3854,6 +3882,8 @@ function mapCardHtml(f) {
     const destCity = String(dest.city || dest.name || '').toUpperCase();
     const actualDep = mapHm(actualDepIso, orig.tz);
     const estArr = mapHm(estIso, dest.tz);
+    const depSchedOld = Boolean(actualDepIso) && timesDiffer(depIso, actualDepIso);
+    const arrSchedOld = Boolean(estIso) && timesDiffer(schedArrIso, estIso);
     const gates = f.gates || {};
     const depGate = String(gates.departure || '').trim();
     const arrGate = String(gates.arrival || '').trim();
@@ -3878,8 +3908,8 @@ function mapCardHtml(f) {
         </div>
       </div>
       <div class="fr-times">
-        <div><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT · ${esc(fmtZ(depIso))}</small></div>
-        <div class="right"><span>Scheduled</span><b style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT · ${esc(fmtZ(schedArrIso))}</small></div>
+        <div><span>Scheduled</span><b${depSchedOld ? ' class="old-time"' : ''} style="color:${timeColor}">${esc(mapHm(depIso, orig.tz))}</b><small>${esc(iata(orig))} LT · ${esc(fmtZ(depIso))}</small></div>
+        <div class="right"><span>Scheduled</span><b${arrSchedOld ? ' class="old-time"' : ''} style="color:${timeColor}">${esc(mapHm(schedArrIso, dest.tz))}</b><small>${esc(iata(dest))} LT · ${esc(fmtZ(schedArrIso))}</small></div>
         <div><span>Actual</span><b style="color:${timeColor}">${esc(actualDep)}</b><small>${esc(iata(orig))} LT</small></div>
         <div class="right"><span>Estimated</span><b style="color:${timeColor}">${esc(estArr)}</b><small>${esc(iata(dest))} LT</small></div>
       </div>

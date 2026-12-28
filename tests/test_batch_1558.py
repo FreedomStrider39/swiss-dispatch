@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1677" in html
+    assert "/static/style.css?v=1678" in html
     assert "var(--red)" not in seg
 
 
@@ -1885,3 +1885,46 @@ def test_qa_guards_for_maintenance_fetch_profile_checks_and_release_window():
     assert "const prev = legs[idx - 1];" in prev_fn
     assert "if (idx <= 0) return false;" in prev_fn
     assert "String(prev.dest?.icao || '').toUpperCase() !== orig" in prev_fn
+
+
+def test_mobile_pause_profile_and_time_strike_fixes():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    mob_css = Path("docs/mobile/style.css").read_text(encoding="utf-8")
+    mob_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    cloud_py = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    # PC scheduled times are struck through when an actual / estimated time differs.
+    assert "function timesDiffer(aIso, bIso)" in js
+    assert "const depSchedOld = Boolean(actualDepIso) && timesDiffer(depIso, actualDepIso);" in js
+    assert "const arrSchedOld = Boolean(arrTimeIso) && timesDiffer(schedArrIso, arrTimeIso);" in js
+    assert "b${depSchedOld ? ' class=\"time-old\"' : ''}" in js
+    assert ".fr-times b.time-old { text-decoration: line-through;" in css
+    # Mobile detail + map card: new actual/estimated time green, old scheduled struck in grey.
+    assert "const depTargetIso = actualDepIso || f.etd_utc || schedDepIso;" in mob_js
+    assert "class=\"time-old-line\"><s>" in mob_js
+    assert "b${depSchedOld ? ' class=\"old-time\"' : ''}" in mob_js
+    assert ".fr-times b.old-time { text-decoration: line-through;" in mob_css
+    # Sim paused: phone alert suppressed and pause flag relayed in the snapshot.
+    assert '"sim_paused": _setting(conn, "sim_paused").strip() == "1"' in mob_py
+    assert 'set_setting(pause_conn, "sim_paused", "1" if action == "pause" else "0")' in mob_py
+    assert "if (state.simPaused || (state.snap && state.snap.sim_paused)) return null;" in mob_js
+    assert "if (typeof snap.sim_paused === 'boolean') {" in mob_js
+    # Profile photo/signature row: verify the remote row exists and recreate when purged.
+    assert "flight_events?id=eq.{raw_id}&select=id,kind&limit=1" in mob_py
+    assert 'set_setting(conn, PROFILE_ROW_KEY, "")' in mob_py
+    assert "profile_checked_at" in mob_py
+    assert 'profile_public = {k: v for k, v in profile.items() if k not in ("photo", "signature")}' in mob_py
+    # ID card: drawn signature saved in the profile; fallback is the pilot ID (not the name).
+    assert 'id="profile-sign-canvas"' in js and "function profileSignPadInit()" in js
+    assert "if (profileSignatureDraft != null) payload.signature = profileSignatureDraft;" in js
+    assert 'class="idb-sign-img"' in js and "simbrief || 'N/A'" in js
+    assert "profile_signature" in cloud_py and "clean_profile_signature" in cloud_py
+    assert 'signature: p.signature || \'\'' in js and "signature: d.signature || p.signature || ''" in mob_js
+    assert 'class="idb-sign-img"' in mob_js
+    # Release OFP signature pad: no baseline line across the box.
+    assert "linear-gradient(transparent calc(100% - 32px)" not in css
+    # Top-bar weather bubble removed; home news slider taller.
+    weather = css.split(".weather-tab {", 1)[1].split("}", 1)[0]
+    assert "border: 0;" in weather and "background: transparent;" in weather and "box-shadow: none;" in weather
+    assert ".home-news-track { position: relative; width: 100%; height: 380px;" in css

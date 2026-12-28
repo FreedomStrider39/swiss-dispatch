@@ -9,6 +9,18 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.78": {
+        "title": "Mobile times, pause alert, profile photo + ID-card signature",
+        "message": "Fixes the mobile flight times (new times in green, old schedule struck out in grey), stops the false ElevateX alert while MSFS is paused, restores the phone profile photo and lets you sign your crew ID card. Also: PC scheduled times struck through, taller home news, cleaner weather header and signature box.",
+        "highlights": [
+            {"kind": "fixed", "text": "Mobile flight details: the green DEPARTURE / ARRIVAL times now show the actual departure and estimated (or actual) arrival; the old scheduled time stays underneath in grey and is struck through once the new time differs."},
+            {"kind": "fixed", "text": "Sim paused at TOD: MSFS pause state is remembered and sent to the phone, so the app no longer shows the 'make sure the flight is active in ElevateX / not connected' alert while the sim is deliberately paused."},
+            {"kind": "fixed", "text": "PC live/flight card: the scheduled departure and arrival times are now struck through once an actual or estimated time is shown."},
+            {"kind": "fixed", "text": "Phone profile image + ID signature restored: the relay profile row is now checked periodically and recreated if it was removed remotely (the local marker previously blocked it forever)."},
+            {"kind": "new", "text": "Crew ID card: the back no longer prints your name in the signature strip - it shows your Pilot ID until you sign. Draw your signature in Pilot profile (PC) and Save; it stays saved and appears on the phone ID card too."},
+            {"kind": "improved", "text": "PC home: the Latest news slider is taller so headlines and summaries have room; the bubble around the top-bar weather is removed; the thin line across the release signature pad is gone."},
+        ],
+    },
     "0.16.77": {
         "title": "Lower CPU while a flight is live",
         "message": "Light performance pass for the mobile companion worker: the live-flight loop runs every 3 s instead of every 2 s, and throttled ticks no longer serialise and hash the whole snapshot. Flight tracking and phone updates stay live.",

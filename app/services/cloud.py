@@ -109,7 +109,9 @@ def _display_from_user(user: dict, hint: str | None = None) -> str:
 PROFILE_FULL_NAME_KEY = "profile_full_name"
 PROFILE_DOB_KEY = "profile_dob"
 PROFILE_PHOTO_KEY = "profile_photo"
+PROFILE_SIGNATURE_KEY = "profile_signature"
 MAX_PHOTO_CHARS = 450_000
+MAX_SIGNATURE_CHARS = 200_000
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PHOTO_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$")
 
@@ -163,6 +165,18 @@ def clean_profile_photo(value: Any) -> str:
         raise CloudError("That photo is too large. Please choose a smaller image.", 400)
     if not _PHOTO_RE.match(text):
         raise CloudError("Photo must be a JPG, PNG or WebP image.", 400)
+    return text
+
+
+def clean_profile_signature(value: Any) -> str:
+    """ID-card signature: empty clears it, otherwise a small image data URL."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_SIGNATURE_CHARS:
+        raise CloudError("That signature image is too large. Please sign again.", 400)
+    if not _PHOTO_RE.match(text):
+        raise CloudError("Signature must be a PNG, JPG or WebP image.", 400)
     return text
 
 
@@ -628,12 +642,14 @@ def update_profile(
     date_of_birth: str | None = None,
     simbrief_user: str | None = None,
     photo: str | None = None,
+    signature: str | None = None,
 ) -> dict:
     """Update the pilot's profile: local settings + Supabase account metadata.
 
     Works in cloud mode (signed-in pilot) and local mode (single-pilot app);
     only the fields passed in are changed. ``photo`` is a resized image data URL
-    and stays on this device.
+    and stays on this device. ``signature`` is the drawn signature for the back
+    of the crew ID card (kept locally and relayed to the phone profile row).
     """
     new_display = ""
     if display_name is not None:
@@ -645,6 +661,7 @@ def update_profile(
     dob = clean_date_of_birth(date_of_birth) if date_of_birth is not None else None
     sim = clean_simbrief_user(simbrief_user) if simbrief_user is not None else None
     photo_clean = clean_profile_photo(photo) if photo is not None else None
+    signature_clean = clean_profile_signature(signature) if signature is not None else None
 
     user = current_user(conn)
     if user:
@@ -704,6 +721,11 @@ def update_profile(
             set_setting(conn, PROFILE_PHOTO_KEY, photo_clean)
         else:
             _del(conn, PROFILE_PHOTO_KEY)
+    if signature_clean is not None:
+        if signature_clean:
+            set_setting(conn, PROFILE_SIGNATURE_KEY, signature_clean)
+        else:
+            _del(conn, PROFILE_SIGNATURE_KEY)
     return current_user(conn) or {}
 
 

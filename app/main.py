@@ -252,6 +252,7 @@ class AuthProfilePatch(BaseModel):
     date_of_birth: str | None = None
     simbrief_user: str | None = None
     photo: str | None = None
+    signature: str | None = None
 
 
 class ReleaseIn(BaseModel):
@@ -395,6 +396,7 @@ def _profile_payload(conn) -> dict:
         "date_of_birth": _setting_text(conn, "profile_dob").strip(),
         "simbrief_user": (runtime_settings.simbrief_user(conn) or "").strip(),
         "photo": _setting_text(conn, "profile_photo").strip(),
+        "signature": _setting_text(conn, "profile_signature").strip(),
         "home_bases": list(config.HOME_AIRPORTS),
     }
 
@@ -452,6 +454,7 @@ def auth_profile(payload: AuthProfilePatch) -> dict:
                 date_of_birth=payload.date_of_birth,
                 simbrief_user=payload.simbrief_user,
                 photo=payload.photo,
+                signature=payload.signature,
             )
             profile = _profile_payload(conn)
         except cloud_service.CloudError as exc:

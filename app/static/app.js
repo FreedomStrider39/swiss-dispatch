@@ -10550,6 +10550,8 @@ function renderWatchFlightCard(f) {
   const arrTimeIso = hasActualArrival ? inBlockIso : estIso;
   const arrTime = frTime(arrTimeIso, dTz);
   const arrLabel = hasActualArrival ? 'Actual' : 'Estimated';
+  const depSchedOld = Boolean(actualDepIso) && timesDiffer(depIso, actualDepIso);
+  const arrSchedOld = Boolean(arrTimeIso) && timesDiffer(schedArrIso, arrTimeIso);
   const gates = f.gates || {};
   const depGate = String(gates.departure || '').trim();
   const arrGate = String(gates.arrival || '').trim();
@@ -10608,8 +10610,8 @@ function renderWatchFlightCard(f) {
         </div>
       </div>
       <div class="fr-times">
-        <div><span>Scheduled</span><b>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
-        <div class="right"><span>Scheduled</span><b>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
+        <div><span>Scheduled</span><b${depSchedOld ? ' class="time-old"' : ''}>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
+        <div class="right"><span>Scheduled</span><b${arrSchedOld ? ' class="time-old"' : ''}>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
         <div><span>Actual</span><b>${esc(actualDep)}</b><small>${esc(frZone(origC))}</small></div>
         <div class="right"><span>${esc(arrLabel)}</span><b>${esc(arrTime)}</b><small>${esc(frZone(destC))}</small></div>
       </div>
@@ -13091,6 +13093,8 @@ function setAuthStatus(text, isError = false, isOk = false) {
 /* ---------- pilot profile modal: SWISS identity card (photo, full name, age, SimBrief ID) ---------- */
 
 let profilePhotoDraft = null; // null = unchanged, string = new data URL, '' = photo removed
+let profileSignatureDraft = null; // null = unchanged, string = new data URL, '' = signature cleared
+let profileSignPad = null;
 let profileCardFlipped = false; // identity card front/back state
 
 function initialsFromName(name) {
@@ -13139,6 +13143,7 @@ function currentProfile() {
     date_of_birth: p.date_of_birth || user?.date_of_birth || '',
     simbrief_user: p.simbrief_user || user?.simbrief_user || '',
     photo: p.photo || '',
+    signature: p.signature || '',
     home_bases: p.home_bases || meta.home_bases || ['LSZH', 'LSGG'],
   };
 }
@@ -13168,9 +13173,15 @@ function mrzPad(text, length = 44) {
   return (clean + '<'.repeat(length)).slice(0, length);
 }
 
+function safeProfileAsset(value) {
+  const s = String(value || '').trim();
+  return /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(s) ? s : '';
+}
+
 function profileCardHtml() {
   const p = currentProfile();
   const photo = profilePhotoDraft != null ? profilePhotoDraft : p.photo;
+  const signature = safeProfileAsset(profileSignatureDraft != null ? profileSignatureDraft : p.signature);
   const name = p.full_name || p.display_name || 'Pilot';
   const age = profileAge(p.date_of_birth);
   const dobLabel = profileDobLabel(p.date_of_birth);
@@ -13228,8 +13239,8 @@ function profileCardHtml() {
           <div class="idb-body">
             <div class="idb-sign-row">
               <div class="idb-sign">
-                <span class="idb-sign-name">${esc(name)}</span>
-                <span class="idb-sign-label">Pilot signature</span>
+                ${signature ? `<img class="idb-sign-img" src="${esc(signature)}" alt="Pilot signature" />` : `<span class="idb-sign-name mono">${esc(simbrief || 'N/A')}</span>`}
+                <span class="idb-sign-label">Pilot ID / signature</span>
               </div>
               <div class="idb-holo"><svg viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="#fff" fill-opacity="0.9"/></svg></div>
             </div>
@@ -13286,6 +13297,20 @@ function renderProfileModal() {
           <button type="button" class="btn small ghost" id="profile-photo-remove"${photo ? '' : ' disabled'}>Remove photo</button>
           <span class="muted small">JPG, PNG or WebP — resized automatically and kept on this device.</span>
         </div>
+        <div class="profile-sign-wrap">
+          <div class="profile-sign-head">
+            <strong>ID card signature</strong>
+            <span class="muted small">Sign for the back of your pilot ID card - draw with mouse, pen or finger, then Save profile.</span>
+          </div>
+          <div class="profile-sign-pad">
+            <canvas id="profile-sign-canvas" width="640" height="150"></canvas>
+            <span class="profile-sign-ph" id="profile-sign-ph">Sign here</span>
+          </div>
+          <div class="profile-sign-tools">
+            <button type="button" class="btn tiny ghost" id="profile-sign-clear">Clear signature</button>
+            <span class="muted small" id="profile-sign-status"></span>
+          </div>
+        </div>
         <div class="profile-grid">
           <label>Full name
             <input name="full_name" type="text" maxlength="80" autocomplete="name" spellcheck="false" placeholder="e.g. Alex Muster" value="${esc(p.full_name || '')}" required />
@@ -13311,15 +13336,96 @@ function renderProfileModal() {
         </footer>
       </form>
     </div>`;
+  profileSignPadInit();
+}
+
+/* Drawn pilot signature for the crew ID card (separate from the flight-release pad). */
+function profileSignDrawImage(dataUrl) {
+  const pad = profileSignPad;
+  if (!pad || !dataUrl) return;
+  const img = new Image();
+  img.onload = () => {
+    if (profileSignPad !== pad) return;
+    const c = pad.canvas, ctx = pad.ctx;
+    ctx.clearRect(0, 0, c.width, c.height);
+    const maxW = c.width * 0.9, maxH = c.height * 0.82;
+    const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+    const w = Math.max(1, img.width * scale), h = Math.max(1, img.height * scale);
+    ctx.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    pad.hasInk = true;
+    $('#profile-sign-ph')?.classList.add('hidden');
+  };
+  img.src = dataUrl;
+}
+
+function profileSignPadInit() {
+  const canvas = $('#profile-sign-canvas');
+  if (!canvas) { profileSignPad = null; return; }
+  const ctx = canvas.getContext('2d');
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#111111';
+  ctx.fillStyle = '#111111';
+  ctx.lineWidth = 2.6;
+  profileSignPad = { canvas, ctx, hasInk: false, drawing: false, lastX: 0, lastY: 0 };
+  const pos = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    return [
+      (ev.clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
+      (ev.clientY - rect.top) * (canvas.height / Math.max(1, rect.height)),
+    ];
+  };
+  const setDraft = (url) => {
+    profileSignatureDraft = url;
+    refreshProfileCard();
+    const st = $('#profile-sign-status');
+    if (st) st.textContent = 'Signature updated - click Save profile to keep it.';
+  };
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    ev.preventDefault();
+    profileSignPad.drawing = true;
+    [profileSignPad.lastX, profileSignPad.lastY] = pos(ev);
+    ctx.beginPath();
+    ctx.arc(profileSignPad.lastX, profileSignPad.lastY, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
+    try { canvas.setPointerCapture(ev.pointerId); } catch { /* not capturable */ }
+    profileSignPad.hasInk = true;
+    $('#profile-sign-ph')?.classList.add('hidden');
+  });
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!profileSignPad?.drawing) return;
+    ev.preventDefault();
+    const [x, y] = pos(ev);
+    ctx.beginPath();
+    ctx.moveTo(profileSignPad.lastX, profileSignPad.lastY);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    profileSignPad.lastX = x;
+    profileSignPad.lastY = y;
+  });
+  const endStroke = (ev) => {
+    if (!profileSignPad?.drawing) return;
+    profileSignPad.drawing = false;
+    try { canvas.releasePointerCapture(ev.pointerId); } catch { /* not captured */ }
+    if (profileSignPad.hasInk) setDraft(canvas.toDataURL('image/png'));
+  };
+  canvas.addEventListener('pointerup', endStroke);
+  canvas.addEventListener('pointercancel', endStroke);
+  const existing = safeProfileAsset(profileSignatureDraft != null ? profileSignatureDraft : (currentProfile().signature || ''));
+  if (existing) profileSignDrawImage(existing);
 }
 
 function closeProfile() {
   $('#profile-modal')?.classList.add('hidden');
   profilePhotoDraft = null;
+  profileSignatureDraft = null;
+  profileSignPad = null;
 }
 
 async function openProfile() {
   profilePhotoDraft = null;
+  profileSignatureDraft = null;
   profileCardFlipped = false;
   renderProfileModal();
   $('#profile-modal')?.classList.remove('hidden');
@@ -13390,6 +13496,7 @@ async function saveProfileForm(ev) {
   if (simbrief && !/^\d{1,15}$/.test(simbrief)) { fail('SimBrief Pilot ID must be numeric (e.g. 123456).', form.elements.simbrief_user); return; }
   const payload = { full_name: fullName, date_of_birth: dob, simbrief_user: simbrief };
   if (profilePhotoDraft != null) payload.photo = profilePhotoDraft;
+  if (profileSignatureDraft != null) payload.signature = profileSignatureDraft;
   const btn = $('#profile-save');
   if (btn) btn.disabled = true;
   if (status) {
@@ -13399,6 +13506,7 @@ async function saveProfileForm(ev) {
   try {
     const res = await api('/api/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) });
     profilePhotoDraft = null;
+    profileSignatureDraft = null;
     if (res.profile) state.meta = { ...(state.meta || {}), profile: res.profile };
     applyMetaToChrome();
     renderProfileModal();
@@ -14733,6 +14841,17 @@ function bindEvents() {
         st.classList.remove('error', 'ok');
         st.textContent = 'Photo removed — click Save profile to keep this change.';
       }
+    }
+    if (ev.target.closest('#profile-sign-clear')) {
+      if (profileSignPad) {
+        profileSignPad.ctx.clearRect(0, 0, profileSignPad.canvas.width, profileSignPad.canvas.height);
+        profileSignPad.hasInk = false;
+      }
+      profileSignatureDraft = '';
+      $('#profile-sign-ph')?.classList.remove('hidden');
+      refreshProfileCard();
+      const sigSt = $('#profile-sign-status');
+      if (sigSt) sigSt.textContent = 'Signature cleared - click Save profile to keep this change.';
     }
   });
   $('#profile-modal')?.addEventListener('submit', (ev) => {
@@ -16186,6 +16305,12 @@ function mapScheduledArrivalIso(f) {
   return f.eta_utc || '';
 }
 
+// True when an actual/estimated time exists and differs from the scheduled time by >= 1 min.
+function timesDiffer(aIso, bIso) {
+  const a = Date.parse(aIso || ''), b = Date.parse(bIso || '');
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) >= 60000;
+}
+
 function mapAgeLabel(built) {
   if (!built) return 'N/A';
   const m = String(built).match(/(\d{4})/);
@@ -16483,6 +16608,8 @@ function liveMapCardHtml(a, dropOpen = LIVE_MAP.dropOpen) {
   const arrTimeIso = hasActualArrival ? inBlockIso : estIso;
   const arrTime = frTime(arrTimeIso, dTz);
   const arrLabel = hasActualArrival ? 'Actual' : 'Estimated';
+  const depSchedOld = Boolean(actualDepIso) && timesDiffer(depIso, actualDepIso);
+  const arrSchedOld = Boolean(arrTimeIso) && timesDiffer(schedArrIso, arrTimeIso);
   const gates = f.gates || {};
   const depGate = String(gates.departure || '').trim();
   const arrGate = String(gates.arrival || '').trim();
@@ -16538,8 +16665,8 @@ function liveMapCardHtml(a, dropOpen = LIVE_MAP.dropOpen) {
       </div>
     </div>
     <div class="fr-times">
-      <div><span>Scheduled</span><b>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
-      <div class="right"><span>Scheduled</span><b>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
+      <div><span>Scheduled</span><b${depSchedOld ? ' class="time-old"' : ''}>${esc(frTime(depIso, oTz))}</b><small>${esc(frZone(origC))}</small></div>
+      <div class="right"><span>Scheduled</span><b${arrSchedOld ? ' class="time-old"' : ''}>${esc(frTime(schedArrIso, dTz))}</b><small>${esc(frZone(destC))}</small></div>
       <div><span>Actual</span><b>${esc(actualDep)}</b><small>${esc(frZone(origC))}</small></div>
       <div class="right"><span>${esc(arrLabel)}</span><b>${esc(arrTime)}</b><small>${esc(frZone(destC))}</small></div>
     </div>
