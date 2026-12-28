@@ -167,6 +167,133 @@ def _find_port(host: str, preferred: int) -> int:
         return int(sock.getsockname()[1])
 
 
+# ---------- single instance guard ----------
+# A named Windows mutex guarantees only ONE SWISS Dispatch launcher runs at a time
+# (two instances used to mean two local servers writing the same database and two
+# competing relay/cloud publishers). Launching it again brings the existing window
+# to the front and exits immediately.
+
+_INSTANCE_MUTEX_NAME = "Local\\SWISSDispatchDesktopSingleInstance"
+_INSTANCE_LOCK_HANDLE: object | None = None
+_NO_LOCK_SENTINEL = object()
+
+
+def _acquire_instance_lock(wait_seconds: float = 0.0) -> object | None:
+    """Return a lock handle when this process is the only instance, else None.
+
+    ``wait_seconds`` lets the auto-update restart wait for the outgoing instance to
+    exit and release the mutex; normal launches wait 0 s and exit at once.
+    """
+    global _INSTANCE_LOCK_HANDLE
+    if os.name != "nt":
+        _INSTANCE_LOCK_HANDLE = _NO_LOCK_SENTINEL
+        return _INSTANCE_LOCK_HANDLE
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+    except Exception:  # noqa: BLE001
+        _INSTANCE_LOCK_HANDLE = _NO_LOCK_SENTINEL
+        return _INSTANCE_LOCK_HANDLE
+    deadline = time.time() + max(0.0, float(wait_seconds or 0.0))
+    while True:
+        handle = kernel32.CreateMutexW(None, False, _INSTANCE_MUTEX_NAME)
+        err = ctypes.get_last_error()
+        if not handle:
+            # Never block startup if the mutex itself cannot be created.
+            _INSTANCE_LOCK_HANDLE = _NO_LOCK_SENTINEL
+            return _INSTANCE_LOCK_HANDLE
+        if err != 183:  # ERROR_ALREADY_EXISTS
+            _INSTANCE_LOCK_HANDLE = handle
+            return handle
+        kernel32.CloseHandle(handle)
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.15)
+
+
+def _release_instance_lock(handle: object | None = None) -> None:
+    """Close this process's mutex handle (Windows also frees it when the process exits)."""
+    global _INSTANCE_LOCK_HANDLE
+    current = handle if handle is not None else _INSTANCE_LOCK_HANDLE
+    _INSTANCE_LOCK_HANDLE = None
+    if os.name != "nt" or current is None or current is _NO_LOCK_SENTINEL:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(current)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _focus_existing_window() -> bool:
+    """Bring the already-running SWISS Dispatch window (also from the tray) to the front."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        found: list[int] = []
+
+        def _visit(hwnd, _lparam):
+            try:
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value.strip()
+                    if title == "SWISS Dispatch" or title.startswith("SWISS Dispatch "):
+                        found.append(hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        user32.EnumWindows(EnumProc(_visit), 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.ShowWindow(hwnd, SW_SHOW)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _find_running_instance(host: str, preferred: int, span: int = 20) -> int:
+    """Port of an already-running Dispatch server (also one started on a fallback port)."""
+    for port in range(preferred, preferred + span):
+        if _dispatch_running(host, port):
+            return port
+    return 0
+
+
 def _window_icon() -> str | None:
     """Path to the SWISS cross icon for the native window (bundled or from the source tree)."""
     candidates = []
@@ -1123,6 +1250,18 @@ def main(argv: list[str] | None = None) -> int:
     from app import config
     from app import updater
 
+    # Single instance: only one launcher/server may run at a time. The auto-update
+    # restart (--after-update) waits for the outgoing instance to release the mutex.
+    lock = _acquire_instance_lock(wait_seconds=20.0 if args.after_update else 0.0)
+    if lock is None:
+        focused = _focus_existing_window()
+        print(
+            "SWISS Dispatch is already running - "
+            + ("switched to the existing window." if focused else "only one instance is allowed."),
+            flush=True,
+        )
+        return 0
+
     host = args.host
     preferred = args.port
 
@@ -1141,18 +1280,17 @@ def main(argv: list[str] | None = None) -> int:
         while time.time() < deadline and not _port_available(host, preferred):
             time.sleep(0.2)
 
-    if _dispatch_running(host, preferred):
-        url = f"http://{host}:{preferred}"
-        if not args.no_splash:
-            run_splash(
-                None, None, {"ready": True},
-                minimum_ms=SPLASH_ALREADY_RUNNING_MS, timeout_ms=5000,
-            )
-        print(f"SWISS Dispatch is already running at {url}", flush=True)
-        if not args.no_browser:
-            # The server of the first instance stays up; this opens a window onto it
-            # and returns when that window is closed.
-            _open_ui(url)
+    running_port = _find_running_instance(host, preferred)
+    if running_port:
+        # An older build (without the mutex) is already serving. Never start a second
+        # server/window: just bring the existing window forward and exit.
+        url = f"http://{host}:{running_port}"
+        focused = _focus_existing_window()
+        print(
+            f"SWISS Dispatch is already running at {url}"
+            + (" - switched to the existing window." if focused else " - only one instance is allowed."),
+            flush=True,
+        )
         return 0
 
     if _port_available(host, preferred):

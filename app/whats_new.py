@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.85": {
+        "title": "Only one SWISS Dispatch can run at a time",
+        "message": "Launching SWISS Dispatch while it is already running (even minimised to the tray) now just brings the existing window to the front instead of starting a second instance, server or database writer.",
+        "highlights": [
+            {"kind": "fixed", "text": "Single instance: a Windows named guard now makes sure only one SWISS Dispatch runs at a time. A second launch exits immediately and restores/focuses the existing window - no second local server on another port, no two instances competing for the same database, relay snapshots or shared-fleet sync."},
+            {"kind": "fixed", "text": "If an older build (without the guard) is already serving, the new launcher still refuses to start a second server: it switches to the existing window and exits."},
+            {"kind": "improved", "text": "Auto-update restarts still work: the freshly updated build waits for the outgoing instance to exit and release the guard, then starts normally."},
+        ],
+    },
     "0.16.84": {
         "title": "Planned delay input + delay summary on the flight review",
         "message": "My flight -> Delay now lets you enter a planned delay (minutes or h:mm) next to the delay reason, and the flight review shows planned delay, actual departure delay, actual arrival delay and the delay reason.",
