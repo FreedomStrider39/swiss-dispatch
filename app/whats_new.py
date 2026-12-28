@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.79": {
+        "title": "Cloudflare Worker request budget: far fewer relay calls",
+        "message": "Cuts the mobile relay traffic that was eating the free Cloudflare Workers daily request limit: desktop cloud sync no longer goes through the Worker, and the desktop/phone relay loops now use slower independent timers.",
+        "highlights": [
+            {"kind": "fixed", "text": "Desktop cloud sync, sign-in and shared fleet now talk to Supabase directly instead of through the Cloudflare Worker relay (those requests no longer count against the Worker daily limit)."},
+            {"kind": "improved", "text": "Desktop phone relay: commands checked every 10 s (was every 3 s cycle), connected-device count every 60 s (was 10 s), push subscriptions every 2 min (was 15 s), profile row re-check every 5 min (was 60 s), live state published at most every 10 s (was 6 s)."},
+            {"kind": "improved", "text": "Phone app: snapshot poll every 15 s (was 10 s) and presence every 2 min reusing its stored row id (was a lookup + update every 30 s). Live countdowns still tick locally."},
+            {"kind": "fixed", "text": "Phone commands now read the latest 25 command rows instead of the oldest 25, so pause/resume/follow commands cannot get stuck behind old ones."},
+        ],
+    },
     "0.16.78": {
         "title": "Mobile times, pause alert, profile photo + ID-card signature",
         "message": "Fixes the mobile flight times (new times in green, old schedule struck out in grey), stops the false ElevateX alert while MSFS is paused, restores the phone profile photo and lets you sign your crew ID card. Also: PC scheduled times struck through, taller home news, cleaner weather header and signature box.",

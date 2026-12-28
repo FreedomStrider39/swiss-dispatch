@@ -61,11 +61,17 @@ WORKER_SECONDS = 1.5  # legacy minimum; the worker now adapts between live and i
 WORKER_ACTIVE_SECONDS = 3.0
 WORKER_BUSY_SECONDS = 5.0
 WORKER_IDLE_SECONDS = 20.0
-CLOUD_PULL_SECONDS = 20.0
+CLOUD_PULL_SECONDS = 60.0
+# Request budgets for the Cloudflare Worker relay (free plan: 100k requests/day).
+# Poll the phone->desktop command row, connected devices, push subscriptions and the
+# profile row on their own slow timers instead of every worker cycle.
+COMMANDS_POLL_SECONDS = 10.0
+CLIENTS_POLL_SECONDS = 60.0
+PROFILE_RECHECK_SECONDS = 300.0
 # A live flight whose tracker track_updated_at is older than this is stale for CADENCE
 # purposes only (it still displays as live and can still complete normally).
 LIVE_TRACK_STALE_MS = 12 * 60 * 1000
-SUBS_REFRESH_SECONDS = 15.0
+SUBS_REFRESH_SECONDS = 120.0
 TRACKER_INTERVAL = 1.0
 STATE_KIND_PREFIX = "mobile_state_"
 PUSH_KIND_PREFIX = "mobile_push_"
@@ -1790,8 +1796,8 @@ def _state_publish_due(snapshot: dict, now_mono: float) -> tuple[bool, str]:
     last_at = float(_runtime.get("state_sent_at") or 0.0)
     last_sig = _runtime.get("state_sig")
     has_live = any(str(f.get("status") or "") == "live" for f in (snapshot.get("flights") or []))
-    min_interval = 6.0 if has_live else 20.0
-    heartbeat = 60.0 if has_live else 180.0
+    min_interval = 10.0 if has_live else 20.0
+    heartbeat = 120.0 if has_live else 180.0
     # Throttled: don't JSON-dump + SHA-1 the whole snapshot on every worker tick when no
     # publish can happen yet (the caller only uses the signature when this returns True).
     if now_mono - last_at < min_interval:
@@ -1860,7 +1866,7 @@ async def _publish_profile(
         # light existence check every 60 s and recreate the row when it is missing, so the
         # phone gets the photo + signature again instead of silently showing initials.
         checked = float(_runtime.get("profile_checked_at") or 0.0)
-        if now_mono - checked < 60.0:
+        if now_mono - checked < PROFILE_RECHECK_SECONDS:
             return
         try:
             probe = await client.get(
@@ -1950,7 +1956,7 @@ async def _delete_event(client: httpx.AsyncClient, row_id: Any) -> None:
 
 async def _fetch_commands(client: httpx.AsyncClient, token: str) -> list[dict]:
     res = await client.get(
-        _rest(f"flight_events?kind=eq.{CMD_KIND_PREFIX}{token}&select=id,detail&order=id.asc&limit=25"),
+        _rest(f"flight_events?kind=eq.{CMD_KIND_PREFIX}{token}&select=id,detail&order=id.desc&limit=25"),
         headers=_headers(),
     )
     res.raise_for_status()
@@ -1964,6 +1970,7 @@ async def _fetch_commands(client: httpx.AsyncClient, token: str) -> list[dict]:
                 continue
             if isinstance(detail, dict):
                 out.append({"id": item.get("id"), "detail": detail})
+    out.reverse()
     return out
 
 
@@ -3443,7 +3450,7 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         except Exception:  # noqa: BLE001
             pass
     # Connected-device count (native + PWA phone presence, refreshed every 10 s).
-    if time.monotonic() - float(_runtime.get("clients_at") or 0.0) >= 10.0:
+    if time.monotonic() - float(_runtime.get("clients_at") or 0.0) >= CLIENTS_POLL_SECONDS:
         await _fetch_client_count(client, token)
         _runtime["clients_at"] = time.monotonic()
 
@@ -3466,11 +3473,14 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if sent > 0:
             _runtime["last_event"] = f"News: {title_text[:60]} -> {sent} device(s)"
 
-    # Phone -> desktop commands.
-    try:
-        commands = await _fetch_commands(client, token)
-    except Exception:  # noqa: BLE001
-        commands = []
+    # Phone -> desktop commands (own slow timer, not every worker tick).
+    commands = []
+    if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= COMMANDS_POLL_SECONDS:
+        _runtime["commands_at"] = time.monotonic()
+        try:
+            commands = await _fetch_commands(client, token)
+        except Exception:  # noqa: BLE001
+            commands = []
     for cmd in commands:
         detail = cmd.get("detail") or {}
         if str(detail.get("token") or "") != token:

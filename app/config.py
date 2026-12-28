@@ -79,6 +79,10 @@ if _EDGE_RELAY_URL.lower() in ("0", "off", "false", "no", "disabled"):
 # flight_events relay rows live in D1 (zero Supabase egress), while Auth/other REST paths
 # are transparently proxied to Supabase. Tests set SUPABASE_URL="" to disable cloud.
 SUPABASE_URL = _EDGE_RELAY_URL if (_SUPABASE_ORIGIN and _EDGE_RELAY_URL) else _SUPABASE_ORIGIN
+# Direct Supabase origin (no Cloudflare Worker hop) for desktop cloud sync / auth / shared
+# fleet, so those requests never count against the Worker daily request limit. The mobile
+# relay (D1 flight_events + avatars) keeps using SUPABASE_URL (the Worker).
+SUPABASE_ORIGIN = _SUPABASE_ORIGIN
 SUPABASE_ANON_KEY = os.getenv(
     "SUPABASE_ANON_KEY",
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."

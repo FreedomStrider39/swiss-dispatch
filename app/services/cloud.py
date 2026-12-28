@@ -62,11 +62,16 @@ class CloudError(RuntimeError):
         self.status_code = status_code
 
 
+def _supabase_base() -> str:
+    """Direct Supabase origin for cloud sync/auth (falls back to SUPABASE_URL in tests)."""
+    return str(getattr(config, "SUPABASE_ORIGIN", "") or getattr(config, "SUPABASE_URL", "") or "").rstrip("/")
+
+
 def configured() -> bool:
     val = os.getenv("DISPATCH_CLOUD_SYNC", "1").strip().lower()
     if val in ("0", "off", "false", "no", "disabled"):
         return False
-    return bool(config.SUPABASE_URL and config.SUPABASE_ANON_KEY)
+    return bool(_supabase_base() and config.SUPABASE_ANON_KEY)
 
 
 def _get(conn: sqlite3.Connection, key: str) -> str:
@@ -318,7 +323,7 @@ def _anon_headers(token: str | None = None, service: bool = False) -> dict:
 
 
 def _auth_url(path: str) -> str:
-    return f"{config.SUPABASE_URL}/auth/v1/{path.lstrip('/')}"
+    return f"{_supabase_base()}/auth/v1/{path.lstrip('/')}"
 
 
 # ---------------------------------------------------------------------------
@@ -755,7 +760,7 @@ def rest(conn: sqlite3.Connection, method: str, path: str, *, params: dict | Non
         headers = _anon_headers(token)
     if prefer:
         headers["Prefer"] = prefer
-    url = f"{config.SUPABASE_URL}/rest/v1/{path.lstrip('/')}"
+    url = f"{_supabase_base()}/rest/v1/{path.lstrip('/')}"
     response = _request(method, url, headers=headers, json=json, params=params)
     if response.status_code == 401 and retry_auth and not service:
         _ensure_token(conn, force=True)

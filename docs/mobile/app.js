@@ -886,7 +886,8 @@
     const uid = ownUid ? String(ownUid() || '').trim() : '';
     if (!uid) return;
     const now = Date.now();
-    if (!force && now - Number(state.lastPresenceAt || 0) < 30000) return;
+    // Presence only needs to prove the phone is connected: one small request every 2 min.
+    if (!force && now - Number(state.lastPresenceAt || 0) < 120000) return;
     state.lastPresenceAt = now;
     state.presenceBusy = true;
     try {
@@ -902,9 +903,18 @@
         user_id: uid,
         updated_at: new Date().toISOString(),
       };
+      const body = { kind, detail: JSON.stringify(detail), at_utc: new Date().toISOString() };
+      const rowKey = `lx_mobile_presence_row_${uid}`;
+      let cached = 0;
+      try { cached = Number(localStorage.getItem(rowKey) || 0); } catch { cached = 0; }
+      if (cached > 0) {
+        const patched = await rest(`flight_events?id=eq.${cached}`, { method: 'PATCH', body });
+        if (Array.isArray(patched) && patched.length) return;
+      }
       const existing = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id&limit=10`);
       if (Array.isArray(existing) && existing.length) {
-        await rest(`flight_events?id=eq.${existing[0].id}`, { method: 'PATCH', body: { detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+        await rest(`flight_events?id=eq.${existing[0].id}`, { method: 'PATCH', body });
+        try { localStorage.setItem(rowKey, String(existing[0].id)); } catch { /* ignore */ }
         // Remove duplicate presence rows left by older versions / concurrent starts.
         for (const extra of existing.slice(1)) {
           if (extra && extra.id != null) {
@@ -912,7 +922,11 @@
           }
         }
       } else {
-        await rest('flight_events', { method: 'POST', body: { kind, detail: JSON.stringify(detail), at_utc: new Date().toISOString() } });
+        const created = await rest('flight_events', { method: 'POST', body });
+        const row = Array.isArray(created) ? created[0] : created;
+        if (row && row.id != null) {
+          try { localStorage.setItem(rowKey, String(row.id)); } catch { /* ignore */ }
+        }
       }
     } catch { /* presence is best effort */ }
     finally { state.presenceBusy = false; }
@@ -998,7 +1012,7 @@
       // is not the active window (browsers may still throttle timers in the background).
       if (document.hidden && state.prefs.battery_saver !== false) return;
       pollState({ quiet: true });
-    }, 10000);
+    }, 15000);
     state.weatherTimer = setInterval(toggleWeatherPane, 5500);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;

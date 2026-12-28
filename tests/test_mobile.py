@@ -1493,8 +1493,10 @@ def test_mobile_state_publish_throttle_skips_snapshot_hashing_when_not_due():
         snap = {"updated_at": "x", "flights": [{"id": 1, "status": "live"}]}
         # Inside the 6 s live throttle: no publish and no signature work (empty sig).
         assert mobile._state_publish_due(snap, 102.0) == (False, "")
+        # Inside the 10 s live throttle even at +7 s: still no publish.
+        assert mobile._state_publish_due(snap, 107.0) == (False, "")
         # Once the throttle has passed a real signature is computed and publish is due.
-        due, sig = mobile._state_publish_due(snap, 107.0)
+        due, sig = mobile._state_publish_due(snap, 111.0)
         assert due is True and len(sig) == 40
     finally:
         for k, v in saved.items():

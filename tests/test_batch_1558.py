@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1678" in html
+    assert "/static/style.css?v=1679" in html
     assert "var(--red)" not in seg
 
 
@@ -1304,7 +1304,7 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert "WORKER_IDLE_SECONDS = 20.0" in mobile_py
     assert "WORKER_ACTIVE_SECONDS = 3.0" in mobile_py
     assert "WORKER_BUSY_SECONDS = 5.0" in mobile_py
-    assert "CLOUD_PULL_SECONDS = 20.0" in mobile_py
+    assert "CLOUD_PULL_SECONDS = 60.0" in mobile_py
     assert "def _worker_sleep_seconds(" in mobile_py
     assert "return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)" in mobile_py
     assert "if mono - last_pull >= pull_every:" in mobile_py
@@ -1437,7 +1437,7 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert "if due_state:" in mobile_py and "state_sig" in mobile_py
     mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert "select=id,at_utc&order=id.desc&limit=1" in mob_js and "state.snapAt === atUtc" in mob_js
-    assert "}, 10000);" in mob_js
+    assert "}, 15000);" in mob_js
     assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
     # Cloudflare Worker edge relay: heavy flight_events traffic in D1, everything else proxied.
     cfg_py = Path("app/config.py").read_text(encoding="utf-8")
@@ -1928,3 +1928,29 @@ def test_mobile_pause_profile_and_time_strike_fixes():
     weather = css.split(".weather-tab {", 1)[1].split("}", 1)[0]
     assert "border: 0;" in weather and "background: transparent;" in weather and "box-shadow: none;" in weather
     assert ".home-news-track { position: relative; width: 100%; height: 380px;" in css
+
+
+def test_cloudflare_worker_request_budget_reductions():
+    cfg = Path("app/config.py").read_text(encoding="utf-8")
+    cloud = Path("app/services/cloud.py").read_text(encoding="utf-8")
+    mob_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    mob_js = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    # Desktop cloud sync / auth / shared fleet go straight to Supabase, not through the
+    # Cloudflare Worker relay (keeps Worker requests for the phone relay only).
+    assert "SUPABASE_ORIGIN = _SUPABASE_ORIGIN" in cfg
+    assert "def _supabase_base()" in cloud
+    assert 'return f"{_supabase_base()}/auth/v1/{path.lstrip(\'/\')}"' in cloud
+    assert 'url = f"{_supabase_base()}/rest/v1/{path.lstrip(\'/\')}"' in cloud
+    # Worker-facing loops have slow independent timers.
+    assert "COMMANDS_POLL_SECONDS = 10.0" in mob_py
+    assert "CLIENTS_POLL_SECONDS = 60.0" in mob_py
+    assert "PROFILE_RECHECK_SECONDS = 300.0" in mob_py
+    assert "SUBS_REFRESH_SECONDS = 120.0" in mob_py
+    assert "min_interval = 10.0 if has_live else 20.0" in mob_py
+    assert 'if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= COMMANDS_POLL_SECONDS:' in mob_py
+    assert 'order=id.desc&limit=25' in mob_py and "out.reverse()" in mob_py
+    # Phone polls every 15 s; presence every 2 min and reuses its cached row id.
+    assert "}, 15000);" in mob_js
+    assert "< 120000) return;" in mob_js
+    assert "lx_mobile_presence_row_" in mob_js
+    assert "const patched = await rest(`flight_events?id=eq.${cached}`, { method: 'PATCH', body });" in mob_js
