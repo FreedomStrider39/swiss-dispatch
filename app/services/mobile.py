@@ -1110,6 +1110,7 @@ def mobile_flight(f: dict, now_ms: float) -> dict:
         "flight_level": flight_level,
         "released": f.get("released"),
         "delay_reason": f.get("delay_reason"),
+        "planned_delay_min": f.get("planned_delay_min"),
         "pilot": f.get("pilot"),
         "airline": f.get("airline"),
         "simbrief_url": f.get("simbrief_url"),

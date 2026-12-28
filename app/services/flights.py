@@ -139,6 +139,20 @@ def _clean_simbrief_params(raw) -> dict[str, str]:
                     )
                 cleaned[opsmeta.DELAY_REASON_KEY] = text
             continue
+        if name == opsmeta.PLANNED_DELAY_KEY:
+            raw_delay = str(value if value is not None else "").strip()
+            if raw_delay:
+                try:
+                    planned = int(raw_delay)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Planned delay must be a whole number of minutes.") from exc
+                if planned < 0 or planned > opsmeta.MAX_PLANNED_DELAY_MIN:
+                    raise ValueError(
+                        f"Planned delay must be between 0 and {opsmeta.MAX_PLANNED_DELAY_MIN} minutes."
+                    )
+                if planned > 0:
+                    cleaned[opsmeta.PLANNED_DELAY_KEY] = str(planned)
+            continue
         if name not in SIMBRIEF_EXTRA_KEYS or value is None:
             continue
         if isinstance(value, bool):
@@ -2409,6 +2423,7 @@ def flight_payload(
         "early_turnaround": opsmeta.is_early_turn_override(simbrief_params),
         "turnaround_planned": opsmeta.is_turnaround_planned(simbrief_params),
         "delay_reason": opsmeta.delay_reason_from_params(simbrief_params),
+        "planned_delay_min": opsmeta.planned_delay_min_from_params(simbrief_params),
         "deboarding_required": bool(pf.get("deboarding_required")),
         "deboarding_done_utc": pf.get("deboarding_done_utc"),
         "release_signature": (
@@ -2504,6 +2519,10 @@ def create_flight(
         fields["simbrief_params"] = opsmeta.params_with_delay_reason(
             fields["simbrief_params"], data.get("delay_reason")
         )
+    if "planned_delay_min" in data and data.get("planned_delay_min") not in (None, ""):
+        fields["simbrief_params"] = opsmeta.params_with_planned_delay(
+            fields["simbrief_params"], data.get("planned_delay_min")
+        )
     _enforce_live_floor(conn, fields, now)
     _validate_aircraft_route(conn, fields)
     filed = parse_iso(fields["filed_etd_utc"])
@@ -2592,7 +2611,7 @@ def update_flight(
     # Past (completed) flights are read-only for amendments; only ops settings such as gates and
     # the ground-time after this flight remain editable (they never change the flown route).
     ops_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround", "delay_reason")
+        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround", "delay_reason", "planned_delay_min")
         for k in patch
     )
     if _flight_status(now, base) == "completed" and not ops_only_patch:
@@ -2625,12 +2644,16 @@ def update_flight(
         fields["simbrief_params"] = opsmeta.params_with_delay_reason(
             fields["simbrief_params"], patch.get("delay_reason")
         )
+    if "planned_delay_min" in patch:
+        fields["simbrief_params"] = opsmeta.params_with_planned_delay(
+            fields["simbrief_params"], patch.get("planned_delay_min")
+        )
     _enforce_live_floor(conn, fields, now, base)
     # Gates, ground time, delay reason and the cancel flag are ops settings: they never
     # change the route, so they are not re-validated against the aircraft chain (and never
     # void the release).
     gates_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround", "delay_reason")
+        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround", "delay_reason", "planned_delay_min")
         for k in patch
     )
     if not gates_only_patch:

@@ -8039,7 +8039,22 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 /* Delay reason (My flight) */
 .delay-reason-card .delay-reason-row { display: flex; flex-direction: column; gap: 6px; }
 .delay-reason-card .delay-reason-label { font-size: 12px; opacity: .75; }
+.delay-reason-card .delay-reason-label .muted { font-weight: 500; opacity: .85; }
 .delay-reason-card select { width: 100%; max-width: 340px; }
+.delay-reason-card .delay-planned-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.delay-reason-card .delay-planned-row input { width: 150px; max-width: 100%; }
+.delay-reason-card .delay-planned-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 116, 0, 0.14);
+  border: 1px solid rgba(255, 116, 0, 0.45);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
 
 /* Live flight detected banner (flight plan page) */

@@ -8968,6 +8968,34 @@ const DELAY_REASON_OPTIONS = [
   'Other',
 ];
 
+// Planned delay input: accepts whole minutes ("30", "30 min") or a duration ("0:45",
+// "1:15", "1h 15m", "1.5h"); returns minutes (0 = clear / no planned delay), NaN = invalid.
+function parsePlannedDelayInput(raw) {
+  const text = String(raw ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!text) return 0;
+  if (/^\d+$/.test(text)) return Number(text);
+  let m = /^(\d+)\s*m(?:in(?:ute)?s?)?$/.exec(text);
+  if (m) return Number(m[1]);
+  m = /^(\d{1,2})\s*[:h]\s*(\d{1,2})\s*m?$/.exec(text);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  m = /^(\d+)\s*h\s*(\d+)?\s*m?$/.exec(text);
+  if (m) return Number(m[1]) * 60 + Number(m[2] || 0);
+  m = /^(\d+(?:\.\d+)?)\s*h$/.exec(text);
+  if (m) return Math.round(Number(m[1]) * 60);
+  return NaN;
+}
+
+// "30 min" / "1 h 15 min" for a planned delay in minutes ('' when not set).
+function fmtPlannedDelay(min) {
+  const n = Math.round(Number(min));
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 60) {
+    const h = Math.floor(n / 60), m = n % 60;
+    return m ? `${h} h ${String(m).padStart(2, '0')} min` : `${h} h`;
+  }
+  return `${n} min`;
+}
+
 function renderDelayReasonCard(f) {
   if (!f || f.status === 'completed' || f.status === 'cancelled') return '';
   const timing = f.timing || {};
@@ -8980,20 +9008,58 @@ function renderDelayReasonCard(f) {
   const badge = isDelayed
     ? `${String(timing.label || code).toUpperCase()}${delay > 0 ? ` +${delay}'` : ''}`
     : 'Not delayed';
+  const plannedRaw = Number(f.planned_delay_min);
+  const planned = Number.isFinite(plannedRaw) && plannedRaw > 0 ? Math.round(plannedRaw) : 0;
   return `
     <section class="fcard delay-reason-card" data-card="delay-reason">
       <header class="fcard-head">
-        <h4>Delay reason</h4>
+        <h4>Delay</h4>
         <span class="fcard-meta">${esc(badge)}</span>
       </header>
       <div class="delay-reason-row">
-        <label class="delay-reason-label" for="mf-delay-reason">Shown on the flight and in phone delay / late alerts</label>
+        <label class="delay-reason-label" for="mf-planned-delay">Planned delay <span class="muted">— minutes or h:mm (e.g. 30 or 0:45)</span></label>
+        <div class="delay-planned-row">
+          <input id="mf-planned-delay" data-planned-delay="${f.id}" type="text" inputmode="text" autocomplete="off" spellcheck="false" maxlength="12" placeholder="e.g. 30 or 0:45" value="${planned || ''}" aria-label="Planned delay in minutes or hours:minutes" />
+          <button type="button" class="btn small primary" data-planned-delay-save="${f.id}">Save</button>
+          ${planned ? `<span class="delay-planned-badge" title="Planned delay saved for this flight">Planned: ${esc(fmtPlannedDelay(planned))}</span>` : ''}
+        </div>
+        <span class="muted small">Shown on the flight review next to the actual departure and arrival delay.</span>
+      </div>
+      <div class="delay-reason-row">
+        <label class="delay-reason-label" for="mf-delay-reason">Delay reason</label>
         <select id="mf-delay-reason" data-delay-reason="${f.id}" aria-label="Delay reason">
           <option value="">Not specified</option>
           ${options.map((o) => `<option value="${esc(o)}"${o === current ? ' selected' : ''}>${esc(o)}</option>`).join('')}
         </select>
+        <span class="muted small">Shown on the flight, in phone delay / late alerts and on the flight review.</span>
       </div>
     </section>`;
+}
+
+async function savePlannedDelay(fid, raw, btn = null) {
+  const id = Number(fid || 0);
+  if (!id) return;
+  const minutes = parsePlannedDelayInput(raw);
+  if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) {
+    toast('Enter the planned delay as minutes (e.g. 30) or h:mm (e.g. 0:45) — up to 24 hours.', 'error');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/flights/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ planned_delay_min: minutes }),
+    });
+    await loadFlights();
+    toast(minutes > 0 ? `Planned delay saved: ${fmtPlannedDelay(minutes)}` : 'Planned delay cleared', 'ok');
+  } catch (e) {
+    toast(`Could not save planned delay: ${e.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+  const host = $('#myflight-page');
+  if (host) host.dataset.rendered = '0';
+  refreshMyFlightIfVisible();
 }
 
 function renderReleaseCard(f) {
@@ -10300,8 +10366,10 @@ function renderRecapPage() {
             ${item('Block time', blockMin != null ? esc(fmtFlightMinutes(blockMin)) : 'N/A', tr.out_utc && tr.in_utc ? 'off-blocks to in-block' : '')}
             ${item('Taxi out', taxiOut != null ? `${taxiOut} min` : 'N/A')}
             ${item('Taxi in', taxiIn != null ? `${taxiIn} min` : 'N/A')}
-            ${item('Departure delay', recapSignedMin(stats.departure_delay_min), 'actual off-blocks vs filed')}
-            ${item('Arrival delay', recapSignedMin(stats.arrival_delay_min), 'actual in-block vs scheduled')}
+            ${item('Planned delay', f.planned_delay_min ? esc(fmtPlannedDelay(f.planned_delay_min)) : 'None planned', f.planned_delay_min ? 'entered in My flight' : '')}
+            ${item('Actual departure delay', recapSignedMin(stats.departure_delay_min), 'actual off-blocks vs filed ETD')}
+            ${item('Actual arrival delay', recapSignedMin(stats.arrival_delay_min), 'actual in-block vs scheduled ETA')}
+            ${item('Delay reason', f.delay_reason ? esc(f.delay_reason) : 'N/A', f.delay_reason ? 'selected by pilot' : 'not specified')}
             ${item('Landing FPM', fpm, stats.fpm != null ? 'vertical speed at touchdown' : 'not recorded')}
             ${item('Landing G', landingG, stats.landing_g != null ? 'vertical load at touchdown' : 'not recorded')}
             ${item('Landing speed', landingSpd, stats.landing_speed_kt != null ? 'ground speed at touchdown' : 'not recorded')}
@@ -15035,6 +15103,23 @@ function bindEvents() {
       const form = ev.target.closest('#ground-time-form');
       saveGroundTime(Number(form?.dataset.flightId || state.selectedId), null);
     }
+  });
+
+  // Planned delay input (My flight -> Delay): saved as an ops-only field, never voids the release.
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest?.('[data-planned-delay-save]');
+    if (!btn) return;
+    const row = btn.closest('.delay-planned-row');
+    const input = row?.querySelector('[data-planned-delay]');
+    savePlannedDelay(btn.dataset.plannedDelaySave, input ? input.value : '', btn);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    const input = ev.target.closest?.('#mf-planned-delay');
+    if (!input) return;
+    ev.preventDefault();
+    const btn = input.closest('.delay-planned-row')?.querySelector('[data-planned-delay-save]');
+    savePlannedDelay(input.dataset.plannedDelay, input.value, btn);
   });
 
   // Delay reason selector (My flight): saved as an ops-only field, never voids the release.

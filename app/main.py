@@ -195,6 +195,8 @@ class FlightIn(BaseModel):
     arr_gate: str | None = None
     # Pilot confirmed a fast departure below the normal minimum turnaround.
     early_turnaround: bool | None = None
+    # Pilot-planned delay in whole minutes (0 clears) for the flight review.
+    planned_delay_min: int | None = None
 
 
 class FlightPatch(BaseModel):
@@ -226,6 +228,8 @@ class FlightPatch(BaseModel):
     early_turnaround: bool | None = None
     # Pilot-selected reason for a delayed/late flight (shown in the UI and phone notifications).
     delay_reason: str | None = None
+    # Pilot-planned delay in whole minutes (0 clears); ops-only, never voids the release.
+    planned_delay_min: int | None = None
 
 
 class SettingsPatch(BaseModel):

@@ -2680,6 +2680,14 @@
     const altCompare = maxAlt != null && maxAlt > 0 ? Math.round((maxAlt / montBlancFt) * 10) / 10 : null;
     const blockPlan = num(f.block_min);
     const blockDelta = blockMin != null && blockPlan != null && blockPlan > 0 ? Math.round(blockMin - blockPlan) : null;
+    // Delay review: pilot-planned delay, actual departure/arrival delay and the reason.
+    const plannedDelayRaw = num(f.planned_delay_min);
+    const plannedDelay = plannedDelayRaw != null && plannedDelayRaw > 0 ? Math.round(plannedDelayRaw) : null;
+    const plannedDelayText = plannedDelay == null ? 'N/A' : (plannedDelay >= 60 ? `${Math.floor(plannedDelay / 60)} h ${String(plannedDelay % 60).padStart(2, '0')} min` : `${plannedDelay} min`);
+    const actualDepDelay = t.off_utc && f.filed_etd_utc ? Math.round((Date.parse(t.off_utc) - Date.parse(f.filed_etd_utc)) / 60000) : null;
+    const actualArrDelay = t.in_utc && f.eta_utc ? Math.round((Date.parse(t.in_utc) - Date.parse(f.eta_utc)) / 60000) : null;
+    const signedDelay = (v) => v == null || !Number.isFinite(v) ? 'N/A' : `${v > 0 ? '+' : ''}${v} min`;
+    const delayReasonText = String(f.delay_reason || '').trim();
 
     const leafSvg = '<svg class="rev-leaf" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4C10 4 4 10 4 19c9 0 15-6 16-15Z" fill="currentColor"/><path d="M6 18 14 10" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>';
     let fuelSavedCell = cell('Fuel saved', 'N/A', 'SimBrief plan vs flight');
@@ -2738,6 +2746,15 @@
           ${cell('Air time', esc(fmtMinutesShort(airMin)))}
           ${cell('Taxi out', taxiOut != null ? `${taxiOut} min` : 'N/A')}
           ${cell('Taxi in', taxiIn != null ? `${taxiIn} min` : 'N/A')}
+        </div>
+      </section>
+      <section class="rev-section">
+        <h2>Delay</h2>
+        <div class="rev-grid">
+          ${cell('Planned delay', esc(plannedDelayText), plannedDelay != null ? 'entered by the pilot' : 'no planned delay')}
+          ${cell('Actual departure delay', esc(signedDelay(actualDepDelay)), actualDepDelay != null ? 'actual off-blocks vs filed ETD' : 'off-blocks not recorded')}
+          ${cell('Actual arrival delay', esc(signedDelay(actualArrDelay)), actualArrDelay != null ? 'actual in-block vs scheduled ETA' : 'in-block not recorded')}
+          ${cell('Delay reason', esc(delayReasonText || 'N/A'), delayReasonText ? 'selected by the pilot' : 'not specified')}
         </div>
       </section>
       <section class="rev-section">

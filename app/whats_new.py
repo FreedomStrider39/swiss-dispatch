@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.84": {
+        "title": "Planned delay input + delay summary on the flight review",
+        "message": "My flight -> Delay now lets you enter a planned delay (minutes or h:mm) next to the delay reason, and the flight review shows planned delay, actual departure delay, actual arrival delay and the delay reason.",
+        "highlights": [
+            {"kind": "new", "text": "My flight -> Delay: new Planned delay field. Enter minutes (30), h:mm (0:45, 1:15) or 1h 15m and press Save or Enter; it shows as a Planned: 1 h 15 min badge. Save empty or 0 to clear it."},
+            {"kind": "new", "text": "Flight recap (PC) and Flight review (phone) now show a Delay summary: Planned delay, Actual departure delay (actual off-blocks vs filed ETD), Actual arrival delay (actual in-block vs scheduled ETA) and the Delay reason."},
+            {"kind": "improved", "text": "Planned delay and delay reason are saved as ops-only flight data, survive normal edits and releases, and travel to the phone and other pilots like the delay reason."},
+        ],
+    },
     "0.16.83": {
         "title": "Fixed PC/phone time mismatch and false 'live' flights",
         "message": "The PC clock was behind real time (Windows Time service not running), so the desktop counted 53 minutes to departure while the phone and friends saw the right time. The app now follows network-corrected time, re-syncs shared flights after a clock fix, and never shows an upcoming flight as live without real tracker evidence.",

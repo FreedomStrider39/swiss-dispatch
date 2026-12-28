@@ -20,13 +20,17 @@ FULL_STOP_KEY = "_full_stop"
 TURNAROUND_KEY = "_turnaround"
 EARLY_TURN_KEY = "_early_turn"
 DELAY_REASON_KEY = "_delay_reason"
+# Pilot-entered planned delay in whole minutes (My flight -> Delay section). Shown on
+# the flight review next to the actual departure / arrival delay and the delay reason.
+PLANNED_DELAY_KEY = "_planned_delay_min"
+MAX_PLANNED_DELAY_MIN = 24 * 60
 # Cloud sync of the owner's GSX deboarding state (the shared flights table has no
 # deboarding columns, so the flags travel inside the synced simbrief_params_json).
 DEBOARDING_REQ_KEY = "_deboarding_required"
 DEBOARDING_DONE_KEY = "_deboarding_done_utc"
 SPECIAL_KEYS = (
     PLAN_KEY, TURN_KEY, CANCELLED_KEY, FULL_STOP_KEY, TURNAROUND_KEY, EARLY_TURN_KEY,
-    DELAY_REASON_KEY, DEBOARDING_REQ_KEY, DEBOARDING_DONE_KEY,
+    DELAY_REASON_KEY, PLANNED_DELAY_KEY, DEBOARDING_REQ_KEY, DEBOARDING_DONE_KEY,
 )
 MAX_TURN_MIN = 7 * 24 * 60   # one week of ground time
 MAX_DELAY_REASON_CHARS = 120
@@ -153,6 +157,40 @@ def params_with_delay_reason(params, reason) -> dict:
     if len(text) > MAX_DELAY_REASON_CHARS:
         raise ValueError(f"Delay reason must be at most {MAX_DELAY_REASON_CHARS} characters.")
     out[DELAY_REASON_KEY] = text
+    return out
+
+
+def planned_delay_min_from_params(params) -> int | None:
+    """Planned delay in minutes entered by the pilot, or None when not set."""
+    data = parse_params(params)
+    raw = data.get(PLANNED_DELAY_KEY)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = int(float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return None
+    return value if 0 < value <= MAX_PLANNED_DELAY_MIN else None
+
+
+def params_with_planned_delay(params, minutes) -> dict:
+    """Set / clear the planned delay (minutes; 0, None or '' clears it)."""
+    out = parse_params(params)
+    if minutes is None or str(minutes).strip() == "":
+        out.pop(PLANNED_DELAY_KEY, None)
+        return out
+    try:
+        value = int(minutes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Planned delay must be a whole number of minutes.") from exc
+    if value < 0:
+        raise ValueError("Planned delay cannot be negative.")
+    if value > MAX_PLANNED_DELAY_MIN:
+        raise ValueError(f"Planned delay must be at most {MAX_PLANNED_DELAY_MIN} minutes (24 hours).")
+    if value == 0:
+        out.pop(PLANNED_DELAY_KEY, None)
+        return out
+    out[PLANNED_DELAY_KEY] = str(value)
     return out
 
 
