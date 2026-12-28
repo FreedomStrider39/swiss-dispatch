@@ -225,6 +225,11 @@ class AircraftPatch(BaseModel):
     maint_location: str | None = None
 
 
+class AircraftPhotoIn(BaseModel):
+    """Manual fleet photo as a resized image data URL; empty string clears it."""
+    data: str = ""
+
+
 class MaintenanceAssignIn(BaseModel):
     """Assign (or clear, with an empty user_name) the pilot for a maintenance delivery."""
     reg: str
@@ -896,6 +901,19 @@ def patch_aircraft(reg: str, payload: AircraftPatch) -> dict:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         cloud_error = _cloud_post(conn)
     return {"ok": True, **result, "cloud_error": cloud_error}
+
+
+@app.put("/api/aircraft/{reg}/photo")
+def put_aircraft_photo(reg: str, payload: AircraftPhotoIn) -> dict:
+    """Save or clear a manually uploaded fleet photo for this airframe (local, not cloud)."""
+    with session() as conn:
+        try:
+            result = airframes_service.set_aircraft_photo(conn, reg, payload.data)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **result}
 
 
 @app.delete("/api/aircraft/{reg}")

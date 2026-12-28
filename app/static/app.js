@@ -12128,18 +12128,26 @@ function renderFleetMap(points, sideEl) {
 
 /* ---------- airframe profile & registration ---------- */
 
-function airframePhotoHtml(ac) {
+function airframePhotoHtml(ac, { editable = false } = {}) {
   const src = ac.photo_url || ac.photo_thumb_url || '';
-  const creditText = ac.photo_credit ? `Photo: ${ac.photo_credit}` : '';
+  const isCustom = Boolean(ac.photo_custom);
+  const creditText = isCustom ? 'Custom photo' : (ac.photo_credit ? `Photo: ${ac.photo_credit}` : '');
   const credit = src && creditText
-    ? (ac.photo_page_url
+    ? (!isCustom && ac.photo_page_url
       ? `<a class="airframe-photo-credit" href="${esc(ac.photo_page_url)}" target="_blank" rel="noopener">${esc(creditText)}</a>`
       : `<span class="airframe-photo-credit">${esc(creditText)}</span>`)
     : '';
-  return `<figure class="airframe-photo">
+  const tools = editable
+    ? `<div class="airframe-photo-tools">
+        <button type="button" class="btn small airframe-photo-btn" data-airframe-photo-edit>${src ? 'Change photo' : 'Upload photo'}</button>
+        ${isCustom ? '<button type="button" class="btn small ghost airframe-photo-btn" data-airframe-photo-clear title="Remove the uploaded photo and show the database photo again">Use database photo</button>' : ''}
+      </div>`
+    : '';
+  return `<figure class="airframe-photo${editable ? ' is-editable' : ''}">
     <span class="airframe-photo-empty">${FLEET_PLANE_SVG}<span>${src ? 'No photo' : 'No photo yet'}</span></span>
     ${src ? `<img src="${esc(src)}" alt="${esc(ac.reg || '')} ${esc(ac.type_name || '')}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}
     ${credit}
+    ${tools}
   </figure>`;
 }
 
@@ -12213,7 +12221,7 @@ function renderAirframeProfile(ac) {
       <button type="button" class="btn ghost icon-btn" data-close-airframe aria-label="Close airframe profile">✕</button>
     </header>
     <div class="airframe-profile-body">
-      ${airframePhotoHtml(ac)}
+      ${airframePhotoHtml(ac, { editable: true })}
       <div class="airframe-profile-top">
         <div class="airframe-identity">
           <div class="airframe-badges">
@@ -12302,6 +12310,311 @@ function closeAirframeProfile() {
   const modal = $('#airframe-modal');
   if (modal) modal.classList.add('hidden');
   state.profileReg = null;
+}
+
+/* ---------- airframe photo upload / resize / crop ---------- */
+
+const AIRFRAME_PHOTO_OUT = { w: 1280, h: 512 }; // 2.5:1 - matches the profile banner and the fleet card strip
+const PHOTO_CROP = {
+  reg: null, img: null, zoom: 1, base: 1, offX: 0, offY: 0, drag: null, busy: false,
+};
+
+function photoCropEls() {
+  return {
+    modal: $('#airframe-photo-modal'),
+    stage: $('#photo-crop-stage'),
+    img: $('#photo-crop-img'),
+    file: $('#photo-crop-file'),
+    zoom: $('#photo-crop-zoom'),
+    save: $('#photo-crop-save'),
+    empty: $('#photo-crop-empty'),
+    editor: $('#photo-crop-editor'),
+  };
+}
+
+function openAirframePhotoModal(reg) {
+  const ac = findFleetAircraft(reg);
+  if (!ac) return;
+  const els = photoCropEls();
+  if (!els.modal) return;
+  PHOTO_CROP.reg = ac.reg;
+  PHOTO_CROP.img = null;
+  PHOTO_CROP.zoom = 1;
+  PHOTO_CROP.base = 1;
+  PHOTO_CROP.offX = 0;
+  PHOTO_CROP.offY = 0;
+  PHOTO_CROP.drag = null;
+  PHOTO_CROP.busy = false;
+  if (els.file) els.file.value = '';
+  if (els.img) els.img.removeAttribute('src');
+  if (els.zoom) els.zoom.value = '1';
+  els.editor?.classList.add('hidden');
+  els.empty?.classList.remove('hidden');
+  els.empty?.classList.remove('is-drag');
+  if (els.save) { els.save.disabled = true; els.save.textContent = 'Save photo'; }
+  const title = $('#airframe-photo-title');
+  if (title) title.textContent = `${ac.reg} — resize & crop photo`;
+  const sub = $('#airframe-photo-sub');
+  if (sub) sub.textContent = `Choose a photo of ${ac.reg}. Drag it into place, zoom to fit the banner frame, then save.`;
+  els.modal.classList.remove('hidden');
+}
+
+function closeAirframePhotoModal() {
+  const els = photoCropEls();
+  els.modal?.classList.add('hidden');
+  PHOTO_CROP.reg = null;
+  PHOTO_CROP.img = null;
+  PHOTO_CROP.drag = null;
+  PHOTO_CROP.busy = false;
+}
+
+function photoCropStageSize() {
+  const stage = $('#photo-crop-stage');
+  if (!stage) return { w: 0, h: 0 };
+  const rect = stage.getBoundingClientRect();
+  return { w: Math.max(1, rect.width), h: Math.max(1, rect.height) };
+}
+
+function photoCropBaseScale() {
+  const img = PHOTO_CROP.img;
+  const { w, h } = photoCropStageSize();
+  if (!img || !w || !h) return 1;
+  // Cover the frame: the photo always fills the whole banner at zoom 1.
+  return Math.max(w / img.naturalWidth, h / img.naturalHeight);
+}
+
+function photoCropClamp() {
+  const img = PHOTO_CROP.img;
+  const { w, h } = photoCropStageSize();
+  if (!img || !w || !h) return;
+  const scale = PHOTO_CROP.base * PHOTO_CROP.zoom;
+  const maxX = Math.max(0, (img.naturalWidth * scale - w) / 2);
+  const maxY = Math.max(0, (img.naturalHeight * scale - h) / 2);
+  PHOTO_CROP.offX = Math.max(-maxX, Math.min(maxX, PHOTO_CROP.offX));
+  PHOTO_CROP.offY = Math.max(-maxY, Math.min(maxY, PHOTO_CROP.offY));
+}
+
+function photoCropRender() {
+  const img = PHOTO_CROP.img;
+  const stageImg = $('#photo-crop-img');
+  const { w, h } = photoCropStageSize();
+  if (!img || !stageImg || !w || !h) return;
+  const scale = PHOTO_CROP.base * PHOTO_CROP.zoom;
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  const left = (w - dw) / 2 + PHOTO_CROP.offX;
+  const top = (h - dh) / 2 + PHOTO_CROP.offY;
+  stageImg.style.width = `${dw}px`;
+  stageImg.style.height = `${dh}px`;
+  stageImg.style.transform = `translate(${left}px, ${top}px)`;
+}
+
+function loadPhotoCropFile(file) {
+  if (!file) return;
+  if (!/^image\//.test(String(file.type || ''))) {
+    toast('Please choose an image file (JPG, PNG or WebP).');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      if (!img.naturalWidth || !img.naturalHeight) { toast('That image could not be read.'); return; }
+      PHOTO_CROP.img = img;
+      PHOTO_CROP.zoom = 1;
+      PHOTO_CROP.offX = 0;
+      PHOTO_CROP.offY = 0;
+      const els = photoCropEls();
+      if (els.img) els.img.src = img.src;
+      els.empty?.classList.add('hidden');
+      els.editor?.classList.remove('hidden');
+      if (els.zoom) els.zoom.value = '1';
+      if (els.save) { els.save.disabled = false; els.save.textContent = 'Save photo'; }
+      // The stage can only be measured once the editor is visible.
+      requestAnimationFrame(() => {
+        PHOTO_CROP.base = photoCropBaseScale();
+        photoCropClamp();
+        photoCropRender();
+      });
+    };
+    img.onerror = () => toast('That image could not be loaded.');
+    img.src = String(reader.result || '');
+  };
+  reader.onerror = () => toast('That file could not be read.');
+  reader.readAsDataURL(file);
+}
+
+function photoCropZoomBy(factor) {
+  if (!PHOTO_CROP.img) return;
+  PHOTO_CROP.zoom = Math.max(1, Math.min(4, PHOTO_CROP.zoom * factor));
+  const zoom = $('#photo-crop-zoom');
+  if (zoom) zoom.value = String(Math.round(PHOTO_CROP.zoom * 100) / 100);
+  photoCropClamp();
+  photoCropRender();
+}
+
+function photoCropExportDataUrl() {
+  const img = PHOTO_CROP.img;
+  if (!img) return '';
+  const { w, h } = photoCropStageSize();
+  const scale = PHOTO_CROP.base * PHOTO_CROP.zoom;
+  // Source rectangle currently visible inside the crop frame (in natural image pixels).
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = img.naturalWidth / 2 - (w / 2 + PHOTO_CROP.offX) / scale;
+  const sy = img.naturalHeight / 2 - (h / 2 + PHOTO_CROP.offY) / scale;
+  const canvas = document.createElement('canvas');
+  canvas.width = AIRFRAME_PHOTO_OUT.w;
+  canvas.height = AIRFRAME_PHOTO_OUT.h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0b0e14';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.86);
+}
+
+async function saveAirframePhotoCrop() {
+  const reg = PHOTO_CROP.reg;
+  if (!reg || PHOTO_CROP.busy) return;
+  const data = photoCropExportDataUrl();
+  if (!data) { toast('Choose a photo first.'); return; }
+  const els = photoCropEls();
+  PHOTO_CROP.busy = true;
+  if (els.save) { els.save.disabled = true; els.save.textContent = 'Saving…'; }
+  try {
+    await api(`/api/aircraft/${encodeURIComponent(reg)}/photo`, {
+      method: 'PUT',
+      body: JSON.stringify({ data }),
+    });
+    closeAirframePhotoModal();
+    await refreshMeta();
+    refreshFleetSelects();
+    renderFleet();
+    if (state.profileReg === reg && !$('#airframe-modal')?.classList.contains('hidden')) {
+      const updated = findFleetAircraft(reg);
+      if (updated) renderAirframeProfile(updated);
+    }
+    toast(`Photo saved for ${reg}`, 'ok');
+  } catch (e) {
+    toast(e.message || 'Photo could not be saved');
+    PHOTO_CROP.busy = false;
+    const cur = photoCropEls();
+    if (cur.save) { cur.save.disabled = !PHOTO_CROP.img; cur.save.textContent = 'Save photo'; }
+  }
+}
+
+async function clearAirframePhoto(reg) {
+  const target = String(reg || '').toUpperCase();
+  if (!target) return;
+  try {
+    await api(`/api/aircraft/${encodeURIComponent(target)}/photo`, {
+      method: 'PUT',
+      body: JSON.stringify({ data: '' }),
+    });
+    await refreshMeta();
+    refreshFleetSelects();
+    renderFleet();
+    if (state.profileReg === target && !$('#airframe-modal')?.classList.contains('hidden')) {
+      const updated = findFleetAircraft(target);
+      if (updated) renderAirframeProfile(updated);
+    }
+    toast(`Custom photo removed from ${target} — database photo restored`, 'ok');
+  } catch (e) {
+    toast(e.message || 'Photo could not be removed');
+  }
+}
+
+function initAirframePhotoCrop() {
+  const modal = $('#airframe-photo-modal');
+  if (!modal) return;
+  const stage = $('#photo-crop-stage');
+  const file = $('#photo-crop-file');
+  const zoom = $('#photo-crop-zoom');
+  modal.addEventListener('click', (ev) => {
+    if (ev.target === modal || ev.target.closest('[data-close-photo-crop]')) {
+      closeAirframePhotoModal();
+      return;
+    }
+    if (ev.target.closest('[data-photo-pick]')) {
+      file?.click();
+      return;
+    }
+    if (ev.target.closest('[data-photo-zoom-in]')) { photoCropZoomBy(1.15); return; }
+    if (ev.target.closest('[data-photo-zoom-out]')) { photoCropZoomBy(1 / 1.15); return; }
+    if (ev.target.closest('[data-photo-center]')) {
+      PHOTO_CROP.offX = 0;
+      PHOTO_CROP.offY = 0;
+      photoCropClamp();
+      photoCropRender();
+    }
+  });
+  file?.addEventListener('change', () => {
+    loadPhotoCropFile(file.files && file.files[0]);
+    file.value = '';
+  });
+  let dragDepth = 0;
+  modal.addEventListener('dragover', (ev) => ev.preventDefault());
+  modal.addEventListener('dragenter', (ev) => {
+    ev.preventDefault();
+    dragDepth += 1;
+    $('#photo-crop-empty')?.classList.add('is-drag');
+  });
+  modal.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) $('#photo-crop-empty')?.classList.remove('is-drag');
+  });
+  modal.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    dragDepth = 0;
+    $('#photo-crop-empty')?.classList.remove('is-drag');
+    const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (f) loadPhotoCropFile(f);
+  });
+  zoom?.addEventListener('input', () => {
+    if (!PHOTO_CROP.img) return;
+    PHOTO_CROP.zoom = Math.max(1, Math.min(4, Number(zoom.value) || 1));
+    photoCropClamp();
+    photoCropRender();
+  });
+  stage?.addEventListener('wheel', (ev) => {
+    if (!PHOTO_CROP.img) return;
+    ev.preventDefault();
+    photoCropZoomBy(ev.deltaY < 0 ? 1.08 : 1 / 1.08);
+  }, { passive: false });
+  stage?.addEventListener('pointerdown', (ev) => {
+    if (!PHOTO_CROP.img) return;
+    ev.preventDefault();
+    PHOTO_CROP.drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, ox: PHOTO_CROP.offX, oy: PHOTO_CROP.offY };
+    try { stage.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    stage.classList.add('is-dragging');
+  });
+  stage?.addEventListener('pointermove', (ev) => {
+    const d = PHOTO_CROP.drag;
+    if (!d || d.id !== ev.pointerId) return;
+    PHOTO_CROP.offX = d.ox + (ev.clientX - d.x);
+    PHOTO_CROP.offY = d.oy + (ev.clientY - d.y);
+    photoCropClamp();
+    photoCropRender();
+  });
+  const endDrag = (ev) => {
+    const d = PHOTO_CROP.drag;
+    if (!d || (ev && d.id !== ev.pointerId)) return;
+    PHOTO_CROP.drag = null;
+    stage?.classList.remove('is-dragging');
+    try { if (ev?.pointerId != null) stage.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+  };
+  stage?.addEventListener('pointerup', endDrag);
+  stage?.addEventListener('pointercancel', endDrag);
+  $('#photo-crop-save')?.addEventListener('click', saveAirframePhotoCrop);
+  window.addEventListener('resize', () => {
+    const m = $('#airframe-photo-modal');
+    if (!m || m.classList.contains('hidden') || !PHOTO_CROP.img) return;
+    PHOTO_CROP.base = photoCropBaseScale();
+    photoCropClamp();
+    photoCropRender();
+  });
 }
 
 /* ---------- individual aircraft schedule ---------- */
@@ -14085,6 +14398,7 @@ function bindEvents() {
   });
 
   /* ----- airframe profile modal ----- */
+  initAirframePhotoCrop();
   $('#airframe-modal').addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) {
       closeAirframeProfile();
@@ -14097,6 +14411,16 @@ function bindEvents() {
     if (ev.target.closest('[data-airframe-refresh]')) {
       const reg = state.profileReg;
       if (reg) hydrateAirframeProfile(reg, true);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-photo-edit]')) {
+      const reg = state.profileReg;
+      if (reg) openAirframePhotoModal(reg);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-photo-clear]')) {
+      const reg = state.profileReg;
+      if (reg) clearAirframePhoto(reg);
       return;
     }
     if (ev.target.closest('[data-airframe-delete]')) {
@@ -17153,10 +17477,14 @@ const LIVE_TAB = {
   radarFrames: [],
   radarIdx: 0,
   radarLayer: null,
+  radarLayers: null,
+  radarFront: 0,
+  radarSwapToken: 0,
   radarTimer: 0,
 };
 
 const LIVE_WX_REFRESH_MS = 5 * 60000;
+const LIVE_RADAR_OPACITY = 0.68;
 
 function liveTabLiveFlights() {
   return (state.flights || []).map(withEffectiveStatus).filter((f) => f && f.status === 'live');
@@ -17263,6 +17591,9 @@ function destroyLiveTabMap() {
   LIVE_TAB.markerCache = null;
   LIVE_TAB.trailLayers = null;
   LIVE_TAB.radarLayer = null;
+  LIVE_TAB.radarLayers = null;
+  LIVE_TAB.radarFront = 0;
+  LIVE_TAB.radarSwapToken += 1;
   LIVE_TAB.flights = [];
   LIVE_TAB.builtAt = 0;
   LIVE_TAB.fitKey = '';
@@ -17308,10 +17639,40 @@ function liveTabRadarTileUrl(frame) {
   return `${host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`;
 }
 
+function liveTabDetachRadar() {
+  LIVE_TAB.radarSwapToken += 1;
+  const layers = LIVE_TAB.radarLayers || [];
+  for (const layer of layers) {
+    try {
+      if (LIVE_TAB.map && LIVE_TAB.map.hasLayer(layer)) LIVE_TAB.map.removeLayer(layer);
+    } catch { /* ignore */ }
+  }
+  LIVE_TAB.radarLayers = null;
+  LIVE_TAB.radarFront = 0;
+}
+
+// Double-buffered radar frame change: load the next frame into the HIDDEN layer, and only
+// once every tile has loaded swap the layers (CSS cross-fades their opacity). The old
+// frame stays visible while the next one downloads, so the overlay never blinks or
+// flashes blank between animation frames.
 function liveTabRenderRadarFrame() {
   const frame = liveTabRadarFrame();
-  if (!frame || !LIVE_TAB.radarLayer) return;
-  LIVE_TAB.radarLayer.setUrl(liveTabRadarTileUrl(frame), false);
+  const layers = LIVE_TAB.radarLayers;
+  if (!frame || !layers || layers.length < 2) return;
+  const front = layers[LIVE_TAB.radarFront];
+  const back = layers[1 - LIVE_TAB.radarFront];
+  const token = ++LIVE_TAB.radarSwapToken;
+  const finish = () => {
+    if (token !== LIVE_TAB.radarSwapToken) return;
+    back.off('load', finish);
+    if (!LIVE_TAB.radarLayers || LIVE_TAB.radarLayers[1 - LIVE_TAB.radarFront] !== back) return;
+    back.setOpacity(LIVE_RADAR_OPACITY);
+    front.setOpacity(0);
+    LIVE_TAB.radarFront = 1 - LIVE_TAB.radarFront;
+  };
+  back.off('load', finish);
+  back.on('load', finish);
+  back.setUrl(liveTabRadarTileUrl(frame), false);
   liveTabUpdateWxLabel();
 }
 
@@ -17330,7 +17691,7 @@ function liveTabScheduleRadar() {
   LIVE_TAB.radarTimer = setInterval(() => {
     if (!LIVE_TAB.radarOn || state.activeTab !== 'livemap' || document.hidden || uiSuspended()) return;
     const frames = LIVE_TAB.radarFrames;
-    if (frames.length < 2 || !LIVE_TAB.radarLayer) return;
+    if (frames.length < 2 || !LIVE_TAB.radarLayers) return;
     LIVE_TAB.radarIdx = (LIVE_TAB.radarIdx + 1) % frames.length;
     liveTabRenderRadarFrame();
   }, 750);
@@ -17338,19 +17699,31 @@ function liveTabScheduleRadar() {
 
 function liveTabAttachRadar() {
   if (!LIVE_TAB.map || !LIVE_TAB.radarData) return;
-  if (LIVE_TAB.radarLayer && LIVE_TAB.map.hasLayer(LIVE_TAB.radarLayer)) LIVE_TAB.map.removeLayer(LIVE_TAB.radarLayer);
+  liveTabDetachRadar();
   const frame = liveTabRadarFrame();
   if (!frame) return;
-  LIVE_TAB.radarLayer = L.tileLayer(liveTabRadarTileUrl(frame), {
+  const url = liveTabRadarTileUrl(frame);
+  const baseOpts = {
     pane: 'lvRadar',
-    opacity: 0.68,
+    opacity: 0,
     maxNativeZoom: 7,
     maxZoom: 12,
     zIndex: 5,
+    className: 'lv-radar-tiles',
+  };
+  const front = L.tileLayer(url, {
+    ...baseOpts,
+    opacity: LIVE_RADAR_OPACITY,
     attribution: 'Radar &copy; <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>',
   });
-  LIVE_TAB.radarLayer.addTo(LIVE_TAB.map);
-  liveTabRenderRadarFrame();
+  const back = L.tileLayer(url, baseOpts);
+  front.addTo(LIVE_TAB.map);
+  back.addTo(LIVE_TAB.map);
+  LIVE_TAB.radarLayers = [front, back];
+  LIVE_TAB.radarFront = 0;
+  LIVE_TAB.radarSwapToken += 1;
+  LIVE_TAB.radarLayer = front;
+  liveTabUpdateWxLabel();
 }
 
 async function liveTabEnsureRadar() {
@@ -17384,7 +17757,7 @@ function toggleLiveTabRadar() {
     return;
   }
   if (LIVE_TAB.radarTimer) { clearInterval(LIVE_TAB.radarTimer); LIVE_TAB.radarTimer = 0; }
-  if (LIVE_TAB.radarLayer && LIVE_TAB.map && LIVE_TAB.map.hasLayer(LIVE_TAB.radarLayer)) LIVE_TAB.map.removeLayer(LIVE_TAB.radarLayer);
+  liveTabDetachRadar();
   LIVE_TAB.radarLayer = null;
   liveTabUpdateWxLabel();
   liveTabUpdateChrome();
@@ -17687,7 +18060,7 @@ function renderLiveMapTab() {
   if (!map) return;
   try { map.invalidateSize(); } catch { /* ignore */ }
   updateLiveTab(true);
-  if (LIVE_TAB.radarOn && !LIVE_TAB.radarLayer) {
+  if (LIVE_TAB.radarOn && !LIVE_TAB.radarLayers) {
     $('#lv-radar-btn')?.classList.add('is-loading');
     liveTabEnsureRadar().finally(() => $('#lv-radar-btn')?.classList.remove('is-loading'));
   }

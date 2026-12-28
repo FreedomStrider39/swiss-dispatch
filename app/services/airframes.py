@@ -262,7 +262,7 @@ def profile_from_rows(
     country = _clean(airframe.get("country")) or ("Switzerland" if reg.startswith("HB-") else None)
     in_fleet = bool(fleet.get("id"))
     suggested_cat = suggest_category(type_icao, model)
-    return {
+    profile = {
         "reg": reg,
         "icao24": icao24,
         "type_icao": type_icao or None,
@@ -285,6 +285,7 @@ def profile_from_rows(
         "photo_thumb_url": _clean(airframe.get("photo_thumb_url")) or None,
         "photo_credit": _clean(airframe.get("photo_credit")) or None,
         "photo_page_url": _clean(airframe.get("photo_page_url")) or None,
+        "photo_custom": bool(_clean(fleet.get("custom_photo"))),
         "airfleets_url": airfleets_url(reg, type_icao, msn),
         "recommended_name": friendly_type_name(type_icao, model, manufacturer),
         "profile_source": _clean(airframe.get("source")) or None,
@@ -300,6 +301,15 @@ def profile_from_rows(
         "notes": fleet.get("notes") or "",
         "maint_location": fleet.get("maint_location") or "",
     }
+    custom_photo = _clean(fleet.get("custom_photo"))
+    if custom_photo:
+        # Manual fleet photo always wins over the database / Planespotters photo.
+        profile["photo_url"] = custom_photo
+        profile["photo_thumb_url"] = custom_photo
+        profile["photo_credit"] = "Custom photo"
+        profile["photo_page_url"] = None
+        profile["photo_custom"] = True
+    return profile
 
 
 def _row_dict(row_data: dict) -> dict:
@@ -701,6 +711,10 @@ def refresh_profile(conn: sqlite3.Connection, reg: str) -> dict | None:
     airframe = row(conn, "SELECT * FROM airframe_db WHERE reg = ?", (reg,))
     if not fleet:
         return None
+    fleet = dict(fleet)
+    custom = row(conn, "SELECT photo FROM aircraft_photo WHERE reg = ?", (reg,))
+    if custom and custom["photo"]:
+        fleet["custom_photo"] = custom["photo"]
     return profile_from_rows(fleet, airframe)
 
 
@@ -721,9 +735,11 @@ def fleet_for_airline(
                   ad.built, ad.first_flight, ad.registered, ad.operator,
                   ad.operator_icao, ad.owner, ad.country, ad.aircraft_type,
                   ad.photo_url, ad.photo_thumb_url, ad.photo_credit,
-                  ad.photo_page_url, ad.source AS ad_source, ad.enriched_at
+                  ad.photo_page_url, ad.source AS ad_source, ad.enriched_at,
+                  ap.photo AS custom_photo
            FROM aircraft ac
            LEFT JOIN airframe_db ad ON ad.reg = ac.reg
+           LEFT JOIN aircraft_photo ap ON ap.reg = ac.reg
            WHERE ac.airline_id = ? AND ac.active = 1
            ORDER BY CASE ac.category WHEN 'light' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
                     ac.reg""",
@@ -743,6 +759,7 @@ def fleet_for_airline(
             "active": rec["ac_active"],
             "notes": rec["ac_notes"],
             "maint_location": rec["ac_maint_location"],
+            "custom_photo": rec["custom_photo"],
         }
         airframe_row = {
             "reg": rec["reg"],
@@ -1006,6 +1023,45 @@ def update_aircraft(
     return {"aircraft": profile, "shifts": shifts}
 
 
+MAX_AIRCRAFT_PHOTO_CHARS = 1_200_000
+_AIRCRAFT_PHOTO_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$"
+)
+
+
+def clean_aircraft_photo(value: Any) -> str:
+    """Validate a manually uploaded airframe photo (data URL); empty clears it."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_AIRCRAFT_PHOTO_CHARS:
+        raise ValueError("That photo is too large. Please use a smaller image.")
+    if not _AIRCRAFT_PHOTO_RE.match(text):
+        raise ValueError("Photo must be a JPG, PNG or WebP image.")
+    return text
+
+
+def set_aircraft_photo(
+    conn: sqlite3.Connection, reg: str, data_url: str, now: datetime | None = None
+) -> dict:
+    """Save (or clear) the manual fleet photo for an airframe."""
+    reg = normalize_reg(reg)
+    aircraft = row(conn, "SELECT reg FROM aircraft WHERE reg = ?", (reg,))
+    if not aircraft:
+        raise LookupError(f"Unknown registration: {reg}")
+    photo = clean_aircraft_photo(data_url)
+    if photo:
+        conn.execute(
+            """INSERT INTO aircraft_photo (reg, photo, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(reg) DO UPDATE SET
+                 photo = excluded.photo, updated_at = excluded.updated_at""",
+            (reg, photo, iso(now or now_utc())),
+        )
+    else:
+        conn.execute("DELETE FROM aircraft_photo WHERE reg = ?", (reg,))
+    return {"aircraft": refresh_profile(conn, reg) or {}, "custom_photo": bool(photo)}
+
+
 def delete_aircraft(conn: sqlite3.Connection, reg: str) -> dict:
     reg = normalize_reg(reg)
     aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
@@ -1022,4 +1078,5 @@ def delete_aircraft(conn: sqlite3.Connection, reg: str) -> dict:
             409,
         )
     conn.execute("DELETE FROM aircraft WHERE id = ?", (aircraft["id"],))
+    conn.execute("DELETE FROM aircraft_photo WHERE reg = ?", (reg,))
     return {"ok": True, "removed": reg}

@@ -3855,8 +3855,9 @@ body { padding-bottom: 50px; }
   align-items: start;
 }
 .airframe-profile-body > .airframe-photo {
+  flex: 0 0 auto; /* never let the scrolling flex column squash the photo banner */
   width: 100%;
-  aspect-ratio: 16 / 6.4;
+  aspect-ratio: 2.5 / 1;
   max-height: 340px;
   margin: 0;
   border-radius: 12px;
@@ -3916,7 +3917,103 @@ body { padding-bottom: 50px; }
   white-space: nowrap;
 }
 .airframe-photo-credit:hover { background: rgba(15, 17, 22, 0.84); color: #fff; }
+.airframe-photo-tools {
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.airframe-photo-btn {
+  background: rgba(15, 17, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.airframe-photo-btn:hover { background: rgba(15, 17, 22, 0.9); color: #fff; }
 .airframe-identity { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+/* ---------- airframe photo upload / resize & crop modal ---------- */
+.photo-crop-card { width: min(920px, 100%); padding: 0; overflow: hidden; }
+.photo-crop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 20px 13px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--strip-soft), var(--surface) 62%);
+}
+.photo-crop-head .page-eyebrow { margin-bottom: 2px; }
+.photo-crop-head h2 { margin: 0 0 3px; font-size: 21px; line-height: 1.15; }
+.photo-crop-head p { margin: 0; }
+.photo-crop-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 4px; }
+.photo-crop-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 220px;
+  padding: 22px;
+  border: 1.5px dashed var(--line-2);
+  border-radius: 12px;
+  background: rgba(127, 127, 127, 0.06);
+  color: var(--muted);
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+}
+.photo-crop-drop strong { color: var(--ink); font-size: 15px; }
+.photo-crop-drop.is-drag { border-color: var(--red); background: rgba(215, 10, 20, 0.07); }
+.photo-crop-editor { display: flex; flex-direction: column; gap: 10px; }
+.photo-crop-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2.5 / 1;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0b0e14;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.photo-crop-stage.is-dragging { cursor: grabbing; }
+.photo-crop-stage img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.photo-crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
+  background-image:
+    linear-gradient(to right, transparent 33.1%, rgba(255, 255, 255, 0.28) 33.1%, rgba(255, 255, 255, 0.28) 33.5%, transparent 33.5%, transparent 66.5%, rgba(255, 255, 255, 0.28) 66.5%, rgba(255, 255, 255, 0.28) 66.9%, transparent 66.9%),
+    linear-gradient(to bottom, transparent 49.5%, rgba(255, 255, 255, 0.28) 49.5%, rgba(255, 255, 255, 0.28) 50.3%, transparent 50.3%);
+}
+.photo-crop-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.photo-crop-controls input[type="range"] { flex: 1 1 180px; min-width: 140px; accent-color: var(--red); }
+.photo-crop-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding-left: 18px; }
+.photo-crop-actions { margin: 0; padding: 12px 20px 16px; }
+@media (max-width: 640px) {
+  .photo-crop-body { padding: 12px 14px 4px; }
+  .photo-crop-head { padding: 13px 14px 11px; }
+  .photo-crop-actions { padding: 10px 14px 14px; }
+}
+
+/* Weather radar double-buffered tile layers: cross-fade between frames (never a blank flash). */
+.leaflet-lvRadar-pane .leaflet-layer { transition: opacity 0.45s linear; }
+.leaflet-lvRadar-pane .lv-radar-tiles img.leaflet-tile { transition: none !important; }
 .airframe-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .airframe-type-line { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.2; color: var(--ink); }
 .airframe-op-line { margin: 0; font-size: 12.5px; color: var(--muted); }

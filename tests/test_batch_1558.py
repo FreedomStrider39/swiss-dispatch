@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1680" in html
+    assert "/static/style.css?v=1681" in html
     assert "var(--red)" not in seg
 
 
@@ -881,7 +881,7 @@ def test_next_update_video_fleet_profile_image_and_feature_idea_docs():
     assert 'id="hero-video"' in html and "welcome_video_url" in js and "welcome-hero.mp4" in Path("app/main.py").read_text(encoding="utf-8")
     assert "initWelcomeVideo" in js and "heroKenBurns" in css
     seg = js.split("function renderAirframeProfile")[1].split("function closeAirframeProfile")[0]
-    assert seg.index("${airframePhotoHtml(ac)}") < seg.index('<div class="airframe-profile-top">')
+    assert seg.index("${airframePhotoHtml(ac, { editable: true })}") < seg.index('<div class="airframe-profile-top">')
     assert ".airframe-profile-body > .airframe-photo" in css and "object-fit: contain" in css
     assert "newsReadMinutes" in js
     assert Path("docs/FEATURE_IDEAS_BOARDING_PASS_FLIGHT_BIDS.md").exists()
@@ -1961,3 +1961,77 @@ def test_cloudflare_worker_request_budget_reductions():
     assert "< 120000) return;" in mob_js
     assert "lx_mobile_presence_row_" in mob_js
     assert "const patched = await rest(`flight_events?id=eq.${cached}`, { method: 'PATCH', body });" in mob_js
+
+
+def test_aircraft_photo_api_override_and_clear():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    with TestClient(app) as client:
+        meta = client.get("/api/meta").json()
+        fleet = [ac for al in meta["airlines"] for ac in al["aircraft"]]
+        assert fleet
+        reg = fleet[0]["reg"]
+        # Invalid payloads are rejected; unknown registrations are 404.
+        r = client.put(f"/api/aircraft/{reg}/photo", json={"data": "not-an-image"})
+        assert r.status_code == 400, r.text
+        r = client.put(f"/api/aircraft/{reg}/photo", json={"data": "data:image/png;base64," + "A" * 1_300_000})
+        assert r.status_code == 400, r.text
+        r = client.put("/api/aircraft/ZZZZ/photo", json={"data": png})
+        assert r.status_code == 404, r.text
+        # Saving a manual photo overrides the database / Planespotters photo in the fleet.
+        r = client.put(f"/api/aircraft/{reg}/photo", json={"data": png})
+        assert r.status_code == 200, r.text
+        ac = r.json()["aircraft"]
+        assert ac["photo_custom"] is True and ac["photo_url"] == png
+        assert ac["photo_credit"] == "Custom photo" and ac["photo_page_url"] is None
+        meta = client.get("/api/meta").json()
+        found = [x for al in meta["airlines"] for x in al["aircraft"] if x["reg"] == reg][0]
+        assert found["photo_custom"] is True and found["photo_url"] == png
+        # Clearing it restores the normal database photo.
+        r = client.put(f"/api/aircraft/{reg}/photo", json={"data": ""})
+        assert r.status_code == 200, r.text
+        assert r.json()["custom_photo"] is False
+        ac = r.json()["aircraft"]
+        assert ac["photo_custom"] is False and ac["photo_url"] != png
+
+
+def test_aircraft_manual_photo_upload_and_crop_modal():
+    schema = Path("app/schema.sql").read_text(encoding="utf-8")
+    svc = Path("app/services/airframes.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    html = Path("app/static/index.html").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS aircraft_photo" in schema
+    assert "LEFT JOIN aircraft_photo ap ON ap.reg = ac.reg" in svc
+    assert "def set_aircraft_photo(" in svc and "def clean_aircraft_photo(" in svc
+    assert 'profile["photo_credit"] = "Custom photo"' in svc
+    assert "DELETE FROM aircraft_photo WHERE reg = ?" in svc
+    assert '@app.put("/api/aircraft/{reg}/photo")' in main_py
+    assert "class AircraftPhotoIn(BaseModel):" in main_py
+    # Crop / resize modal present with drag + zoom + fixed 1280x512 JPEG export.
+    assert 'id="airframe-photo-modal"' in html and 'id="photo-crop-stage"' in html and 'id="photo-crop-zoom"' in html
+    assert "data-airframe-photo-edit" in js and "data-airframe-photo-clear" in js
+    assert "const AIRFRAME_PHOTO_OUT = { w: 1280, h: 512 };" in js
+    assert "function photoCropExportDataUrl()" in js and "ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);" in js
+    assert "function initAirframePhotoCrop()" in js and "initAirframePhotoCrop();" in js
+    assert "/api/aircraft/${encodeURIComponent(reg)}/photo" in js
+    assert "photoCropClamp();" in js and "setPointerCapture" in js
+    assert ".photo-crop-stage" in css and "aspect-ratio: 2.5 / 1;" in css
+
+
+def test_live_tab_radar_overlay_double_buffered_no_blink():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    seg = js.split("function liveTabAttachRadar()")[1].split("async function liveTabEnsureRadar()")[0]
+    assert "LIVE_TAB.radarLayers = [front, back];" in seg
+    assert "back.setUrl(liveTabRadarTileUrl(frame), false);" in js
+    assert "back.on('load', finish);" in js and "back.setOpacity(LIVE_RADAR_OPACITY);" in js
+    assert "front.setOpacity(0);" in js
+    assert "LIVE_TAB.radarFront = 1 - LIVE_TAB.radarFront;" in js
+    # The old layer is only touched after the next frame finished loading (never removed up-front).
+    render = js.split("function liveTabRenderRadarFrame()")[1].split("function liveTabUpdateWxLabel()")[0]
+    assert render.index("back.on('load', finish);") < render.index("back.setUrl(")
+    assert "removeLayer" not in render
+    assert ".leaflet-lvRadar-pane .leaflet-layer { transition: opacity 0.45s linear; }" in css

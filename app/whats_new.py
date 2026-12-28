@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.81": {
+        "title": "Upload your own fleet photos + steadier weather radar",
+        "message": "You can now save a manual photo for any aircraft in your fleet with a built-in resize & crop window, and the Live map weather radar no longer blinks while animating.",
+        "highlights": [
+            {"kind": "added", "text": "Fleet aircraft photos: open an airframe profile (Fleet -> Profile) and click Change photo / Upload photo. A pop-up window lets you drag the image into place and zoom it (slider, mouse wheel or +/-) inside a 2.5:1 frame; Save resizes it to 1280 x 512 and stores it for that aircraft."},
+            {"kind": "added", "text": "Manual photos replace the Planespotters photo on the fleet list card and the airframe profile banner. Use database photo restores the automatic photo. Photos are saved locally on this PC."},
+            {"kind": "fixed", "text": "Live map weather radar blinking: frames now download into a hidden layer and cross-fade only once every tile has loaded, so the overlay stays visible between animation frames instead of flashing blank on each redraw."},
+        ],
+    },
     "0.16.80": {
         "title": "Smart live tracking + lighter server use",
         "message": "Balances live tracking with the Cloudflare Worker budget: the phone polls every 10 s while a flight is live (one request per poll instead of two), slows to 15 s around departures and 30 s when idle, and presence updates every 2 minutes.",

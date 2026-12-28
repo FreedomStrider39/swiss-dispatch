@@ -67,6 +67,15 @@ CREATE TABLE IF NOT EXISTS aircraft (
     maint_location TEXT
 );
 
+-- Manually uploaded airframe photo (resized crop as a JPEG data URL). Kept in its
+-- own table so cloud fleet sync / re-registration never wipes it; when present it
+-- overrides the Planespotters photo from airframe_db.
+CREATE TABLE IF NOT EXISTS aircraft_photo (
+    reg          TEXT PRIMARY KEY,
+    photo        TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
 -- Periodic maintenance checks per aircraft (weekly / A / C / D).
 -- One row per check type; due_utc/due_fh are the next due point.
 CREATE TABLE IF NOT EXISTS aircraft_check (

@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1680" />
+  <link rel="stylesheet" href="/static/style.css?v=1681" />
 </head>
 <body>
   <header class="topbar">
@@ -744,6 +744,50 @@
     </div>
   </div>
 
+  <div id="airframe-photo-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="airframe-photo-title">
+    <div class="modal-card photo-crop-card">
+      <header class="photo-crop-head">
+        <div>
+          <span class="page-eyebrow">SWISS &middot; Airframe photo</span>
+          <h2 id="airframe-photo-title">Resize &amp; crop photo</h2>
+          <p id="airframe-photo-sub" class="muted small"></p>
+        </div>
+        <button type="button" class="btn ghost icon-btn" data-close-photo-crop aria-label="Close photo editor">&times;</button>
+      </header>
+      <div class="photo-crop-body">
+        <div id="photo-crop-empty" class="photo-crop-drop">
+          <input id="photo-crop-file" type="file" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+          <svg viewBox="0 0 24 24" width="38" height="38" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.5V6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5Z"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 16 4.6-4.4a1 1 0 0 1 1.4 0l2.6 2.5 1.9-1.8a1 1 0 0 1 1.4 0l3.1 3"/></svg>
+          <strong id="photo-crop-empty-title">Drop an image here</strong>
+          <span class="muted small">JPG, PNG or WebP &middot; or choose a file from your PC</span>
+          <button type="button" class="btn primary" data-photo-pick>Choose image&hellip;</button>
+        </div>
+        <div id="photo-crop-editor" class="photo-crop-editor hidden">
+          <div id="photo-crop-stage" class="photo-crop-stage" aria-label="Crop preview — drag to move the photo">
+            <img id="photo-crop-img" alt="Photo crop preview" draggable="false" />
+            <div class="photo-crop-grid" aria-hidden="true"></div>
+          </div>
+          <div class="photo-crop-controls">
+            <button type="button" class="btn small ghost" data-photo-zoom-out aria-label="Zoom out">&minus;</button>
+            <input id="photo-crop-zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom" />
+            <button type="button" class="btn small ghost" data-photo-zoom-in aria-label="Zoom in">+</button>
+            <button type="button" class="btn small ghost" data-photo-center title="Center the photo in the frame">Center</button>
+            <button type="button" class="btn small ghost" data-photo-pick>Replace image&hellip;</button>
+          </div>
+          <ol class="photo-crop-steps muted small">
+            <li><strong>Drag</strong> the photo to position it inside the frame.</li>
+            <li><strong>Zoom</strong> with the slider, the mouse wheel, the +/- buttons or the zoom buttons.</li>
+            <li><strong>Save</strong> to resize it automatically to <span class="mono">1280 &times; 512</span> (2.5:1 banner).</li>
+          </ol>
+        </div>
+      </div>
+      <div class="modal-actions photo-crop-actions">
+        <button type="button" class="btn ghost" data-close-photo-crop>Cancel</button>
+        <button type="button" class="btn primary" id="photo-crop-save" disabled>Save photo</button>
+      </div>
+    </div>
+  </div>
+
   <div id="register-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="register-title">
     <div class="modal-card register-card">
       <header class="modal-head">
@@ -896,6 +940,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1680"></script>
+  <script src="/static/app.js?v=1681"></script>
 </body>
 </html>
