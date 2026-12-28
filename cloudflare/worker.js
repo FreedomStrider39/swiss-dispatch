@@ -9,6 +9,9 @@ const CORS = {
   "Access-Control-Allow-Headers": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "Access-Control-Expose-Headers": "Content-Range",
+  // Cache CORS preflights in the browser/WebView for a day: each phone API call used to
+  // cost two Worker requests (OPTIONS + actual request); this makes it one.
+  "Access-Control-Max-Age": "86400",
 };
 const MAX_PHOTO_CHARS = 450000;
 const PHOTO_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/;

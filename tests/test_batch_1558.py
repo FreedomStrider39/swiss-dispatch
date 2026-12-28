@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1685" in html
+    assert "/static/style.css?v=1686" in html
     assert "var(--red)" not in seg
 
 
@@ -522,7 +522,7 @@ def test_follow_notification_uses_touchdown_remaining_like_desktop():
     assert 'fc.optDouble("landingMs"' in seg
     assert "followRemaining(showMs, now)" in seg
     assert "hhmmLocal(showMs, destTz)" in seg
-    assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in java
+    assert "scheduleNextPoll(0L)" in java and "private long nextPollDelaySeconds()" in java
 
 
 def test_hero_follow_removed_but_map_follow_and_sync_kept():
@@ -1444,7 +1444,8 @@ def test_scheduled_arrival_is_not_struck_out_by_live_estimates():
     assert "const liveKnown = Boolean(state.snap && (state.snap.flights || []).some((f) => f && f.status === 'live'));" in mob_js
     assert "const select = liveKnown ? 'id,at_utc,detail' : 'id,at_utc';" in mob_js
     assert "}, 5000);" in mob_js
-    assert "scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS)" in Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    assert "scheduleNextPoll(0L)" in java and "nextPollDelaySeconds()" in java
     # Cloudflare Worker edge relay: heavy flight_events traffic in D1, everything else proxied.
     cfg_py = Path("app/config.py").read_text(encoding="utf-8")
     assert "DISPATCH_EDGE_URL" in cfg_py and "swiss-dispatch-relay.swissdispatch.workers.dev" in cfg_py
@@ -1952,19 +1953,43 @@ def test_cloudflare_worker_request_budget_reductions():
     assert "CLIENTS_POLL_SECONDS = 60.0" in mob_py
     assert "PROFILE_RECHECK_SECONDS = 300.0" in mob_py
     assert "SUBS_REFRESH_SECONDS = 120.0" in mob_py
-    assert "min_interval = 10.0 if has_live else 20.0" in mob_py
-    assert 'if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= COMMANDS_POLL_SECONDS:' in mob_py
+    # Round 2 budget cuts: slow IDLE timers when no flight is live or near departure.
+    assert "COMMANDS_POLL_IDLE_SECONDS = 30.0" in mob_py
+    assert "CLIENTS_POLL_IDLE_SECONDS = 300.0" in mob_py
+    assert "PROFILE_RECHECK_IDLE_SECONDS = 1800.0" in mob_py
+    assert "SUBS_REFRESH_IDLE_SECONDS = 900.0" in mob_py
+    assert "STATE_IDLE_MIN_INTERVAL_SECONDS = 30.0" in mob_py
+    assert "STATE_IDLE_HEARTBEAT_SECONDS = 900.0" in mob_py
+    assert "def _relay_is_hot(snapshot: dict) -> bool:" in mob_py
+    assert "min_interval = 10.0 if hot else STATE_IDLE_MIN_INTERVAL_SECONDS" in mob_py
+    assert "heartbeat = 120.0 if hot else STATE_IDLE_HEARTBEAT_SECONDS" in mob_py
+    assert "commands_every = COMMANDS_POLL_SECONDS if hot else COMMANDS_POLL_IDLE_SECONDS" in mob_py
+    assert "clients_every = CLIENTS_POLL_SECONDS if hot else CLIENTS_POLL_IDLE_SECONDS" in mob_py
+    assert "subs_every = SUBS_REFRESH_SECONDS if hot else SUBS_REFRESH_IDLE_SECONDS" in mob_py
+    assert 'if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= commands_every:' in mob_py
     assert 'order=id.desc&limit=25' in mob_py and "out.reverse()" in mob_py
-    # Phone adaptive cadence: 10 s live / 15 s near departure / 30 s idle, ticked every 5 s;
-    # live polls fetch the snapshot detail in one request; presence every 2 min cached row id.
+    # Phone adaptive cadence: 10 s live / 15 s within 20 min of departure / 60 s idle, ticked
+    # every 5 s; live polls fetch the snapshot detail in one request; presence every 5 min;
+    # push subscription re-saved at most every 6 h (was every 30 s while open).
     assert "}, 5000);" in mob_js
     assert "if (flights.some((f) => f && f.status === 'live')) minGap = 10000;" in mob_js
     assert "else if (flights.some((f) => {" in mob_js and "minGap = 15000;" in mob_js
-    assert "let minGap = 30000;" in mob_js
+    assert "<= 20 * 60000;" in mob_js
+    assert "let minGap = 60000;" in mob_js
     assert "const select = liveKnown ? 'id,at_utc,detail' : 'id,at_utc';" in mob_js
-    assert "< 120000) return;" in mob_js
+    assert "< 300000) return;" in mob_js
+    assert "Date.now() - state.pushSavedAt > 6 * 3600000" in mob_js
+    assert "> 30000) {" not in mob_js.split("async function syncPushRegistration()")[1].split("// ---------- Live map")[0]
     assert "lx_mobile_presence_row_" in mob_js
     assert "const patched = await rest(`flight_events?id=eq.${cached}`, { method: 'PATCH', body });" in mob_js
+    # Worker CORS preflight caching + Android native adaptive poll cadence.
+    worker = Path("cloudflare/worker.js").read_text(encoding="utf-8")
+    assert '"Access-Control-Max-Age": "86400"' in worker
+    java = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
+    assert "if (following || lastOwnHasLive) return 15L;" in java
+    assert "if (lastOwnOnlyUpcoming) return 30L;" in java
+    assert "return 60L;" in java
+    assert "scheduleWithFixedDelay(this::pollOnce" not in java
 
 
 def test_aircraft_photo_api_override_and_clear():

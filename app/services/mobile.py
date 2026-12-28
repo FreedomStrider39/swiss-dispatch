@@ -64,14 +64,23 @@ WORKER_IDLE_SECONDS = 20.0
 CLOUD_PULL_SECONDS = 60.0
 # Request budgets for the Cloudflare Worker relay (free plan: 100k requests/day).
 # Poll the phone->desktop command row, connected devices, push subscriptions and the
-# profile row on their own slow timers instead of every worker cycle.
+# profile row on their own slow timers instead of every worker cycle. While a flight is
+# live (or an own flight departs within the next hour, or GSX is active) the HOT timers
+# below apply so live tracking/phone pause commands stay fast; otherwise the much
+# slower IDLE timers apply (roughly 70% fewer Worker requests on a quiet PC).
 COMMANDS_POLL_SECONDS = 10.0
+COMMANDS_POLL_IDLE_SECONDS = 30.0
 CLIENTS_POLL_SECONDS = 60.0
+CLIENTS_POLL_IDLE_SECONDS = 300.0
 PROFILE_RECHECK_SECONDS = 300.0
+PROFILE_RECHECK_IDLE_SECONDS = 1800.0
 # A live flight whose tracker track_updated_at is older than this is stale for CADENCE
 # purposes only (it still displays as live and can still complete normally).
 LIVE_TRACK_STALE_MS = 12 * 60 * 1000
 SUBS_REFRESH_SECONDS = 120.0
+SUBS_REFRESH_IDLE_SECONDS = 900.0
+STATE_IDLE_MIN_INTERVAL_SECONDS = 30.0
+STATE_IDLE_HEARTBEAT_SECONDS = 900.0
 TRACKER_INTERVAL = 1.0
 STATE_KIND_PREFIX = "mobile_state_"
 PUSH_KIND_PREFIX = "mobile_push_"
@@ -1792,13 +1801,41 @@ def _rest(path: str) -> str:
     return f"{config.SUPABASE_URL.rstrip('/')}/rest/v1/{path.lstrip('/')}"
 
 
+def _relay_is_hot(snapshot: dict) -> bool:
+    """True while fast relay timers are worth their Worker requests.
+
+    Hot = any live flight, an own/upcoming flight within one hour of departure (also
+    the first hour overdue), or GSX actively running on this PC. Everything else uses
+    the slow IDLE timers (commands 30 s, devices 5 min, subscriptions 15 min, profile
+    probe 30 min, idle heartbeat 15 min).
+    """
+    try:
+        now_ms = now_utc().timestamp() * 1000.0
+    except Exception:  # noqa: BLE001
+        now_ms = time.time() * 1000.0
+    for f in snapshot.get("flights") or []:
+        if not isinstance(f, dict):
+            continue
+        status = str(f.get("status") or "")
+        if status == "live":
+            return True
+        if status == "upcoming":
+            etd = _ms(f.get("etd_utc"))
+            if math.isfinite(etd) and -60 * 60000 <= (now_ms - etd) <= 60 * 60000:
+                return True
+    gsx = snapshot.get("gsx")
+    if isinstance(gsx, dict) and gsx.get("available") and gsx.get("running"):
+        return True
+    return False
+
+
 def _state_publish_due(snapshot: dict, now_mono: float) -> tuple[bool, str]:
     """Throttle + dedupe the big mobile state row to stop Supabase egress burn."""
     last_at = float(_runtime.get("state_sent_at") or 0.0)
     last_sig = _runtime.get("state_sig")
-    has_live = any(str(f.get("status") or "") == "live" for f in (snapshot.get("flights") or []))
-    min_interval = 10.0 if has_live else 20.0
-    heartbeat = 120.0 if has_live else 180.0
+    hot = _relay_is_hot(snapshot)
+    min_interval = 10.0 if hot else STATE_IDLE_MIN_INTERVAL_SECONDS
+    heartbeat = 120.0 if hot else STATE_IDLE_HEARTBEAT_SECONDS
     # Throttled: don't JSON-dump + SHA-1 the whole snapshot on every worker tick when no
     # publish can happen yet (the caller only uses the signature when this returns True).
     if now_mono - last_at < min_interval:
@@ -1867,7 +1904,8 @@ async def _publish_profile(
         # light existence check every 60 s and recreate the row when it is missing, so the
         # phone gets the photo + signature again instead of silently showing initials.
         checked = float(_runtime.get("profile_checked_at") or 0.0)
-        if now_mono - checked < PROFILE_RECHECK_SECONDS:
+        recheck_every = PROFILE_RECHECK_SECONDS if _runtime.get("relay_hot") else PROFILE_RECHECK_IDLE_SECONDS
+        if now_mono - checked < recheck_every:
             return
         try:
             probe = await client.get(
@@ -3421,6 +3459,8 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         weather_data = await _home_weather()
         snapshot = build_snapshot(conn, items, gsx_data, now, weather_data)
         apply_timing_marks(conn, snapshot)
+        hot = _relay_is_hot(snapshot)
+        _runtime["relay_hot"] = hot
         profile_full = _profile_info(conn)
         profile_hash = snapshot.get("profile_hash") or ""
         desktop_uid = snapshot.get("desktop_user_id")
@@ -3443,15 +3483,17 @@ async def _cycle(client: httpx.AsyncClient) -> None:
     except Exception:  # noqa: BLE001
         pass
 
-    # Subscriptions are refreshed periodically (and once at worker start).
-    if not _subs or time.monotonic() - _subs_at > SUBS_REFRESH_SECONDS:
+    # Subscriptions are refreshed periodically (and once at worker start) - slow when idle.
+    subs_every = SUBS_REFRESH_SECONDS if hot else SUBS_REFRESH_IDLE_SECONDS
+    if not _subs or time.monotonic() - _subs_at > subs_every:
         try:
             _subs = await _fetch_subscriptions(client, token)
             _subs_at = time.monotonic()
         except Exception:  # noqa: BLE001
             pass
-    # Connected-device count (native + PWA phone presence, refreshed every 10 s).
-    if time.monotonic() - float(_runtime.get("clients_at") or 0.0) >= CLIENTS_POLL_SECONDS:
+    # Connected-device count (native + PWA phone presence) - 60 s hot / 5 min idle.
+    clients_every = CLIENTS_POLL_SECONDS if hot else CLIENTS_POLL_IDLE_SECONDS
+    if time.monotonic() - float(_runtime.get("clients_at") or 0.0) >= clients_every:
         await _fetch_client_count(client, token)
         _runtime["clients_at"] = time.monotonic()
 
@@ -3474,9 +3516,10 @@ async def _cycle(client: httpx.AsyncClient) -> None:
         if sent > 0:
             _runtime["last_event"] = f"News: {title_text[:60]} -> {sent} device(s)"
 
-    # Phone -> desktop commands (own slow timer, not every worker tick).
+    # Phone -> desktop commands (own timer: 10 s while hot, 30 s when idle).
     commands = []
-    if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= COMMANDS_POLL_SECONDS:
+    commands_every = COMMANDS_POLL_SECONDS if hot else COMMANDS_POLL_IDLE_SECONDS
+    if time.monotonic() - float(_runtime.get("commands_at") or 0.0) >= commands_every:
         _runtime["commands_at"] = time.monotonic()
         try:
             commands = await _fetch_commands(client, token)

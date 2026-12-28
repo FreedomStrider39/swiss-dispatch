@@ -91,7 +91,7 @@ public class RelayService extends Service {
         }
         if (!scheduled && executor != null && !executor.isShutdown()) {
             scheduled = true;
-            executor.scheduleWithFixedDelay(this::pollOnce, 0, 15, TimeUnit.SECONDS);
+            scheduleNextPoll(0L);
         }
         // Keep the CPU awake while monitoring so locked-screen / doze does not stall the
         // relay poller and drop landing or flight-follow notifications.
@@ -485,6 +485,29 @@ public class RelayService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         // Keep monitoring; START_STICKY brings the service back if Android kills it.
         super.onTaskRemoved(rootIntent);
+    }
+
+    /** Adaptive relay cadence: 15 s live/following, 30 s with an own upcoming flight, 60 s idle. */
+    private long nextPollDelaySeconds() {
+        boolean following = !RelayApi.prefs(this).getString("follow_flight_id", "").isEmpty();
+        if (following || lastOwnHasLive) return 15L;
+        if (lastOwnOnlyUpcoming) return 30L;
+        return 60L;
+    }
+
+    private void scheduleNextPoll(long delaySeconds) {
+        if (!running || !scheduled || executor == null || executor.isShutdown()) return;
+        try {
+            executor.schedule(() -> {
+                try {
+                    pollOnce();
+                } catch (Exception ignored) {
+                } finally {
+                    scheduleNextPoll(nextPollDelaySeconds());
+                }
+            }, Math.max(0L, delaySeconds), TimeUnit.SECONDS);
+        } catch (Exception ignored) {
+        }
     }
 
     private void pollOnce() {

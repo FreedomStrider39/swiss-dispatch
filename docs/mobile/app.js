@@ -894,8 +894,8 @@
     const uid = ownUid ? String(ownUid() || '').trim() : '';
     if (!uid) return;
     const now = Date.now();
-    // Presence only needs to prove the phone is connected: one small request every 2 min.
-    if (!force && now - Number(state.lastPresenceAt || 0) < 120000) return;
+    // Presence only needs to prove the phone is connected: one small request every 5 min.
+    if (!force && now - Number(state.lastPresenceAt || 0) < 300000) return;
     state.lastPresenceAt = now;
     state.presenceBusy = true;
     try {
@@ -1028,21 +1028,21 @@
       window.addEventListener('focus', wake);
       window.addEventListener('online', wake);
     }
-    // Adaptive cadence: 10 s while a flight is live (good live tracking), 15 s around an
-    // upcoming departure, 30 s when idle. The timer itself ticks every 5 s and only spends
-    // a Worker request when the current cadence is due.
+    // Adaptive cadence: 10 s while a flight is live (good live tracking), 15 s within
+    // 20 min of an upcoming departure, 60 s when idle. The timer itself ticks every 5 s
+    // and only spends a Worker request when the current cadence is due.
     state.pollTimer = setInterval(() => {
       // Battery saver ON = stop background polling; OFF keeps syncing even when the app
       // is not the active window (browsers may still throttle timers in the background).
       if (document.hidden && state.prefs.battery_saver !== false) return;
       const now = Date.now();
       const flights = (state.snap && state.snap.flights) || [];
-      let minGap = 30000;
+      let minGap = 60000;
       if (flights.some((f) => f && f.status === 'live')) minGap = 10000;
       else if (flights.some((f) => {
         if (!f || f.status !== 'upcoming') return false;
         const etd = Date.parse(f.etd_utc || '');
-        return Number.isFinite(etd) && Math.abs(etd - now) <= 60 * 60000;
+        return Number.isFinite(etd) && Math.abs(etd - now) <= 20 * 60000;
       })) minGap = 15000;
       if (state.lastPollTryAt && now - state.lastPollTryAt < minGap) return;
       state.lastPollTryAt = now;
@@ -3444,7 +3444,9 @@
     if (sub) {
       const known = state.pushSub && state.pushSub.endpoint === sub.endpoint;
       state.pushSub = sub;
-      if (!known || !state.pushSavedAt || Date.now() - state.pushSavedAt > 30000) {
+      // Re-save the push subscription only when it is new/changed or every 6 hours (this
+      // used to hit the Worker every 30 s while the app was open).
+      if (!known || !state.pushSavedAt || Date.now() - state.pushSavedAt > 6 * 3600000) {
         await savePushSubscription(sub);
         state.pushSavedAt = Date.now();
         state.pushMessage = 'Notifications are enabled on this device.';

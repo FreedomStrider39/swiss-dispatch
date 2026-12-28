@@ -9,6 +9,17 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.86": {
+        "title": "Cloudflare Worker budget round 2: much fewer relay requests",
+        "message": "Cuts Worker requests hard while nothing is live: the desktop relay slows down when idle and speeds up around live/near flights, the phone PWA stops re-saving its push subscription every 30 seconds, and the Android relay polls adaptively.",
+        "highlights": [
+            {"kind": "fixed", "text": "Phone push subscription leak: the PWA was re-saving its push subscription to the Worker every 30 seconds while open (a GET + PATCH every 30 s, roughly 5,000-11,000 requests/day per phone). It now saves only when the subscription changes or every 6 hours."},
+            {"kind": "improved", "text": "Desktop relay, idle mode (no live flight, none departing within an hour, GSX not running): commands every 30 s (was 10 s), connected devices every 5 min (was 60 s), push subscriptions every 15 min (was 2 min), profile probe every 30 min (was 5 min), idle state heartbeat every 15 min (was 3 min). That cuts an idle PC from ~11,500 to ~3,400 Worker requests/day."},
+            {"kind": "improved", "text": "Around a live flight (or within 1 hour of departure / with GSX active) the fast timers stay: commands 10 s, devices 60 s, subscriptions 2 min, state publish 10 s. Live tracking and phone pause commands remain responsive."},
+            {"kind": "improved", "text": "Phone PWA: idle poll every 60 s (was 30 s), 15 s within 20 min of departure (was 60 min), 10 s while live (one request per poll); presence every 5 min (was 2 min). Android native relay: 15 s live/following, 30 s with an own upcoming flight, 60 s idle (was fixed 15 s)."},
+            {"kind": "improved", "text": "Worker CORS preflight responses now carry Access-Control-Max-Age: 86400, so browsers/WebViews stop sending an OPTIONS request before every phone API call (halves PWA Worker requests). Needs the updated cloudflare/worker.js redeployed in Cloudflare."},
+        ],
+    },
     "0.16.85": {
         "title": "Only one SWISS Dispatch can run at a time",
         "message": "Launching SWISS Dispatch while it is already running (even minimised to the tray) now just brings the existing window to the front instead of starting a second instance, server or database writer.",
