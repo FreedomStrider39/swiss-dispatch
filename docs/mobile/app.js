@@ -822,10 +822,14 @@
     return [...new Set([uid, uid.toLowerCase()])];
   }
   async function fetchSnapshot() {
+    // While a flight is live the snapshot changes every ~10 s anyway: fetch the detail in
+    // the SAME request (1 Worker request per poll instead of 2, and one round trip faster).
+    // Idle keeps the tiny metadata poll and downloads the big detail only when it changed.
+    const liveKnown = Boolean(state.snap && (state.snap.flights || []).some((f) => f && f.status === 'live'));
     for (const token of pairCodeCandidates()) {
       const kind = `mobile_state_${token}`;
-      // Tiny metadata poll first; only download the large detail JSON when it changed.
-      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=id,at_utc&order=id.desc&limit=1`);
+      const select = liveKnown ? 'id,at_utc,detail' : 'id,at_utc';
+      const rows = await rest(`flight_events?kind=eq.${encodeURIComponent(kind)}&select=${select}&order=id.desc&limit=1`);
       if (!Array.isArray(rows) || !rows.length) continue;
       if (token !== state.pair) {
         state.pair = token;
@@ -833,10 +837,14 @@
       }
       const atUtc = String(rows[0].at_utc || '');
       if (token === state.pair && state.snap && state.snapAt === atUtc) return state.snap;
-      const detailRows = await rest(`flight_events?id=eq.${encodeURIComponent(rows[0].id)}&select=detail&limit=1`);
-      if (!Array.isArray(detailRows) || !detailRows.length) continue;
+      let rawDetail = liveKnown && rows[0].detail != null ? rows[0].detail : null;
+      if (rawDetail == null) {
+        const detailRows = await rest(`flight_events?id=eq.${encodeURIComponent(rows[0].id)}&select=detail&limit=1`);
+        if (!Array.isArray(detailRows) || !detailRows.length) continue;
+        rawDetail = detailRows[0].detail;
+      }
       try {
-        const detail = typeof detailRows[0].detail === 'string' ? JSON.parse(detailRows[0].detail) : detailRows[0].detail;
+        const detail = typeof rawDetail === 'string' ? JSON.parse(rawDetail) : rawDetail;
         if (!detail || typeof detail !== 'object') continue;
         // Hard account isolation: the desktop snapshot must belong to this phone's
         // signed-in pilot account, otherwise reject it.
@@ -1007,12 +1015,26 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     clearInterval(state.weatherTimer);
+    // Adaptive cadence: 10 s while a flight is live (good live tracking), 15 s around an
+    // upcoming departure, 30 s when idle. The timer itself ticks every 5 s and only spends
+    // a Worker request when the current cadence is due.
     state.pollTimer = setInterval(() => {
       // Battery saver ON = stop background polling; OFF keeps syncing even when the app
       // is not the active window (browsers may still throttle timers in the background).
       if (document.hidden && state.prefs.battery_saver !== false) return;
+      const now = Date.now();
+      const flights = (state.snap && state.snap.flights) || [];
+      let minGap = 30000;
+      if (flights.some((f) => f && f.status === 'live')) minGap = 10000;
+      else if (flights.some((f) => {
+        if (!f || f.status !== 'upcoming') return false;
+        const etd = Date.parse(f.etd_utc || '');
+        return Number.isFinite(etd) && Math.abs(etd - now) <= 60 * 60000;
+      })) minGap = 15000;
+      if (state.lastPollTryAt && now - state.lastPollTryAt < minGap) return;
+      state.lastPollTryAt = now;
       pollState({ quiet: true });
-    }, 15000);
+    }, 5000);
     state.weatherTimer = setInterval(toggleWeatherPane, 5500);
     state.tickTimer = setInterval(() => {
       if (document.hidden) return;

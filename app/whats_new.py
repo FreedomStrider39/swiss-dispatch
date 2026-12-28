@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.80": {
+        "title": "Smart live tracking + lighter server use",
+        "message": "Balances live tracking with the Cloudflare Worker budget: the phone polls every 10 s while a flight is live (one request per poll instead of two), slows to 15 s around departures and 30 s when idle, and presence updates every 2 minutes.",
+        "highlights": [
+            {"kind": "improved", "text": "Phone live tracking: 10 s refresh while a flight is live (was 15 s after 0.16.79), and the live snapshot is fetched in ONE request instead of a metadata request plus a detail request - faster updates with half the Worker requests."},
+            {"kind": "improved", "text": "Adaptive phone cadence: 15 s within an hour of an upcoming departure, 30 s when idle, and unchanged battery-saver pause in the background. The desktop tracker itself still updates every 2-3 s."},
+            {"kind": "improved", "text": "Desktop/phone relay stays on the reduced timers from 0.16.79 (commands 10 s, devices 60 s, subscriptions 2 min, state 10 s, presence 2 min) and desktop cloud sync stays direct to Supabase."},
+        ],
+    },
     "0.16.79": {
         "title": "Cloudflare Worker request budget: far fewer relay calls",
         "message": "Cuts the mobile relay traffic that was eating the free Cloudflare Workers daily request limit: desktop cloud sync no longer goes through the Worker, and the desktop/phone relay loops now use slower independent timers.",
