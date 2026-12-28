@@ -59,7 +59,7 @@ const ZRH_PREF = (() => {
       filter: ['all', 'now', 'time'].includes(raw.filter) ? raw.filter : 'all',
       time: typeof raw.time === 'string' ? raw.time : '',
       query: typeof raw.query === 'string' ? raw.query : '',
-      carrier: ['all', 'LX', 'WK', '2L'].includes(raw.carrier) ? raw.carrier : 'all',
+      carrier: ['all', 'LX', 'WK', '2L', 'CS'].includes(raw.carrier) ? raw.carrier : 'all',
     };
   } catch (e) {
     return { view: 'departures', filter: 'all', time: '', query: '', carrier: 'all' };
@@ -181,14 +181,14 @@ function cycleStatusPills() {
 setInterval(cycleStatusPills, 3600);
 
 // Callsign for a flight: the filed callsign, else derived from the flight number
-// (LX158 → SWR158, WK215P → EDW215P, 2L123 → OAW123).
+// (LX158 → SWR158, WK215P → EDW215P, 2L123 → OAW123, CS444 → CSW444).
 function flightCallsignLabel(f) {
   const cs = String((f && f.callsign) || '').trim().toUpperCase();
   if (cs) return cs;
   const raw = String((f && f.flight_number) || '').trim().toUpperCase().replace(/\s+/g, '');
-  const m = /^(LX|WK|2L|SWR|EDW|OAW)(\d.*)$/.exec(raw);
+  const m = /^(LX|WK|2L|SWR|EDW|OAW|CSW|CS)(\d.*)$/.exec(raw);
   if (!m) return '';
-  const prefix = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' }[m[1]];
+  const prefix = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW', CSW: 'CSW', CS: 'CSW' }[m[1]];
   return `${prefix}${m[2]}`;
 }
 
@@ -318,6 +318,7 @@ const state = {
   fleetAirline: 'all',
   fleetQuery: '',
   profileReg: null,
+  profileTab: 'overview',
   profileHydrating: false,
   registerResults: [],
   registerPreview: null,
@@ -1401,7 +1402,17 @@ function airlineDisplayName(airline) {
   return airline?.icao === 'SWR' ? 'SWISS' : (airline?.name || airline?.icao || 'Airline');
 }
 
-const FLIGHT_AIRLINE_LABELS = { SWR: 'SWISS', EDW: 'Edelweiss', OAW: 'Helvetic' };
+const FLIGHT_AIRLINE_LABELS = { SWR: 'SWISS', EDW: 'Edelweiss', OAW: 'Helvetic', CSW: 'Chair' };
+
+// Airline ICAO from a flight number / callsign prefix (LX/WK/2L/CS + ICAO forms).
+function airlineIcaoFromFlightNumber(value) {
+  const s = String(value || '').toUpperCase().replace(/\s+/g, '');
+  if (/^(?:WK|EDW)/.test(s)) return 'EDW';
+  if (/^(?:2L|OAW|HVL)/.test(s)) return 'OAW';
+  if (/^(?:CSW|CS|EIGER)/.test(s)) return 'CSW';
+  if (/^(?:LX|SWR)/.test(s)) return 'SWR';
+  return '';
+}
 
 function flightAirlineLabel(f) {
   const airline = f?.airline || {};
@@ -1476,9 +1487,9 @@ function normalizeTime24(value) {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
-const GROUP_AIRLINES = ['SWR', 'EDW', 'OAW'];
-const AIRLINE_IATA = { SWR: 'LX', EDW: 'WK', OAW: '2L' };
-const AIRLINE_CALLSIGN = { SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
+const GROUP_AIRLINES = ['SWR', 'EDW', 'OAW', 'CSW'];
+const AIRLINE_IATA = { SWR: 'LX', EDW: 'WK', OAW: '2L', CSW: 'CS' };
+const AIRLINE_CALLSIGN = { SWR: 'SWR', EDW: 'EDW', OAW: 'OAW', CSW: 'CSW' };
 
 function formAirlines() {
   const list = fleetAirlines().filter((al) => GROUP_AIRLINES.includes(String(al.icao || '').toUpperCase()));
@@ -1488,6 +1499,7 @@ function formAirlines() {
     { icao: 'SWR', iata: 'LX', name: 'SWISS International Air Lines' },
     { icao: 'EDW', iata: 'WK', name: 'Edelweiss Air' },
     { icao: 'OAW', iata: '2L', name: 'Helvetic Airways' },
+    { icao: 'CSW', iata: 'CS', name: 'Chair Airlines' },
   ];
   for (const al of fallback) if (!have.has(al.icao)) base.push(al);
   return base;
@@ -1508,14 +1520,14 @@ function selectedAirlineIata() {
 function normalizeFlightNumberForAirline(raw) {
   const text = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
   if (!text) return '';
-  const m = /^(?:SWR|EDW|OAW|LX|WK|2L)?(\d+)$/.exec(text);
+  const m = /^(?:SWR|EDW|OAW|CSW|LX|WK|2L|CS)?(\d+)$/.exec(text);
   if (m) return `${selectedAirlineIata()}${m[1]}`;
   return text;
 }
 
 function flightNoHtml(value) {
   const raw = String(value ?? '').trim();
-  const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
+  const m = /^(SWR|EDW|OAW|CSW|CS|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
   if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
   return `<span class="flt-num">${esc(m[1].toUpperCase())}${esc(m[2])}</span>`;
 }
@@ -1523,7 +1535,7 @@ function flightNoHtml(value) {
 function computedCallsign() {
   const raw = String($('#f-flight-number')?.value || '').trim().toUpperCase().replace(/\s+/g, '');
   const digits = raw.replace(/\D/g, '');
-  const prefixes = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW' };
+  const prefixes = { LX: 'SWR', WK: 'EDW', '2L': 'OAW', CS: 'CSW', SWR: 'SWR', EDW: 'EDW', OAW: 'OAW', CSW: 'CSW' };
   const selected = selectedAirline().icao || 'SWR';
   const callsign = prefixes[raw.slice(0, 2)] || prefixes[raw.slice(0, 3)] || AIRLINE_CALLSIGN[selected] || 'SWR';
   return digits ? `${callsign}${digits}` : '';
@@ -2122,7 +2134,7 @@ function fillForm(flight) {
   const f = $('#flight-form').elements;
   const sb = flight.simbrief_params || {};
   if (f.airline) {
-    const airCode = String(flight.airline?.icao || '').toUpperCase() || (String(flight.flight_number || '').startsWith('WK') ? 'EDW' : (String(flight.flight_number || '').startsWith('2L') ? 'OAW' : 'SWR'));
+    const airCode = String(flight.airline?.icao || '').toUpperCase() || airlineIcaoFromFlightNumber(flight.flight_number) || 'SWR';
     setSelectValue(f.airline, airCode);
   }
   refreshFleetSelects();
@@ -2196,7 +2208,7 @@ function fillManualFromImport(preview) {
   if (f.airline) {
     const fn = String(preview.filing?.flight_number || preview.flight_number || '').toUpperCase();
     const airCode = String(preview.airline?.icao || preview.filing?.airline_icao || '').toUpperCase()
-      || (fn.startsWith('WK') ? 'EDW' : (fn.startsWith('2L') ? 'OAW' : 'SWR'));
+      || airlineIcaoFromFlightNumber(fn) || 'SWR';
     setSelectValue(f.airline, airCode);
   }
   refreshFleetSelects();
@@ -3251,7 +3263,7 @@ function renderHeroStats(flights) {
   }
 }
 
-/* ---------- live real-world Zurich Airport board (LX / WK / 2L only) ---------- */
+/* ---------- live real-world Zurich Airport board (LX / WK / 2L / CS only) ---------- */
 
 function zrhBoardTimeHtml(row) {
   const sched = String(row.scheduled_local || '').trim() || '--:--';
@@ -3274,7 +3286,7 @@ function zrhBoardStatusClass(status) {
 
 function zrhBoardRowHtml(row, view) {
   const code = String(row.carrier_code || '').toUpperCase();
-  const airline = row.airline || ({ LX: 'SWISS', WK: 'Edelweiss', '2L': 'Helvetic' }[code] || '');
+  const airline = row.airline || ({ LX: 'SWISS', WK: 'Edelweiss', '2L': 'Helvetic', CS: 'Chair' }[code] || '');
   const acTxt = [row.aircraft, row.registration].filter(Boolean).join(' · ');
   const routeCity = row.city || row.airport_name || 'N/A';
   const routeCode = row.airport_iata || '';
@@ -3352,14 +3364,14 @@ function renderZrhBoard() {
     });
   }
   const carrierDefs = [
-    ['all', 'All airlines'], ['LX', 'SWISS'], ['WK', 'Edelweiss'], ['2L', 'Helvetic'],
+    ['all', 'All airlines'], ['LX', 'SWISS'], ['WK', 'Edelweiss'], ['2L', 'Helvetic'], ['CS', 'Chair'],
   ];
-  const carrierCounts = { all: rows.length, LX: 0, WK: 0, '2L': 0 };
+  const carrierCounts = { all: rows.length, LX: 0, WK: 0, '2L': 0, CS: 0 };
   rows.forEach((row) => {
     const code = String(row.carrier_code || '').toUpperCase();
     if (carrierCounts[code] !== undefined) carrierCounts[code] += 1;
   });
-  const wantedCarrier = ['all', 'LX', 'WK', '2L'].includes(state.zrhBoardCarrier) ? state.zrhBoardCarrier : 'all';
+  const wantedCarrier = ['all', 'LX', 'WK', '2L', 'CS'].includes(state.zrhBoardCarrier) ? state.zrhBoardCarrier : 'all';
   const carrierEl = $('#zrh-carrier-filters');
   if (carrierEl) {
     carrierEl.innerHTML = carrierDefs.map(([key, label]) =>
@@ -3374,7 +3386,7 @@ function renderZrhBoard() {
   const carrierTxt = wantedCarrier !== 'all' ? ` · ${carrierLabel} only` : '';
   metaEl.textContent = `${data.date || ''} · Updated ${updated} LT · ${rows.length} ${view}${filterTxt}${searchTxt}${carrierTxt}${staleTxt}`;
   if (!rows.length) {
-    const what = wantedCarrier === 'all' ? 'SWISS, Edelweiss or Helvetic' : carrierLabel;
+    const what = wantedCarrier === 'all' ? 'SWISS, Edelweiss, Helvetic or Chair' : carrierLabel;
     listEl.innerHTML = `<div class="zrh-board-empty">No ${esc(what)} ${esc(view)} flights match this filter/search.</div>`;
     return;
   }
@@ -3398,7 +3410,7 @@ async function loadZrhBoard(force = false) {
   }
 }
 
-/* ---------- official SWISS Group news page ---------- */
+/* ---------- official airline news page (SWISS / Edelweiss / Helvetic / Chair) ---------- */
 
 function newsDateText(iso) {
   if (!iso) return '';
@@ -3411,6 +3423,7 @@ const NEWS_AIRLINES = [
   { key: 'swiss', name: 'SWISS', source: 'SWISS' },
   { key: 'edelweiss', name: 'Edelweiss', source: 'Edelweiss' },
   { key: 'helvetic', name: 'Helvetic', source: 'Helvetic' },
+  { key: 'chair', name: 'Chair', source: 'Chair' },
 ];
 
 function newsItems() {
@@ -3426,9 +3439,10 @@ function newsItemMatchesAirline(item, key) {
   const source = String(item?.source || '').trim().toLowerCase();
   const link = String(item?.link || '').toLowerCase();
   if (source === cfg.source.toLowerCase()) return true;
-  if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic';
+  if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic' && source !== 'chair';
   if (key === 'edelweiss') return /flyedelweiss\.com/.test(link);
   if (key === 'helvetic') return /helvetic\.com/.test(link);
+  if (key === 'chair') return /chair\.ch/.test(link);
   return false;
 }
 
@@ -3461,12 +3475,12 @@ function renderNewsPage() {
   const head = `<div class="today-head news-page-head">
       <div>
         <span class="today-eyebrow">Official airline newsrooms</span>
-        <h2>SWISS Group News</h2>
+        <h2>Airline News</h2>
       </div>
     </div>
     <div class="news-tabs" role="tablist" aria-label="News by airline">${tabs}</div>`;
   if (!feed) {
-    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss and Helvetic news\u2026';
+    const msg = state.newsError ? `News unavailable: ${esc(state.newsError)}` : 'Loading official SWISS, Edelweiss, Helvetic and Chair news\u2026';
     host.innerHTML = `${head}<div class="news-empty">${msg}</div>`;
     return;
   }
@@ -3626,7 +3640,7 @@ async function checkGateSuggestion() {
   const gateInput = $('#f-dep-gate');
   if (gateInput && gateInput.value.trim()) return;
   const fn = normalizeFlightNumberForAirline($('#f-flight-number')?.value || '');
-  if (!/^(LX|WK|2L)\d+$/i.test(fn)) return;
+  if (!/^(LX|WK|2L|CS)\d+$/i.test(fn)) return;
   const zuluIso = zuluInputToIso($('#f-date')?.value, $('#f-etd')?.value);
   const day = zuluIso ? dateInTz(zuluIso, 'Europe/Zurich') : String($('#f-date')?.value || '').trim();
   const key = `${fn}|${day}`;
@@ -3645,7 +3659,7 @@ function scheduleGateSuggestion() {
   state.gateSuggestionTimer = setTimeout(() => { checkGateSuggestion(); }, 450);
 }
 
-/* ---------- Zurich timetable autofill suggestion while filing (LX / Edelweiss / Helvetic) ---------- */
+/* ---------- Zurich timetable autofill suggestion while filing (LX / Edelweiss / Helvetic / Chair) ---------- */
 
 function closeAutofillSuggestion(dismiss = true) {
   if (dismiss) {
@@ -3712,7 +3726,7 @@ async function applyAutofillSuggestion(data) {
   }
   const keepReg = f.aircraft ? f.aircraft.value : '';
   const airlineCode = String(data.airline_icao || '').toUpperCase()
-    || ({ LX: 'SWR', WK: 'EDW', '2L': 'OAW' }[String(data.carrier_code || '').toUpperCase()] || '');
+    || ({ LX: 'SWR', WK: 'EDW', '2L': 'OAW', CS: 'CSW' }[String(data.carrier_code || '').toUpperCase()] || '');
   if (f.airline && airlineCode) setSelectValue(f.airline, airlineCode);
   refreshFleetSelects();
   if (keepReg && f.aircraft && [...f.aircraft.options].some((o) => o.value === keepReg && !o.disabled)) {
@@ -3753,7 +3767,7 @@ async function checkAutofillSuggestion() {
   const csEl = $('#f-callsign');
   const fnRaw = String(fnEl?.value || '').trim().toUpperCase().replace(/\s+/g, '');
   const csRaw = String(csEl?.value || '').trim().toUpperCase().replace(/\s+/g, '');
-  const carrierRe = /^(?:SWR|EDW|OAW|HVL|LX|WK|2L)\d+/i;
+  const carrierRe = /^(?:SWR|EDW|OAW|HVL|CSW|CS|LX|WK|2L)\d+/i;
   if (!carrierRe.test(fnRaw) && !carrierRe.test(csRaw)) return;
   const digits = (fnRaw.match(/\d+/) || csRaw.match(/\d+/) || [''])[0];
   if (!digits) return;
@@ -11518,6 +11532,7 @@ const AIRLINE_LOGOS = {
   SWR: { src: '/static/swiss-logo-official.svg', name: 'SWISS' },
   EDW: { src: '/static/airline-edelweiss.svg', name: 'Edelweiss' },
   OAW: { src: '/static/airline-helvetic.svg', name: 'Helvetic' },
+  CSW: { src: '/static/airline-chair.svg', name: 'Chair' },
 };
 
 function airlineLogoChip(ac) {
@@ -12157,9 +12172,10 @@ function specTile(label, value, cls = '') {
   return `<div class="airframe-spec ${cls}"><span>${esc(label)}</span><strong class="${valueClass}">${esc(text)}</strong></div>`;
 }
 
-function airframeSpecTiles(ac) {
+function airframeSpecTiles(ac, { airline = '', airlineCode = '', minTurn = null, extra = null } = {}) {
   const hex = ac.icao24 ? String(ac.icao24).toUpperCase() : null;
   return [
+    airline ? specTile('Airline', `${airline}${airlineCode ? ` (${airlineCode})` : ''}`, 'wide') : '',
     specTile('Manufacturer', ac.manufacturer),
     specTile('Model / variant', ac.model),
     specTile('ICAO type', ac.type_icao, 'mono'),
@@ -12167,6 +12183,7 @@ function airframeSpecTiles(ac) {
     specTile('ICAO24 hex', hex, 'mono'),
     specTile('Aircraft class', ac.aircraft_type, 'mono'),
     specTile('Engines', ac.engines, 'wide'),
+    minTurn != null ? specTile('Min. turnaround', `${minTurn} min at base${extra != null ? ` (+${extra} at outstations)` : ''}`, 'wide') : '',
     specTile('Built', ac.built),
     specTile('First flight', ac.first_flight),
     specTile('Registered', ac.registered),
@@ -12174,7 +12191,7 @@ function airframeSpecTiles(ac) {
     specTile('Line number', ac.line_number, 'mono'),
     specTile('Owner', ac.owner, 'wide'),
     specTile('Operator', ac.operator, 'wide'),
-  ].join('');
+  ].filter(Boolean).join('');
 }
 
 function airframeFleetStatus(regFlights) {
@@ -12207,77 +12224,121 @@ function renderAirframeProfile(ac) {
   const category = String(ac.category || ac.suggested_category || 'medium').toLowerCase();
   const extra = OUTSTATION_EXTRA[category] || 10;
   const minTurn = ac.min_turn != null ? ac.min_turn : (ac.suggested_min_turn || 45);
-  const opLine = [ac.operator, ac.country].filter(Boolean).join(' · ') || 'Operator not recorded';
+  const opLine = [ac.operator || ac.airline_name, ac.country].filter(Boolean).join(' \u00b7 ') || 'Operator not recorded';
   const links = airframeLinksHtml(ac);
   const source = ac.profile_source || 'Local fleet entry';
-  const refreshed = ac.profile_updated_at ? ` · refreshed ${fmtZulu(ac.profile_updated_at)}` : '';
-  const refreshing = state.profileHydrating ? 'Refreshing…' : 'Refresh data';
+  const refreshed = ac.profile_updated_at ? ` \u00b7 refreshed ${fmtZulu(ac.profile_updated_at)}` : '';
+  const refreshing = state.profileHydrating ? 'Refreshing.' : 'Refresh data';
+  const airlineTitle = airlineDisplayName({ icao: ac.airline_icao, name: ac.airline_name });
+  const airlineCode = [ac.airline_iata, ac.airline_icao].filter(Boolean).join(' / ');
+  const tabs = [
+    ['overview', 'Overview'],
+    ['checks', 'Maintenance checks'],
+    ['settings', 'Fleet settings'],
+  ];
+  const activeTab = tabs.some(([key]) => key === state.profileTab) ? state.profileTab : 'overview';
+  const tabHtml = tabs.map(([key, label]) =>
+    `<button type="button" class="airframe-tab${key === activeTab ? ' active' : ''}" data-airframe-tab="${key}" role="tab" aria-selected="${key === activeTab ? 'true' : 'false'}">${esc(label)}</button>`
+  ).join('');
+  const panelCls = (key) => `airframe-panel${key === activeTab ? '' : ' hidden'}`;
   body.innerHTML = `
     <header class="airframe-modal-head">
       <div>
-        <span class="page-eyebrow">SWISS · Airframe profile</span>
+        <span class="page-eyebrow">${esc(airlineTitle)} \u00b7 Airframe profile</span>
         <h2 id="airframe-modal-title">${esc(reg)} <span class="airframe-title-type">${esc(ac.type_name || ac.type_icao || '')}</span></h2>
+        <div class="airframe-head-badges">
+          <span class="badge ${status.cls}">${status.label}</span>
+          ${airlineCode ? `<span class="badge dim">${esc(airlineCode)}</span>` : ''}
+          ${ac.msn ? `<span class="badge dim">MSN ${esc(ac.msn)}</span>` : ''}
+          ${profileReturn ? `<span class="badge green">\u21a9 BACK ${esc(profileReturn.dest.iata || profileReturn.dest.icao)} ${esc(profileReturn.eta_local)} LT</span>` : ''}
+        </div>
       </div>
-      <button type="button" class="btn ghost icon-btn" data-close-airframe aria-label="Close airframe profile">✕</button>
+      <button type="button" class="btn ghost icon-btn" data-close-airframe aria-label="Close airframe profile">&times;</button>
     </header>
-    <div class="airframe-profile-body">
+    <div class="airframe-hero">
       ${airframePhotoHtml(ac, { editable: true })}
-      <div class="airframe-profile-top">
-        <div class="airframe-identity">
-          <div class="airframe-badges">
-            <span class="badge ${status.cls}">${status.label}</span>
-            ${ac.operator_icao ? `<span class="badge dim">${esc(ac.operator_icao)}</span>` : ''}
-            ${ac.msn ? `<span class="badge dim">MSN ${esc(ac.msn)}</span>` : ''}
-            ${profileReturn ? `<span class="badge green">↩ BACK ${esc(profileReturn.dest.iata || profileReturn.dest.icao)} ${esc(profileReturn.eta_local)} LT</span>` : ''}
+    </div>
+    <nav class="airframe-tabs" role="tablist" aria-label="Airframe sections">${tabHtml}</nav>
+    <div class="airframe-profile-body">
+      <section class="${panelCls('overview')}" data-airframe-panel="overview" role="tabpanel" aria-label="Aircraft overview">
+        <div class="airframe-panel-head">
+          <strong>Aircraft overview</strong>
+          <span class="muted small">${esc(ac.type_name || ac.type_icao || 'Aircraft')} \u00b7 ${esc(airlineTitle)}</span>
+        </div>
+        <div class="airframe-overview-card">
+          <div class="airframe-identity">
+            <p class="airframe-type-line">${esc(ac.type_name || ac.type_icao || 'Unknown aircraft')}</p>
+            <p class="airframe-op-line">${esc(opLine)}</p>
+            <div class="airframe-links">${links || '<span class="muted small">No external profile links yet</span>'}</div>
           </div>
-          <p class="airframe-type-line">${esc(ac.type_name || ac.type_icao || 'Unknown aircraft')}</p>
-          <p class="airframe-op-line">${esc(opLine)}</p>
-          <div class="airframe-links">${links || '<span class="muted small">No external profile links yet</span>'}</div>
+          <div class="airframe-specs">${airframeSpecTiles(ac, { airline: airlineTitle, airlineCode, minTurn, extra })}</div>
         </div>
-      </div>
-      <div class="airframe-specs">${airframeSpecTiles(ac)}</div>
-      <section class="airframe-checks" aria-labelledby="airframe-checks-title">
-        <div class="airframe-form-head">
-          <strong id="airframe-checks-title">Maintenance checks</strong>
-          <span class="muted small">Weekly, A, C and D check — D check at the bottom of the list</span>
-        </div>
-        <div id="airframe-checks" class="maint-drawer-checks" data-reg="${esc(reg)}"><div class="muted small">Loading checks…</div></div>
       </section>
-      <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
-        <div class="airframe-form-head">
+      <section class="${panelCls('checks')}" data-airframe-panel="checks" role="tabpanel" aria-label="Maintenance checks">
+        <div class="airframe-panel-head">
+          <strong>Maintenance checks</strong>
+          <span class="muted small">Weekly \u2192 A \u2192 C \u2192 D check \u2014 D check last</span>
+        </div>
+        <div id="airframe-checks" class="maint-drawer-checks" data-reg="${esc(reg)}"><div class="muted small">Loading checks\u2026</div></div>
+      </section>
+      <section class="${panelCls('settings')}" data-airframe-panel="settings" role="tabpanel" aria-label="Fleet settings">
+        <div class="airframe-panel-head">
           <strong>Fleet settings</strong>
           <span class="muted small">Turnaround limits and remarks used by Dispatch</span>
         </div>
-        <div class="airframe-form-grid">
-          <label>Minimum gap at base (min)
-            <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(minTurn))}" />
-          </label>
-          <label title="Extra minutes added at any airport that is not a SWISS home base (ZRH / GVA)">Outstation buffer (non-base)
-            <input class="outstation-extra" type="text" value="+${extra} min" disabled />
-          </label>
-          <label class="field-wide">Dispatcher notes
-            <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. Based ZRH, hangar 3; preferred short-haul frame">${esc(ac.notes || '')}</textarea>
-          </label>
-        </div>
-        <div class="airframe-form-actions">
-          <span class="muted small">Data: ${esc(source)}${esc(refreshed)}</span>
-          <div>
-            <button type="button" class="btn ghost" data-airframe-refresh ${state.profileHydrating ? 'disabled' : ''}>${refreshing}</button>
-            <button type="submit" class="btn primary">Save settings</button>
+        <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
+          <div class="airframe-form-grid">
+            <label>Minimum gap at base (min)
+              <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(minTurn))}" />
+            </label>
+            <label title="Extra minutes added at any airport that is not a SWISS home base (ZRH / GVA)">Outstation buffer (non-base)
+              <input class="outstation-extra" type="text" value="+${extra} min" disabled />
+            </label>
+            <label>Aircraft category
+              <input type="text" value="${esc(category.charAt(0).toUpperCase() + category.slice(1))}" disabled />
+            </label>
+            <label class="field-wide">Dispatcher notes
+              <textarea name="notes" rows="3" maxlength="500" placeholder="e.g. Based ZRH, hangar 3; preferred short-haul frame">${esc(ac.notes || '')}</textarea>
+            </label>
           </div>
-        </div>
-      </form>
-      <div class="airframe-modal-actions">
-        <button type="button" class="btn ghost danger" data-airframe-delete>Remove from fleet</button>
-        <div>
-          <button type="button" class="btn ghost" data-airframe-schedule>Schedule</button>
-          <button type="button" class="btn ghost" data-airframe-flights>View flights</button>
-          <button type="button" class="btn ghost" data-airframe-file>File flight</button>
-          <button type="button" class="btn ghost" data-close-airframe>Close</button>
-        </div>
+          <div class="airframe-form-actions">
+            <span class="muted small">Data: ${esc(source)}${esc(refreshed)}</span>
+            <div>
+              <button type="button" class="btn ghost" data-airframe-refresh ${state.profileHydrating ? 'disabled' : ''}>${refreshing}</button>
+              <button type="submit" class="btn primary">Save settings</button>
+            </div>
+          </div>
+        </form>
+      </section>
+    </div>
+    <footer class="airframe-modal-actions airframe-footer">
+      <button type="button" class="btn ghost danger" data-airframe-delete>Remove from fleet</button>
+      <div>
+        <button type="button" class="btn ghost" data-airframe-schedule>Schedule</button>
+        <button type="button" class="btn ghost" data-airframe-flights>View flights</button>
+        <button type="button" class="btn ghost" data-airframe-file>File flight</button>
+        <button type="button" class="btn ghost" data-close-airframe>Close</button>
       </div>
-    </div>`;
+    </footer>`;
   loadAirframeChecks(reg).catch(() => {});
+}
+
+// Switch between the Overview / Maintenance checks / Fleet settings sections of the
+// airframe profile without re-rendering (keeps loaded checks and form input intact).
+function switchAirframeTab(tab) {
+  const allowed = ['overview', 'checks', 'settings'];
+  const key = allowed.includes(tab) ? tab : 'overview';
+  state.profileTab = key;
+  $$('#airframe-modal [data-airframe-tab]').forEach((btn) => {
+    const on = btn.dataset.airframeTab === key;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $$('#airframe-modal [data-airframe-panel]').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.dataset.airframePanel !== key);
+  });
+  const scroll = $('#airframe-modal .airframe-profile-body');
+  if (scroll) scroll.scrollTop = 0;
 }
 
 // All four checks (Weekly, A, C, D) for the aircraft profile modal, loaded from /api/maintenance.
@@ -12742,6 +12803,7 @@ function openAirframeProfile(reg) {
     return;
   }
   state.profileReg = ac.reg;
+  state.profileTab = 'overview';
   renderAirframeProfile(ac);
   $('#airframe-modal')?.classList.remove('hidden');
   if (airframeNeedsHydration(ac) && !state.profileHydrating) {
@@ -13854,8 +13916,8 @@ function setAuthMode(mode) {
   const signup = state.authMode === 'signup';
   $('#auth-title').textContent = signup ? 'Create your pilot profile' : 'Sign in to Dispatch';
   $('#auth-sub').textContent = signup
-    ? 'Register with your full name, date of birth, email and password to join the shared SWISS / Edelweiss / Helvetic fleet.'
-    : 'Sign in with your pilot email and password to fly on the shared SWISS / Edelweiss / Helvetic fleet.';
+    ? 'Register with your full name, date of birth, email and password to join the shared SWISS / Edelweiss / Helvetic / Chair fleet.'
+    : 'Sign in with your pilot email and password to fly on the shared SWISS / Edelweiss / Helvetic / Chair fleet.';
   $('#auth-submit').textContent = signup ? 'Create profile' : 'Sign in';
   $('#auth-resend')?.classList.add('hidden');
   // Registration asks for full name + date of birth so the identity card is accurate.
@@ -14136,7 +14198,7 @@ function bindEvents() {
   $('#zrh-carrier-filters')?.addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-zrh-carrier]');
     if (!btn) return;
-    state.zrhBoardCarrier = ['all', 'LX', 'WK', '2L'].includes(btn.dataset.zrhCarrier) ? btn.dataset.zrhCarrier : 'all';
+    state.zrhBoardCarrier = ['all', 'LX', 'WK', '2L', 'CS'].includes(btn.dataset.zrhCarrier) ? btn.dataset.zrhCarrier : 'all';
     saveZrhPrefs();
     renderZrhBoard();
   });
@@ -14204,7 +14266,7 @@ function bindEvents() {
     const fnEl = $('#f-flight-number');
     if (fnEl) {
       const raw = String(fnEl.value || '').trim().toUpperCase();
-      if (/^(?:SWR|EDW|OAW|LX|WK|2L)?\d+$/.test(raw)) fnEl.value = normalizeFlightNumberForAirline(raw);
+      if (/^(?:SWR|EDW|OAW|CSW|LX|WK|2L|CS)?\d+$/.test(raw)) fnEl.value = normalizeFlightNumberForAirline(raw);
     }
     refreshFleetSelects();
     updateCallsignPlaceholder();
@@ -14411,6 +14473,11 @@ function bindEvents() {
     if (ev.target.closest('[data-airframe-refresh]')) {
       const reg = state.profileReg;
       if (reg) hydrateAirframeProfile(reg, true);
+      return;
+    }
+    const profileTabBtn = ev.target.closest('[data-airframe-tab]');
+    if (profileTabBtn) {
+      switchAirframeTab(profileTabBtn.dataset.airframeTab);
       return;
     }
     if (ev.target.closest('[data-airframe-photo-edit]')) {

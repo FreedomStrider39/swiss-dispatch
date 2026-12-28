@@ -3626,6 +3626,7 @@ body { padding-bottom: 50px; }
 }
 .fleet-airline.airline-edw .airline-dot { background: #ee8a1a; box-shadow: 0 0 0 3px #fff2e2; }
 .fleet-airline.airline-oaw .airline-dot { background: #2563c9; box-shadow: 0 0 0 3px #e8f1ff; }
+.fleet-airline.airline-csw .airline-dot { background: #21b1e7; box-shadow: 0 0 0 3px #e2f5fc; }
 .fleet-airline-title h2 {
   margin: 0;
   font-size: 18px;
@@ -3840,30 +3841,97 @@ body { padding-bottom: 50px; }
   letter-spacing: 0;
   color: var(--muted);
 }
+.airframe-card {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 100px);
+}
+.airframe-card #airframe-modal-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.airframe-hero {
+  flex: 0 0 auto;
+  padding: 14px 22px 0;
+}
+.airframe-hero .airframe-photo {
+  width: 100%;
+  aspect-ratio: 2.5 / 1;
+  max-height: 300px;
+  border-radius: 12px;
+  background: #0b0e14;
+  box-shadow: none;
+}
+.airframe-hero .airframe-photo img { object-fit: cover; object-position: center; }
+.airframe-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  margin: 12px 22px 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+}
+.airframe-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 9px 0 10px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.airframe-tab:hover, .airframe-tab:focus-visible { color: var(--ink); outline: none; }
+.airframe-tab.active { color: #e60005; border-bottom-color: #e60005; }
 .airframe-profile-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 22px 18px;
+  overflow-y: auto;
+}
+.airframe-panel { display: flex; flex-direction: column; gap: 10px; }
+.airframe-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.airframe-panel-head strong {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.airframe-overview-card {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  max-height: calc(100vh - 150px);
-  padding: 18px 22px 22px;
-  overflow-y: auto;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
 }
-.airframe-profile-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-.airframe-profile-body > .airframe-photo {
-  flex: 0 0 auto; /* never let the scrolling flex column squash the photo banner */
-  width: 100%;
-  aspect-ratio: 2.5 / 1;
-  max-height: 340px;
+.airframe-head-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.airframe-footer {
+  flex: 0 0 auto;
   margin: 0;
-  border-radius: 12px;
-  background: #0b0e14;
+  padding: 12px 22px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
-.airframe-profile-body > .airframe-photo img { object-fit: contain; object-position: center; }
+.airframe-card .airframe-checks { border-radius: 8px; }
 .airframe-photo {
   position: relative;
   margin: 0;
@@ -3880,7 +3948,8 @@ body { padding-bottom: 50px; }
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover; /* always fill the whole photo area (no blank sides / letterboxing) */
+  object-position: center;
 }
 .airframe-photo-empty {
   position: absolute;
@@ -5401,7 +5470,10 @@ body { padding-bottom: 50px; }
   .airframe-quick { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .airframe-profile-body { max-height: calc(100vh - 124px); padding: 14px; }
   .airframe-modal-head { padding: 14px; }
-  .airframe-profile-body > .airframe-photo { aspect-ratio: 16 / 8; max-height: 220px; }
+  .airframe-hero { padding: 10px 14px 0; }
+.airframe-hero .airframe-photo { aspect-ratio: 16 / 8; max-height: 220px; }
+.airframe-tabs { margin: 10px 14px 0; gap: 16px; overflow-x: auto; }
+.airframe-footer { padding: 10px 14px 12px; }
   .airframe-result { grid-template-columns: 68px minmax(0, 1fr) auto; }
 }
 

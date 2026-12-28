@@ -51,7 +51,7 @@ def test_seed_fleet_only_once_and_preserve_user_changes(tmp_path):
         from app.swiss_fleet import ALL_FLEET
 
         assert conn.execute("SELECT COUNT(*) FROM aircraft").fetchone()[0] == len(ALL_FLEET)
-        assert conn.execute("SELECT COUNT(*) FROM airline").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM airline").fetchone()[0] == 4
 
         # Simulate the pilot editing one example airframe and removing another.
         conn.execute(

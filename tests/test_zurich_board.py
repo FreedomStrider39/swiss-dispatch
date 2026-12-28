@@ -54,6 +54,11 @@ def _raw(day="2026-12-24"):
             "STD": f"{day}T07:40:00Z",
         },
         {
+            "id": "d6", "flightType": "D", "FLC": "CS", "FLN": "444", "airline": "Chair Airlines",
+            "PDS": "HRG", "cityEn": "Hurghada", "SDT": day,
+            "STD": f"{day}T10:00:00Z", "GAT": "D40", "statusTextEn": "Scheduled",
+        },
+        {
             "id": "a1", "flightType": "A", "FLC": "LX", "FLN": "017", "airline": "SWISS",
             "POR": "JFK", "cityEn": "New York", "SDT": day,
             "STA": f"{day}T05:15:00Z", "ETA": f"{day}T05:10:00Z",
@@ -79,10 +84,10 @@ def test_zurich_board_filters_carriers_and_normalizes(monkeypatch):
     now = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
     payload = zurich_board.board_payload(date="2026-12-24", now=now)
     assert payload["stale"] is False and payload["error"] is None
-    assert payload["carriers"] == ["LX", "WK", "2L"]
+    assert payload["carriers"] == ["LX", "WK", "2L", "CS"]
     deps = payload["departures"]
     arrs = payload["arrivals"]
-    assert [r["flight_number"] for r in deps] == ["LX430", "2L701", "WK88", "2L702", "WK52", "WK759"]
+    assert [r["flight_number"] for r in deps] == ["LX430", "2L701", "WK88", "2L702", "WK52", "WK759", "CS444"]
     by_no = {r["flight_number"]: r for r in deps}
     assert by_no["WK88"]["airline"] == "Edelweiss" and by_no["WK88"]["carrier_code"] == "WK"
     assert by_no["2L702"]["airline"] == "Helvetic" and by_no["2L702"]["carrier_code"] == "2L"
@@ -90,7 +95,9 @@ def test_zurich_board_filters_carriers_and_normalizes(monkeypatch):
     # The airport feed has no callsign field: never invent one.
     assert by_no["LX430"]["callsign"] == ""
     assert by_no["WK52"]["callsign"] == ""
-    assert all(r["carrier_code"] in ("LX", "WK", "2L") for r in deps + arrs)
+    assert by_no["CS444"]["airline"] == "Chair" and by_no["CS444"]["carrier_code"] == "CS"
+    assert by_no["CS444"]["airport_iata"] == "HRG" and by_no["CS444"]["city"] == "Hurghada"
+    assert all(r["carrier_code"] in ("LX", "WK", "2L", "CS") for r in deps + arrs)
     lx = deps[0]
     assert lx["city"] == "London" and lx["airport_iata"] == "LGW"
     assert lx["scheduled_local"] == "07:00"  # 06:00Z in Zurich (CET = UTC+1)
@@ -136,7 +143,7 @@ def test_zurich_board_endpoint(monkeypatch):
     assert res.status_code == 200
     data = res.json()
     assert data["date"] == "2026-12-24"
-    assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK88", "2L702", "WK52", "WK759"]
+    assert [r["flight_number"] for r in data["departures"]] == ["LX430", "2L701", "WK88", "2L702", "WK52", "WK759", "CS444"]
     assert "departures" in data and "arrivals" in data
 
 
@@ -174,7 +181,13 @@ def test_zurich_flight_suggestion_autofill_for_group_carriers(monkeypatch):
     assert zurich_board.flight_suggestion(
         "LX17", date="2026-12-24", origin="JFK", dest="LSZH", now=now,
     )["direction"] == "A"
-    # Non-SWISS-group carriers and unknown numbers are never suggested.
+    # Chair Airlines (CS / CSW / EIGER callsign) resolves too.
+    for probe, kwargs in (("CS444", {}), ("CSW444", {}), ("", {"callsign": "EIGER444"})):
+        chair = zurich_board.flight_suggestion(probe, date="2026-12-24", now=now, **kwargs)
+        assert chair["found"] is True and chair["flight_number"] == "CS444"
+        assert chair["carrier_code"] == "CS" and chair["airline"] == "Chair"
+        assert chair["airline_icao"] == "CSW" and chair["dest_iata"] == "HRG"
+    # Non-SWISS carriers and unknown numbers are never suggested.
     assert zurich_board.flight_suggestion("LH1234", date="2026-12-24", now=now)["found"] is False
     assert zurich_board.flight_suggestion("LX99999", date="2026-12-24", now=now)["found"] is False
 

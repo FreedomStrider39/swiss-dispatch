@@ -1,9 +1,10 @@
-"""Official SWISS Group news feed (SWISS, Edelweiss, Helvetic).
+"""Official Swiss airline news feed (SWISS, Edelweiss, Helvetic, Chair).
 
 Used by both the mobile News tab and the desktop News page. Sources:
   * https://newsroom.swiss.com/en/
   * https://newsroom.flyedelweiss.com/en/
   * https://www.helvetic.com/en/mediacentre/mediarelease
+  * https://www.chair.ch/en/about-chair/media
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ SOURCES = (
     {"key": "swiss", "name": "SWISS", "url": "https://newsroom.swiss.com/en/"},
     {"key": "edelweiss", "name": "Edelweiss", "url": "https://newsroom.flyedelweiss.com/en/"},
     {"key": "helvetic", "name": "Helvetic", "url": "https://www.helvetic.com/en/mediacentre/mediarelease"},
+    {"key": "chair", "name": "Chair", "url": "https://www.chair.ch/en/about-chair/media"},
 )
 REFRESH_SECONDS = 900.0
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
@@ -158,6 +160,52 @@ def parse_helvetic(html_text: str) -> list[dict]:
     return out
 
 
+def parse_chair(html_text: str) -> list[dict]:
+    """Chair Airlines media releases (Joomla media card list; links are PDFs)."""
+    out: list[dict] = []
+    blocks = re.findall(r'<article class="mod-hcsmedia__card">(.*?)</article>', html_text, re.S)
+    for block in blocks:
+        title_m = re.search(r'<h3 class="mod-hcsmedia__title">(.*?)</h3>', block, re.S)
+        link_m = re.search(r'<a class="mod-hcsmedia__link"\s+href="([^"]+)"', block) or re.search(
+            r'href="([^"]+)"[^>]*class="mod-hcsmedia__link"', block
+        )
+        if not title_m:
+            continue
+        title = _strip(title_m.group(1), 190)
+        if not title:
+            continue
+        href = html_lib.unescape(link_m.group(1)).strip() if link_m else ""
+        if href.startswith("/"):
+            link = "https://www.chair.ch" + href
+        elif href.startswith("http"):
+            link = href
+        else:
+            link = "https://www.chair.ch/en/about-chair/media"
+        author = _strip((re.search(r'<span class="mod-hcsmedia__author">(.*?)</span>', block, re.S) or [None, ""])[1], 60)
+        date_m = re.search(r'<span class="mod-hcsmedia__date">(\d{2})\.(\d{2})\.(\d{4})</span>', block)
+        published = ""
+        if date_m:
+            try:
+                published = datetime(
+                    int(date_m.group(3)), int(date_m.group(2)), int(date_m.group(1)),
+                    tzinfo=timezone.utc,
+                ).isoformat().replace("+00:00", "Z")
+            except Exception:  # noqa: BLE001
+                published = ""
+        is_pdf = link.lower().split("?")[0].endswith(".pdf")
+        out.append({
+            "title": title,
+            "link": link,
+            "summary": f"{author or 'Glattbrugg'} \u00b7 Media release" + (" (PDF)" if is_pdf else ""),
+            "image": "",
+            "published": published,
+            "author": "Chair",
+            "categories": ["Media Release"],
+            "source": "Chair",
+        })
+    return out
+
+
 async def refresh(client: httpx.AsyncClient | None = None, force: bool = False) -> list[dict]:
     global _items, _updated_at, _error, _at
     if not force and _items and time.monotonic() - _at < REFRESH_SECONDS:
@@ -180,6 +228,8 @@ async def refresh(client: httpx.AsyncClient | None = None, force: bool = False) 
                     got = parse_swiss(res.text)
                 elif src["key"] == "edelweiss":
                     got = parse_edelweiss(res.text)
+                elif src["key"] == "chair":
+                    got = parse_chair(res.text)
                 else:
                     got = parse_helvetic(res.text)
                 if not got:
@@ -213,6 +263,8 @@ _ALLOWED_ARTICLE_HOSTS = {
     "newsroom.flyedelweiss.com",
     "www.helvetic.com",
     "helvetic.com",
+    "www.chair.ch",
+    "chair.ch",
 }
 
 
@@ -239,7 +291,12 @@ async def fetch_article(url: str) -> dict:
     """Fetch an official newsroom article and return its paragraphs for in-app reading."""
     parsed = urlparse(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in _ALLOWED_ARTICLE_HOSTS:
-        return {"ok": False, "error": "Only official SWISS, Edelweiss and Helvetic article links are supported.", "paragraphs": []}
+        return {"ok": False, "error": "Only official SWISS, Edelweiss, Helvetic and Chair article links are supported.", "paragraphs": []}
+    if parsed.path.lower().endswith(".pdf"):
+        # Chair Airlines publishes its media releases as PDF files; those cannot be
+        # rendered as in-app article text, so the reader opens the original release.
+        return {"ok": False, "url": url, "paragraphs": [],
+                "error": "This Chair Airlines media release is a PDF - use \"Open original\" to read it in your PDF viewer."}
     try:
         async with httpx.AsyncClient(follow_redirects=True) as client:
             res = await client.get(

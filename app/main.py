@@ -592,7 +592,7 @@ def diagnostics_log(lines: int = 250) -> dict:
 
 @app.get("/api/news")
 async def news_feed(refresh: bool = False) -> dict:
-    """Official SWISS / Edelweiss / Helvetic news feed."""
+    """Official SWISS / Edelweiss / Helvetic / Chair news feed."""
     await news_service.refresh(force=refresh)
     return news_service.api_payload()
 
@@ -605,7 +605,7 @@ async def news_article(url: str) -> dict:
 
 @app.get("/api/zurich-board")
 def zurich_board(date: str | None = None, refresh: bool = False) -> dict:
-    """Live real-world Zurich Airport board (SWISS, Edelweiss, Helvetic only)."""
+    """Live real-world Zurich Airport board (SWISS, Edelweiss, Helvetic and Chair only)."""
     return zurich_board_service.board_payload(date=date, force=refresh)
 
 
@@ -661,11 +661,11 @@ def meta() -> dict:
         home = row(conn, "SELECT * FROM airport WHERE icao = ?", (config.HOME_AIRPORT,)) or {}
         tz = home.get("tz") or "UTC"
         airlines = []
-        # SWISS Group operating fleet: SWISS (SWR), Edelweiss (EDW), Helvetic (OAW).
+        # Swiss operating fleet: SWISS (SWR), Edelweiss (EDW), Helvetic (OAW), Chair (CSW).
         airline_rows = rows(
             conn,
             "SELECT * FROM airline ORDER BY CASE icao "
-            "WHEN 'SWR' THEN 0 WHEN 'EDW' THEN 1 WHEN 'OAW' THEN 2 ELSE 3 END, name",
+            "WHEN 'SWR' THEN 0 WHEN 'EDW' THEN 1 WHEN 'OAW' THEN 2 WHEN 'CSW' THEN 3 ELSE 4 END, name",
         )
         for airline in airline_rows:
             aircraft = airframes_service.fleet_for_airline(conn, airline["id"])

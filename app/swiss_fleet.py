@@ -1,10 +1,10 @@
-"""SWISS Group operating fleet (December 2026): SWISS, Edelweiss, Helvetic.
+"""Swiss operating fleet (December 2026): SWISS, Edelweiss, Helvetic, Chair.
 
 Registrations and types come from the Flightradar24 airline fleet pages
-(LX / SWR, WK / EDW, 2L / OAW) and December 2026 fleet overviews. These three
-carriers are grouped because SWISS places its LX code on Edelweiss and
-Helvetic flights (wet-lease / code-share), so dispatch needs to see all three
-fleets together.
+(LX / SWR, WK / EDW, 2L / OAW, CS / CSW) and December 2026 fleet overviews.
+SWISS places its LX code on Edelweiss and Helvetic flights (wet-lease /
+code-share) and Chair Airlines is the fourth Swiss carrier based at Zurich,
+so dispatch keeps all four fleets together.
 
 Both Zurich (LSZH) and Geneva (LSGG) are SWISS home bases; see ``config`` and
 ``services.chain`` for the dual-base turnaround rules.
@@ -73,6 +73,16 @@ for _type_icao, _type_name, _min_turn, _category, _regs in _HELVETIC_GROUPS:
     for _reg in _regs:
         HELVETIC_FLEET.append((_reg, _type_icao, _type_name, _min_turn, _category))
 
+# --- Chair Airlines (CSW / CS) -------------------------------------------------
+# Formerly Germania Flug; based at Zurich (LSZH). Fleet (late 2026): 1x A319 + 4x A320.
+CHAIR_FLEET: list[tuple[str, str, str, int, str]] = [
+    ("HB-JOJ", "A319", "Airbus A319-112", 45, "medium"),
+    ("HB-JOK", "A320", "Airbus A320-214", 45, "medium"),
+    ("HB-JOP", "A320", "Airbus A320-214", 45, "medium"),
+    ("HB-JOS", "A320", "Airbus A320-214", 45, "medium"),
+    ("HB-JOO", "A320", "Airbus A320-214", 45, "medium"),
+]
+
 AIRLINES: list[dict] = [
     {
         "icao": "SWR", "iata": "LX", "name": "SWISS International Air Lines",
@@ -87,6 +97,11 @@ AIRLINES: list[dict] = [
         "icao": "OAW", "iata": "2L", "name": "Helvetic Airways",
         "callsign": "HELVETIC", "home_base": "LSZH", "fleet": HELVETIC_FLEET,
     },
+    {
+        "icao": "CSW", "iata": "CS", "name": "Chair Airlines",
+        "operator": "Chair Airlines",
+        "callsign": "EIGER", "home_base": "LSZH", "fleet": CHAIR_FLEET,
+    },
 ]
 
 ALL_FLEET: list[tuple[str, str, str, str, int, str]] = [
@@ -98,4 +113,5 @@ ALL_FLEET: list[tuple[str, str, str, str, int, str]] = [
 SWISS_FLEET_REGS = tuple(item[0] for item in SWISS_FLEET)
 EDELWEISS_FLEET_REGS = tuple(item[0] for item in EDELWEISS_FLEET)
 HELVETIC_FLEET_REGS = tuple(item[0] for item in HELVETIC_FLEET)
+CHAIR_FLEET_REGS = tuple(item[0] for item in CHAIR_FLEET)
 ALL_FLEET_REGS = tuple(item[1] for item in ALL_FLEET)

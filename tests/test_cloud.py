@@ -169,11 +169,11 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         assert fake.metadata["full_name"] == "Etienne Muster"
         assert fake.metadata["date_of_birth"] == "1990-05-12"
 
-        # First login seeded the shared fleet (134 aircraft) + profile.
+        # First login seeded the shared fleet (139 aircraft) + profile.
         assert len(fake.tables["profiles"]) == 1
         assert fake.tables["profiles"][USER_ID]["display_name"] == "Etienne Muster"
-        assert len(fake.tables["aircraft"]) == 134
-        assert {a["airline_icao"] for a in fake.tables["aircraft"].values()} == {"SWR", "EDW", "OAW"}
+        assert len(fake.tables["aircraft"]) == 139
+        assert {a["airline_icao"] for a in fake.tables["aircraft"].values()} == {"SWR", "EDW", "OAW", "CSW"}
         assert fake.tables["aircraft"]["HB-IHA"]["type_icao"] == "A359"
         assert fake.tables["aircraft"]["HB-AZA"]["airline_icao"] == "OAW"
 
@@ -186,7 +186,7 @@ def test_supabase_signup_login_shared_fleet_and_flights(monkeypatch):
         assert meta["profile"]["date_of_birth"] == "1990-05-12"
         assert meta["profile"]["simbrief_user"] == ""
         assert {a["icao"]: len(a["aircraft"]) for a in meta["airlines"]} == {
-            "SWR": 87, "EDW": 25, "OAW": 22,
+            "SWR": 87, "EDW": 25, "OAW": 22, "CSW": 5,
         }
 
         # Identity-card profile edit: SimBrief Pilot ID + photo, with validation.

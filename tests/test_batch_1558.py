@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1681" in html
+    assert "/static/style.css?v=1682" in html
     assert "var(--red)" not in seg
 
 
@@ -880,9 +880,14 @@ def test_next_update_video_fleet_profile_image_and_feature_idea_docs():
     css = Path("app/static/style.css").read_text(encoding="utf-8")
     assert 'id="hero-video"' in html and "welcome_video_url" in js and "welcome-hero.mp4" in Path("app/main.py").read_text(encoding="utf-8")
     assert "initWelcomeVideo" in js and "heroKenBurns" in css
-    seg = js.split("function renderAirframeProfile")[1].split("function closeAirframeProfile")[0]
-    assert seg.index("${airframePhotoHtml(ac, { editable: true })}") < seg.index('<div class="airframe-profile-top">')
-    assert ".airframe-profile-body > .airframe-photo" in css and "object-fit: contain" in css
+    seg = js.split("function renderAirframeProfile")[1].split("function switchAirframeTab")[0]
+    assert seg.index("${airframePhotoHtml(ac, { editable: true })}") < seg.index('<nav class="airframe-tabs"')
+    # Clean sectioned profile: overview, maintenance checks and fleet settings panels.
+    assert 'data-airframe-panel="overview"' in seg and 'data-airframe-panel="checks"' in seg and 'data-airframe-panel="settings"' in seg
+    assert 'id="airframe-checks"' in seg and 'id="airframe-profile-form"' in seg
+    assert "switchAirframeTab(" in js
+    assert ".airframe-hero .airframe-photo img { object-fit: cover; object-position: center; }" in css
+    assert "object-fit: cover" in css.split(".airframe-photo img {")[1].split("}")[0]
     assert "newsReadMinutes" in js
     assert Path("docs/FEATURE_IDEAS_BOARDING_PASS_FLIGHT_BIDS.md").exists()
 
@@ -1076,12 +1081,11 @@ def test_v0165_fleet_photos_map_tone_and_weather_forecast_cycle():
     py = Path("app/services/metar.py").read_text(encoding="utf-8")
     mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
 
-    # Fleet strip photos fill the whole slot height (cover, edge to edge); airframe
-    # profile photos are shown whole (contain, never cropped).
+    # Fleet strip AND airframe profile photos fill the whole area (cover, edge to edge).
     fleet_thumb = css.split(".fleet-row > .fleet-thumb img {")[1].split("}")[0]
     assert "object-fit: cover" in fleet_thumb and "object-fit: contain" not in fleet_thumb
     airframe_photo = css.split(".airframe-photo img {")[1].split("}")[0]
-    assert "object-fit: contain" in airframe_photo
+    assert "object-fit: cover" in airframe_photo and "object-fit: contain" not in airframe_photo
 
     # Welcome map uses neutral ElevateX-style arcs + SWISS red dots + matching map tone.
     map = js.split("function drawWelcomeRoutesMap")[1].split("function drawWelcomeTimezoneGrid")[0]

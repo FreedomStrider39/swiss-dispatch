@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.82": {
+        "title": "Chair Airlines joins the fleet + cleaner airframe profiles",
+        "message": "Adds Chair Airlines (CS / CSW) with its five Airbus aircraft, logo, media news and live Zurich timetable flights. Airframe photos now fill the whole photo area, and the aircraft profile popup is reorganised into Overview, Maintenance checks and Fleet settings sections.",
+        "highlights": [
+            {"kind": "new", "text": "Chair Airlines (IATA CS, ICAO CSW, callsign EIGER) is now part of the fleet: HB-JOJ (Airbus A319-112) and HB-JOK, HB-JOP, HB-JOS, HB-JOO (Airbus A320-214). Pick Chair in flight planning and file e.g. CS444 / CSW444 - callsign CSW444 is generated automatically and the Zurich timetable autofill recognises CS, CSW and EIGER flight numbers."},
+            {"kind": "new", "text": "Chair flights appear in the ZRH Live Timetable with their own Chair filter, Chair media releases are in the News tab (their PDFs open in your browser via Open original), and the Chair logo now appears on the website and in the app's airline logo chips."},
+            {"kind": "improved", "text": "Airframe profile popup cleaned up: Overview (full-width photo, identity, airline, technical specs and minimum turnaround), Maintenance checks (Weekly, A, C and D in their own section) and Fleet settings (gap, outstation buffer, category, notes, refresh and save) - with the action buttons always visible at the bottom."},
+            {"kind": "fixed", "text": "Airframe photos now fill the whole photo area instead of leaving blank side bars; manually uploaded photos fill the full-width 2.5:1 banner."},
+        ],
+    },
     "0.16.81": {
         "title": "Upload your own fleet photos + steadier weather radar",
         "message": "You can now save a manual photo for any aircraft in your fleet with a built-in resize & crop window, and the Live map weather radar no longer blinks while animating.",

@@ -1,4 +1,4 @@
-"""SWISS Group (LX / WK / 2L) scheduled destination network.
+"""Swiss carrier (LX / WK / 2L / CS) scheduled destination network.
 
 Used to decide whether a flight goes to a station the airline actually serves
 (a normal passenger flight) or has to be operated as a ferry — an empty
@@ -26,7 +26,7 @@ SERVED_AIRPORTS: frozenset[str] = frozenset({
     "LHBP", "LIBD", "LIBR", "LICA", "LICC", "LICJ", "LIEE", "LIMC", "LIPE", "LIPZ",
     "LIRF", "LIRN", "LIRQ", "LJLJ", "LKPR", "LLBG", "LMML", "LOWG", "LPFR", "LPMA",
     "LPPR", "LPPT", "LQSA", "LRCL", "LROP", "LWSK", "LYBE", "LZKZ", "OLBA", "UGTB",
-    # Long-haul / leisure (SWISS, Edelweiss, Helvetic)
+    # Long-haul / leisure (SWISS, Edelweiss, Helvetic, Chair)
     "CYUL", "FACT", "FAOR", "FIMP", "HTZA", "KBOS", "KEWR", "KIAD", "KJFK", "KLAX",
     "KMIA", "KORD", "KSFO", "KTPA", "MDPC", "MKJS", "MMUN", "MRLB", "MROC", "RJAA",
     "SAEZ", "SBGR", "SKCG", "VABB", "VCBI", "VHHH", "VIDP", "VOBL", "VRMM", "VTBS",

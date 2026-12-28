@@ -76,8 +76,8 @@ def test_meta_and_file_first_flight():
         assert meta["airline"]["icao"] == "SWR"
         assert meta["airline"]["iata"] == "LX"
         assert meta["airline"]["name"] == "SWISS International Air Lines"
-        assert len(meta["airlines"]) == 3
-        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW"]
+        assert len(meta["airlines"]) == 4
+        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW", "CSW"]
         regs = [a["reg"] for a in meta["airline"]["aircraft"]]
         assert "HB-IJL" in regs
         assert meta["home"]["icao"] == "LSZH"
@@ -962,14 +962,23 @@ def test_full_swiss_group_fleet_and_geneva_second_home_base():
     with TestClient(app) as client:
         meta = client.get("/api/meta").json()
         assert set(meta["home_bases"]) == {"LSZH", "LSGG"}
-        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW"]
+        assert [a["icao"] for a in meta["airlines"]] == ["SWR", "EDW", "OAW", "CSW"]
         counts = {a["icao"]: len(a["aircraft"]) for a in meta["airlines"]}
-        assert counts == {"SWR": 87, "EDW": 25, "OAW": 22}
+        assert counts == {"SWR": 87, "EDW": 25, "OAW": 22, "CSW": 5}
         assert meta["airline"]["icao"] == "SWR"
         swiss = {a["reg"]: a for a in meta["airline"]["aircraft"]}
         assert len(swiss) == len(SWISS_FLEET) == 87
         fleet = {a["reg"]: a for air in meta["airlines"] for a in air["aircraft"]}
-        assert len(fleet) == len(ALL_FLEET) == 134
+        assert len(fleet) == len(ALL_FLEET) == 139
+        # Chair Airlines (CSW / CS, callsign EIGER) is the fourth Swiss carrier.
+        chair_airline = next(a for a in meta["airlines"] if a["icao"] == "CSW")
+        assert chair_airline["iata"] == "CS" and chair_airline["callsign"] == "EIGER"
+        assert chair_airline["name"] == "Chair Airlines" and chair_airline["home_base"] == "LSZH"
+        chair_regs = {a["reg"] for a in chair_airline["aircraft"]}
+        assert chair_regs == {"HB-JOJ", "HB-JOK", "HB-JOP", "HB-JOS", "HB-JOO"}
+        assert fleet["HB-JOJ"]["type_icao"] == "A319" and fleet["HB-JOJ"]["category"] == "medium"
+        assert fleet["HB-JOP"]["type_icao"] == "A320" and chair_airline["iata"] == "CS"
+        assert fleet["HB-JOO"]["type_name"] == "Airbus A320-214"
         for reg in ("HB-IFA", "HB-IFD", "HB-JDM", "HB-JPH", "HB-JNA", "HB-IJL",
                     "HB-IHA", "HB-JDB", "HB-AZA", "HB-JVM", "HB-AZM"):
             assert reg in fleet

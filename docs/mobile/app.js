@@ -90,7 +90,7 @@
       ['idle', 'Idle reminder', 'A friendly nudge when you have no live or upcoming flights'],
     ]],
     ['News', 'Official SWISS Group newsroom stories.', [
-      ['news', 'Latest news', 'Notify when SWISS, Edelweiss or Helvetic publish a new story'],
+      ['news', 'Latest news', 'Notify when SWISS, Edelweiss, Helvetic or Chair publish a new story'],
     ]],
     ['Departure & take-off', 'Everything around leaving the gate and getting airborne.', [
       ['departure', 'Before your flight', 'SWISS-style reminder before departure - choose up to four lead times'],
@@ -213,7 +213,7 @@
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function flightNoHtml(value) {
     const raw = String(value ?? '').trim();
-    const m = /^(SWR|EDW|OAW|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
+    const m = /^(SWR|EDW|OAW|CSW|CS|LX|WK|2L)\s*(\d.*)$/i.exec(raw);
     if (!m) return `<span class="flt-num">${esc(raw)}</span>`;
     return `<span class="flt-num">${esc(m[1].toUpperCase())}${esc(m[2])}</span>`;
   }
@@ -2597,6 +2597,7 @@
     const fn = String(flightNumber || '').toUpperCase();
     if (fn.startsWith('WK') || fn.startsWith('EDW')) return 'Edelweiss';
     if (fn.startsWith('2L') || fn.startsWith('OAW')) return 'Helvetic';
+    if (fn.startsWith('CS') || fn.startsWith('CSW') || fn.startsWith('EIGER')) return 'Chair';
     return 'SWISS';
   }
   function renderFlightReviewPage(f) {
@@ -2988,15 +2989,17 @@
     { key: 'swiss', name: 'SWISS', source: 'SWISS' },
     { key: 'edelweiss', name: 'Edelweiss', source: 'Edelweiss' },
     { key: 'helvetic', name: 'Helvetic', source: 'Helvetic' },
+    { key: 'chair', name: 'Chair', source: 'Chair' },
   ];
   function newsMatchesAirline(item, key) {
     const cfg = NEWS_AIRLINES.find((a) => a.key === key) || NEWS_AIRLINES[0];
     const source = String(item && item.source || '').trim().toLowerCase();
     const link = String(item && item.link || '').toLowerCase();
     if (source === cfg.source.toLowerCase()) return true;
-    if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic';
+    if (key === 'swiss') return /newsroom\.swiss\.com|swiss\.com/.test(link) && source !== 'edelweiss' && source !== 'helvetic' && source !== 'chair';
     if (key === 'edelweiss') return /flyedelweiss\.com/.test(link);
     if (key === 'helvetic') return /helvetic\.com/.test(link);
+    if (key === 'chair') return /chair\.ch/.test(link);
     return false;
   }
   function _stripClient(value, limit) {
@@ -3032,7 +3035,7 @@
     const tabs = `<div class="news-tabs" role="tablist" aria-label="News by airline">${NEWS_AIRLINES.map((a) => `<button type="button" role="tab" aria-selected="${a.key === key ? 'true' : 'false'}" class="news-tab${a.key === key ? ' active' : ''}" data-news-airline="${a.key}">${esc(a.name)}</button>`).join('')}</div>`;
     if (!items.length) {
       const err = state.snap && state.snap.news_error ? `<br><span class="small">Last feed error: ${esc(state.snap.news_error)}</span>` : '';
-      return `${header}${tabs}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the official SWISS, Edelweiss and Helvetic newsrooms and publishes them here automatically while it is running and online.</span>${err}</div>`;
+      return `${header}${tabs}<div class="card empty-card"><b>No headlines yet</b><br><span class="small">The desktop Dispatch app fetches the official SWISS, Edelweiss, Helvetic and Chair newsrooms and publishes them here automatically while it is running and online.</span>${err}</div>`;
     }
     const indexed = items.map((item, idx) => ({ item, idx })).filter(({ item }) => newsMatchesAirline(item, key));
     if (!indexed.length) {

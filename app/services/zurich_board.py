@@ -3,7 +3,8 @@
 Uses the official Zurich Airport public flight feed that powers the airport
 website: https://flightdata.flughafen-zuerich.ch/flights?date=YYYY-MM-DD
 
-Only SWISS Group carriers are kept: SWISS (LX), Edelweiss (WK) and Helvetic (2L).
+Only Swiss carriers are kept: SWISS (LX), Edelweiss (WK), Helvetic (2L) and
+Chair Airlines (CS).
 Responses are cached briefly server-side and the last good board is kept when the
 airport feed is temporarily unreachable.
 """
@@ -23,14 +24,16 @@ from ..version import app_version
 
 BOARD_URL = "https://flightdata.flughafen-zuerich.ch/flights"
 ZURICH_TZ = ZoneInfo("Europe/Zurich")
-CARRIER_CODES = frozenset({"LX", "WK", "2L"})
-CARRIER_NAME_HINTS = ("swiss", "edelweiss", "helvetic")
+CARRIER_CODES = frozenset({"LX", "WK", "2L", "CS"})
+CARRIER_NAME_HINTS = ("swiss", "edelweiss", "helvetic", "chair")
 CARRIER_ALIASES = {
     "LX": "LX", "SWR": "LX", "SWISS": "LX",
     "WK": "WK", "EDW": "WK", "EDELWEISS": "WK",
     "2L": "2L", "OAW": "2L", "HVL": "2L", "HELVETIC": "2L", "HELVETIC AIRWAYS": "2L",
+    # Chair Airlines: IATA CS, ICAO CSW, radio callsign EIGER (ICAO CSW / IATA CS).
+    "CS": "CS", "CSW": "CS", "CHAIR": "CS", "CHAIR AIRLINES": "CS", "EIGER": "CS",
 }
-CARRIER_DISPLAY = {"LX": "SWISS", "WK": "Edelweiss", "2L": "Helvetic"}
+CARRIER_DISPLAY = {"LX": "SWISS", "WK": "Edelweiss", "2L": "Helvetic", "CS": "Chair"}
 CACHE_SECONDS = 45.0
 REQUEST_TIMEOUT = 12.0
 USER_AGENT = f"SWISSDispatch/{app_version()} (personal sim dispatch)"
@@ -101,6 +104,8 @@ def _canonical_carrier(raw: dict) -> str:
         return "WK"
     if "helvetic" in name:
         return "2L"
+    if "chair" in name:
+        return "CS"
     if "swiss" in name:
         return "LX"
     return ""
@@ -254,7 +259,7 @@ def board_payload(date: str | None = None, now: datetime | None = None,
             "stale": False,
             "cached": False,
             "error": None,
-            "carriers": ["LX", "WK", "2L"],
+            "carriers": ["LX", "WK", "2L", "CS"],
             "departures": departures,
             "arrivals": arrivals,
         }
@@ -282,13 +287,13 @@ def board_payload(date: str | None = None, now: datetime | None = None,
             "stale": True,
             "cached": False,
             "error": message,
-            "carriers": ["LX", "WK", "2L"],
+            "carriers": ["LX", "WK", "2L", "CS"],
             "departures": [],
             "arrivals": [],
         }
 
 
-_AIRLINE_BY_CARRIER = {"LX": "SWR", "WK": "EDW", "2L": "OAW"}
+_AIRLINE_BY_CARRIER = {"LX": "SWR", "WK": "EDW", "2L": "OAW", "CS": "CSW"}
 _ZURICH_AIRPORT = {
     "icao": "LSZH", "iata": "ZRH", "name": "Zurich Airport",
     "city": "Zurich", "country": "Switzerland", "tz": "Europe/Zurich",
@@ -299,7 +304,7 @@ def _lookup_code(raw: str) -> tuple[str, str]:
     text = re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
     if not text:
         return "", ""
-    for prefix in ("SWR", "EDW", "OAW", "HVL", "LX", "WK", "2L"):
+    for prefix in ("SWR", "EDW", "OAW", "HVL", "CSW", "EIGER", "LX", "WK", "2L", "CS"):
         if text.startswith(prefix):
             rest = text[len(prefix):]
             m = re.match(r"^(\d+)", rest)
@@ -322,8 +327,9 @@ def flight_suggestion(
 ) -> dict:
     """Autofill suggestion from the real-world Zurich timetable (LSZH departures/arrivals).
 
-    Matches a SWISS (LX/SWR), Edelweiss (WK/EDW) or Helvetic (2L/OAW/HVL) flight number or
-    callsign on the selected date and returns route data for the manual filing form.
+    Matches a SWISS (LX/SWR), Edelweiss (WK/EDW), Helvetic (2L/OAW/HVL) or Chair
+    (CS/CSW/EIGER) flight number or callsign on the selected date and returns route data
+    for the manual filing form.
     The aircraft is deliberately not part of the suggestion.
     """
     now = now or now_utc()

@@ -306,8 +306,15 @@ _CARRIER_ALIASES = {
     "HVL": "2L",
     "2L": "2L",
     "HELVETIC": "2L",
+    "CSW": "CS",
+    "CS": "CS",
+    "CHAIR": "CS",
+    "CHAIRAIRLINES": "CS",
+    "EIGER": "CS",
 }
-_CARRIER_RE = re.compile(r"^(SWISS|EDELWEISS|HELVETIC|SWR|EDW|OAW|HVL|LX|WK|2L)\s*(\d.*)$")
+_CARRIER_RE = re.compile(
+    r"^(SWISS|EDELWEISS|HELVETIC|CHAIRAIRLINES|CHAIR|EIGER|SWR|EDW|OAW|HVL|CSW|LX|WK|2L|CS)\s*(\d.*)$"
+)
 
 
 def normalize_flight_number(raw) -> str:

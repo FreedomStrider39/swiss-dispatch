@@ -13,7 +13,7 @@ AIRPORT_DATA_KEY = "airport_data_version"
 AIRFRAMES_PATH = Path(__file__).with_name("data") / "airframes.json.gz"
 AIRFRAME_DATA_KEY = "airframe_data_version"
 FLEET_SEEDED_KEY = "fleet_seed_version"
-FLEET_SEED_VERSION = "3"
+FLEET_SEED_VERSION = "4"
 
 SETTINGS = {
     "ofp_offset_min": "-60",
@@ -217,7 +217,7 @@ def seed(conn: sqlite3.Connection) -> None:
             "SELECT id FROM airline WHERE icao = ?", (airline["icao"],)
         ).fetchone()[0]
 
-    # Seed the combined SWISS / Edelweiss / Helvetic fleet once per fleet-data
+    # Seed the combined SWISS / Edelweiss / Helvetic / Chair fleet once per fleet-data
     # version. After that the fleet belongs to the pilots: edits (gap, category,
     # notes) and removals must survive restarts. Existing rows are never
     # overwritten here.
