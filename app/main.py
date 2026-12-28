@@ -6,6 +6,7 @@ import json
 import mimetypes
 import re
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -23,6 +24,7 @@ from . import config
 from . import updater as updater_service
 from .db import init_db, row, rows, session, set_setting
 from .services import airframes as airframes_service
+from .services import clock as clock_service
 from .services import applog
 from .services import cloud as cloud_service
 from .services import discord_rpc as discord_rpc_service
@@ -78,11 +80,64 @@ TEXT_SETTING_KEYS = (
 )
 
 
+def _resync_shared_after_clock_fix() -> None:
+    """After a large clock correction, re-stamp own flights with real UTC and re-push.
+
+    Rows written while the PC clock was behind carry timestamps in the past; other
+    pilots pull incrementally by ``updated_at``/``track_updated_at`` so they would
+    never see those changes. Bumping the timestamps and pushing fixes that once.
+    """
+    try:
+        with session() as conn:
+            if not (cloud_service.configured() and cloud_service.authenticated(conn)):
+                return
+            user = cloud_service.current_user(conn) or {}
+            uid = str(user.get("id") or "")
+            conn.execute(
+                "DELETE FROM settings WHERE key IN ('cloud_flights_since', 'cloud_aircraft_since')"
+            )
+            now_iso = iso(now_utc())
+            if uid:
+                conn.execute(
+                    "UPDATE flight SET updated_at = ? WHERE COALESCE(owner_id, '') IN (?, '')",
+                    (now_iso, uid),
+                )
+            conn.commit()
+            cloud_service.push_flights(conn)
+            cloud_service.push_aircraft(conn)
+            conn.commit()
+            applog.log(
+                "Clock corrected - own flights re-stamped with real UTC and re-pushed to the shared fleet",
+                "INFO",
+            )
+    except Exception as exc:  # noqa: BLE001 - best effort
+        applog.log(f"Clock-corrected cloud resync failed: {exc}", "WARNING")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     applog.setup_logging()
     init_db()
     applog.log(f"=== SWISS Dispatch {app_version()} starting | db={config.DB_PATH} | frozen={bool(getattr(sys, 'frozen', False))} ===")
+    # The phone and other pilots' PCs use their own clocks: if this PC's clock is off,
+    # correct all app times from trusted HTTPS Date headers before serving requests.
+    clock_fixed = False
+    if clock_service.enabled():
+        try:
+            skew = await asyncio.wait_for(asyncio.to_thread(clock_service.sync, 2.5), timeout=6.0)
+            clock_service.start_background_sync(run_initial=False)
+            if abs(float(skew or 0.0)) >= clock_service.MIN_SKEW_SEC:
+                direction = "behind" if skew > 0 else "ahead of"
+                applog.log(
+                    f"PC clock is {clock_service.describe_skew(skew)} {direction} real UTC - "
+                    "using network-corrected time for all app data",
+                    "WARNING",
+                )
+            clock_fixed = abs(float(skew or 0.0)) >= 120.0
+        except Exception as exc:  # noqa: BLE001 - clock sync is best effort
+            applog.log(f"Clock sync skipped: {exc}", "WARNING")
+    if clock_fixed:
+        threading.Thread(target=_resync_shared_after_clock_fix, name="clock-cloud-resync", daemon=True).start()
     # Auto-update: only runs when the build knows its release feed (no-op in dev/tests).
     updater_service.start_background_checks()
     # Mobile companion: publishes live state to Supabase, reads phone commands and
@@ -96,6 +151,7 @@ async def lifespan(app: FastAPI):
     airframes_service.stop_background_enrichment()
     discord_rpc_service.stop_background()
     mobile_service.stop_background()
+    clock_service.stop_background_sync()
 
 
 app = FastAPI(title="Dispatch", version=app_version(), lifespan=lifespan)
@@ -709,6 +765,10 @@ def meta() -> dict:
         "pilot_name": pilot_name,
         "today": today_in(tz).isoformat(),
         "now_utc": iso(now_utc()),
+        # Network-corrected UTC now + skew vs the raw PC clock (the UI uses it so
+        # countdowns stay right even when Windows time is off).
+        "server_now_utc": iso(now_utc()),
+        "clock_skew_seconds": clock_service.skew_seconds(),
         "home": {
             "icao": home.get("icao"),
             "iata": home.get("iata"),

@@ -23,7 +23,13 @@ MILESTONE_SETTING_KEYS = {
 
 
 def now_utc() -> datetime:
-    return datetime.now(UTC)
+    """Corrected UTC now (follows network time when the PC clock is wrong)."""
+    try:
+        from . import clock
+
+        return clock.now()
+    except Exception:  # noqa: BLE001 - fall back to the raw system clock
+        return datetime.now(UTC)
 
 
 def parse_iso(value) -> datetime:

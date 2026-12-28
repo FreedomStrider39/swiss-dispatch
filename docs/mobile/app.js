@@ -1015,6 +1015,19 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     clearInterval(state.weatherTimer);
+    // Returning to the app / regaining network: sync right away instead of waiting
+    // for the next background-throttled timer tick (shows the freshest desktop state).
+    if (!state.resumeHooksBound) {
+      state.resumeHooksBound = true;
+      const wake = () => {
+        if (document.hidden) return;
+        state.lastPollTryAt = 0;
+        pollState({ quiet: true });
+      };
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+      window.addEventListener('focus', wake);
+      window.addEventListener('online', wake);
+    }
     // Adaptive cadence: 10 s while a flight is live (good live tracking), 15 s around an
     // upcoming departure, 30 s when idle. The timer itself ticks every 5 s and only spends
     // a Worker request when the current cadence is due.

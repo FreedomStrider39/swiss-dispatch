@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.83": {
+        "title": "Fixed PC/phone time mismatch and false 'live' flights",
+        "message": "The PC clock was behind real time (Windows Time service not running), so the desktop counted 53 minutes to departure while the phone and friends saw the right time. The app now follows network-corrected time, re-syncs shared flights after a clock fix, and never shows an upcoming flight as live without real tracker evidence.",
+        "highlights": [
+            {"kind": "fixed", "text": "PC clock mismatch: SWISS Dispatch now reads the real UTC time from trusted HTTPS Date headers at startup and every 10 minutes. All countdowns, delays, timestamps, auto-complete checks and shared-fleet sync use that corrected time, so the PC agrees with the phone and other pilots even if Windows time is off. A warning toast tells you when your PC clock is wrong."},
+            {"kind": "fixed", "text": "Shared sync after a clock fix: rows written while the PC clock was behind carried timestamps in the past, so phones/other pilots could miss updates. After a large clock correction the app re-stamps its own flights with real UTC and re-pushes them once, and resets its own pull cursors so the shared fleet catches up."},
+            {"kind": "fixed", "text": "Upcoming flights no longer appear LIVE and flying on the live map before the simulator is started: GSX ground phases, the clock and next-flight guesses no longer promote a scheduled flight to live - only real tracker evidence (actual times, live tracker status, airborne position or takeoff roll) does."},
+            {"kind": "improved", "text": "Phone app: when it returns to the foreground, gets focus or comes back online it refreshes the desktop snapshot immediately instead of waiting for the next timer tick."},
+        ],
+    },
     "0.16.82": {
         "title": "Chair Airlines joins the fleet + cleaner airframe profiles",
         "message": "Adds Chair Airlines (CS / CSW) with its five Airbus aircraft, logo, media news and live Zurich timetable flights. Airframe photos now fill the whole photo area, and the aircraft profile popup is reorganised into Overview, Maintenance checks and Fleet settings sections.",

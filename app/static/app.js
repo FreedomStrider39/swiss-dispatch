@@ -3,6 +3,41 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/* ---------- network-corrected clock (PC clock may be slow / fast) ----------
+   The backend returns server_now_utc (HTTP Date corrected). When the Windows clock
+   differs by more than 15 s, Date.now() / new Date() follow the corrected time so
+   every countdown, "departing in", delay and auto-complete on this PC matches the
+   phone and other pilots instead of trusting a wrong system clock. */
+let SERVER_CLOCK_SKEW_MS = 0;
+(function installCorrectedClock() {
+  const NativeDate = Date;
+  const nativeNow = NativeDate.now.bind(NativeDate);
+  const correctedNow = () => nativeNow() + SERVER_CLOCK_SKEW_MS;
+  function CorrectedDate(...args) {
+    if (!new.target) return new NativeDate(correctedNow()).toString();
+    if (args.length === 0) return new NativeDate(correctedNow());
+    return new NativeDate(...args);
+  }
+  CorrectedDate.prototype = NativeDate.prototype;
+  CorrectedDate.parse = NativeDate.parse;
+  CorrectedDate.UTC = NativeDate.UTC;
+  CorrectedDate.now = correctedNow;
+  Object.setPrototypeOf(CorrectedDate, NativeDate);
+  window.Date = CorrectedDate;
+  window.applyServerClock = (serverNowIso) => {
+    const serverMs = NativeDate.parse(String(serverNowIso || ''));
+    if (!Number.isFinite(serverMs)) return 0;
+    const skew = serverMs - nativeNow();
+    SERVER_CLOCK_SKEW_MS = Math.abs(skew) >= 15000 ? skew : 0;
+    return SERVER_CLOCK_SKEW_MS;
+  };
+})();
+
+function syncClockFromMeta(meta) {
+  if (!meta || !meta.server_now_utc || typeof window.applyServerClock !== 'function') return 0;
+  return window.applyServerClock(meta.server_now_utc);
+}
+
 const TAB_IDS = ['home', 'rotation', 'livemap', 'myflight', 'recap', 'myschedule', 'zrhboard', 'flightplan', 'fleet', 'news'];
 
 const STATUS_LABEL = {
@@ -2958,34 +2993,24 @@ function locationSummary(flights) {
     flight: null,
   };
 }
-// Live/active status for the UI: a flight is ACTIVE once the tracker/GSX shows movement,
-// boarding or ground operations, even if the backend still says upcoming before its ETD.
+// Live/active status for the UI. Only real tracker evidence (actual times, a live
+// tracker status, or an airborne / rolling position) may promote a flight to LIVE.
+// GSX ground phases, the clock and "next flight" guesses NEVER make an upcoming
+// flight live: that made scheduled flights appear flying on the live map before
+// the pilot even started the simulator.
 function effectiveFlightStatus(f) {
   if (!f) return 'upcoming';
   if (f.status === 'completed' || f.status === 'cancelled' || f.status === 'live') return f.status;
-  if (typeof isMyFlight === 'function' && !isMyFlight(f)) return f.status;
   const t = f.track || {};
   const trackStatus = String(t.status || '').toLowerCase();
-  // The flight's own tracker actuals/status make it live immediately.
   if (t.out_utc || t.off_utc || t.on_utc || t.in_utc) return 'live';
   if (['boarding', 'taxi', 'airborne', 'landed'].includes(trackStatus)) return 'live';
-  // GSX runs on this pilot's sim aircraft, so its live phase only applies to the ONE
-  // current own flight (the nearest upcoming flight when none is live). Never let a GSX
-  // Pushback/Taxi state promote every other scheduled flight to live.
-  if (typeof myFlightsList === 'function' && typeof flightDepartureMs === 'function') {
-    const mine = myFlightsList().filter((x) => x.status === 'live' || x.status === 'upcoming');
-    const hasLive = mine.some((x) => x.status === 'live');
-    if (!hasLive) {
-      const next = mine
-        .filter((x) => x.status === 'upcoming')
-        .sort((a, b) => flightDepartureMs(a) - flightDepartureMs(b) || Number(a.id) - Number(b.id))[0];
-      if (next && Number(next.id) === Number(f.id)) {
-        const phase = typeof flightPhaseFor === 'function' ? flightPhaseFor(f) : 'on_stand';
-        if (phase !== 'on_stand' && phase !== 'at_stand') return 'live';
-        if (typeof gsxGroundPhaseLabelFor === 'function' && gsxGroundPhaseLabelFor(f)) return 'live';
-      }
-    }
-  }
+  // Even before the first actual timestamp arrives, an airborne position or a takeoff
+  // roll above 50 kt means the flight is already active.
+  const pos = t.position || {};
+  const og = pos.on_ground;
+  if (og === 0 || og === false || og === '0' || og === 'false') return 'live';
+  if ((og === 1 || og === true || og === '1' || og === 'true') && Number(pos.gs_kt || 0) > 50) return 'live';
   return f.status;
 }
 
@@ -13298,6 +13323,7 @@ function schedulePoll(delay = null) {
 
 async function refreshMeta() {
   state.meta = await api('/api/meta');
+  syncClockFromMeta(state.meta);
   applyMetaToChrome();
 }
 
@@ -17335,7 +17361,7 @@ function initWelcomeVideo() {
   // Re-check metadata once in case the boot meta was cached from an older server build.
   api('/api/meta', { timeout: 8000 }).then((meta) => {
     const fresh = String(meta?.welcome_video_url || '').trim();
-    if (fresh) { try { state.meta = { ...(state.meta || {}), ...meta }; } catch { /* ignore */ } start(fresh); }
+    if (fresh) { try { state.meta = { ...(state.meta || {}), ...meta }; syncClockFromMeta(state.meta); } catch { /* ignore */ } start(fresh); }
   }).catch(() => {});
 }
 
@@ -18216,6 +18242,16 @@ async function init() {
   clientLog('INFO', 'UI boot start', `href=${location.href}`);
   try {
     state.meta = await api('/api/meta', { timeout: 15000 });
+    const skewMs = syncClockFromMeta(state.meta);
+    if (Math.abs(skewMs) >= 15000) {
+      const mins = Math.round(Math.abs(skewMs) / 60000);
+      const dir = skewMs > 0 ? 'behind' : 'ahead of';
+      clientLog('WARN', 'PC clock corrected from network', `${mins} min ${dir} real time`);
+      setTimeout(() => toast(
+        `Your PC clock is ${mins} min ${dir} real time — times now use corrected network time. Enable Windows Time sync to fix the system clock.`,
+        'error',
+      ), 800);
+    }
   } catch (e) {
     clientLog('ERROR', 'UI meta failed', e && (e.stack || e.message || String(e)));
     document.body.insertAdjacentHTML(
