@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1686" />
+  <link rel="stylesheet" href="/static/style.css?v=1687" />
 </head>
 <body>
   <header class="topbar">
@@ -115,7 +115,7 @@
     <!-- ============================== HOME ============================== -->
     <section id="tab-home" class="tab-panel active" role="tabpanel" aria-labelledby="nav-home">
       <section class="hero" aria-label="Welcome">
-        <video class="hero-video" id="hero-video" autoplay muted loop playsinline preload="auto" poster="/static/welcome-hero.jpg" aria-hidden="true"></video>
+        <video class="hero-video" id="hero-video" autoplay muted loop playsinline preload="auto" aria-hidden="true"></video>
         <div class="hero-inner">
           <div class="hero-left">
             <div class="hero-cycle" id="hero-cycle" aria-live="polite" aria-label="Welcome and pilot stats"></div>
@@ -689,6 +689,28 @@
         </fieldset>
 
         <fieldset>
+          <legend>Home background</legend>
+          <label>Background
+            <select name="welcome_background" id="settings-welcome-background">
+              <option value="video">Video (default)</option>
+              <option value="photo">Photo</option>
+              <option value="custom">Custom background file</option>
+            </select>
+            <small class="muted">Only ONE background is loaded at a time: the video, the built-in photo, or your custom image. Nothing is stacked on top of another.</small>
+          </label>
+          <div id="settings-welcome-custom" class="tracker-fields hidden">
+            <label>Custom image (JPG, PNG or WebP)
+              <input type="file" id="settings-welcome-file" accept="image/jpeg,image/png,image/webp,image/*" />
+            </label>
+            <div id="settings-welcome-preview" class="welcome-bg-preview hidden"><img alt="Custom background preview" /></div>
+            <div class="settings-update-row">
+              <button type="button" id="settings-welcome-clear" class="btn ghost">Remove custom image</button>
+              <span id="settings-welcome-status" class="muted small">Choose a custom background image.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset>
           <legend>Updates</legend>
           <small class="muted">SWISS Dispatch checks GitHub for a newer desktop build. Downloading an update leaves your flight data untouched.</small>
           <div class="settings-update-row">
@@ -885,6 +907,42 @@
     </div>
   </div>
 
+  <div id="completed-edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="completed-edit-title">
+    <div class="modal-card completed-edit-card">
+      <header class="modal-head">
+        <div>
+          <span class="page-eyebrow">SWISS &middot; Completed flight</span>
+          <h2 id="completed-edit-title">Amend completed flight</h2>
+          <p class="muted small">Correct the flight number, callsign, gates or notes after landing. Route, aircraft, scheduled times and actuals stay exactly as flown.</p>
+        </div>
+        <button type="button" class="btn ghost icon-btn" data-close-completed-edit aria-label="Close amend completed flight">&times;</button>
+      </header>
+      <form id="completed-edit-form" class="completed-edit-form" autocomplete="off">
+        <input type="hidden" name="flight_id" />
+        <label>Flight number
+          <input name="flight_number" type="text" maxlength="12" spellcheck="false" placeholder="e.g. LX736" />
+        </label>
+        <label>Callsign
+          <input name="callsign" type="text" maxlength="8" spellcheck="false" placeholder="e.g. SWR736" />
+        </label>
+        <label>Departure gate
+          <input name="dep_gate" type="text" maxlength="8" spellcheck="false" placeholder="e.g. A48" />
+        </label>
+        <label>Arrival gate
+          <input name="arr_gate" type="text" maxlength="8" spellcheck="false" placeholder="e.g. B12" />
+        </label>
+        <label class="field-wide">Notes
+          <textarea name="notes" rows="3" maxlength="500" placeholder="Remarks kept with this completed flight"></textarea>
+        </label>
+        <div id="completed-edit-status" class="small field-wide" aria-live="polite"></div>
+        <footer class="modal-actions field-wide">
+          <button type="button" class="btn ghost" data-close-completed-edit>Cancel</button>
+          <button type="submit" class="btn primary">Save changes</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
   <div id="turn-choice-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="turn-choice-title">
     <div class="modal-card turn-choice-card">
       <div class="modal-head">
@@ -940,6 +998,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1686"></script>
+  <script src="/static/app.js?v=1687"></script>
 </body>
 </html>

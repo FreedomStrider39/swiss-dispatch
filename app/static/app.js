@@ -337,6 +337,8 @@ const state = {
   update: null,
   lastTrackerError: null,
   trackerAlertDismissedKey: null,
+  simPaused: false,
+  autofillImportedFlight: '',
   metar: null,
   simbriefPreview: null,
   airports: {},
@@ -1978,9 +1980,10 @@ function refreshFleetSelects() {
     const prev = acEl.value;
     const chosen = String($('#f-airline')?.value || '').toUpperCase();
     const chosenAirline = airlines.filter((al) => String(al.icao || '').toUpperCase() === chosen && (al.aircraft || []).length);
-    const list = chosenAirline.length ? chosenAirline : airlines;
-    const shownAircraft = list.flatMap((al) => al.aircraft || []);
-    const groups = list
+    // Every aircraft in the fleet is available to file a flight plan, grouped by airline
+    // (the selected airline only decides the preferred default, never hides other planes).
+    const shownAircraft = airlines.flatMap((al) => al.aircraft || []);
+    const groups = airlines
       .filter((al) => (al.aircraft || []).length)
       .map((al) => `<optgroup label="${esc(al.name)} (${esc(al.iata || al.icao)})">` +
         al.aircraft.map((ac) =>
@@ -1990,6 +1993,7 @@ function refreshFleetSelects() {
       ? groups.join('')
       : '<option value="">No airframes — register one in Fleet</option>';
     if (prev && shownAircraft.some((ac) => ac.reg === prev)) acEl.value = prev;
+    else if (chosenAirline.length && chosenAirline[0].aircraft?.length) acEl.value = chosenAirline[0].aircraft[0].reg;
     else if (shownAircraft.length) acEl.value = shownAircraft[0].reg;
   }
   const chainEl = $('#chain-filter');
@@ -2074,6 +2078,7 @@ function resetForm(prefill = null) {
   state.gateSuggestionKey = '';
   state.autofillSuggestionKey = '';
   state.autofillDismissedKey = '';
+  state.autofillImportedFlight = '';
   state.autofillSuggestion = null;
   if (f.airline) setSelectValue(f.airline, prefill?.airline || state.meta?.airline?.icao || 'SWR');
   refreshFleetSelects();
@@ -2332,6 +2337,87 @@ function startEdit(flight) {
     $('#file-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     $('#f-flight-number')?.focus({ preventScroll: true });
   });
+}
+
+/* ---------- amend completed flight: only safe details (number, callsign, gates, notes) ---------- */
+
+function openCompletedEdit(flightId) {
+  const flight = findFlight(flightId);
+  const modal = $('#completed-edit-modal');
+  const form = $('#completed-edit-form');
+  if (!flight || !modal || !form) return;
+  if (!isMyFlight(flight)) {
+    toast('Only the pilot flying this flight can amend it.');
+    return;
+  }
+  if (flight.status !== 'completed') {
+    startEdit(flight);
+    return;
+  }
+  const el = form.elements;
+  el.flight_id.value = String(flight.id);
+  el.flight_number.value = flight.flight_number || '';
+  el.callsign.value = flight.callsign || '';
+  el.dep_gate.value = flight.gates?.departure || '';
+  el.arr_gate.value = flight.gates?.arrival || '';
+  el.notes.value = flight.notes || '';
+  const title = $('#completed-edit-title');
+  if (title) title.textContent = `Amend completed flight ${flight.flight_number || ''}`.trim();
+  const status = $('#completed-edit-status');
+  if (status) { status.textContent = ''; status.className = 'small field-wide'; }
+  modal.classList.remove('hidden');
+  setTimeout(() => { try { el.flight_number.focus(); el.flight_number.select(); } catch { /* ignore */ } }, 30);
+}
+
+function closeCompletedEdit() {
+  $('#completed-edit-modal')?.classList.add('hidden');
+}
+
+async function saveCompletedEdit(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const f = form.elements;
+  const fid = Number(f.flight_id.value || 0);
+  if (!fid) return;
+  const status = $('#completed-edit-status');
+  const btn = form.querySelector('button[type="submit"]');
+  const flightNumber = String(f.flight_number.value || '').trim().toUpperCase().replace(/\s+/g, '');
+  const callsign = String(f.callsign.value || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!flightNumber) {
+    if (status) { status.textContent = 'Flight number is required.'; status.className = 'small field-wide error'; }
+    f.flight_number.focus();
+    return;
+  }
+  if (callsign && !/^[A-Z0-9]{3,8}$/.test(callsign)) {
+    if (status) { status.textContent = 'Callsign must be 3-8 letters/digits, e.g. SWR736.'; status.className = 'small field-wide error'; }
+    f.callsign.focus();
+    return;
+  }
+  const payload = {
+    flight_number: flightNumber,
+    callsign: callsign || null,
+    dep_gate: String(f.dep_gate.value || '').trim().toUpperCase() || null,
+    arr_gate: String(f.arr_gate.value || '').trim().toUpperCase() || null,
+    notes: String(f.notes.value || '').trim(),
+  };
+  if (btn) btn.disabled = true;
+  if (status) { status.textContent = 'Saving...'; status.className = 'small field-wide'; }
+  try {
+    const res = await api(`/api/flights/${fid}`, { method: 'PATCH', body: JSON.stringify(payload) });
+    await loadFlights({ force: true });
+    closeCompletedEdit();
+    renderChain();
+    renderWatch();
+    if (state.activeTab === 'myschedule') renderMySchedulePage();
+    if (state.activeTab === 'recap') renderRecapPage();
+    toast(`Completed flight updated - ${res.flight?.flight_number || flightNumber}${callsign ? ` / ${res.flight?.callsign || callsign}` : ''}`, 'ok');
+    if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
+  } catch (e) {
+    if (status) { status.textContent = e.message || 'Could not save completed flight'; status.className = 'small field-wide error'; }
+    toast(e.message || 'Could not save completed flight', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function readForm() {
@@ -3686,6 +3772,12 @@ function scheduleGateSuggestion() {
 
 /* ---------- Zurich timetable autofill suggestion while filing (LX / Edelweiss / Helvetic / Chair) ---------- */
 
+function autofillFlightKey(value) {
+  let text = String(value || '').toUpperCase().replace(/\s+/g, '');
+  text = text.replace(/^SWR/, 'LX').replace(/^EDW/, 'WK').replace(/^OAW|^HVL/, '2L').replace(/^CSW/, 'CS');
+  return text;
+}
+
 function closeAutofillSuggestion(dismiss = true) {
   if (dismiss) {
     state.autofillDismissedKey = state.autofillSuggestion?._key || state.autofillSuggestionKey || '';
@@ -3780,7 +3872,11 @@ async function applyAutofillSuggestion(data) {
   updateAircraftAvailability();
   applyAircraftSimBriefInfo({ force: false });
   renderFormFloor();
+  // Remember the imported real-world flight so changing a field afterwards never pops the
+  // "import this flight?" suggestion again for the same flight number.
+  state.autofillImportedFlight = autofillFlightKey(data.flight_number || f.flight_number.value || '');
   closeAutofillSuggestion(true);
+  state.autofillImportedFlight = autofillFlightKey(data.flight_number || f.flight_number.value || '');
   toast(`Autofilled ${data.flight_number || 'flight'} from the Zurich timetable`, 'ok');
 }
 
@@ -3800,6 +3896,7 @@ async function checkAutofillSuggestion() {
   const dest = String($('#f-dest')?.value || '').trim().toUpperCase();
   if (origin && dest && origin !== 'LSZH' && dest !== 'LSZH') return;
   const fnForQuery = /^\d+$/.test(fnRaw) ? normalizeFlightNumberForAirline(fnRaw) : fnRaw;
+  if (state.autofillImportedFlight && autofillFlightKey(fnForQuery) === state.autofillImportedFlight) return;
   const zuluIso = zuluInputToIso($('#f-date')?.value, $('#f-etd')?.value);
   const day = (zuluIso ? dateInTz(zuluIso, 'Europe/Zurich') : '')
     || String($('#f-date')?.value || '').trim() || state.meta?.today || '';
@@ -4414,6 +4511,9 @@ function trackerDisplayName() {
 // ElevateX / Volanta must be running for the flight to be tracked. When a live flight exists
 // but the tracker is not returning any live states, show a clear pop-up asking to start it.
 function liveTrackerMissing() {
+  // MSFS paused (read through SimConnect): ElevateX/Volanta stop publishing while paused;
+  // that is expected, so never complain about a lost tracker - show SIM PAUSED instead.
+  if (state.simPaused) return null;
   const tr = state.tracker || {};
   if (tr.detected !== false) return null;
   const live = (state.flights || []).filter((f) => {
@@ -4436,14 +4536,18 @@ function renderTrackerPill() {
     return;
   }
   const name = trackerDisplayName();
-  const online = tr.detected !== false && !tr.error;
-  pill.classList.remove('hidden', 'online', 'offline');
-  pill.classList.add(online ? 'online' : 'offline');
-  const logo = name === 'Volanta' ? '/static/tracker-volanta.png' : '/static/tracker-elevatex.png';
-  pill.innerHTML = `<img class="tracker-pill-logo" src="${logo}" alt="${esc(name)}" /><span class="tracker-pill-dot" aria-hidden="true"></span>`;
-  pill.title = online
-    ? `${name} tracking is online`
-    : (tr.error || `${name} is offline — start ${name} and make sure the flight is active.`);
+  const paused = Boolean(state.simPaused);
+  const online = !paused && tr.detected !== false && !tr.error;
+  pill.classList.remove('hidden', 'online', 'offline', 'paused');
+  pill.classList.add(paused ? 'paused' : (online ? 'online' : 'offline'));
+  const logo = name === 'volanta' ? '/static/tracker-volanta.png' : '/static/tracker-elevatex.png';
+  pill.innerHTML = `<img class="tracker-pill-logo" src="${logo}" alt="${esc(name)}" /><span class="tracker-pill-dot" aria-hidden="true"></span>`
+    + (paused ? '<span class="tracker-pill-state">SIM PAUSED</span>' : '');
+  pill.title = paused
+    ? 'MSFS paused - tracking resumes automatically when you unpause the simulator.'
+    : (online
+      ? `${name} tracking is online`
+      : (tr.error || `${name} is offline - start ${name} and make sure the flight is active.`));
 }
 
 function syncTrackerAlert() {
@@ -4473,6 +4577,7 @@ async function loadFlights({ force = false } = {}) {
     state.flights = incomingFlights;
     state.flightsInitialized = true;
     state.tracker = data.tracker || {};
+    if (Object.prototype.hasOwnProperty.call(data, 'sim_paused')) state.simPaused = Boolean(data.sim_paused);
     if (Object.prototype.hasOwnProperty.call(data, 'follow_flight_id')) {
       const fid = data.follow_flight_id;
       state.followFlightId = fid != null && fid !== '' ? String(fid) : null;
@@ -4976,11 +5081,27 @@ function renderRow(f) {
   const gateText = (gates.departure || gates.arrival)
     ? `<span class="leg-gate" title="Gates (entered by the pilot): ${esc(orig)} departure ${esc(gates.departure || 'N/A')} → ${esc(destIata)} arrival ${esc(gates.arrival || 'N/A')}"><i>Gate</i> ${esc(gates.departure || 'N/A')} <em>→</em> ${esc(gates.arrival || 'N/A')}</span>`
     : '';
-  const bigEtd = showTime(f.etd_utc, oTz);
-  const bigEta = showTime(f.eta_utc, dTz);
+  const trk = f.track || {};
+  const schedDepIso = f.etd_utc || '';
+  const schedArrIso = f.eta_utc || '';
+  const actualDepIso = trk.out_utc || trk.off_utc || '';
+  let arrTargetIso = trk.in_utc || trk.on_utc || '';
+  if (!arrTargetIso && f.status === 'live') {
+    try {
+      const fc = flightForecast(f);
+      if (fc && Number.isFinite(Number(fc.etaMs))) arrTargetIso = new Date(Number(fc.etaMs)).toISOString();
+    } catch { /* ignore */ }
+  }
+  const arrEstIso = arrTargetIso || schedArrIso;
+  const depChanged = Boolean(actualDepIso) && timesDiffer(schedDepIso, actualDepIso);
+  const arrChanged = Boolean(arrEstIso) && timesDiffer(schedArrIso, arrEstIso);
+  const schedBigEtd = showTime(schedDepIso, oTz);
+  const schedBigEta = showTime(schedArrIso, dTz);
+  const bigEtd = depChanged ? showTime(actualDepIso, oTz) : schedBigEtd;
+  const bigEta = arrChanged ? showTime(arrEstIso, dTz) : schedBigEta;
   const filedEtdMs = Date.parse(f.filed_etd_utc || f.etd_utc || '');
   const etdMs = Date.parse(f.etd_utc || '');
-  const etdChanged = Number.isFinite(filedEtdMs) && Number.isFinite(etdMs) && Math.abs(etdMs - filedEtdMs) >= 60000;
+  const etdChanged = !depChanged && Number.isFinite(filedEtdMs) && Number.isFinite(etdMs) && Math.abs(etdMs - filedEtdMs) >= 60000;
   const filedBigEtd = showTime(f.filed_etd_utc || f.etd_utc, oTz);
   const delayMin = Number(f.timing?.delay_min || 0);
   const delayNote = etdChanged && delayMin > 0 && f.status !== 'completed' && f.status !== 'cancelled'
@@ -4991,9 +5112,12 @@ function renderRow(f) {
              data-timing="${timingCode}"
              aria-label="${esc(f.flight_number)} ${esc(f.origin.icao)} to ${esc(f.dest.icao)} — ${esc(f.timing?.label || timingCode)}">
       <div class="leg-time" title="Off-blocks ${esc(showTime(f.etd_utc, oTz))} · On-blocks ${esc(showTime(f.eta_utc, dTz))}">
-        <strong>${esc(bigEtd)}</strong>
-        ${etdChanged ? `<span class="leg-old-etd mono" title="Original filed off-blocks ${esc(f.filed_etd_local || filedBigEtd)} ${esc(orig)} LT">${esc(filedBigEtd)}</span>` : ''}
-        <span class="arr-time">${esc(bigEta)}</span>
+        <strong${depChanged ? ' class="time-actual"' : ''}>${esc(bigEtd)}</strong>
+        ${depChanged
+          ? `<span class="leg-old-etd mono" title="Scheduled off-blocks ${esc(schedBigEtd)} — actual/live departure shown above">${esc(schedBigEtd)}</span>`
+          : (etdChanged ? `<span class="leg-old-etd mono" title="Original filed off-blocks ${esc(f.filed_etd_local || filedBigEtd)} ${esc(orig)} LT">${esc(filedBigEtd)}</span>` : '')}
+        <span class="arr-time${arrChanged ? ' time-actual' : ''}">${esc(bigEta)}</span>
+        ${arrChanged ? `<span class="leg-old-eta mono" title="Scheduled on-blocks ${esc(schedBigEta)} — actual/live arrival shown above">${esc(schedBigEta)}</span>` : ''}
       </div>
       <div class="leg-main">
         <div class="leg-head">
@@ -5109,6 +5233,9 @@ function previousFlightLandedHere(f) {
 function releaseWindowAllowed(f) {
   if (!f || f.status === 'cancelled') return false;
   if (f.status === 'completed') return Boolean(f.released); // view signed release after landing
+  // Once the flight is LIVE the pilot must still be able to sign & release it (even if
+  // pushback / taxi already started); there is a dedicated Sign & Release pill for this.
+  if (f.status === 'live') return true;
   return aircraftOnStandLive(f) || previousFlightLandedHere(f);
 }
 
@@ -6681,8 +6808,7 @@ async function loadGsxStatus() {
     const sig = JSON.stringify({ ...data, observed_at: null });
     state.gsx = data;
     syncGateFromGsx().catch(() => {});
-    maybeWarnPushbackWithoutRelease();
-    if (sig !== state.gsxSig) {
+      if (sig !== state.gsxSig) {
       state.gsxSig = sig;
       refreshGsxSlot();
       if (state.activeTab === 'myflight' && !holdCancelButton) renderMyFlightPage();
@@ -6694,11 +6820,12 @@ async function loadGsxStatus() {
 }
 
 // NOTE: the OFP / Flight review & sign popup is never opened automatically — the pilot opens
-// it from the release card / OFP button when ready.
+// it from the Sign & Release pill / release card / OFP button when ready.
 
-// GSX pushback/taxi started for an own live flight that still has no signed release:
-// warn the pilot (the release must be signed at the gate before pushback).
+// Kept only as a harmless no-op: the old "you forgot to release" toast was removed in favour
+// of the always-visible Sign & Release pill on live flights.
 function maybeWarnPushbackWithoutRelease() {
+  return;
   const g = state.gsx;
   const kind = typeof gsxPhaseKind === 'function' ? gsxPhaseKind() : '';
   if (!g || !g.available || g.running === false || !['pushback', 'taxi'].includes(kind)) return;
@@ -9809,6 +9936,7 @@ function renderMyFlightPage() {
         <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
       </div>
       <div class="mf-head-actions">
+        ${f && f.status === 'live' && !f.released && isMyFlight(f) ? `<button type="button" class="btn small primary release-pill" data-release-open="${f.id}" title="Review the OFP and sign the flight release">Sign &amp; Release</button>` : ''}
         <button type="button" class="btn small primary" data-mf-new>File a flight plan</button>
         ${canCompleteNow ? `<button type="button" class="btn small green" data-complete-now="${f.id}" title="Complete this flight now instead of waiting for GSX deboarding — only available after landing is detected">Complete now</button>` : ''}
       </div>
@@ -9885,11 +10013,14 @@ function renderMyFlightPage() {
           </div>
         </div>
         <div class="watch-btns">
+          ${f.status === 'live' && !f.released && isMyFlight(f) ? `<button type="button" class="btn small primary release-pill" data-release-open="${f.id}" title="Review the OFP and sign the flight release">Sign &amp; Release</button>` : ''}
           ${f.status === 'cancelled'
             ? '<span class="badge red" title="Cancelled flights are view-only">CANCELLED · VIEW ONLY</span>'
             : (f.status !== 'completed'
               ? `<button type="button" class="btn small ghost" data-edit-watch="${f.id}">Amend</button><button type="button" class="btn small ghost danger" data-cancel-flight="${f.id}" data-cancel="1" title="Press and hold for 3 seconds to cancel">Cancel flight</button>`
-              : '<span class="badge dim" title="Completed flights cannot be amended - they are kept as flown">VIEW ONLY</span>')}
+              : (isMyFlight(f)
+                ? `<button type="button" class="btn small ghost" data-edit-completed="${f.id}" title="Change flight number, callsign, gates or notes of this completed flight">Amend</button>`
+                : '<span class="badge dim" title="Another pilot completes this flight - view only">VIEW ONLY</span>'))}
         </div>
       </header>
       ${renderFullRouteStrip(f)}
@@ -10320,6 +10451,7 @@ function renderRecapPage() {
         <p class="page-sub recap-sub">${esc(dateLabel)} · ${esc(f.aircraft.type_name || f.aircraft.type_icao || '')} · <strong class="recap-pilot">Pilot · ${esc(pilot)}</strong></p>
       </div>
       <div class="mf-head-actions recap-badges">
+        ${isMyFlight(f) ? `<button type="button" class="btn small ghost" data-edit-completed="${f.id}" title="Change flight number, callsign, gates or notes of this completed flight">Amend</button>` : ''}
         <span class="badge green">COMPLETED</span>
         ${timingChip(f)}
       </div>
@@ -10578,7 +10710,7 @@ function renderMySchedulePage() {
             ? ''
             : (f.status !== 'completed'
               ? `<button type="button" class="btn tiny ghost" data-edit="${f.id}" title="Amend ${esc(f.flight_number)}">Amend</button><button type="button" class="btn tiny ghost danger" data-cancel-flight="${f.id}" data-cancel="1" title="Press and hold for 3 seconds to cancel">Cancel</button>`
-              : '<span class="muted small" title="Completed flights cannot be amended - they are kept as flown">View only</span>')}
+              : `<button type="button" class="btn tiny ghost" data-edit-completed="${f.id}" title="Change flight number, callsign, gates or notes of this completed flight">Amend</button>`)}
         </div>
       </article>`;
   };
@@ -10893,8 +11025,9 @@ function renderWatch() {
             <span class="flt">${flightNoHtml(f.flight_number)}</span>
             ${f.callsign ? `<span class="watch-callsign mono" title="Callsign imported from SimBrief">${esc(f.callsign)}</span>` : ''}
             <span class="route">${esc(orig)} <i>→</i> ${esc(destIata)}</span>
-            ${f.status === 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-recap="${f.id}" title="Open the full Flight recap for this completed flight">FLIGHT RECAP ↗</button>` : ''}
+            ${f.status === 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-recap="${f.id}" title="Open the full Flight recap for this completed flight">FLIGHT RECAP ↗</button>${isMyFlight(f) ? `<button type="button" class="btn small ghost" data-edit-completed="${f.id}" title="Change flight number, callsign, gates or notes of this completed flight">Amend</button>` : ''}` : ''}
             ${isMyFlight(f) && f.status !== 'completed' ? `<button type="button" class="badge blue watch-mine" data-open-myflight="${f.id}" title="Your flight — open the full briefing on the My flight tab">MY FLIGHT ↗</button>` : ''}
+            ${isMyFlight(f) && f.status === 'live' && !f.released ? `<button type="button" class="btn small primary release-pill" data-release-open="${f.id}" title="Review the OFP and sign the flight release">Sign &amp; Release</button>` : ''}
             ${f.coordinated && Number(f.timing?.delay_min || 0) > 0 && !f.cancelled && f.status !== 'completed'
               ? `<span class="delay-note" title="Expected delay from the delayed inbound turnaround + return flight estimate + 5 min margin">Expected delay ${Number(f.timing.delay_min)} min</span>` : ''}
             ${f.cancelled ? '<span class="badge red">CANCELLED</span>' : ''}
@@ -13395,6 +13528,79 @@ async function refreshMeta() {
   applyMetaToChrome();
 }
 
+// Custom home background: draft is null (unchanged), '' (remove) or a resized data URL.
+let homeBgDraft = null;
+let homeBgExisting = '';
+
+function toggleHomeBgSettings() {
+  const sel = $('#settings-welcome-background');
+  const row = $('#settings-welcome-custom');
+  if (!sel) return;
+  row?.classList.toggle('hidden', sel.value !== 'custom');
+}
+
+function updateHomeBgPreview() {
+  const img = $('#settings-welcome-preview img');
+  const box = $('#settings-welcome-preview');
+  const status = $('#settings-welcome-status');
+  const src = homeBgDraft != null ? homeBgDraft : homeBgExisting;
+  if (box && img) {
+    if (src) { img.src = src; box.classList.remove('hidden'); }
+    else { img.removeAttribute('src'); box.classList.add('hidden'); }
+  }
+  if (status) {
+    if (homeBgDraft) status.textContent = 'New custom image ready - click Save settings to apply it.';
+    else if (homeBgDraft === '') status.textContent = 'Custom image will be removed when you save.';
+    else if (homeBgExisting) status.textContent = 'Custom image saved. Choose another file to replace it.';
+    else status.textContent = 'Choose a custom background image (JPG, PNG or WebP).';
+  }
+}
+
+function loadHomeBgFile(file) {
+  if (!file) return;
+  if (!/^image\//.test(String(file.type || ''))) {
+    toast('Please choose an image file (JPG, PNG or WebP).', 'error');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 1920 / Math.max(1, img.naturalWidth));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      let data = canvas.toDataURL('image/jpeg', 0.85);
+      // Stay under the backend limit by stepping quality/size down.
+      let quality = 0.8;
+      while (data.length > 4_200_000 && quality >= 0.4) {
+        data = canvas.toDataURL('image/jpeg', quality);
+        quality -= 0.1;
+      }
+      if (data.length > 4_200_000) {
+        const c2 = document.createElement('canvas');
+        c2.width = Math.max(1, Math.round(canvas.width * 0.7));
+        c2.height = Math.max(1, Math.round(canvas.height * 0.7));
+        c2.getContext('2d').drawImage(canvas, 0, 0, c2.width, c2.height);
+        data = c2.toDataURL('image/jpeg', 0.75);
+      }
+      if (data.length > 4_500_000) {
+        toast('That image is too large even after resizing - please choose a smaller one.', 'error');
+        return;
+      }
+      homeBgDraft = data;
+      updateHomeBgPreview();
+    };
+    img.onerror = () => toast('That image could not be loaded.', 'error');
+    img.src = String(reader.result || '');
+  };
+  reader.onerror = () => toast('That file could not be read.', 'error');
+  reader.readAsDataURL(file);
+}
+
 async function openSettings() {
   const modal = $('#settings-modal');
   const form = $('#settings-form');
@@ -13420,6 +13626,17 @@ async function openSettings() {
     f.window_mode.value = wm;
   }
   if (f.discord_rpc) f.discord_rpc.checked = data.discord_rpc !== false;
+  if (f.welcome_background) {
+    const wbg = ['photo', 'custom'].includes(String(values.welcome_background || '').toLowerCase())
+      ? values.welcome_background : 'video';
+    f.welcome_background.value = wbg;
+  }
+  homeBgDraft = null;
+  homeBgExisting = String(values.welcome_bg || '');
+  const wfile = $('#settings-welcome-file');
+  if (wfile) wfile.value = '';
+  toggleHomeBgSettings();
+  updateHomeBgPreview();
   const drs = $('#discord-rpc-status');
   if (drs) {
     const st = data.discord_rpc_status || {};
@@ -13505,6 +13722,16 @@ async function saveSettings(ev) {
     f.volanta_username.focus();
     return;
   }
+  const welcomeMode = ['video', 'photo', 'custom'].includes(String(f.welcome_background?.value || ''))
+    ? f.welcome_background.value : 'video';
+  if (welcomeMode === 'custom' && homeBgDraft === null && !homeBgExisting) {
+    status.textContent = 'Choose a custom background image first (or pick Video / Photo).';
+    status.classList.add('error');
+    return;
+  }
+  const prevWelcomeMode = ['video', 'photo', 'custom'].includes(String(state.meta?.welcome_background || ''))
+    ? state.meta.welcome_background : 'video';
+  const bgChanged = welcomeMode !== prevWelcomeMode || homeBgDraft !== null;
   const payload = {
     tracker,
     elevatex_user_id: f.elevatex_user_id.value.trim(),
@@ -13512,7 +13739,9 @@ async function saveSettings(ev) {
     discord_rpc: f.discord_rpc ? f.discord_rpc.checked : undefined,
     app_close_behavior: f.app_close_behavior ? f.app_close_behavior.value : 'exit',
     window_mode: normalizeWindowMode(f.window_mode ? f.window_mode.value : 'fullscreen'),
+    welcome_background: welcomeMode,
   };
+  if (homeBgDraft !== null) payload.welcome_bg = homeBgDraft;
   status.textContent = 'Saving...';
   status.classList.remove('error');
   try {
@@ -13532,6 +13761,11 @@ async function saveSettings(ev) {
   }
   closeSettings();
   toast('Settings saved', 'ok');
+  if (bgChanged) {
+    // Reload so the hero applies exactly ONE background source cleanly (no stacking).
+    setTimeout(() => window.location.reload(), 250);
+    return;
+  }
   await loadFlights({ force: true });
 }
 
@@ -15105,6 +15339,26 @@ function bindEvents() {
     }
   });
 
+  // Amend completed flight (flight number, callsign, gates, notes) - works from Flights,
+  // My schedule and the Flight recap.
+  document.addEventListener('click', (ev) => {
+    const editDone = ev.target.closest?.('[data-edit-completed]');
+    if (editDone) {
+      ev.preventDefault();
+      openCompletedEdit(editDone.dataset.editCompleted);
+      return;
+    }
+    if (ev.target?.id === 'completed-edit-modal' || ev.target.closest?.('[data-close-completed-edit]')) {
+      closeCompletedEdit();
+    }
+  });
+  document.addEventListener('submit', (ev) => {
+    if (ev.target?.id === 'completed-edit-form') saveCompletedEdit(ev);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#completed-edit-modal')?.classList.contains('hidden')) closeCompletedEdit();
+  });
+
   // Planned delay input (My flight -> Delay): saved as an ops-only field, never voids the release.
   document.addEventListener('click', (ev) => {
     const btn = ev.target.closest?.('[data-planned-delay-save]');
@@ -15386,6 +15640,21 @@ function bindEvents() {
   $('#settings-cancel').addEventListener('click', closeSettings);
   $('#settings-form').addEventListener('submit', saveSettings);
   $('#settings-tracker')?.addEventListener('change', toggleTrackerSettings);
+  $('#settings-welcome-background')?.addEventListener('change', toggleHomeBgSettings);
+  $('#settings-welcome-file')?.addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    loadHomeBgFile(file);
+    ev.target.value = '';
+  });
+  $('#settings-welcome-clear')?.addEventListener('click', () => {
+    homeBgDraft = '';
+    const sel = $('#settings-welcome-background');
+    if (sel) sel.value = 'photo';
+    const wfile = $('#settings-welcome-file');
+    if (wfile) wfile.value = '';
+    toggleHomeBgSettings();
+    updateHomeBgPreview();
+  });
   $('#settings-form').addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-clear-secret]');
     if (btn) clearSavedSecret(btn.dataset.clearSecret);
@@ -17301,6 +17570,29 @@ function liveMapPick(id, { center = false } = {}) {
 function initWelcomeVideo() {
   const video = document.getElementById('hero-video');
   if (!video) return;
+  // Background modes: video (default), built-in photo, or the pilot's custom image.
+  // Exactly ONE source is loaded; the others are never fetched/shown on top.
+  const heroEl = document.querySelector('.hero');
+  const bgMode = String(state.meta?.welcome_background || 'video').toLowerCase();
+  const hasCustomBg = Boolean(state.meta?.welcome_has_custom);
+  const initialVideoUrl = String(state.meta?.welcome_video_url || '').trim();
+  let appliedMode = 'video';
+  if (bgMode === 'custom' && hasCustomBg) appliedMode = 'custom';
+  else if (bgMode === 'photo' || bgMode === 'custom' || !initialVideoUrl) appliedMode = 'photo';
+  if (heroEl) {
+    heroEl.classList.toggle('hero-mode-video', appliedMode === 'video');
+    heroEl.classList.toggle('hero-mode-photo', appliedMode === 'photo');
+    heroEl.classList.toggle('hero-mode-custom', appliedMode === 'custom');
+    heroEl.classList.remove('hero-video-active');
+    if (appliedMode === 'custom') heroEl.style.setProperty('--welcome-bg', `url("/api/welcome-bg?t=${Date.now()}")`);
+    else heroEl.style.removeProperty('--welcome-bg');
+  }
+  if (appliedMode !== 'video') {
+    // Photo / custom: never load the video (or its canvas) at all.
+    try { video.pause(); } catch { /* ignore */ }
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    return;
+  }
   let started = false;
   let loaded = false;
   let videoUrl = '';

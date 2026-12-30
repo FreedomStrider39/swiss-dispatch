@@ -986,6 +986,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 
 .leg-time { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+.leg-time strong.time-actual, .leg-time .arr-time.time-actual { color: #12a150; }
 .leg-time strong {
   font-family: var(--mono);
   font-size: 19px;
@@ -1011,7 +1012,7 @@ textarea { resize: vertical; min-height: 40px; line-height: 1.45; }
 }
 .leg-time small.leg-zulu { letter-spacing: 0; color: var(--muted); }
 .leg-time small + small { margin-top: 1px; }
-.leg-old-etd, .ms-old-etd, .today-old-etd {
+.leg-old-etd, .leg-old-eta, .ms-old-etd, .today-old-etd {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
@@ -7892,6 +7893,14 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 /* When the video is actually playing, remove the fallback image behind it completely. */
 .hero.hero-video-active::before { background-image: none !important; animation: none !important; }
+/* Video mode: never load/show the photo under the video (one background file at a time, no stacking). */
+.hero.hero-mode-video::before { background-image: none !important; animation: none !important; }
+.hero.hero-mode-photo::before, .hero.hero-mode-custom::before { background-size: cover; background-position: center 42%; background-repeat: no-repeat; }
+.welcome-bg-preview { margin: 8px 0 2px; max-width: 360px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--panel-2); }
+.welcome-bg-preview img { display: block; width: 100%; height: 120px; object-fit: cover; }
+.tracker-pill.paused { color: var(--ink-2); }
+.tracker-pill.paused .tracker-pill-dot { background: #f5a623; box-shadow: 0 0 0 3px rgba(245, 166, 35, .18); }
+.tracker-pill-state { font-size: 9.5px; font-weight: 800; letter-spacing: .08em; color: #f5a623; white-space: nowrap; }
 
 /* ---------- v0.16.5: desktop controls and status icons are oval pills ---------- */
 .btn:not(.icon-btn), .btn.small, .btn.tiny, .nav-tab, .chip, .badge, .timing-chip, .st-pill,
@@ -8661,3 +8670,26 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .lv-plane-tip .lvt-stats b { font-size: 12.5px; font-weight: 800; color: #ffffff; white-space: nowrap; }
 .lv-plane-tip .lvt-stats b.lvt-sq { color: #3ddc84; }
 .lv-plane-tip .lvt-foot { padding: 6px 10px 7px; text-align: center; font-size: 10px; font-weight: 600; color: rgba(255, 255, 255, 0.5); }
+
+
+/* ---------- Sign & Release pill (live flight without signed release) ---------- */
+.release-pill {
+  border-radius: 999px !important;
+  padding: 9px 20px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.03em;
+  box-shadow: 0 6px 18px -8px rgba(215, 10, 20, 0.75);
+}
+.watch-head .release-pill, .watch-ident .release-pill { align-self: center; }
+
+
+/* ---------- Amend completed flight modal ---------- */
+.completed-edit-card { width: min(640px, 100%); }
+.completed-edit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.completed-edit-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 700; color: var(--ink-2); }
+.completed-edit-form label.field-wide, .completed-edit-form .field-wide { grid-column: 1 / -1; }
+.completed-edit-form input, .completed-edit-form textarea { width: 100%; min-width: 0; padding: 8px 10px; font-size: 13px; }
+.completed-edit-form .modal-actions { margin: 0; padding-top: 2px; }
+#completed-edit-status.error { color: #e60005; font-weight: 700; }
+#completed-edit-status.ok { color: #12a150; font-weight: 700; }
+@media (max-width: 560px) { .completed-edit-form { grid-template-columns: 1fr; } }

@@ -9,6 +9,19 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.87": {
+        "title": "Sign & Release pill, amend completed flights, all planes in filing + home backgrounds",
+        "message": "Adds a pill-shaped Sign & Release button on live flights (no more forgotten-release warning), an Amend button for completed flights (flight number, callsign, gates, notes), lists every fleet aircraft when filing, stops re-asking the timetable autofill after import, detects MSFS pause through SimConnect, strikes scheduled times on the PC Flights page and lets you choose Video / Photo / Custom home background.",
+        "highlights": [
+            {"kind": "new", "text": "Amend completed flights: completed flights now have an Amend button (Flights live panel, My schedule and the Flight recap header). A small window lets you correct the flight number, callsign, departure/arrival gate and notes after landing - route, aircraft, scheduled times, actual/tracker data and the signed release stay exactly as flown."},
+            {"kind": "new", "text": "Sign & Release pill: when your flight is LIVE and not released, a red pill-shaped Sign & Release button appears on My flight (header and flight card) and on the Flights live card - also after pushback/taxi has started. It opens the OFP review + signature window directly. The old 'Release not signed - started pushback' warning toast is gone."},
+            {"kind": "fixed", "text": "Flight plan aircraft dropdown now lists EVERY aircraft in the fleet (all airlines, grouped), not only the currently selected airline - so newly added or Chair/Edelweiss/Helvetic planes are always selectable when filing."},
+            {"kind": "fixed", "text": "Timetable autofill asks only once: after importing a real-world flight from the Zurich timetable, changing the gate, aircraft, time or other fields no longer pops the import suggestion again for the same flight number."},
+            {"kind": "fixed", "text": "MSFS pause detected through SimConnect (system event 'Pause'): while the simulator is paused the tracker pill shows SIM PAUSED and the desktop/phone tracker-lost alert stays quiet; ElevateX/Volanta resume automatically when you unpause."},
+            {"kind": "fixed", "text": "PC Flights page: live/actual departure and arrival times now replace the scheduled times on each flight row, with the scheduled ETD/ETA struck through - matching the phone."},
+            {"kind": "new", "text": "Settings -> Home background: choose Video (default), Photo, or Custom background file (upload a JPG/PNG/WebP, automatically resized). Only ONE background is loaded at a time - the video and photo are never stacked or fetched together."},
+        ],
+    },
     "0.16.86": {
         "title": "Cloudflare Worker budget round 2: much fewer relay requests",
         "message": "Cuts Worker requests hard while nothing is live: the desktop relay slows down when idle and speeds up around live/near flights, the phone PWA stops re-saving its push subscription every 30 seconds, and the Android relay polls adaptively.",

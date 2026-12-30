@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1686" in html
+    assert "/static/style.css?v=1687" in html
     assert "var(--red)" not in seg
 
 
@@ -1135,9 +1135,12 @@ def test_v0169_weather_strips_settings_sop_aircraft_and_preflight_ui():
     mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
     relay = Path("android/app/src/main/java/com/swissdispatch/mobile/RelayService.java").read_text(encoding="utf-8")
     receiver = Path("android/app/src/main/java/com/swissdispatch/mobile/AlarmReceiver.java").read_text(encoding="utf-8")
-    # Background picture option removed from Settings (old stored value no longer applied).
+    # Home background option (v0.16.87): Video (default) / Photo / Custom file, one source only.
+    assert 'id="settings-welcome-background"' in html and "Home background" in html
     assert 'id="settings-welcome-bg"' not in html and "Welcome page background" not in html
     assert "welcomeBgDraft" not in js and "applyWelcomeBg" not in js and "settings-welcome-bg" not in js
+    assert "hero-mode-video" in js and "appliedMode !== 'video'" in js
+    assert "settings-welcome-background" in js and "welcome_background: welcomeMode" in js
     # Zurich live board no longer prints the meaningless ATC SOP fallback.
     assert "ATC ${esc(row.callsign || 'SOP')}" not in js and "row.callsign || 'SOP'" not in js
     # Larger weather layout with a flat (non-bubble) forecast and bigger current icon.

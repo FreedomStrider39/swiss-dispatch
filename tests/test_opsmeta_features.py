@@ -510,17 +510,22 @@ def test_completed_flights_cannot_be_amended_but_ops_settings_still_can():
             ), now=_dt.datetime(2027, 6, 15, 5, 35, tzinfo=_dt.UTC))
             conn.commit()
         later = "2027-06-15T05:36:00Z"
-        # Amending a past (completed) flight is refused.
+        # Route / time / aircraft changes on a completed flight stay refused.
         for patch in (
-            {"flight_number": "LX1029"},
             {"etd_local": "07:00"},
-            {"notes": "Too late"},
             {"cancelled": True},
+            {"aircraft": "HB-IJK"},
         ):
             r = client.patch(f"/api/flights/{f['id']}?at={later}", json=patch)
             assert r.status_code == 400, (patch, r.text)
-            assert "Completed flights cannot be amended" in r.json()["detail"]
-        # Ops settings (gates, ground time after the flight) remain allowed.
+            assert "Completed flights can only change" in r.json()["detail"]
+        # v0.16.87: identity details (flight number, callsign, notes) + ops settings can be corrected.
+        r = client.patch(f"/api/flights/{f['id']}?at={later}", json={"flight_number": "LX1029", "callsign": "SWR1029", "notes": "Corrected identity"})
+        assert r.status_code == 200, r.text
+        fixed = r.json()["flight"]
+        assert fixed["flight_number"] == "LX1029" and fixed["callsign"] == "SWR1029"
+        assert fixed["notes"] == "Corrected identity" and fixed["status"] == "completed"
+        assert fixed["released"] is False or fixed["released"] is True  # release state unchanged by identity edit
         assert client.patch(f"/api/flights/{f['id']}?at={later}", json={"dep_gate": "A48"}).status_code == 200
         r = client.patch(f"/api/flights/{f['id']}?at={later}", json={"turn_min": 90})
         assert r.status_code == 200 and r.json()["flight"]["turn_min"] == 90

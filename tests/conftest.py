@@ -30,6 +30,7 @@ os.environ["DISPATCH_UPDATE_FEED"] = "off"
 os.environ["DISPATCH_VOLANTA_PUBLIC"] = "0"
 os.environ["DISPATCH_AIRFRAMES_BACKGROUND"] = "0"
 os.environ["DISPATCH_CLOCK_SYNC"] = "0"
+os.environ["DISPATCH_SIMCONNECT"] = "0"
 
 _RUNTIME_OVERRIDE_KEYS = (
     "tracker",

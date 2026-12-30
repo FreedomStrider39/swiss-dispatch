@@ -2608,14 +2608,19 @@ def update_flight(
     base = _base_flight(conn, flight_id)
     if opsmeta.is_cancelled(base.get("simbrief_params_json")):
         raise ValueError("Cancelled flights cannot be modified, amended or restored.")
-    # Past (completed) flights are read-only for amendments; only ops settings such as gates and
-    # the ground-time after this flight remain editable (they never change the flown route).
-    ops_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround", "delay_reason", "planned_delay_min")
-        for k in patch
+    # Past (completed) flights keep their route, times, aircraft and actuals; only safe
+    # details remain editable: flight number, callsign, notes plus ops settings such as
+    # gates, ground time and delay fields (they never change the flown route).
+    completed_base = _flight_status(now, base) == "completed"
+    completed_edit_keys = (
+        "dep_gate", "arr_gate", "turn_min", "full_stop", "turnaround", "delay_reason",
+        "planned_delay_min", "flight_number", "callsign", "notes",
     )
-    if _flight_status(now, base) == "completed" and not ops_only_patch:
-        raise ValueError("Completed flights cannot be amended.")
+    ops_only_patch = bool(patch) and all(k in completed_edit_keys for k in patch)
+    if completed_base and not ops_only_patch:
+        raise ValueError(
+            "Completed flights can only change flight number, callsign, notes, gates and delay details."
+        )
     fields = _resolve_filing(conn, patch, base)
     if "turn_min" in patch:
         raw_turn = patch.get("turn_min")
@@ -2653,16 +2658,21 @@ def update_flight(
     # change the route, so they are not re-validated against the aircraft chain (and never
     # void the release).
     gates_only_patch = bool(patch) and all(
-        k in ("dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround", "delay_reason", "planned_delay_min")
+        k in (
+            "dep_gate", "arr_gate", "turn_min", "cancelled", "full_stop", "turnaround",
+            "delay_reason", "planned_delay_min", "flight_number", "callsign", "notes",
+        )
         for k in patch
     )
     if not gates_only_patch:
         _validate_aircraft_route(conn, fields, exclude_flight_id=flight_id, base=base)
     old_aircraft_id = base["aircraft_id"]
     new_aircraft_id = fields["aircraft"]["id"]
+    # A completed flight keeps its actuals, tracker data and gates when only its identity
+    # label (flight number / callsign / notes) is corrected after landing.
     identity_changed = (
-        base["flight_number"] != fields["flight_number"]
-        or old_aircraft_id != new_aircraft_id
+        old_aircraft_id != new_aircraft_id
+        or (base["flight_number"] != fields["flight_number"] and not completed_base)
     )
 
     filed = parse_iso(fields["filed_etd_utc"])
@@ -2714,7 +2724,7 @@ def update_flight(
     route_identity_changed = (
         base["origin_id"] != fields["origin_id"]
         or base["dest_id"] != fields["dest_id"]
-        or base["flight_number"] != fields["flight_number"]
+        or (base["flight_number"] != fields["flight_number"] and not completed_base)
     )
     dep_gate = None if route_identity_changed else (base.get("dep_gate") or None)
     arr_gate = None if route_identity_changed else (base.get("arr_gate") or None)
@@ -2783,6 +2793,17 @@ def update_flight(
             (flight_id,),
         )
     if gates_only_patch:
+        identity_detail_changed = any(
+            k in patch for k in ("flight_number", "callsign", "notes")
+        )
+        if identity_detail_changed:
+            conn.execute(
+                "INSERT INTO flight_event (flight_id, at_utc, kind, detail) VALUES (?, ?, ?, ?)",
+                (
+                    flight_id, iso(now), "updated",
+                    f"Flight details updated - {fields['flight_number']} / {fields['callsign'] or 'no callsign'}",
+                ),
+            )
         if gates_changed:
             conn.execute(
                 "INSERT INTO flight_event (flight_id, at_utc, kind, detail) VALUES (?, ?, ?, ?)",

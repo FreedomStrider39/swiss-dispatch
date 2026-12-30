@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import mimetypes
@@ -36,6 +37,7 @@ from .services import mobile as mobile_service
 from .services import recap as recap_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
+from .services import simpause as simpause_service
 from .services import volanta_public
 from .services import zurich_board as zurich_board_service
 from .services.times import iso, milestones_from_settings, now_utc, parse_iso, today_in
@@ -77,6 +79,7 @@ TEXT_SETTING_KEYS = (
     "app_close_behavior",
     "window_mode",
     "welcome_bg",
+    "welcome_background",
 )
 
 
@@ -146,8 +149,11 @@ async def lifespan(app: FastAPI):
     # Slowly backfill missing aircraft first-flight/age data for the active fleet.
     airframes_service.start_background_enrichment()
     discord_rpc_service.start_background()
+    # Real MSFS pause state through SimConnect -> "SIM PAUSED" instead of tracker lost.
+    simpause_service.start_background()
     yield
     applog.log("SWISS Dispatch stopping")
+    simpause_service.stop_background()
     airframes_service.stop_background_enrichment()
     discord_rpc_service.stop_background()
     mobile_service.stop_background()
@@ -250,6 +256,8 @@ class SettingsPatch(BaseModel):
     app_close_behavior: Literal["exit", "tray"] | None = None
     window_mode: Literal["fullscreen", "fullscreen_nobar", "windowed"] | None = None
     welcome_bg: str | None = None
+    # Home background choice: video (default), photo or custom image (welcome_bg).
+    welcome_background: Literal["video", "photo", "custom"] | None = None
 
 
 class AircraftCreate(BaseModel):
@@ -712,6 +720,23 @@ def update_apply() -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/welcome-bg")
+def welcome_background_image() -> Response:
+    """The pilot's custom home background image (only fetched in custom background mode)."""
+    with session() as conn:
+        stored = row(conn, "SELECT value FROM settings WHERE key = 'welcome_bg'")
+    value = str(stored["value"] if stored else "").strip()
+    if not value.startswith("data:image/") or "," not in value:
+        raise HTTPException(status_code=404, detail="No custom welcome background saved.")
+    header, b64 = value.split(",", 1)
+    mime = header[5:].split(";")[0] or "image/jpeg"
+    try:
+        data = base64.b64decode(b64)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail="Custom welcome background is invalid.") from exc
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/meta")
 def meta() -> dict:
     with session() as conn:
@@ -763,6 +788,14 @@ def meta() -> dict:
         auth = cloud_service.status(conn)
         auth["cloud_error"] = cloud_error
         profile = _profile_payload(conn)
+        wb_row = row(conn, "SELECT value FROM settings WHERE key = 'welcome_bg'")
+        welcome_has_custom = bool(wb_row and str(wb_row["value"] or "").strip())
+        wbg_row = row(conn, "SELECT value FROM settings WHERE key = 'welcome_background'")
+        welcome_background = str(wbg_row["value"] if wbg_row else "").strip().lower()
+        if welcome_background not in ("video", "photo", "custom"):
+            welcome_background = "video"
+        sp_row = row(conn, "SELECT value FROM settings WHERE key = 'sim_paused'")
+        sim_paused = bool(sp_row and str(sp_row["value"] or "").strip() == "1")
     return {
         "tracker": tracker,
         "trackers": list(TRACKER_NAMES),
@@ -799,6 +832,9 @@ def meta() -> dict:
         ),
         "version": app_version(),
         "follow_flight_id": follow_flight_id,
+        "welcome_background": welcome_background,
+        "welcome_has_custom": welcome_has_custom,
+        "sim_paused": sim_paused,
     }
 
 
@@ -1359,6 +1395,9 @@ async def get_flights(
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
         followed_id = mobile_service.followed_flight_id(conn)
+        sim_paused_state = bool(
+            (row(conn, "SELECT value FROM settings WHERE key = 'sim_paused'") or {}).get("value") == "1"
+        )
     health = tracker_health()
     health["name"] = tracker_name
     _health_err_l = str(health.get("error") or "").lower()
@@ -1380,6 +1419,7 @@ async def get_flights(
         },
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
         "follow_flight_id": followed_id,
+        "sim_paused": sim_paused_state,
     }
 
 
@@ -1761,6 +1801,19 @@ def patch_settings(payload: SettingsPatch) -> dict:
                     status_code=400,
                     detail="ElevateX feed URL must start with http:// or https://",
                 )
+            if key == "welcome_background":
+                choice = str(value or "").strip().lower()
+                if choice not in ("video", "photo", "custom"):
+                    choice = "video"
+                if choice == "custom":
+                    stored_bg = row(conn, "SELECT value FROM settings WHERE key = 'welcome_bg'")
+                    if not stored_bg or not str(stored_bg["value"] or "").strip():
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Choose a custom background image before selecting the custom background.",
+                        )
+                set_setting(conn, key, choice)
+                continue
             if key == "welcome_bg":
                 if text and not (
                     text.startswith("data:image/png;base64,")
