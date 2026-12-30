@@ -339,6 +339,9 @@ const state = {
   trackerAlertDismissedKey: null,
   simPaused: false,
   autofillImportedFlight: '',
+  aircraftPickerOpen: false,
+  aircraftPickerAirline: 'all',
+  aircraftPickerQuery: '',
   metar: null,
   simbriefPreview: null,
   airports: {},
@@ -1886,7 +1889,7 @@ function updateAircraftAvailability() {
   const excludeId = state.editingId;
   const originIcao = String($('#f-origin')?.value || '').trim().toUpperCase();
   const options = [...select.options].filter((o) => o.value);
-  if (!options.length) return;
+  if (!options.length) { syncAircraftPickerDisplay(); return; }
   const locked = new Map();
   options.forEach((opt) => {
     if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
@@ -1905,10 +1908,14 @@ function updateAircraftAvailability() {
     const atOther = Boolean(originIcao && loc && String(loc).toUpperCase() !== String(originIcao).toUpperCase());
     if (reason) {
       locked.set(opt.value, reason);
+      opt.dataset.reason = reason;
+      opt.dataset.atOther = '';
       opt.disabled = true;
       opt.textContent = `${opt.dataset.baseLabel} · ${reason}`;
     } else {
       opt.disabled = false;
+      opt.dataset.reason = '';
+      opt.dataset.atOther = atOther ? loc : '';
       opt.textContent = atOther ? `${opt.dataset.baseLabel} · at ${loc}` : opt.dataset.baseLabel;
     }
   });
@@ -1932,6 +1939,7 @@ function updateAircraftAvailability() {
       updateTypeField();
     }
   }
+  syncAircraftPickerDisplay();
   if (!noteEl) return;
   noteEl.classList.remove('error', 'ok');
   if (!win) {
@@ -1970,6 +1978,164 @@ function updateAircraftAvailability() {
     : 'Aircraft is available at this time.';
   if (!locked.size) noteEl.classList.add('ok');
   renderFormFloor();
+}
+
+/* ---------- aircraft picker: airline selection + search inside the flight plan form ---------- */
+
+function aircraftPickerAirlineList() {
+  return fleetAirlines().filter((al) => (al.aircraft || []).length);
+}
+
+function syncAircraftPickerDisplay() {
+  const select = $('#f-aircraft');
+  const label = $('#aircraft-picker-value');
+  const btn = $('#aircraft-picker-btn');
+  if (!select || !label) return;
+  const ac = typeof findFleetAircraft === 'function' ? findFleetAircraft(select.value) : null;
+  if (!ac) {
+    label.textContent = 'Select aircraft...';
+    if (btn) btn.title = 'Search the fleet by airline, registration, type or airport';
+  } else {
+    const opt = select.selectedOptions && select.selectedOptions[0];
+    const loc = (opt && opt.dataset && opt.dataset.atOther) || '';
+    const airline = airlineDisplayName({ icao: ac.airline_icao, name: ac.airline_name });
+    label.textContent = `${ac.reg} · ${ac.type_icao || 'Aircraft'} · ${airline}${loc ? ` · at ${loc}` : ''}${opt && opt.disabled ? ' · locked' : ''}`;
+    if (btn) btn.title = `${ac.reg} — ${ac.type_name || ac.type_icao || 'Aircraft'} (click to search another aircraft)`;
+  }
+  if (state.aircraftPickerOpen) renderAircraftPickerList();
+}
+
+function fillAircraftPickerAirlines() {
+  const sel = $('#f-aircraft-airline');
+  if (!sel) return;
+  const airlines = aircraftPickerAirlineList();
+  const all = allFleetAircraft();
+  const valid = ['all', ...airlines.map((al) => String(al.icao || '').toUpperCase())];
+  if (!valid.includes(state.aircraftPickerAirline)) state.aircraftPickerAirline = 'all';
+  sel.innerHTML = `<option value="all">All airlines (${all.length})</option>` +
+    airlines.map((al) => `<option value="${esc(String(al.icao || '').toUpperCase())}">${esc(airlineDisplayName(al))} (${(al.aircraft || []).length})</option>`).join('');
+  sel.value = state.aircraftPickerAirline;
+}
+
+function renderAircraftPickerList() {
+  fillAircraftPickerAirlines();
+  const list = $('#aircraft-picker-list');
+  const meta = $('#aircraft-picker-meta');
+  const select = $('#f-aircraft');
+  if (!list || !select) return;
+  const airEl = $('#f-aircraft-airline');
+  if (airEl && airEl.value !== state.aircraftPickerAirline) airEl.value = state.aircraftPickerAirline;
+  const searchEl = $('#f-aircraft-search');
+  if (searchEl && searchEl.value !== state.aircraftPickerQuery) searchEl.value = state.aircraftPickerQuery;
+  const optsByReg = new Map([...select.options].filter((o) => o.value).map((o) => [o.value, o]));
+  const all = allFleetAircraft();
+  const tokens = String(state.aircraftPickerQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const airlineFilter = state.aircraftPickerAirline;
+  const filtered = all.filter((ac) => {
+    if (airlineFilter !== 'all' && String(ac.airline_icao || '').toUpperCase() !== airlineFilter) return false;
+    if (!tokens.length) return true;
+    const loc = aircraftCurrentLocation(ac.reg, state.editingId) || '';
+    const ap = loc ? (airportByIcao(loc) || {}) : {};
+    const hay = [
+      ac.reg, ac.type_icao, ac.type_name, ac.manufacturer, ac.model, ac.category,
+      ac.airline_name, ac.airline_icao, ac.airline_iata,
+      airlineDisplayName({ icao: ac.airline_icao, name: ac.airline_name }),
+      loc, ap.icao, ap.iata, ap.name, ap.city,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return tokens.every((tok) => hay.includes(tok));
+  });
+  if (meta) {
+    meta.textContent = `${filtered.length} of ${all.length} aircraft` +
+      (airlineFilter !== 'all' ? ` · ${airlineFilter} only` : '') +
+      (tokens.length ? ` · search "${state.aircraftPickerQuery.trim()}"` : '');
+  }
+  if (!filtered.length) {
+    list.innerHTML = `<div class="aircraft-picker-empty">No aircraft match${tokens.length ? ` "${esc(state.aircraftPickerQuery.trim())}"` : ''}${airlineFilter !== 'all' ? ` in ${esc(airlineFilter)}` : ''}. Try another search or airline.</div>`;
+    return;
+  }
+  const selected = select.value;
+  list.innerHTML = filtered.map((ac) => {
+    const opt = optsByReg.get(ac.reg);
+    const disabled = Boolean(opt && opt.disabled);
+    const reason = (opt && opt.dataset && opt.dataset.reason) || '';
+    const loc = (opt && opt.dataset && opt.dataset.atOther) || aircraftCurrentLocation(ac.reg, state.editingId) || '';
+    const ap = loc ? airportByIcao(loc) : null;
+    const locTxt = loc ? `${loc}${ap && ap.city ? ` · ${ap.city}` : ''}` : '';
+    const logo = AIRLINE_LOGOS[String(ac.airline_icao || '').toUpperCase()];
+    const airline = airlineDisplayName({ icao: ac.airline_icao, name: ac.airline_name });
+    return `<button type="button" class="aircraft-picker-item${ac.reg === selected ? ' selected' : ''}" data-aircraft-pick="${esc(ac.reg)}" role="option" aria-selected="${ac.reg === selected}" ${disabled ? 'disabled' : ''} title="${esc(disabled ? `${ac.reg} cannot be used: ${reason}` : `${ac.reg} — ${ac.type_name || ac.type_icao || 'Aircraft'}`)}">
+      <span class="ap-logo">${logo ? `<img src="${esc(logo.src)}" alt="" />` : ''}</span>
+      <span class="ap-main"><b class="mono">${esc(ac.reg)}</b><small>${esc([ac.type_icao, ac.type_name].filter(Boolean).join(' · ') || 'Aircraft')}</small></span>
+      <span class="ap-side"><em>${esc(airline)}</em>${locTxt ? `<small>${esc(locTxt)}</small>` : ''}${disabled && reason ? `<small class="ap-locked">${esc(reason)}</small>` : ''}</span>
+    </button>`;
+  }).join('');
+}
+
+function openAircraftPicker() {
+  const panel = $('#aircraft-picker-panel');
+  const btn = $('#aircraft-picker-btn');
+  if (!panel) return;
+  state.aircraftPickerOpen = true;
+  state.aircraftPickerAirline = 'all';
+  state.aircraftPickerQuery = '';
+  const searchEl = $('#f-aircraft-search');
+  if (searchEl) searchEl.value = '';
+  panel.classList.remove('hidden');
+  btn?.setAttribute('aria-expanded', 'true');
+  renderAircraftPickerList();
+  setTimeout(() => { try { searchEl?.focus(); } catch { /* ignore */ } }, 30);
+}
+
+function closeAircraftPicker() {
+  state.aircraftPickerOpen = false;
+  $('#aircraft-picker-panel')?.classList.add('hidden');
+  $('#aircraft-picker-btn')?.setAttribute('aria-expanded', 'false');
+}
+
+function pickAircraftFromPicker(reg) {
+  const select = $('#f-aircraft');
+  const code = String(reg || '').trim().toUpperCase();
+  if (!select || !code) return;
+  if (![...select.options].some((o) => o.value === code)) return;
+  select.value = code;
+  closeAircraftPicker();
+  syncAircraftPickerDisplay();
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function initAircraftPicker() {
+  const btn = $('#aircraft-picker-btn');
+  const panel = $('#aircraft-picker-panel');
+  if (!btn || !panel) return;
+  btn.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (state.aircraftPickerOpen) closeAircraftPicker();
+    else openAircraftPicker();
+  });
+  $('#f-aircraft-search')?.addEventListener('input', (ev) => {
+    state.aircraftPickerQuery = String(ev.target.value || '');
+    renderAircraftPickerList();
+  });
+  $('#f-aircraft-airline')?.addEventListener('change', (ev) => {
+    state.aircraftPickerAirline = String(ev.target.value || 'all');
+    renderAircraftPickerList();
+  });
+  panel.addEventListener('click', (ev) => {
+    const item = ev.target.closest('[data-aircraft-pick]');
+    if (!item || item.disabled) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    pickAircraftFromPicker(item.dataset.aircraftPick);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!state.aircraftPickerOpen) return;
+    if (ev.target.closest && ev.target.closest('#aircraft-picker')) return;
+    closeAircraftPicker();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && state.aircraftPickerOpen) closeAircraftPicker();
+  });
 }
 
 function refreshFleetSelects() {
@@ -2066,7 +2232,10 @@ function updateFormMode() {
 function setSelectValue(el, value) {
   if (!el) return;
   const options = [...el.options];
-  if (value != null && options.some((o) => o.value === value)) el.value = value;
+  if (value != null && options.some((o) => o.value === value)) {
+    el.value = value;
+    if (el.id === 'f-aircraft' && typeof syncAircraftPickerDisplay === 'function') syncAircraftPickerDisplay();
+  }
 }
 
 function resetForm(prefill = null) {
@@ -14992,11 +15161,14 @@ function bindEvents() {
       ev.target.dataset.desired = String(ev.target.value || '').trim().toUpperCase();
     });
   });
+  initAircraftPicker();
   $('#f-aircraft').addEventListener('change', () => {
     updateTypeField();
     applyAircraftSimBriefInfo({ force: true });
     applyAircraftOrigin({ force: true });
     updateAircraftAvailability();
+    syncAircraftPickerDisplay();
+    closeAircraftPicker();
   });
   $('#f-callsign')?.addEventListener('input', (ev) => {
     if (ev.isTrusted) ev.target.dataset.autoCallsign = '0';

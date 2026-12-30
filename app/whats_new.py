@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.88": {
+        "title": "Searchable aircraft picker with airline filter",
+        "message": "The flight-plan Aircraft field is now a searchable picker with an airline selector: browse every aircraft in the fleet, filter by airline, search by registration/type/airline/airport and pick in one click.",
+        "highlights": [
+            {"kind": "new", "text": "Aircraft picker in File flight plan: click the Aircraft field to open a list of every fleet aircraft with airline logo, registration, type, airline and current airport."},
+            {"kind": "new", "text": "Airline selection + search: filter the list by airline (All airlines, SWISS, Edelweiss, Helvetic, Chair with counts) and type to search by registration, type, manufacturer, airline or airport/city. Locked aircraft stay visible with the reason."},
+            {"kind": "improved", "text": "Picking an aircraft updates departure origin (where the aircraft sits), equipment auto-fill, type field and turnaround availability exactly like before."},
+        ],
+    },
     "0.16.87": {
         "title": "Sign & Release pill, amend completed flights, all planes in filing + home backgrounds",
         "message": "Adds a pill-shaped Sign & Release button on live flights (no more forgotten-release warning), an Amend button for completed flights (flight number, callsign, gates, notes), lists every fleet aircraft when filing, stops re-asking the timetable autofill after import, detects MSFS pause through SimConnect, strikes scheduled times on the PC Flights page and lets you choose Video / Photo / Custom home background.",

@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1687" />
+  <link rel="stylesheet" href="/static/style.css?v=1688" />
 </head>
 <body>
   <header class="topbar">
@@ -363,7 +363,21 @@
                 </div>
               </div>
               <label class="field">Aircraft
-                <select name="aircraft" id="f-aircraft" required></select>
+                <select name="aircraft" id="f-aircraft" class="aircraft-native-select" required></select>
+                <div class="aircraft-picker" id="aircraft-picker">
+                  <button type="button" class="aircraft-picker-btn" id="aircraft-picker-btn" aria-haspopup="listbox" aria-expanded="false" title="Search the fleet by airline, registration, type or airport">
+                    <span class="aircraft-picker-value" id="aircraft-picker-value">Select aircraft...</span>
+                    <span class="aircraft-picker-chev" aria-hidden="true">&#9662;</span>
+                  </button>
+                  <div class="aircraft-picker-panel hidden" id="aircraft-picker-panel" role="dialog" aria-label="Search and select aircraft">
+                    <div class="aircraft-picker-filters">
+                      <select id="f-aircraft-airline" class="aircraft-picker-airline" aria-label="Filter aircraft by airline"></select>
+                      <input type="search" id="f-aircraft-search" class="aircraft-picker-search" placeholder="Search reg, type, airline, airport..." aria-label="Search aircraft" autocomplete="off" spellcheck="false" />
+                    </div>
+                    <div class="aircraft-picker-meta" id="aircraft-picker-meta" aria-live="polite"></div>
+                    <div class="aircraft-picker-list" id="aircraft-picker-list" role="listbox" aria-label="Aircraft matches"></div>
+                  </div>
+                </div>
                 <small id="f-aircraft-lock" class="aircraft-lock-note" aria-live="polite"></small>
                 <small id="f-aircraft-equip" class="aircraft-equip-note"></small>
               </label>
@@ -998,6 +1012,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1687"></script>
+  <script src="/static/app.js?v=1688"></script>
 </body>
 </html>

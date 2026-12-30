@@ -28,11 +28,15 @@ def test_desktop_single_instance_guard_wiring():
     assert "The server of the first instance stays up" not in src
 
 
-def test_single_instance_mutex_runtime_on_windows():
+def test_single_instance_mutex_runtime_on_windows(monkeypatch):
     if os.name != "nt":
         return
+    import time
     import desktop
 
+    # Use a unique mutex name so the real running SWISS Dispatch (or a parallel test) does
+    # not interfere with this runtime check.
+    monkeypatch.setattr(desktop, "_INSTANCE_MUTEX_NAME", f"Local\\SWISSDispatchTest-{os.getpid()}-{time.time_ns()}")
     desktop._release_instance_lock()
     h1 = desktop._acquire_instance_lock(0.0)
     try:
