@@ -294,6 +294,9 @@ def profile_from_rows(
         "suggested_category": suggested_cat,
         "suggested_min_turn": suggested_min_turn(type_icao, suggested_cat),
         # Fleet-specific fields (present only when in the fleet)
+        "airline_icao": (_clean(fleet.get("airline_icao")).upper() or None) if in_fleet else None,
+        "airline_iata": (_clean(fleet.get("airline_iata")).upper() or None) if in_fleet else None,
+        "airline_name": (_clean(fleet.get("airline_name")) or None) if in_fleet else None,
         "livery": fleet.get("livery"),
         "min_turn": fleet.get("min_turn"),
         "category": category if in_fleet else None,
@@ -707,7 +710,13 @@ async def lookup_airframe(
 def refresh_profile(conn: sqlite3.Connection, reg: str) -> dict | None:
     """Current profile for a fleet aircraft (used after updates)."""
     reg = normalize_reg(reg)
-    fleet = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
+    fleet = row(
+        conn,
+        """SELECT ac.*, al.icao AS airline_icao, al.iata AS airline_iata, al.name AS airline_name
+           FROM aircraft ac LEFT JOIN airline al ON al.id = ac.airline_id
+           WHERE ac.reg = ?""",
+        (reg,),
+    )
     airframe = row(conn, "SELECT * FROM airframe_db WHERE reg = ?", (reg,))
     if not fleet:
         return None
@@ -947,11 +956,14 @@ async def register_aircraft(
         (local or {}).get("icao24") or payload.get("icao24")
     ).lower() or None
 
+    airline_icao = _clean(payload.get("airline_icao")).upper() or config.DEFAULT_AIRLINE
     airline = row(
-        conn, "SELECT id FROM airline WHERE icao = ?", (config.DEFAULT_AIRLINE,)
+        conn,
+        "SELECT id, icao, iata, name FROM airline WHERE UPPER(icao) = ?",
+        (airline_icao,),
     )
     if not airline:
-        raise AirframeError("SWISS airline record is missing; cannot register aircraft.", 500)
+        raise AirframeError(f"Unknown airline: {airline_icao}.", 400)
     conn.execute(
         """INSERT INTO aircraft
            (airline_id, reg, icao24, type_icao, type_name, livery, min_turn, category, active, notes)
@@ -966,6 +978,12 @@ async def register_aircraft(
         conn.commit()
     except Exception:  # noqa: BLE001 - never block registration on maintenance init
         pass
+    fleet = {
+        **dict(fleet),
+        "airline_icao": airline["icao"],
+        "airline_iata": airline["iata"],
+        "airline_name": airline["name"],
+    }
     profile = profile_from_rows(fleet, local, now=now)
     profile["in_fleet"] = True
     return profile
@@ -974,7 +992,7 @@ async def register_aircraft(
 def update_aircraft(
     conn: sqlite3.Connection, reg: str, patch: dict, now: datetime | None = None
 ) -> dict:
-    """Update fleet-specific fields (gap, category, active, notes, livery)."""
+    """Update fleet-specific fields (airline, gap, category, active, notes, livery)."""
     now = now or now_utc()
     reg = normalize_reg(reg)
     aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = ?", (reg,))
@@ -983,6 +1001,23 @@ def update_aircraft(
     sets: list[str] = []
     params: list[Any] = []
     recalc = False
+    if "airline_icao" in patch and patch["airline_icao"] is not None:
+        airline_icao = _clean(patch["airline_icao"]).upper()
+        if not airline_icao:
+            raise ValueError("Choose an airline for this airframe.")
+        airline = row(
+            conn,
+            "SELECT id, icao FROM airline WHERE UPPER(icao) = ?",
+            (airline_icao,),
+        )
+        if not airline:
+            raise ValueError(f"Unknown airline: {airline_icao}.")
+        sets.append("airline_id = ?")
+        params.append(airline["id"])
+        # The operating airline decides the home base, callsign series and turn rules,
+        # so a fleet move re-coordinates this aircraft's downstream flights.
+        if int(airline["id"]) != int(aircraft.get("airline_id") or 0):
+            recalc = True
     if "category" in patch and patch["category"] is not None:
         category = _clean(patch["category"]).lower()
         if category not in CATEGORIES:

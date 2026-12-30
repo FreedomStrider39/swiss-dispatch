@@ -12606,6 +12606,23 @@ function airframeLinksHtml(ac) {
   ].filter(Boolean).join('');
 }
 
+function airframeAirlineOptions(selected) {
+  const current = String(selected || 'SWR').toUpperCase();
+  const airlines = fleetAirlines();
+  return airlines.map((al) => {
+    const icao = String(al.icao || '').toUpperCase();
+    const code = [al.iata, icao].filter(Boolean).join(' / ');
+    return `<option value="${esc(icao)}"${icao === current ? ' selected' : ''}>${esc(airlineDisplayName(al))}${code ? ` (${esc(code)})` : ''}</option>`;
+  }).join('');
+}
+
+function airframeAirlineField(selected) {
+  return `<label title="Changing the airline moves this airframe to that airline's fleet list">Airline
+              <select name="airline_icao" aria-label="Operating airline">${airframeAirlineOptions(selected)}</select>
+              <small class="airframe-field-hint">Moves this airframe to the selected airline's fleet.</small>
+            </label>`;
+}
+
 function renderAirframeProfile(ac) {
   const body = $('#airframe-modal-body');
   if (!body || !ac) return;
@@ -12683,6 +12700,7 @@ function renderAirframeProfile(ac) {
         </div>
         <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
           <div class="airframe-form-grid">
+            ${airframeAirlineField(ac.airline_icao)}
             <label>Minimum gap at base (min)
               <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(minTurn))}" />
             </label>
@@ -13237,10 +13255,14 @@ async function saveAirframeProfile(ev) {
   const form = ev.target;
   const reg = form?.dataset?.reg;
   if (!reg) return;
+  const existing = findFleetAircraft(reg);
+  const oldAirline = String(existing?.airline_icao || '').toUpperCase();
   const fd = new FormData(form);
+  const airlineIcao = String(fd.get('airline_icao') || '').toUpperCase();
   const payload = {
     notes: String(fd.get('notes') || ''),
   };
+  if (airlineIcao) payload.airline_icao = airlineIcao;
   const turn = String(fd.get('min_turn') || '').trim();
   if (turn !== '') payload.min_turn = Number(turn);
   const btn = form.querySelector('button[type="submit"]');
@@ -13257,10 +13279,14 @@ async function saveAirframeProfile(ev) {
     const updated = findFleetAircraft(reg);
     if (updated && state.profileReg === reg) renderAirframeProfile(updated);
     const shifts = Array.isArray(data.shifts) ? data.shifts.length : 0;
+    const moved = airlineIcao && oldAirline && airlineIcao !== oldAirline;
+    const newAirline = updated || existing || {};
     toast(
-      shifts
-        ? `Saved — ${shifts} downstream flight${shifts === 1 ? '' : 's'} recalculated`
-        : 'Airframe settings saved',
+      moved
+        ? `Saved — ${reg} moved to ${airlineDisplayName({ icao: airlineIcao, name: newAirline.airline_name })}`
+        : shifts
+          ? `Saved — ${shifts} downstream flight${shifts === 1 ? '' : 's'} recalculated`
+          : 'Airframe settings saved',
       'ok',
     );
   } catch (e) {
@@ -13469,6 +13495,9 @@ function renderAirframePreview() {
           <div><button type="button" class="btn primary" data-open-fleet-profile="${esc(ac.reg)}">Open profile</button></div>
         </div>` : `
         <form id="register-preview-form" class="airframe-preview-form" data-reg="${esc(ac.reg)}" autocomplete="off">
+          <label>Airline
+            <select name="airline_icao" aria-label="Operating airline">${airframeAirlineOptions('SWR')}</select>
+          </label>
           <label>Minimum gap at base (min)
             <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(ac.suggested_min_turn || 45))}" />
           </label>
@@ -13493,6 +13522,9 @@ function renderManualAirframeForm(reg) {
     <form id="register-manual-form" class="airframe-manual-form" autocomplete="off">
       <label>Registration
         <input name="reg" type="text" value="${esc(reg || '')}" placeholder="HB-…" required maxlength="10" spellcheck="false" />
+      </label>
+      <label>Airline
+        <select name="airline_icao" aria-label="Operating airline">${airframeAirlineOptions('SWR')}</select>
       </label>
       <label>ICAO type code (required)
         <input name="type_icao" type="text" placeholder="e.g. A320" required maxlength="8" spellcheck="false" />
@@ -15129,6 +15161,7 @@ function bindEvents() {
     if (form.id === 'register-preview-form') {
       const payload = {
         reg: form.dataset.reg,
+        airline_icao: String(fd.get('airline_icao') || 'SWR').toUpperCase(),
         notes: String(fd.get('notes') || '').trim(),
         skip_lookup: true,
       };
@@ -15138,6 +15171,7 @@ function bindEvents() {
     } else if (form.id === 'register-manual-form') {
       const payload = {
         reg: String(fd.get('reg') || '').trim(),
+        airline_icao: String(fd.get('airline_icao') || 'SWR').toUpperCase(),
         type_icao: String(fd.get('type_icao') || '').trim().toUpperCase(),
         type_name: String(fd.get('type_name') || '').trim() || null,
         manufacturer: String(fd.get('manufacturer') || '').trim() || null,

@@ -262,6 +262,7 @@ class SettingsPatch(BaseModel):
 
 class AircraftCreate(BaseModel):
     reg: str
+    airline_icao: str | None = None
     category: Literal["light", "medium", "heavy"] | None = None
     min_turn: int | None = None
     notes: str | None = None
@@ -284,6 +285,8 @@ class AircraftCreate(BaseModel):
 
 
 class AircraftPatch(BaseModel):
+    # Move the airframe to another operating airline (SWR / EDW / OAW / CSW).
+    airline_icao: str | None = None
     category: Literal["light", "medium", "heavy"] | None = None
     min_turn: int | None = None
     active: bool | None = None
@@ -988,7 +991,7 @@ async def create_aircraft(payload: AircraftCreate) -> dict:
 
 @app.patch("/api/aircraft/{reg}")
 def patch_aircraft(reg: str, payload: AircraftPatch) -> dict:
-    """Update fleet-specific airframe settings (category, gap, active, notes)."""
+    """Update fleet-specific airframe settings (airline, category, gap, active, notes)."""
     with session() as conn:
         _cloud_pre(conn)
         try:

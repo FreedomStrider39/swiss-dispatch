@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.89": {
+        "title": "Move an airframe to another airline from its profile",
+        "message": "Airframe profile -> Fleet settings now has an Airline selector, so you can move a plane between SWISS, Edelweiss, Helvetic and Chair. The Register airframe window also lets you pick the airline up front.",
+        "highlights": [
+            {"kind": "new", "text": "Airline selector in Fleet settings: open any airframe profile -> Fleet settings -> Airline and choose SWISS, Edelweiss Air, Helvetic Airways or Chair Airlines. Save settings and the aircraft moves to that airline's fleet list, with its callsign series, home-base turn rules and header updated."},
+            {"kind": "improved", "text": "Register airframe now includes an Airline field (both database preview and manual registration), so a new Edelweiss or Helvetic airframe can be added straight to the right fleet instead of starting under SWISS."},
+            {"kind": "fixed", "text": "Airframe updates now return the operating airline, and moving fleets re-coordinates the aircraft's future flights and syncs the new airline to the shared fleet."},
+        ],
+    },
     "0.16.88": {
         "title": "Searchable aircraft picker with airline filter",
         "message": "The flight-plan Aircraft field is now a searchable picker with an airline selector: browse every aircraft in the fleet, filter by airline, search by registration/type/airline/airport and pick in one click.",
