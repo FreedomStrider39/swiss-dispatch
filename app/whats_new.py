@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.92": {
+        "title": "Phone sync: aircraft airline and photo follow the PC",
+        "message": "The phone app now uses the same airline and photo as the PC airframe profile. Moving an airframe to another airline, refreshing its database photo or uploading a custom fleet photo on the PC reaches the phone snapshot quickly, and the mobile files are cache-busted so the update loads.",
+        "highlights": [
+            {"kind": "fixed", "text": "Phone aircraft details now take the operator/airline from the fleet assignment (and the flight's airline) instead of a stale airframe-database operator, so a plane moved from SWISS to Edelweiss shows Edelweiss on the phone too."},
+            {"kind": "fixed", "text": "The phone's aircraft photo cache no longer lives until the server restarts: it refreshes within 15 seconds, clears immediately when you change the airline, refresh airframe data or upload/clear a fleet photo on the PC, and custom uploaded fleet photos now reach the phone and win over the database photo."},
+            {"kind": "improved", "text": "Mobile files are cache-busted (?v=0.16.92) so the phone loads the updated app instead of keeping an old cached copy."},
+        ],
+    },
     "0.16.91": {
         "title": "Discord Rich Presence: wake on LIVE, no idle flight polling",
         "message": "Discord presence no longer checks flights while nothing is live. It sleeps until a flight goes LIVE, then polls that flight every 8 seconds as before; after landing it posts the final presence and goes back to sleep.",

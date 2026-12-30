@@ -112,7 +112,11 @@ _news_error: str = ""
 # completed or landed flights; cache it by flight + newest snapshot so an idle worker
 # does not re-read every track_snapshot raw_json row on each cycle.
 _heavy_cache: dict[str, tuple[tuple, dict]] = {}
-_media_cache: dict[str, dict] = {}
+# Aircraft photo/spec media cache: short TTL so PC refreshes/photo uploads/airline moves
+# reach the phone snapshot quickly. Values are (monotonic_cached_at, media_dict).
+_MEDIA_CACHE_TTL_SEC = 15.0
+_MEDIA_CACHE_MAX = 64
+_media_cache: dict[str, tuple[float, dict]] = {}
 
 
 _relay_auth = {"apikey": "", "bearer": ""}
@@ -1344,14 +1348,29 @@ def apply_timing_marks(conn, snapshot: dict) -> None:
         _save_json(conn, TIMING_MARKS_KEY, next_map)
 
 
+def clear_airframe_media_cache(reg: Any = None) -> None:
+    """Drop cached mobile aircraft media (all, or one registration)."""
+    code = str(reg or "").strip().upper()
+    if code:
+        _media_cache.pop(code, None)
+    else:
+        _media_cache.clear()
+
+
 def _airframe_media(conn, reg: Any) -> dict:
-    """Aircraft photo/spec details for the mobile FR24-style flight page."""
+    """Aircraft photo/spec details for the mobile FR24-style flight page.
+
+    Synced from the SAME data the PC profile uses: the airframe database, the fleet
+    airline assignment and a manually uploaded fleet photo (which wins over the
+    database photo). Short cache TTL so changes on the PC reach the phone.
+    """
     code = str(reg or "").strip().upper()
     if not code:
         return {}
+    now_mono = time.monotonic()
     cached = _media_cache.get(code)
-    if cached is not None:
-        return dict(cached)
+    if cached is not None and now_mono - float(cached[0]) < _MEDIA_CACHE_TTL_SEC:
+        return dict(cached[1])
     try:
         found = row(
             conn,
@@ -1360,21 +1379,55 @@ def _airframe_media(conn, reg: Any) -> dict:
             "FROM airframe_db WHERE UPPER(reg) = ?",
             (code,),
         )
-    except Exception:  # noqa: BLE001 - airframe_db may not exist in a minimal DB
+        fleet = row(
+            conn,
+            """SELECT ac.type_icao, ac.type_name, ac.notes,
+                      al.icao AS airline_icao, al.name AS airline_name,
+                      ap.photo AS custom_photo
+               FROM aircraft ac
+               LEFT JOIN airline al ON al.id = ac.airline_id
+               LEFT JOIN aircraft_photo ap ON UPPER(ap.reg) = UPPER(ac.reg)
+               WHERE UPPER(ac.reg) = ?""",
+            (code,),
+        )
+    except Exception:  # noqa: BLE001 - minimal DBs may not have all tables
         return {}
-    if not found:
-        _media_cache[code] = {}
-        return {}
-    keys = (
-        "photo_url", "photo_thumb_url", "photo_credit", "photo_page_url",
-        "manufacturer", "model", "operator", "msn", "line_number", "engines",
-        "built", "first_flight", "registered", "operator_icao", "owner",
-        "country", "aircraft_type",
-    )
-    media = {k: found.get(k) for k in keys if found.get(k)}
-    if len(_media_cache) > 512:
-        _media_cache.clear()
-    _media_cache[code] = media
+    media: dict[str, Any] = {}
+    if found:
+        keys = (
+            "photo_url", "photo_thumb_url", "photo_credit", "photo_page_url",
+            "manufacturer", "model", "photo_url", "msn", "line_number", "engines",
+            "built", "first_flight", "registered", "operator_icao", "owner",
+            "country", "aircraft_type",
+        )
+        for key in keys:
+            if found.get(key):
+                media[key] = found.get(key)
+        if found.get("operator"):
+            media["operator"] = found.get("operator")
+    if fleet:
+        # The fleet assignment (moved in Fleet settings on the PC) is authoritative for
+        # the airline/operator shown on the phone, not the older airframe-db operator.
+        if fleet.get("airline_name"):
+            media["operator"] = fleet.get("airline_name")
+            media["airline_name"] = fleet.get("airline_name")
+        if fleet.get("airline_icao"):
+            media["operator_icao"] = fleet.get("airline_icao")
+            media["airline_icao"] = fleet.get("airline_icao")
+        for key in ("type_icao", "type_name"):
+            if fleet.get(key):
+                media[key] = fleet.get(key)
+        if fleet.get("custom_photo"):
+            # Same precedence as the PC airframe profile: manual fleet photo wins.
+            media["photo_url"] = fleet.get("custom_photo")
+            media["photo_thumb_url"] = fleet.get("custom_photo")
+            media["photo_credit"] = "Custom photo"
+            media["photo_custom"] = True
+            media.pop("photo_page_url", None)
+    if len(_media_cache) >= _MEDIA_CACHE_MAX and code not in _media_cache:
+        for old_code, _ in sorted(_media_cache.items(), key=lambda kv: kv[1][0])[: max(1, len(_media_cache) - _MEDIA_CACHE_MAX + 1)]:
+            _media_cache.pop(old_code, None)
+    _media_cache[code] = (now_mono, media)
     return dict(media)
 
 

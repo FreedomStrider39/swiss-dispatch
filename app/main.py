@@ -971,6 +971,7 @@ async def lookup_airframe(reg: str, live: bool = True, force: bool = False) -> d
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    mobile_service.clear_airframe_media_cache(reg)
     return {"airframe": profile}
 
 
@@ -987,6 +988,7 @@ async def create_aircraft(payload: AircraftCreate) -> dict:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        mobile_service.clear_airframe_media_cache(payload.reg)
         cloud_error = _cloud_post(conn)
     return {"ok": True, "aircraft": profile, "cloud_error": cloud_error}
 
@@ -1004,6 +1006,7 @@ def patch_aircraft(reg: str, payload: AircraftPatch) -> dict:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        mobile_service.clear_airframe_media_cache(reg)
         cloud_error = _cloud_post(conn)
     return {"ok": True, **result, "cloud_error": cloud_error}
 
@@ -1018,6 +1021,7 @@ def put_aircraft_photo(reg: str, payload: AircraftPhotoIn) -> dict:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    mobile_service.clear_airframe_media_cache(reg)
     return {"ok": True, **result}
 
 
@@ -1038,6 +1042,7 @@ def remove_aircraft(reg: str) -> dict:
                 cloud_service.delete_remote_aircraft(conn, result.get("removed") or reg)
             except cloud_service.CloudError as exc:
                 cloud_error = str(exc)
+    mobile_service.clear_airframe_media_cache(reg)
     return {**result, "cloud_error": cloud_error}
 
 

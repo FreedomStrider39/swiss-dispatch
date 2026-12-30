@@ -2578,7 +2578,7 @@
         <div class="grid-2">
           <div class="stat"><span>DEPARTURE</span><b style="color:${tColor}">${esc(fmtZ(depPrimaryIso))}</b>${depChanged ? `<small class="time-old-line"><s>${esc(depSchedLocal)} LT · ${esc(iata(orig))}</s></small><small>${esc(depLocal)} LT · ${esc(iata(orig))}</small>` : `<small>${esc(depLocal)} LT · ${esc(iata(orig))}</small>`}</div>
           <div class="stat"><span>ARRIVAL</span><b style="color:${tColor}">${esc(fmtZ(arrPrimaryIso))}</b>${arrChanged ? `<small class="time-old-line"><s>${esc(arrSchedLocal)} LT · ${esc(iata(dest))}</s></small><small>${esc(arrLocal)} LT · ${esc(iata(dest))}</small>` : `<small>${esc(arrLocal)} LT · ${esc(iata(dest))}</small>`}</div>
-          <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc(ac.operator || ac.manufacturer || 'SWISS fleet')}</small></div>
+          <div class="stat"><span>AIRCRAFT</span><b class="txt">${esc(ac.reg || 'N/A')}</b><small>${esc((f.airline && f.airline.name) || ac.operator || ac.manufacturer || 'Fleet aircraft')}</small></div>
           <div class="stat"><span>TYPE</span><b class="txt">${esc(typeTxt)}</b></div>
           <div class="stat"><span>CALLSIGN</span><b>${esc(f.callsign || 'N/A')}</b></div>
           <div class="stat"><span>BLOCK TIME</span><b>${esc(blockTxt)}</b></div>
