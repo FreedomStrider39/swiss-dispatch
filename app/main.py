@@ -408,6 +408,8 @@ def _cloud_pre(conn, include_flights: bool = True) -> None:
 
 
 def _cloud_post(conn, deleted_flight_ids: list[str] | None = None) -> str | None:
+    # Any flight/airframe mutation can change Discord presence (LIVE start, landing, edit).
+    discord_rpc_service.notify()
     if not cloud_service.configured() or not cloud_service.authenticated(conn):
         return None
     try:
@@ -1410,6 +1412,8 @@ async def get_flights(
     if tracker_error:
         health["error"] = tracker_error
         health["detected"] = False
+    # Fresh tracker/cloud state may have just made an own flight LIVE (or landed it).
+    discord_rpc_service.notify()
     return {
         "now_utc": iso(clock),
         "flights": items,
@@ -1855,4 +1859,6 @@ def patch_settings(payload: SettingsPatch) -> dict:
                 cloud_service.update_profile(conn, str(updates["pilot_name"]).strip())
             except cloud_service.CloudError:
                 pass
+        # Discord on/off, tracker choice and followed flight all affect presence.
+        discord_rpc_service.notify()
         return _settings_payload(conn)

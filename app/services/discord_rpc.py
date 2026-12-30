@@ -34,11 +34,10 @@ OP_PING = 3
 OP_PONG = 4
 
 UPDATE_INTERVAL_SEC = 8.0
-# When no own flight is live or about to depart, the presence is static: checking the
-# database every 8 s was a constant idle CPU cost. Wake up quickly again once a flight
-# is live or within NEAR_DEPARTURE_MIN of its filed departure.
-IDLE_UPDATE_INTERVAL_SEC = 30.0
-NEAR_DEPARTURE_MIN = 45.0
+# Idle presence is event-driven (notify() wakes the worker when flights/settings change).
+# While no flight is LIVE the worker does not query flights at all; it only sends the
+# cached presence every IDLE_HEARTBEAT_SEC so Discord reconnects after a Discord restart.
+IDLE_HEARTBEAT_SEC = 60.0
 RESEND_INTERVAL_SEC = 35.0
 
 _STATUS: dict[str, Any] = {
@@ -55,6 +54,7 @@ _STATUS: dict[str, Any] = {
 _LOCK = threading.Lock()
 _THREAD: threading.Thread | None = None
 _STOP = threading.Event()
+_WAKE = threading.Event()
 _BRIDGE_LOCK = threading.Lock()
 _BRIDGE_LAST_LAUNCH = 0.0
 _BRIDGE_LAST_ERROR = ""
@@ -68,6 +68,15 @@ def _set_status(**updates: Any) -> None:
 def status() -> dict:
     with _LOCK:
         return dict(_STATUS)
+
+
+def notify() -> None:
+    """Wake the presence worker (flight changed, went LIVE, or settings toggled).
+
+    Safe to call from any thread and cheap when the worker is already live: a LIVE
+    flight keeps its own 8 s polling loop and ignores the wake-up flag.
+    """
+    _WAKE.set()
 
 
 # ---------------------------------------------------------------------------
@@ -1063,95 +1072,137 @@ def _run() -> None:
     last_payload: str | None = None
     last_sent = 0.0
     disabled_sent = False
+    enabled = False
+    live_mode = False
+    cached_activity: dict[str, Any] | None = None
+    cached_payload: str | None = None
+    refresh = True
     while not _STOP.is_set():
         now = now_utc()
         now_ms = now.timestamp() * 1000.0
         delay = UPDATE_INTERVAL_SEC
+        force_refresh = False
         try:
-            tracker_name = "elevatex"
-            with session() as conn:
-                enabled = runtime_settings.discord_rpc_enabled(conn)
-                if enabled:
-                    cloud_uid = str(setting(conn, "cloud_user_id", "") or "").strip()
-                    all_flights = flights_service.list_flights(conn, now)
-                    flights = _own_flights_for_presence(all_flights, cloud_uid)
-                    follow_id = str(setting(conn, "follow_flight_id", "") or "").strip()
-                    if follow_id and not any(str(f.get("id")) == follow_id for f in flights):
-                        followed = next(
-                            (f for f in all_flights
-                             if str(f.get("id")) == follow_id
-                             and str(f.get("status") or "") != "cancelled"),
-                            None,
-                        )
-                        if followed:
-                            flights.append(followed)
-                else:
-                    flights = []
-                if enabled:
-                    tracker_name = runtime_settings.tracker_name(conn)
-                    near = False
-                    for f in flights:
-                        if str(f.get("status") or "").lower() in ("live", "airborne"):
-                            near = True
-                            break
-                        etd_ms = _ms(f.get("etd_utc"))
-                        if math.isfinite(etd_ms) and 0 <= etd_ms - now_ms <= NEAR_DEPARTURE_MIN * 60000:
-                            near = True
-                            break
-                    if not near:
-                        delay = IDLE_UPDATE_INTERVAL_SEC
-            if not enabled:
-                if client.connected and not disabled_sent:
-                    try:
-                        client.set_activity(None)
-                    except Exception:  # noqa: BLE001
-                        client.close()
-                disabled_sent = True
-                last_payload = None
-                _set_status(
-                    enabled=False,
-                    connected=client.connected,
-                    last_error=None,
-                    details="",
-                    state="Disabled in Settings",
-                    pipe=client.pipe,
-                )
+            if not refresh and not live_mode:
+                # Idle heartbeat: NO database or flight polling. Only keep the Discord IPC
+                # socket warm and restore the cached idle presence after a Discord restart.
+                if enabled and cached_activity is not None:
+                    if not client.connected:
+                        client.connect()
+                        last_payload = None
+                    mono = time.monotonic()
+                    if cached_payload != last_payload or mono - last_sent >= RESEND_INTERVAL_SEC:
+                        client.set_activity(cached_activity)
+                        last_payload = cached_payload
+                        last_sent = mono
+                    _set_status(enabled=True, connected=True, pipe=client.pipe)
+                elif not enabled:
+                    _set_status(enabled=False, connected=client.connected, pipe=client.pipe)
+                delay = IDLE_HEARTBEAT_SEC
             else:
-                disabled_sent = False
-                activity = build_activity(flights, now_ms, tracker_name=tracker_name)
-                payload = json.dumps(activity, sort_keys=True, ensure_ascii=False)
-                if not client.connected:
-                    client.connect()
+                tracker_name = "elevatex"
+                with session() as conn:
+                    enabled = runtime_settings.discord_rpc_enabled(conn)
+                    if enabled:
+                        cloud_uid = str(setting(conn, "cloud_user_id", "") or "").strip()
+                        all_flights = flights_service.list_flights(conn, now)
+                        flights = _own_flights_for_presence(all_flights, cloud_uid)
+                        follow_id = str(setting(conn, "follow_flight_id", "") or "").strip()
+                        if follow_id and not any(str(f.get("id")) == follow_id for f in flights):
+                            followed = next(
+                                (f for f in all_flights
+                                 if str(f.get("id")) == follow_id
+                                 and str(f.get("status") or "") != "cancelled"),
+                                None,
+                            )
+                            if followed:
+                                flights.append(followed)
+                    else:
+                        flights = []
+                    if enabled:
+                        tracker_name = runtime_settings.tracker_name(conn)
+                # LIVE means an own/followed flight is actually live. Then presence polls
+                # every 8 s as before; otherwise it sleeps until notify() wakes it.
+                live_mode = bool(
+                    enabled and any(
+                        str(f.get("status") or "").lower() in ("live", "airborne")
+                        for f in flights
+                    )
+                )
+                if not enabled:
+                    if client.connected and not disabled_sent:
+                        try:
+                            client.set_activity(None)
+                        except Exception:  # noqa: BLE001
+                            client.close()
+                    disabled_sent = True
                     last_payload = None
-                mono = time.monotonic()
-                if payload != last_payload or mono - last_sent >= RESEND_INTERVAL_SEC:
-                    client.set_activity(activity)
-                    last_payload = payload
-                    last_sent = mono
+                    cached_activity = None
+                    cached_payload = None
+                    live_mode = False
+                    delay = IDLE_HEARTBEAT_SEC
                     _set_status(
-                        enabled=True,
-                        connected=True,
+                        enabled=False,
+                        connected=client.connected,
                         last_error=None,
-                        last_update_utc=iso(now),
-                        details=str(activity.get("details") or ""),
-                        state=str(activity.get("state") or ""),
+                        details="",
+                        state="Disabled in Settings",
                         pipe=client.pipe,
                     )
                 else:
-                    _set_status(enabled=True, connected=True, pipe=client.pipe)
+                    disabled_sent = False
+                    activity = build_activity(flights, now_ms, tracker_name=tracker_name)
+                    payload = json.dumps(activity, sort_keys=True, ensure_ascii=False)
+                    cached_activity = activity
+                    cached_payload = payload
+                    if not client.connected:
+                        client.connect()
+                        last_payload = None
+                    mono = time.monotonic()
+                    if payload != last_payload or mono - last_sent >= RESEND_INTERVAL_SEC:
+                        client.set_activity(activity)
+                        last_payload = payload
+                        last_sent = mono
+                        _set_status(
+                            enabled=True,
+                            connected=True,
+                            last_error=None,
+                            last_update_utc=iso(now),
+                            details=str(activity.get("details") or ""),
+                            state=str(activity.get("state") or ""),
+                            pipe=client.pipe,
+                        )
+                    else:
+                        _set_status(enabled=True, connected=True, pipe=client.pipe)
+                    delay = UPDATE_INTERVAL_SEC if live_mode else IDLE_HEARTBEAT_SEC
         except Exception as exc:  # noqa: BLE001 - Discord is optional
             try:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
             last_payload = None
+            live_mode = False
+            force_refresh = True
             _set_status(
                 enabled=True,
                 connected=False,
                 last_error=str(exc) or exc.__class__.__name__,
                 pipe="",
             )
-        _STOP.wait(delay)
+        if _STOP.is_set():
+            break
+        if live_mode or force_refresh:
+            # LIVE polling (or a failed refresh retry) runs on its own clock; notify() wakes
+            # are only meaningful while idle, so never shorten the LIVE polling interval.
+            _STOP.wait(delay)
+            _WAKE.clear()
+            refresh = True
+        else:
+            # Idle: sleep until notify() or the IPC heartbeat. A timeout keeps using the
+            # cached presence (refresh stays False); a wake-up re-reads flights/settings.
+            woke = _WAKE.wait(delay)
+            _WAKE.clear()
+            refresh = bool(woke)
     try:
         if client.connected:
             client.set_activity(None)
@@ -1171,6 +1222,7 @@ def start_background() -> None:
     if _THREAD is not None and _THREAD.is_alive():
         return
     _STOP.clear()
+    _WAKE.clear()
     _THREAD = threading.Thread(target=_run, name="swiss-dispatch-discord-rpc", daemon=True)
     _THREAD.start()
 
@@ -1178,7 +1230,9 @@ def start_background() -> None:
 def stop_background() -> None:
     global _THREAD
     _STOP.set()
+    _WAKE.set()
     thread = _THREAD
     if thread is not None:
         thread.join(timeout=1.5)
     _THREAD = None
+    _WAKE.clear()

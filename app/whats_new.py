@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.91": {
+        "title": "Discord Rich Presence: wake on LIVE, no idle flight polling",
+        "message": "Discord presence no longer checks flights while nothing is live. It sleeps until a flight goes LIVE, then polls that flight every 8 seconds as before; after landing it posts the final presence and goes back to sleep.",
+        "highlights": [
+            {"kind": "improved", "text": "Idle Discord presence is event-driven: while no flight is LIVE the worker does not query flights at all. It only keeps the cached presence warm with a 60-second heartbeat so it comes back if Discord is restarted."},
+            {"kind": "improved", "text": "When a flight goes LIVE, Dispatch wakes the Discord worker immediately and it switches to the normal 8-second live presence (remaining distance / overhead / ETE rotation). Filing, editing, landing/completing a flight or toggling Discord in Settings also wakes it."},
+        ],
+    },
     "0.16.90": {
         "title": "Lower idle CPU: keep-alive cloud sync + slower Discord idle checks",
         "message": "Background cloud sync now reuses one keep-alive HTTP connection instead of rebuilding an SSL client on every pull, and Discord Rich Presence checks every 8 seconds only while a flight is live or close to departure (30 seconds when idle). This brings Dispatch's idle CPU usage back down.",
