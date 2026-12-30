@@ -34,6 +34,11 @@ OP_PING = 3
 OP_PONG = 4
 
 UPDATE_INTERVAL_SEC = 8.0
+# When no own flight is live or about to depart, the presence is static: checking the
+# database every 8 s was a constant idle CPU cost. Wake up quickly again once a flight
+# is live or within NEAR_DEPARTURE_MIN of its filed departure.
+IDLE_UPDATE_INTERVAL_SEC = 30.0
+NEAR_DEPARTURE_MIN = 45.0
 RESEND_INTERVAL_SEC = 35.0
 
 _STATUS: dict[str, Any] = {
@@ -1061,6 +1066,7 @@ def _run() -> None:
     while not _STOP.is_set():
         now = now_utc()
         now_ms = now.timestamp() * 1000.0
+        delay = UPDATE_INTERVAL_SEC
         try:
             tracker_name = "elevatex"
             with session() as conn:
@@ -1083,6 +1089,17 @@ def _run() -> None:
                     flights = []
                 if enabled:
                     tracker_name = runtime_settings.tracker_name(conn)
+                    near = False
+                    for f in flights:
+                        if str(f.get("status") or "").lower() in ("live", "airborne"):
+                            near = True
+                            break
+                        etd_ms = _ms(f.get("etd_utc"))
+                        if math.isfinite(etd_ms) and 0 <= etd_ms - now_ms <= NEAR_DEPARTURE_MIN * 60000:
+                            near = True
+                            break
+                    if not near:
+                        delay = IDLE_UPDATE_INTERVAL_SEC
             if not enabled:
                 if client.connected and not disabled_sent:
                     try:
@@ -1134,7 +1151,7 @@ def _run() -> None:
                 last_error=str(exc) or exc.__class__.__name__,
                 pipe="",
             )
-        _STOP.wait(UPDATE_INTERVAL_SEC)
+        _STOP.wait(delay)
     try:
         if client.connected:
             client.set_activity(None)

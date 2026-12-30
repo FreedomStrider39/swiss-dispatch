@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.90": {
+        "title": "Lower idle CPU: keep-alive cloud sync + slower Discord idle checks",
+        "message": "Background cloud sync now reuses one keep-alive HTTP connection instead of rebuilding an SSL client on every pull, and Discord Rich Presence checks every 8 seconds only while a flight is live or close to departure (30 seconds when idle). This brings Dispatch's idle CPU usage back down.",
+        "highlights": [
+            {"kind": "improved", "text": "Cloud sync keep-alive: Supabase / Worker requests share one HTTP client, avoiding repeated SSL setup and TLS handshakes on every background pull."},
+            {"kind": "improved", "text": "Discord Rich Presence no longer queries the full flight list every 8 seconds while idle: it slows to 30 seconds when no own flight is live or departing within 45 minutes, and automatically returns to 8 seconds for live flights or close departures."},
+        ],
+    },
     "0.16.89": {
         "title": "Move an airframe to another airline from its profile",
         "message": "Airframe profile -> Fleet settings now has an Airline selector, so you can move a plane between SWISS, Edelweiss, Helvetic and Chair. The Register airframe window also lets you pick the airline up front.",

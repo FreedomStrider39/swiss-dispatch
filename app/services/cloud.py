@@ -15,6 +15,7 @@ import math
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -38,6 +39,12 @@ HTTP_TIMEOUT = 20.0
 PAGE_SIZE = 1000
 # Faster cloud pull only while a shared/live friend flight exists; idle stays slow.
 LIVE_FRIEND_PULL_INTERVAL_SEC = 10.0
+
+# Reuse one keep-alive HTTP client for all Supabase / Worker calls. Building a fresh
+# httpx.Client (and its SSL context + TCP/TLS handshake) for every background pull was a
+# steady CPU cost on idle desktops; httpx clients are safe to share across threads.
+_HTTP_CLIENT: httpx.Client | None = None
+_HTTP_CLIENT_LOCK = threading.Lock()
 
 _FLIGHT_CLOUD_COLUMNS = (
     "owner_id", "owner_name", "flight_number", "callsign", "block_min",
@@ -298,11 +305,25 @@ def _error_detail(response: httpx.Response) -> str:
     return f"HTTP {response.status_code}"
 
 
+def _http_client() -> httpx.Client:
+    global _HTTP_CLIENT
+    client = _HTTP_CLIENT
+    if client is not None and not client.is_closed:
+        return client
+    with _HTTP_CLIENT_LOCK:
+        if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+            _HTTP_CLIENT = httpx.Client(
+                timeout=HTTP_TIMEOUT,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=6, keepalive_expiry=30.0),
+            )
+        return _HTTP_CLIENT
+
+
 def _request(method: str, url: str, *, headers: dict, json: Any = None,
              params: dict | None = None) -> httpx.Response:
     try:
-        with httpx.Client(timeout=HTTP_TIMEOUT, follow_redirects=True) as client:
-            return client.request(method, url, headers=headers, json=json, params=params)
+        return _http_client().request(method, url, headers=headers, json=json, params=params)
     except httpx.HTTPError as exc:
         raise CloudError(f"Could not reach Supabase: {exc.__class__.__name__}", 502) from exc
 
