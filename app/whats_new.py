@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.97": {
+        "title": "Reduced mode: lowest background CPU when the window is minimised/hidden",
+        "message": "When the Dispatch window is minimised, hidden or closed to the tray, the UI now clears its long-lived timers completely and tells the backend to slow the background relay worker (idle 60 s, live 5 s, cloud pulls 2x slower). Restoring the window restarts everything immediately.",
+        "highlights": [
+            {"kind": "improved", "text": "Reduced mode stops UI timer wakeups: clock, countdowns, home news cycle, METAR, ZRH board, GSX, update status and pill cyclers are cleared while minimised/hidden instead of firing every second in the background."},
+            {"kind": "improved", "text": "Backend reduced mode: mobile/relay worker slows from 20 s to 60 s when idle and from 3 s to 5 s during live/busy flights, and cloud pulls slow from 60 s to 120 s (live friend flight pulls stay fast). The flag resets to normal at every fresh launch."},
+            {"kind": "improved", "text": "Restoring the window resumes timers, maps and immediate data catch-up; no reduced-mode flag can remain stuck after a restart."},
+        ],
+    },
     "0.16.96": {
         "title": "Keep idle CPU low after shared aircraft photos",
         "message": "Shared aircraft photo sync now only downloads tiny photo metadata on regular cloud pulls and fetches the photo itself only when it is new or changed, so the feature does not add CPU or data usage while idle.",

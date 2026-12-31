@@ -143,6 +143,14 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=_resync_shared_after_clock_fix, name="clock-cloud-resync", daemon=True).start()
     # Auto-update: only runs when the build knows its release feed (no-op in dev/tests).
     updater_service.start_background_checks()
+    # A fresh launch starts with the window visible; never inherit a stale reduced-mode
+    # flag from a previous session that was closed while minimised.
+    try:
+        with session() as conn:
+            set_setting(conn, "window_minimized", "0")
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
     # Mobile companion: publishes live state to Supabase, reads phone commands and
     # sends Web Push alerts while Supabase service_role is configured.
     mobile_service.start_background()
@@ -294,6 +302,10 @@ class AircraftPatch(BaseModel):
     livery: str | None = None
     # Hangar number / parking stand where the aircraft stays during maintenance.
     maint_location: str | None = None
+
+
+class WindowStateIn(BaseModel):
+    minimized: bool = False
 
 
 class AircraftPhotoIn(BaseModel):
@@ -1454,6 +1466,16 @@ async def get_flights(
         "sim_detected": sim_detected_state,
         "fleet_changed": fleet_changed,
     }
+
+
+@app.post("/api/window-state")
+def window_state(payload: WindowStateIn) -> dict:
+    """Desktop window minimised/hidden -> reduced mode for the background worker."""
+    with session() as conn:
+        set_setting(conn, "window_minimized", "1" if payload.minimized else "0")
+        conn.commit()
+    discord_rpc_service.notify()
+    return {"ok": True, "minimized": bool(payload.minimized)}
 
 
 @app.get("/api/metar")

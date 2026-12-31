@@ -62,6 +62,10 @@ WORKER_ACTIVE_SECONDS = 3.0
 WORKER_BUSY_SECONDS = 5.0
 WORKER_IDLE_SECONDS = 20.0
 CLOUD_PULL_SECONDS = 60.0
+# Reduced mode = desktop window minimised/hidden. The UI stops all timers and the worker
+# below slows down (idle 20s -> 60s, hot live 3s -> 5s) and pulls the cloud less often.
+REDUCED_IDLE_SECONDS = 60.0
+REDUCED_LIVE_SECONDS = 5.0
 # Request budgets for the Cloudflare Worker relay (free plan: 100k requests/day).
 # Poll the phone->desktop command row, connected devices, push subscriptions and the
 # profile row on their own slow timers instead of every worker cycle. While a flight is
@@ -3456,6 +3460,8 @@ async def _cycle(client: httpx.AsyncClient) -> None:
             pull_every = CLOUD_PULL_SECONDS
             try:
                 with session() as live_conn:
+                    if _setting(live_conn, "window_minimized").strip() == "1":
+                        pull_every = CLOUD_PULL_SECONDS * 2
                     if cloud_service.has_live_friend_flight(live_conn):
                         pull_every = cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC
             except Exception:  # noqa: BLE001
@@ -3682,7 +3688,17 @@ async def _cycle(client: httpx.AsyncClient) -> None:
                     conn.commit()
     except Exception:  # noqa: BLE001
         pass
-    return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)
+    delay = _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)
+    try:
+        with session() as conn:
+            if _setting(conn, "window_minimized").strip() == "1":
+                if delay <= WORKER_ACTIVE_SECONDS + 0.01:
+                    delay = max(delay, REDUCED_LIVE_SECONDS)
+                else:
+                    delay = max(delay, REDUCED_IDLE_SECONDS)
+    except Exception:  # noqa: BLE001
+        pass
+    return delay
 
 
 _GSX_ACTIVE_PHASES = frozenset({

@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1696" in html
+    assert "/static/style.css?v=1697" in html
     assert "var(--red)" not in seg
 
 
@@ -1313,7 +1313,7 @@ def test_idle_cpu_polling_and_mobile_worker_fixes():
     assert "WORKER_BUSY_SECONDS = 5.0" in mobile_py
     assert "CLOUD_PULL_SECONDS = 60.0" in mobile_py
     assert "def _worker_sleep_seconds(" in mobile_py
-    assert "return _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)" in mobile_py
+    assert "delay = _worker_sleep_seconds(snapshot, gsx_data, now.timestamp() * 1000.0)" in mobile_py
     assert "if mono - last_pull >= pull_every:" in mobile_py
     assert "cloud_service.LIVE_FRIEND_PULL_INTERVAL_SEC" in mobile_py
     assert "LIVE_FRIEND_PULL_INTERVAL_SEC = 10.0" in cloud_py
@@ -1491,7 +1491,8 @@ def test_v0168_desktop_memory_tuning():
     assert "if (MF_ROUTE_MAP) destroyMyFlightRouteMap();" in js
     assert "if (view !== 'map' && FLEET_MAP_STATE) destroyFleetMap();" in js
     assert "LIVE_MAP.mapObserver = io" in js
-    assert "if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }\n    releaseAllMaps();" in js
+    assert "if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }" in js
+    assert "suspendAppIntervals();\n    releaseAllMaps();" in js
     # Hardware acceleration (GPU) is permanently on; no Settings toggle, never --disable-gpu.
     html = Path("app/static/index.html").read_text(encoding="utf-8")
     main_py = Path("app/main.py").read_text(encoding="utf-8")

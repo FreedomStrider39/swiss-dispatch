@@ -263,3 +263,43 @@ def test_my_flight_route_moved_from_top_to_detailed_navlog_card():
     assert "position: sticky;" in css and "max-height: 272px;" in css
     # The route card is a flat table/rows (no bubble/pill classes).
     assert "chip" not in fn and "badge" not in fn and "btn" not in fn
+
+
+def test_reduced_mode_stops_ui_timers_and_slows_background_worker():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    mobile_py = Path("app/services/mobile.py").read_text(encoding="utf-8")
+    main_py = Path("app/main.py").read_text(encoding="utf-8")
+    # UI: long-lived intervals are cleared while minimised/hidden and restarted on return.
+    assert "const appIntervals = [];" in js
+    assert "function suspendAppIntervals()" in js and "function resumeAppIntervals()" in js
+    assert "function reportWindowReduced(minimized)" in js
+    assert "suspendAppIntervals();\n    releaseAllMaps();" in js
+    assert "resumeAppIntervals();\n    resumeUiWork();" in js
+    assert "fetch('/api/window-state', {" in js and "keepalive: true" in js
+    for line in ("appInterval(updateClocks, 1000);", "appInterval(tickCountdowns, 1000);", "appInterval(cycleHomeNews, 5500);", "appInterval(() => refreshUpdateStatus(), 15000);"):
+        assert line in js, line
+    assert "setInterval(updateClocks, 1000);" not in js and "setInterval(tickCountdowns, 1000);" not in js
+    for fn in ("cycleStatusPills", "cycleFlightFaces", "cycleDesktopHero"):
+        body = js.split(f"function {fn}() {{", 1)[1].splitlines()[1]
+        assert "if (uiSuspended()) return;" in body
+    # Backend endpoint + reduced worker cadence / less cloud pulling.
+    assert '@app.post("/api/window-state")' in main_py
+    assert 'set_setting(conn, "window_minimized", "0")' in main_py
+    assert "REDUCED_IDLE_SECONDS = 60.0" in mobile_py and "REDUCED_LIVE_SECONDS = 5.0" in mobile_py
+    assert 'if _setting(conn, "window_minimized").strip() == "1":' in mobile_py
+    assert 'if _setting(live_conn, "window_minimized").strip() == "1":' in mobile_py
+    assert "pull_every = CLOUD_PULL_SECONDS * 2" in mobile_py
+    with TestClient(app) as client:
+        try:
+            r = client.post("/api/window-state", json={"minimized": True})
+            assert r.status_code == 200 and r.json()["minimized"] is True
+            with session() as conn:
+                assert row(conn, "SELECT value FROM settings WHERE key = 'window_minimized'")["value"] == "1"
+            r = client.post("/api/window-state", json={"minimized": False})
+            assert r.status_code == 200 and r.json()["minimized"] is False
+            with session() as conn:
+                assert row(conn, "SELECT value FROM settings WHERE key = 'window_minimized'")["value"] == "0"
+        finally:
+            with session() as conn:
+                conn.execute("UPDATE settings SET value = '0' WHERE key = 'window_minimized'")
+                conn.commit()

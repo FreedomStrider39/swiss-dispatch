@@ -194,6 +194,7 @@ function statusTimingPill(f) {
 // while hidden and fades the new one in. Only one face exists, so labels never overlap.
 function cycleStatusPills() {
   if (uiSuspended()) return;
+  if (uiSuspended()) return;
   const pills = $$('.st-pill[data-st-cycle]');
   if (!pills.length) return;
   const target = !Boolean(state.pillShowStatus);
@@ -243,6 +244,7 @@ function flightCycleHtml(f) {
 }
 
 function cycleFlightFaces() {
+  if (uiSuspended()) return;
   if (uiSuspended()) return;
   const els = $$('.flt-cycle[data-flt-cycle]');
   if (!els.length) return;
@@ -652,6 +654,34 @@ function toggleTheme() {
 /* ---------- idle CPU saver: pause timers & CSS animations while the window is minimised/hidden ---------- */
 
 let windowSuspended = false;
+// Long-lived UI intervals registered here are fully cleared while the window is minimised
+// or hidden (reduced mode) and restarted on return, so the WebView does no timer wakeups.
+const appIntervals = [];
+function appInterval(fn, ms) {
+  const entry = { fn, ms, id: null };
+  entry.tick = () => { if (uiSuspended()) return; try { fn(); } catch (e) { /* ignore */ } };
+  entry.id = setInterval(entry.tick, ms);
+  appIntervals.push(entry);
+  return entry;
+}
+function suspendAppIntervals() {
+  appIntervals.forEach((entry) => { if (entry.id != null) { clearInterval(entry.id); entry.id = null; } });
+}
+function resumeAppIntervals() {
+  appIntervals.forEach((entry) => {
+    if (entry.id == null) entry.id = setInterval(entry.tick, entry.ms);
+  });
+}
+function reportWindowReduced(minimized) {
+  try {
+    fetch('/api/window-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minimized: Boolean(minimized) }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch { /* ignore */ }
+}
 
 function uiSuspended() {
   return windowSuspended || document.hidden;
@@ -706,11 +736,15 @@ function setWindowSuspended(suspended) {
   syncSuspendedUi();
   if (uiSuspended()) {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    suspendAppIntervals();
     releaseAllMaps();
   } else {
+    resumeAppIntervals();
     resumeUiWork();
     restoreActiveTabMaps();
   }
+  // Tell the backend so the mobile relay worker also slows down in reduced mode.
+  reportWindowReduced(uiSuspended());
 }
 
 // The desktop shell (desktop.py / WebView2) sends this when the window is minimised/restored.
@@ -721,11 +755,14 @@ document.addEventListener('visibilitychange', () => {
   syncSuspendedUi();
   if (uiSuspended()) {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    suspendAppIntervals();
     releaseAllMaps();
   } else {
+    resumeAppIntervals();
     resumeUiWork();
     restoreActiveTabMaps();
   }
+  reportWindowReduced(uiSuspended());
 });
 
 const clockFormatters = new Map();
@@ -3499,6 +3536,7 @@ function odometerHtml(prevText, targetText) {
 }
 
 function cycleDesktopHero() {
+  if (uiSuspended()) return;
   if (document.hidden || state.activeTab !== 'home') return;
   const slides = $$('#hero-cycle .hero-cycle-slide');
   if (slides.length < 2) return;
@@ -19103,20 +19141,20 @@ async function init() {
   try { initLiveMap(); } catch (e) { console.error('Map init failed', e); }
   syncSuspendedUi();
   updateClocks();
-  setInterval(updateClocks, 1000);
-  setInterval(tickCountdowns, 1000);
-  setInterval(cycleHomeNews, 5500);
+  appInterval(updateClocks, 1000);
+  appInterval(tickCountdowns, 1000);
+  appInterval(cycleHomeNews, 5500);
   schedulePoll(); // adaptive: 30 s while a flight is live, otherwise 60 s
-  setInterval(() => { if (!uiSuspended()) loadMetar().catch(() => {}); }, 60000);
-  setInterval(() => {
-    if (!uiSuspended() && state.activeTab === 'zrhboard') loadZrhBoard().catch(() => {});
+  appInterval(() => loadMetar().catch(() => {}), 60000);
+  appInterval(() => {
+    if (state.activeTab === 'zrhboard') loadZrhBoard().catch(() => {});
   }, 60000);
   // GSX ground status: refresh every 5 s while the window is visible (backend caches).
-  setInterval(() => { if (!uiSuspended()) loadGsxStatus().catch(() => {}); }, 3000);
+  appInterval(() => loadGsxStatus().catch(() => {}), 3000);
   // Automatic update check as soon as the app is opened; the server also keeps
   // checking every few hours and downloads newer builds in the background.
   setTimeout(() => { autoCheckUpdatesOnLaunch(); }, 2500);
-  setInterval(() => { if (!uiSuspended()) refreshUpdateStatus(); }, 15000);
+  appInterval(() => refreshUpdateStatus(), 15000);
 
   const auth = state.meta?.auth || {};
   if (auth.configured && !auth.authenticated) {
