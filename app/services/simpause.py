@@ -37,6 +37,25 @@ def connected() -> bool:
     return bool(_state.get("connected"))
 
 
+def detected() -> bool:
+    """True only while a live SimConnect session is attached to the simulator."""
+    return bool(_state.get("connected"))
+
+
+def _write_detected(value: bool) -> None:
+    """Persist whether SimConnect is currently attached (so UIs can say NOT DETECTED)."""
+    try:
+        with session() as conn:
+            current = row(conn, "SELECT value FROM settings WHERE key = 'sim_detected'")
+            current_value = str(current["value"] if current and current["value"] is not None else "").strip()
+            wanted = "1" if value else "0"
+            if current_value != wanted:
+                set_setting(conn, "sim_detected", wanted)
+                conn.commit()
+    except Exception as exc:  # noqa: BLE001 - pause probe must never crash the app
+        applog.log(f"SimConnect detection state could not be saved: {exc}", "WARNING")
+
+
 def _write_paused(value: bool) -> None:
     """Persist the real sim pause state (only on change)."""
     try:
@@ -90,6 +109,7 @@ def _probe_loop(stop: threading.Event) -> None:
             # and immediately sends the current state when subscribed.
             probe.dll.SubscribeToSystemEvent(probe.hSimConnect, probe._pause_event_id, b"Pause")
             _state["connected"] = True
+            _write_detected(True)
             last_subscribe = time.monotonic()
             while not stop.is_set():
                 if probe._pause_state is not None:
@@ -112,6 +132,8 @@ def _probe_loop(stop: threading.Event) -> None:
         except Exception:  # noqa: BLE001
             pass
         finally:
+            if _state.get("connected"):
+                _write_detected(False)
             _state["connected"] = False
             if probe is not None:
                 try:
@@ -136,6 +158,13 @@ def start_background() -> bool:
         return False
     if _thread is not None and _thread.is_alive():
         return False
+    # A new launch starts with no SimConnect session attached. Never leave a stale
+    # sim_paused=1 flag from a previous run (the UI would wrongly say SIM PAUSED).
+    _state["paused"] = False
+    _state["connected"] = False
+    _state["seen"] = False
+    _write_detected(False)
+    _write_paused(False)
     stop = threading.Event()
     _stop = stop
     thread = threading.Thread(target=_probe_loop, args=(stop,), name="simconnect-pause", daemon=True)
@@ -151,7 +180,12 @@ def stop_background() -> None:
     _thread = None
     if stop is not None:
         stop.set()
+    if _state.get("connected"):
+        _write_detected(False)
     _state["connected"] = False
+    if _state.get("paused"):
+        _state["paused"] = False
+        _write_paused(False)
 
 
 def set_paused_for_tests(value: bool) -> None:

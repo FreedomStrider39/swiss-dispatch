@@ -800,7 +800,10 @@ def meta() -> dict:
         if welcome_background not in ("video", "photo", "custom"):
             welcome_background = "video"
         sp_row = row(conn, "SELECT value FROM settings WHERE key = 'sim_paused'")
-        sim_paused = bool(sp_row and str(sp_row["value"] or "").strip() == "1")
+        sim_detected = bool(simpause_service.connected())
+        # Paused only counts while SimConnect is actually attached; otherwise the UI says
+        # SIM NOT DETECTED instead of a stale SIM PAUSED.
+        sim_paused = bool(sp_row and str(sp_row["value"] or "").strip() == "1") and sim_detected
     return {
         "tracker": tracker,
         "trackers": list(TRACKER_NAMES),
@@ -832,7 +835,8 @@ def meta() -> dict:
         "profile": profile,
         "welcome_video_url": (
             "/static/welcome-hero.mp4"
-            if (Path(__file__).resolve().parent / "static" / "welcome-hero.mp4").exists()
+            if welcome_background == "video"
+            and (Path(__file__).resolve().parent / "static" / "welcome-hero.mp4").exists()
             else ""
         ),
         "version": app_version(),
@@ -840,6 +844,7 @@ def meta() -> dict:
         "welcome_background": welcome_background,
         "welcome_has_custom": welcome_has_custom,
         "sim_paused": sim_paused,
+        "sim_detected": sim_detected,
     }
 
 
@@ -1021,8 +1026,17 @@ def put_aircraft_photo(reg: str, payload: AircraftPhotoIn) -> dict:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    mobile_service.clear_airframe_media_cache(reg)
-    return {"ok": True, **result}
+        mobile_service.clear_airframe_media_cache(reg)
+        cloud_error = None
+        # Publish the custom photo (or its removal) to the shared fleet store so every
+        # pilot and the phone relay use it instead of the default database photo.
+        try:
+            cloud_service.push_shared_aircraft_photo(
+                conn, reg, payload.data if result.get("custom_photo") else ""
+            )
+        except cloud_service.CloudError as exc:
+            cloud_error = str(exc)
+    return {"ok": True, **result, "cloud_error": cloud_error}
 
 
 @app.delete("/api/aircraft/{reg}")
@@ -1236,6 +1250,7 @@ async def get_flights(
     tracker_error: str | None = None
     cloud_error: str | None = None
     cloud_active = False
+    fleet_changed = False
     global _LAST_CLOUD_PULL
     with session() as conn:
         if cloud_service.configured() and cloud_service.authenticated(conn):
@@ -1249,11 +1264,14 @@ async def get_flights(
             )
             if at is not None or now_mono - _LAST_CLOUD_PULL >= pull_every:
                 try:
-                    def _pull_cloud() -> None:
+                    def _pull_cloud() -> dict:
                         with session() as cloud_conn:
-                            cloud_service.pull(cloud_conn, include_flights=True)
+                            return cloud_service.pull(cloud_conn, include_flights=True) or {}
 
-                    await asyncio.to_thread(_pull_cloud)
+                    pull_counts = await asyncio.to_thread(_pull_cloud) or {}
+                    # Aircraft moves or a newly synced shared fleet photo require the UI to
+                    # reload /api/meta (fleet list, photo overrides, operator names).
+                    fleet_changed = bool(pull_counts.get("aircraft") or pull_counts.get("aircraft_photos"))
                     _LAST_CLOUD_PULL = time.monotonic()
                 except cloud_service.CloudError as exc:
                     cloud_error = str(exc)
@@ -1405,9 +1423,10 @@ async def get_flights(
         tracker_name = runtime_settings.tracker_name(conn)
         auth_state = cloud_service.status(conn)
         followed_id = mobile_service.followed_flight_id(conn)
+        sim_detected_state = bool(simpause_service.connected())
         sim_paused_state = bool(
             (row(conn, "SELECT value FROM settings WHERE key = 'sim_paused'") or {}).get("value") == "1"
-        )
+        ) and sim_detected_state
     health = tracker_health()
     health["name"] = tracker_name
     _health_err_l = str(health.get("error") or "").lower()
@@ -1432,6 +1451,8 @@ async def get_flights(
         "cloud": {"configured": auth_state["configured"], "error": cloud_error},
         "follow_flight_id": followed_id,
         "sim_paused": sim_paused_state,
+        "sim_detected": sim_detected_state,
+        "fleet_changed": fleet_changed,
     }
 
 

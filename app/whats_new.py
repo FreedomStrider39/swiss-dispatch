@@ -9,6 +9,18 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.94": {
+        "title": "Shared aircraft photos, SIM NOT DETECTED, cleaner My flight + Flights header",
+        "message": "Custom fleet photos now sync to every pilot and the phone, SimConnect reports NOT DETECTED instead of a stale SIM PAUSED, the Flights header is bigger with no long description, the home video is fully closed unless Video is selected, My flight is reorganized with separate departure/arrival weather boxes and a categorized SimBrief OFP briefing, and turnaround legs no longer replace the active SimBrief OFP.",
+        "highlights": [
+            {"kind": "new", "text": "Shared aircraft photos: uploading a fleet photo on one PC now publishes it to the shared fleet store, so every pilot and the phone app see it instead of the old default photo. Clearing it restores the default for everyone."},
+            {"kind": "fixed", "text": "SimConnect status: when MSFS/SimConnect is not detected the top bar says SIM NOT DETECTED instead of a stale SIM PAUSED; stale paused flags are cleared at launch and only count while SimConnect is actually attached."},
+            {"kind": "improved", "text": "Flights page header: removed the long description and made the Flights title much bigger over the fixed wallpaper."},
+            {"kind": "fixed", "text": "Home background video: only loaded and played when Video is selected. Photo/Custom modes remove the video element completely, the server only sends the video URL in Video mode, and switching away closes the video immediately."},
+            {"kind": "new", "text": "My flight reorganized: separate Departure and Arrival boxes (each with its own weather, airport facts, runways, ILS and NOTAMs), a clean SimBrief OFP briefing in Flight / Fuel / Weights / Route & times categories, and a clearer Flight plan & operations / Release, live & turnaround layout."},
+            {"kind": "fixed", "text": "Turnaround flights: filing a return/next leg no longer opens SimBrief and auto-imports it straight away, so it cannot replace the active leg's SimBrief OFP. Generate its OFP from My flight when you switch to that leg."},
+        ],
+    },
     "0.16.93": {
         "title": "Fixed header wallpapers for Flights, ZRH timetable and Fleet",
         "message": "The Flights, ZRH Live Timetable and Fleet pages now have fixed SWISS photo header wallpapers with a dark readable overlay and white titles. No setting needed - they are always on.",

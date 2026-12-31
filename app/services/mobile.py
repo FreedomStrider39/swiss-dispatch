@@ -157,6 +157,14 @@ def enabled() -> bool:
     return bool(config.SUPABASE_URL and (config.SUPABASE_SERVICE_ROLE_KEY or config.SUPABASE_ANON_KEY))
 
 
+def _simconnect_detected() -> bool:
+    try:
+        from . import simpause as simpause_service
+        return bool(simpause_service.connected())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _setting(conn, key: str) -> str:
     found = row(conn, "SELECT value FROM settings WHERE key = ?", (key,))
     return str(found["value"]) if found and found.get("value") is not None else ""
@@ -1792,7 +1800,7 @@ def build_snapshot(conn, items: list[dict], gsx: dict | None, now: datetime, wea
         "pilot_stats": _pilot_stats(conn, items, desktop_uid, now),
         "vapid_public_key": public_b64,
         "test_push": test_push,
-        "sim_paused": _setting(conn, "sim_paused").strip() == "1",
+        "sim_paused": _setting(conn, "sim_paused").strip() == "1" and _simconnect_detected(),
         "follow_flight_id": followed_flight_id(conn),
         "flights": flight_snaps,
         "tracker": (

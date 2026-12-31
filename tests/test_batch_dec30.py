@@ -69,10 +69,13 @@ def test_sim_paused_detected_via_simconnect_not_tracker_lost():
     assert "simpause_service.start_background()" in main_py and "simpause_service.stop_background()" in main_py
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     missing = js.split("function liveTrackerMissing()")[1].split("function renderTrackerPill()")[0]
-    assert "if (state.simPaused) return null;" in missing
+    assert "if (state.simPaused && state.simDetected) return null;" in missing
     pill = js.split("function renderTrackerPill() {")[1].split("function syncTrackerAlert()")[0]
-    assert "SIM PAUSED" in pill
-    assert "if (Object.prototype.hasOwnProperty.call(data, 'sim_paused')) state.simPaused = Boolean(data.sim_paused);" in js
+    assert "SIM PAUSED" in pill and "SIM NOT DETECTED" in pill and "undetected" in pill
+    assert "const simDetected = state.simDetected !== false;" in pill
+    assert "if (Object.prototype.hasOwnProperty.call(data, 'sim_detected')) state.simDetected = Boolean(data.sim_detected);" in js
+    assert "if (Object.prototype.hasOwnProperty.call(data, 'sim_paused')) state.simPaused = Boolean(data.sim_paused) && state.simDetected !== false;" in js
+    assert "sim_detected = bool(simpause_service.connected())" in main_py
     # Phone already hides its tracker-lost overlay when sim_paused comes from the snapshot.
     mob = Path("docs/mobile/app.js").read_text(encoding="utf-8")
     assert "if (state.simPaused || (state.snap && state.snap.sim_paused)) return null;" in mob
@@ -81,16 +84,30 @@ def test_sim_paused_detected_via_simconnect_not_tracker_lost():
 def test_sim_paused_setting_exposed_and_written_by_probe():
     with TestClient(app) as client:
         try:
+            # Connected SimConnect + pause event -> real SIM PAUSED.
+            simpause._state["connected"] = True
             simpause._set_paused(True)
-            assert client.get("/api/meta").json()["sim_paused"] is True
-            assert client.get("/api/flights").json()["sim_paused"] is True
+            meta = client.get("/api/meta").json()
+            assert meta["sim_paused"] is True and meta["sim_detected"] is True
+            flights = client.get("/api/flights").json()
+            assert flights["sim_paused"] is True and flights["sim_detected"] is True
             simpause._set_paused(False)
             assert client.get("/api/meta").json()["sim_paused"] is False
             assert client.get("/api/flights").json()["sim_paused"] is False
+            # No SimConnect session: a stale sim_paused=1 setting must never show as paused;
+            # the UI gets SIM NOT DETECTED instead (sim_paused False + sim_detected False).
+            simpause._state["connected"] = False
+            simpause._set_paused(True)
+            meta = client.get("/api/meta").json()
+            assert meta["sim_detected"] is False and meta["sim_paused"] is False
+            flights = client.get("/api/flights").json()
+            assert flights["sim_detected"] is False and flights["sim_paused"] is False
         finally:
             simpause.set_paused_for_tests(False)
+            simpause._state["connected"] = False
             with __import__("app.db", fromlist=["session"]).session() as conn:
                 conn.execute("UPDATE settings SET value = '0' WHERE key = 'sim_paused'")
+                conn.execute("UPDATE settings SET value = '0' WHERE key = 'sim_detected'")
                 conn.commit()
 
 

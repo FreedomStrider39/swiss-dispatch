@@ -8773,18 +8773,18 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 .wallpaper-flights {
   display: flex;
-  align-items: flex-end;
-  min-height: clamp(170px, 15.5vw, 230px);
-  padding: clamp(20px, 2.6vw, 34px) clamp(20px, 3vw, 38px);
+  align-items: center;
+  min-height: clamp(128px, 11.5vw, 170px);
+  padding: clamp(20px, 2.4vw, 30px) clamp(20px, 3vw, 38px);
   background-image: url("/static/header-flights.jpg");
   background-position: center 54%;
 }
 .wallpaper-flights h1 {
-  margin: 0;
-  font-size: clamp(32px, 4vw, 46px);
+  margin: 2px 0 0;
+  font-size: clamp(44px, 5.6vw, 68px);
   font-weight: 700;
-  letter-spacing: -.03em;
-  line-height: 1;
+  letter-spacing: -.035em;
+  line-height: .95;
 }
 
 .wallpaper-zrh {
@@ -8845,4 +8845,98 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
   .wallpaper-zrh { align-items: flex-start; gap: 12px; }
   .wallpaper-zrh .zrh-board-tools { justify-content: flex-start; }
   .wallpaper-fleet { flex-direction: column; align-items: flex-start; }
+}
+
+.tracker-pill.undetected { color: var(--ink-2); }
+.tracker-pill.undetected .tracker-pill-dot { background: #8b929c; box-shadow: 0 0 0 3px rgba(139, 146, 156, .16); }
+.tracker-pill.undetected .tracker-pill-state { color: var(--muted); }
+
+
+/* ---------- My flight: clean OFP briefing + separate departure/arrival weather boxes ---------- */
+.mf-airport-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.mf-ap-card { display: flex; flex-direction: column; min-width: 0; }
+.mf-ap-weather { margin-top: 2px; }
+.mf-ap-weather .wx-board { padding: 6px 0 10px; margin: 0; border: 0; background: transparent; }
+.mf-ap-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+  margin: 8px 0 4px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--line);
+}
+.mf-ap-facts > div { min-width: 0; }
+.mf-ap-facts dt {
+  margin: 0 0 2px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mf-ap-facts dd { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.mf-ap-note { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+
+.mf-ofp-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
+  margin-top: 6px;
+}
+.mf-ofp-group {
+  min-width: 0;
+  padding: 11px 0 9px;
+  border-top: 1px solid var(--line);
+}
+.mf-ofp-group h5 {
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mf-ofp-group dl { margin: 0; display: flex; flex-direction: column; gap: 5px; }
+.mf-ofp-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.mf-ofp-row dt { flex: 0 0 auto; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.mf-ofp-row dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  text-align: right;
+}
+.mf-ofp-row dd b { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.mf-ofp-row dd small { font-size: 10.5px; color: var(--muted); }
+.mf-ofp-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.mf-ofp-empty { margin: 8px 0 0; }
+@media (max-width: 1000px) {
+  .mf-airport-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .mf-ofp-groups { grid-template-columns: 1fr; gap: 0; }
+  .mf-ap-facts { grid-template-columns: 1fr; gap: 7px; }
+  .mf-airport-grid { gap: 12px; }
 }

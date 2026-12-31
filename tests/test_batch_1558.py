@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1693" in html
+    assert "/static/style.css?v=1694" in html
     assert "var(--red)" not in seg
 
 
@@ -1916,7 +1916,7 @@ def test_mobile_pause_profile_and_time_strike_fixes():
     assert "b${depSchedOld ? ' class=\"old-time\"' : ''}" in mob_js
     assert ".fr-times b.old-time { text-decoration: line-through;" in mob_css
     # Sim paused: phone alert suppressed and pause flag relayed in the snapshot.
-    assert '"sim_paused": _setting(conn, "sim_paused").strip() == "1"' in mob_py
+    assert '"sim_paused": _setting(conn, "sim_paused").strip() == "1" and _simconnect_detected(),' in mob_py
     assert 'set_setting(pause_conn, "sim_paused", "1" if action == "pause" else "0")' in mob_py
     assert "if (state.simPaused || (state.snap && state.snap.sim_paused)) return null;" in mob_js
     assert "if (typeof snap.sim_paused === 'boolean') {" in mob_js

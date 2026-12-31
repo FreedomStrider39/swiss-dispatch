@@ -338,6 +338,7 @@ const state = {
   lastTrackerError: null,
   trackerAlertDismissedKey: null,
   simPaused: false,
+  simDetected: true,
   autofillImportedFlight: '',
   aircraftPickerOpen: false,
   aircraftPickerAirline: 'all',
@@ -2888,8 +2889,6 @@ async function submitFlight(ev) {
     const flight = res.flight;
     const shifts = res.shifts || [];
     if (res.cloud_error) toast(`Cloud sync: ${res.cloud_error}`);
-    // After a manual filing/amendment, open SimBrief prefilled; the OFP will be imported automatically.
-    sendFlightPlanToSimbrief(flight);
 
     const coord = flight.coordinated
       ? ` (coordinated from filed ${fmtZulu(flight.filed_etd_utc)})`
@@ -2929,7 +2928,22 @@ async function submitFlight(ev) {
     if (host) host.dataset.rendered = '0';
     setTab('myflight');
     renderMyFlightPage();
-    startSimbriefAutoImport(flight.id);
+    const prevOpenLeg = !editingId ? previousOpenLegFor(flight) : null;
+    if (prevOpenLeg) {
+      // Turnaround / return leg: keep it on the schedule, but do NOT open SimBrief or
+      // auto-import an OFP now. The active leg's SimBrief OFP must stay untouched.
+      state.ofpImportNotice = {
+        fid: flight.id, ok: true,
+        text: 'Return/next leg filed. Generate its SimBrief OFP from My flight when you switch to this leg - the active OFP is not replaced.',
+      };
+      const mfHost = $('#myflight-page');
+      if (mfHost) mfHost.dataset.rendered = '0';
+      renderMyFlightPage();
+      toast(`${flight.flight_number} filed as return/next leg - SimBrief OFP not replaced`, 'ok');
+    } else {
+      sendFlightPlanToSimbrief(flight);
+      startSimbriefAutoImport(flight.id);
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (e) {
     showFilingError(e.message);
@@ -4682,7 +4696,7 @@ function trackerDisplayName() {
 function liveTrackerMissing() {
   // MSFS paused (read through SimConnect): ElevateX/Volanta stop publishing while paused;
   // that is expected, so never complain about a lost tracker - show SIM PAUSED instead.
-  if (state.simPaused) return null;
+  if (state.simPaused && state.simDetected) return null;
   const tr = state.tracker || {};
   if (tr.detected !== false) return null;
   const live = (state.flights || []).filter((f) => {
@@ -4705,18 +4719,23 @@ function renderTrackerPill() {
     return;
   }
   const name = trackerDisplayName();
-  const paused = Boolean(state.simPaused);
+  const simDetected = state.simDetected !== false;
+  const paused = Boolean(state.simPaused) && simDetected;
+  const undetected = !simDetected;
   const online = !paused && tr.detected !== false && !tr.error;
-  pill.classList.remove('hidden', 'online', 'offline', 'paused');
-  pill.classList.add(paused ? 'paused' : (online ? 'online' : 'offline'));
+  pill.classList.remove('hidden', 'online', 'offline', 'paused', 'undetected');
+  pill.classList.add(paused ? 'paused' : (undetected ? 'undetected' : (online ? 'online' : 'offline')));
   const logo = name === 'volanta' ? '/static/tracker-volanta.png' : '/static/tracker-elevatex.png';
+  const simLabel = paused ? 'SIM PAUSED' : (undetected ? 'SIM NOT DETECTED' : '');
   pill.innerHTML = `<img class="tracker-pill-logo" src="${logo}" alt="${esc(name)}" /><span class="tracker-pill-dot" aria-hidden="true"></span>`
-    + (paused ? '<span class="tracker-pill-state">SIM PAUSED</span>' : '');
+    + (simLabel ? `<span class="tracker-pill-state">${simLabel}</span>` : '');
   pill.title = paused
     ? 'MSFS paused - tracking resumes automatically when you unpause the simulator.'
-    : (online
-      ? `${name} tracking is online`
-      : (tr.error || `${name} is offline - start ${name} and make sure the flight is active.`));
+    : (undetected
+      ? 'MSFS / SimConnect is not detected - start MSFS with SimConnect available to detect pause and resume.'
+      : (online
+        ? `${name} tracking is online`
+        : (tr.error || `${name} is offline - start ${name} and make sure the flight is active.`)));
 }
 
 function syncTrackerAlert() {
@@ -4745,8 +4764,12 @@ async function loadFlights({ force = false } = {}) {
     }
     state.flights = incomingFlights;
     state.flightsInitialized = true;
+    if (data.fleet_changed) {
+      try { await refreshMeta(); refreshFleetSelects(); } catch { /* keep current fleet */ }
+    }
     state.tracker = data.tracker || {};
-    if (Object.prototype.hasOwnProperty.call(data, 'sim_paused')) state.simPaused = Boolean(data.sim_paused);
+    if (Object.prototype.hasOwnProperty.call(data, 'sim_detected')) state.simDetected = Boolean(data.sim_detected);
+    if (Object.prototype.hasOwnProperty.call(data, 'sim_paused')) state.simPaused = Boolean(data.sim_paused) && state.simDetected !== false;
     if (Object.prototype.hasOwnProperty.call(data, 'follow_flight_id')) {
       const fid = data.follow_flight_id;
       state.followFlightId = fid != null && fid !== '' ? String(fid) : null;
@@ -9643,6 +9666,20 @@ function nextAircraftLeg(f) {
     && Date.parse(x.filed_etd_utc || x.etd_utc || '') > filed) || null;
 }
 
+function previousOpenLegFor(f) {
+  if (!f) return null;
+  const reg = String(f.aircraft?.reg || '').toUpperCase();
+  const filed = Date.parse(f.filed_etd_utc || f.etd_utc || '');
+  if (!reg || !Number.isFinite(filed)) return null;
+  return (state.flights || [])
+    .map(withEffectiveStatus)
+    .filter((x) => x.id !== f.id
+      && ['live', 'upcoming'].includes(x.status)
+      && String(x.aircraft?.reg || '').toUpperCase() === reg
+      && Date.parse(x.filed_etd_utc || x.etd_utc || '') < filed)
+    .sort((a, b) => Date.parse(b.filed_etd_utc || b.etd_utc || '') - Date.parse(a.filed_etd_utc || a.etd_utc || ''))[0] || null;
+}
+
 function closeTurnChoice() {
   $('#turn-choice-modal')?.classList.add('hidden');
 }
@@ -10040,48 +10077,162 @@ async function refreshOfpPerf(fid) {
   }
 }
 
-// Compact SimBrief operational summary for My flight: CI, cruise altitude, fuel,
-// payload, passengers onboard, weights and cargo.
+// ---------- My flight: clean SimBrief OFP briefing + departure/arrival weather boxes ----------
+
+function mfBriefVal(value, unit = '') {
+  const text = mfBriefNum(value, unit);
+  return text === 'N/A' ? '' : text;
+}
+
+function mfDurSec(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  return mfHms(s).replace(/ 00s$/, '');
+}
+
+function mfOfpRow(label, value, sub = '') {
+  const text = value === null || value === undefined ? '' : String(value).trim();
+  if (!text || text === 'N/A') return '';
+  return `<div class="mf-ofp-row"><dt>${esc(label)}</dt><dd><b>${esc(text)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</dd></div>`;
+}
+
+function mfOfpGroup(title, rows) {
+  const html = rows.filter(Boolean).join('');
+  if (!html) return '';
+  return `<section class="mf-ofp-group"><h5>${esc(title)}</h5><dl>${html}</dl></section>`;
+}
+
+// SimBrief OFP briefing in four clean categories (Flight, Fuel, Weights, Route & times).
+// Only values that actually exist in the imported OFP are shown; filed values are used
+// as a fallback for the basic flight fields when no OFP briefing is available yet.
 function renderOfpBriefingCard(f) {
-  const b = f?.ofp_plan?.briefing || null;
+  const plan = f?.ofp_plan && typeof f.ofp_plan === 'object' ? f.ofp_plan : {};
+  const b = plan.briefing && typeof plan.briefing === 'object' ? plan.briefing : null;
+  const hasAny = Boolean(b || f?.cost_index || f?.pax != null || f?.flight_level || f?.block_min);
+  if (!hasAny) return '';
   const fuel = b?.fuel || {};
   const w = b?.weights || {};
-  const hasAny = Boolean(b || f?.cost_index || f?.pax != null);
-  if (!hasAny) return '';
+  const tm = b?.times || {};
   const unit = b?.units === 'lbs' ? 'lbs' : 'kg';
   const cruiseFt = Number(b?.cruise_alt_ft);
   const cruiseTxt = Number.isFinite(cruiseFt) && cruiseFt > 0
     ? `FL${Math.round(cruiseFt / 100)} · ${Math.round(cruiseFt).toLocaleString('en-US')} ft`
-    : (f?.flight_level || 'N/A');
+    : (f?.flight_level || '');
+  const speedTxt = [
+    b?.cruise_mach ? `Mach ${String(b.cruise_mach).replace(/^\./, '0.')}` : '',
+    b?.cruise_tas_kt ? `${Math.round(Number(b.cruise_tas_kt))} kt TAS` : '',
+  ].filter(Boolean).join(' · ');
+  const rulesTxt = [b?.flight_rules, b?.flight_type].filter(Boolean).join(' · ');
+  const sidStarTxt = [b?.sid, b?.star].filter(Boolean).join(' · ');
+  const altn = b?.alternate && typeof b.alternate === 'object'
+    ? (b.alternate.icao || b.alternate.iata || '')
+    : String(b?.alternate || f?.alternate || '');
+  const stepTxt = Array.isArray(b?.stepclimb) && b.stepclimb.length
+    ? b.stepclimb.map((s) => (typeof s === 'object' ? (s.text || s.altitude || s.to || '') : String(s))).filter(Boolean).join(' · ')
+    : '';
+  const windDir = Number(b?.avg_wind_dir), windKt = Number(b?.avg_wind_kt), windComp = Number(b?.avg_wind_comp_kt);
+  const windTxt = [
+    Number.isFinite(windDir) && b?.avg_wind_dir != null ? `${String(Math.round(windDir)).padStart(3, '0')}\u00b0` : '',
+    Number.isFinite(windKt) && b?.avg_wind_kt != null ? `${Math.round(windKt)} kt` : '',
+    Number.isFinite(windComp) && b?.avg_wind_comp_kt != null ? `component ${windComp > 0 ? '+' : ''}${Math.round(windComp)} kt` : '',
+  ].filter(Boolean).join(' / ');
   const paxRaw = b?.passengers ?? b?.pax_actual ?? w.pax_count ?? f?.pax;
-  const ci = b?.cost_index ?? f?.cost_index ?? 'N/A';
-  const cells = [
-    ['Cruise altitude', cruiseTxt, ''],
-    ['Cost index', ci !== '' ? String(ci) : 'N/A', b?.cruise_mach ? `Mach ${b.cruise_mach}` : ''],
-    ['Passengers onboard', mfBriefNum(paxRaw), ''],
-    ['Payload', mfBriefNum(w.payload, unit), w.pax_weight != null ? `Pax weight ${mfBriefNum(w.pax_weight, unit)}` : ''],
-    ['Cargo', mfBriefNum(w.cargo, unit), w.bag_count != null ? `${mfBriefNum(w.bag_count)} bags` : ''],
-    ['Fuel takeoff', mfBriefNum(fuel.takeoff, unit), fuel.ramp != null ? `Ramp ${mfBriefNum(fuel.ramp, unit)}` : ''],
-    ['Trip fuel', mfBriefNum(fuel.trip ?? b?.total_burn, unit), fuel.avg_flow != null ? `Avg flow ${mfBriefNum(fuel.avg_flow, `${unit}/h`)}` : ''],
-    ['Reserve fuel', mfBriefNum(fuel.reserve, unit), fuel.alternate != null ? `Alternate ${mfBriefNum(fuel.alternate, unit)}` : ''],
-    ['Landing fuel', mfBriefNum(fuel.landing, unit), fuel.contingency != null ? `Contingency ${mfBriefNum(fuel.contingency, unit)}` : ''],
-    ['ZFW', mfBriefNum(w.est_zfw, unit), w.max_zfw != null ? `Max ${mfBriefNum(w.max_zfw, unit)}` : ''],
-    ['TOW', mfBriefNum(w.est_tow, unit), w.max_tow != null ? `Max ${mfBriefNum(w.max_tow, unit)}` : ''],
-    ['LDW', mfBriefNum(w.est_ldw, unit), w.max_ldw != null ? `Max ${mfBriefNum(w.max_ldw, unit)}` : ''],
+  const bagsTxt = w.bag_count != null ? `${mfBriefNum(w.bag_count)} bags` : '';
+  const cargoTxt = w.cargo != null ? `Cargo ${mfBriefVal(w.cargo, unit)}` : '';
+  const maxTxt = (v) => (v != null ? `Max ${mfBriefVal(v, unit)}` : '');
+  const reserveTxt = mfDurSec(tm.reserve_s);
+  const schedEnr = mfDurSec(tm.sched_enroute_s);
+  const blockTxt = b ? mfDurSec(tm.block_s) : (f?.block_min ? fmtFlightMinutes(f.block_min) : '');
+
+  const flightRows = [
+    mfOfpRow('Rules / type', rulesTxt),
+    mfOfpRow('Cruise', cruiseTxt),
+    mfOfpRow('Speed', speedTxt),
+    mfOfpRow('Cost index', (b?.cost_index ?? f?.cost_index) !== '' ? String(b?.cost_index ?? f?.cost_index ?? '') : ''),
+    mfOfpRow('SID / STAR', sidStarTxt),
+    mfOfpRow('Alternate', altn),
+    mfOfpRow('Endurance', mfDurSec(tm.endurance_s), reserveTxt ? `Reserve ${reserveTxt}` : ''),
+    mfOfpRow('Step climb', stepTxt),
   ];
+  const fuelRows = [
+    mfOfpRow('Ramp', mfBriefVal(fuel.ramp, unit)),
+    mfOfpRow('Taxi', mfBriefVal(fuel.taxi, unit)),
+    mfOfpRow('Takeoff', mfBriefVal(fuel.takeoff, unit), fuel.min_takeoff != null ? `Min ${mfBriefVal(fuel.min_takeoff, unit)}` : ''),
+    mfOfpRow('Trip', mfBriefVal(fuel.trip ?? b?.total_burn, unit), fuel.avg_flow != null ? `Avg ${mfBriefVal(fuel.avg_flow, `${unit}/h`)}` : ''),
+    mfOfpRow('Contingency', mfBriefVal(fuel.contingency, unit)),
+    mfOfpRow('Alternate fuel', mfBriefVal(fuel.alternate, unit)),
+    mfOfpRow('Reserve', mfBriefVal(fuel.reserve, unit), reserveTxt ? `${reserveTxt} at avg flow` : ''),
+    mfOfpRow('Landing', mfBriefVal(fuel.landing, unit)),
+  ];
+  const weightRows = [
+    mfOfpRow('Passengers', mfBriefVal(paxRaw), bagsTxt),
+    mfOfpRow('Payload', mfBriefVal(w.payload, unit), cargoTxt),
+    mfOfpRow('OEW', mfBriefVal(w.oew, unit)),
+    mfOfpRow('ZFW', mfBriefVal(w.est_zfw, unit), maxTxt(w.max_zfw)),
+    mfOfpRow('TOW', mfBriefVal(w.est_tow, unit), maxTxt(w.max_tow)),
+    mfOfpRow('LDW', mfBriefVal(w.est_ldw, unit), maxTxt(w.max_ldw)),
+  ];
+  const routeRows = [
+    mfOfpRow('Route distance', mfBriefVal(b?.route_distance_nm, 'nm')),
+    mfOfpRow('Air distance', mfBriefVal(b?.air_distance_nm, 'nm')),
+    mfOfpRow('Great circle', mfBriefVal(b?.gc_distance_nm, 'nm')),
+    mfOfpRow('Avg wind', windTxt),
+    mfOfpRow('Taxi out', mfDurSec(tm.taxi_out_s ?? plan.taxi_out_s)),
+    mfOfpRow('Enroute', mfDurSec(tm.enroute_s), schedEnr ? `Sched ${schedEnr}` : ''),
+    mfOfpRow('Taxi in', mfDurSec(tm.taxi_in_s ?? plan.taxi_in_s)),
+    mfOfpRow('Block time', blockTxt),
+  ];
+  const groups = [
+    mfOfpGroup('Flight', flightRows),
+    mfOfpGroup('Fuel', fuelRows),
+    mfOfpGroup('Weights', weightRows),
+    mfOfpGroup('Route & times', routeRows),
+  ].filter(Boolean).join('');
+  const meta = `${b?.airline || f.airline?.name || 'Flight plan'}${b ? ` · weights in ${unit}` : ' · filed values'}`;
   return `
     <section class="fcard ops-box mf-ofp-card" data-card="ofp-briefing">
       <header class="fcard-head">
-        <h4>Flight briefing</h4>
-        <span class="fcard-meta">${esc(b?.airline || 'SimBrief')} · weights in ${esc(unit)}</span>
+        <h4>SimBrief OFP</h4>
+        <span class="fcard-meta">${esc(meta)}</span>
       </header>
-      <div class="mf-brief-grid">
-        ${cells.map(([label, value, sub]) => `<div class="mf-brief-cell">
-          <span>${esc(label)}</span>
-          <b title="${esc(value)}">${esc(value)}</b>
-          ${sub ? `<small title="${esc(sub)}">${esc(sub)}</small>` : ''}
-        </div>`).join('')}
-      </div>
+      ${groups ? `<div class="mf-ofp-groups">${groups}</div>` : '<p class="muted small mf-ofp-empty">No SimBrief OFP briefing imported yet. Import or generate the OFP to fill fuel, weights, winds and detailed planning data.</p>'}
+      ${!b && groups ? '<p class="muted small mf-ofp-empty">Basic filed values shown. Import the SimBrief OFP for fuel, weights, winds and detailed planning data.</p>' : ''}
+      <footer class="mf-ofp-links">${renderOfpLinks(f)}</footer>
+    </section>`;
+}
+
+// One box per airport side: weather + airport facts + runways/ILS/NOTAMs. Replaces the
+// old single weather card that swapped between departure and arrival.
+function renderAirportWeatherBox(f, side) {
+  const isArr = side === 'arrival';
+  const ap = isArr ? (f.dest || {}) : (f.origin || {});
+  const icao = String(ap.icao || '').trim().toUpperCase();
+  if (!icao) return '';
+  const iata = ap.iata || icao;
+  const briefing = isArr ? f.arrival_briefing : f.departure_briefing;
+  const hasBrief = Boolean(briefing && briefing.airport);
+  const ba = hasBrief ? briefing.airport : {};
+  const tz = ba.tz || ap.tz || 'UTC';
+  const gate = isArr ? f.gates?.arrival : f.gates?.departure;
+  const elev = ba.elevation_ft ?? ap.elevation_ft;
+  const isHome = hasBrief ? Boolean(ba.is_home_base ?? briefing.turnaround?.is_home_base) : ['LSZH', 'LSGG'].includes(icao);
+  const facts = [
+    ['Airport', `${icao}${ap.iata ? ` / ${ap.iata}` : ''}${ba.name || ap.name ? ` \u00b7 ${ba.name || ap.name}` : ''}`],
+    ['Local time', `${fmtTime(new Date().toISOString(), tz)} \u00b7 ${tz}`],
+    elev != null && Number.isFinite(Number(elev)) ? ['Elevation', `${Number(elev).toLocaleString('en-US')} ft`] : null,
+    ['Gate / stand', gate || 'Not set'],
+  ].filter(Boolean);
+  return `
+    <section class="fcard mf-ap-card" data-card="${side}-airport">
+      <header class="fcard-head">
+        <h4>${isArr ? 'Arrival' : 'Departure'} \u00b7 ${esc(iata)}</h4>
+        <span class="fcard-meta">${isHome ? 'Home base' : 'Outstation'} \u00b7 ${esc(icao)}</span>
+      </header>
+      <div class="mf-ap-weather">${weatherSlotHtml(icao, ap.city || ap.name || '')}</div>
+      <dl class="mf-ap-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      ${hasBrief
+        ? briefingDropdownsHtml(f, briefing, side)
+        : '<p class="muted small mf-ap-note">Runways, frequencies and NOTAMs appear after the SimBrief OFP is imported.</p>'}
     </section>`;
 }
 
@@ -10100,9 +10251,9 @@ function renderMyFlightPage() {
   const head = `
     <header class="page-head mf-head">
       <div>
-        <span class="page-eyebrow">SWISS · Crew operations</span>
-        <h1>My flight</h1>
-        <p class="page-sub">${signedIn ? 'Your own flights only — full briefings, weather, release, gates, turnaround and ground time. Other pilots never see this page.' : 'Local single-pilot mode — every flight is yours.'}</p>
+        <span class="page-eyebrow">SWISS &middot; Crew operations</span>
+          <h1>My flight</h1>
+          <p class="page-sub">${signedIn ? 'Your active flight &mdash; departure and arrival weather, SimBrief OFP, release and turnaround.' : 'Local single-pilot mode &mdash; every flight is yours.'}</p>
       </div>
       <div class="mf-head-actions">
         ${f && f.status === 'live' && !f.released && isMyFlight(f) ? `<button type="button" class="btn small primary release-pill" data-release-open="${f.id}" title="Review the OFP and sign the flight release">Sign &amp; Release</button>` : ''}
@@ -10128,27 +10279,29 @@ function renderMyFlightPage() {
   const opsCol = `
       ${renderOfpBriefingCard(f)}
       ${renderTimelineCard(f, forecast)}
-      ${renderGatesSection(f, true)}
       ${renderDelayReasonCard(f)}
-      ${renderReleaseCard(f)}
-      <div class="watch-links">${renderOfpLinks(f)}</div>
       ${renderEvents(f)}`;
   const sideCol = `
+      ${renderReleaseCard(f)}
+      ${renderGatesSection(f, true)}
       ${renderForecastCard(f)}
       ${renderTracker(f)}
-      ${myFlightWeatherCard(f, orig, destIata)}
-      ${renderArrivalBriefing(f)}
-      ${renderDepartureBriefing(f)}
       ${renderTurnaroundDropdown(f)}`;
+  const airportRow = `
+      <div class="mf-airport-grid">
+        ${renderAirportWeatherBox(f, 'departure')}
+        ${renderAirportWeatherBox(f, 'arrival')}
+      </div>`;
   const overviewView = `
       ${renderCountdownCard(f, { wide: true })}
+      ${airportRow}
       <div class="mf-grid">
         <div class="mf-col mf-col-main">
-          <h2 class="mf-col-title"><span>Operations</span><small>Briefing, release, gates, timeline</small></h2>
+          <h2 class="mf-col-title"><span>Flight plan &amp; operations</span><small>SimBrief OFP, timeline, delay and events</small></h2>
           ${opsCol}
         </div>
         <aside class="mf-col mf-col-side">
-          <h2 class="mf-col-title"><span>Live &amp; weather</span><small>Forecast, weather, airports, turnaround</small></h2>
+          <h2 class="mf-col-title"><span>Release, live &amp; turnaround</span><small>Sign-off, gates, tracking and ground plan</small></h2>
           ${sideCol}
         </aside>
       </div>`;
@@ -12958,10 +13111,11 @@ async function saveAirframePhotoCrop() {
   PHOTO_CROP.busy = true;
   if (els.save) { els.save.disabled = true; els.save.textContent = 'Saving…'; }
   try {
-    await api(`/api/aircraft/${encodeURIComponent(reg)}/photo`, {
+    const saved = await api(`/api/aircraft/${encodeURIComponent(reg)}/photo`, {
       method: 'PUT',
       body: JSON.stringify({ data }),
     });
+    PHOTO_CROP.busy = false;
     closeAirframePhotoModal();
     await refreshMeta();
     refreshFleetSelects();
@@ -12970,7 +13124,9 @@ async function saveAirframePhotoCrop() {
       const updated = findFleetAircraft(reg);
       if (updated) renderAirframeProfile(updated);
     }
-    toast(`Photo saved for ${reg}`, 'ok');
+    toast(saved?.cloud_error
+      ? `Photo saved locally for ${reg} - shared fleet sync failed: ${saved.cloud_error}`
+      : `Photo saved for ${reg} - shared with the fleet, pilots and phone`, saved?.cloud_error ? '' : 'ok');
   } catch (e) {
     toast(e.message || 'Photo could not be saved');
     PHOTO_CROP.busy = false;
@@ -12983,7 +13139,7 @@ async function clearAirframePhoto(reg) {
   const target = String(reg || '').toUpperCase();
   if (!target) return;
   try {
-    await api(`/api/aircraft/${encodeURIComponent(target)}/photo`, {
+    const cleared = await api(`/api/aircraft/${encodeURIComponent(target)}/photo`, {
       method: 'PUT',
       body: JSON.stringify({ data: '' }),
     });
@@ -12994,7 +13150,9 @@ async function clearAirframePhoto(reg) {
       const updated = findFleetAircraft(target);
       if (updated) renderAirframeProfile(updated);
     }
-    toast(`Custom photo removed from ${target} — database photo restored`, 'ok');
+    toast(cleared?.cloud_error
+      ? `Custom photo removed locally - shared fleet sync failed: ${cleared.cloud_error}`
+      : `Custom photo removed from ${target} - default photo restored for everyone`, cleared?.cloud_error ? '' : 'ok');
   } catch (e) {
     toast(e.message || 'Photo could not be removed');
   }
@@ -13945,6 +14103,9 @@ async function saveSettings(ev) {
   if (homeBgDraft !== null) payload.welcome_bg = homeBgDraft;
   status.textContent = 'Saving...';
   status.classList.remove('error');
+  // Selecting Photo / Custom closes the video right away - never keep it running while
+  // the new background is being saved and the page reloads.
+  if (welcomeMode !== 'video') closeHeroVideo({ remove: true });
   try {
     await api('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) });
   } catch (e) {
@@ -17773,6 +17934,21 @@ function liveMapPick(id, { center = false } = {}) {
   }
 }
 
+// Immediately stop and tear down the hero video + canvas. Used when an image/custom
+// background is selected (and before saving settings) so the video never plays or stays
+// loaded in the background while it is not the selected background.
+function closeHeroVideo({ remove = false } = {}) {
+  const video = document.getElementById('hero-video');
+  if (video) {
+    try { video.pause(); } catch { /* ignore */ }
+    try { video.removeAttribute('src'); video.srcObject = null; video.load(); } catch { /* ignore */ }
+  }
+  document.getElementById('hero-video-canvas')?.remove();
+  const heroEl = document.querySelector('.hero');
+  if (heroEl) heroEl.classList.remove('hero-video-active');
+  if (remove && video) video.remove();
+}
+
 function initWelcomeVideo() {
   const video = document.getElementById('hero-video');
   if (!video) return;
@@ -17794,11 +17970,12 @@ function initWelcomeVideo() {
     else heroEl.style.removeProperty('--welcome-bg');
   }
   if (appliedMode !== 'video') {
-    // Photo / custom: never load the video (or its canvas) at all.
-    try { video.pause(); } catch { /* ignore */ }
-    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    // Photo / custom: never load the video (or its canvas) at all - remove the video
+    // element from the DOM so it cannot play or buffer in the background.
+    closeHeroVideo({ remove: true });
     return;
   }
+  video.preload = 'auto';
   let started = false;
   let loaded = false;
   let videoUrl = '';

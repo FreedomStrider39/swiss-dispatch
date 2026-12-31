@@ -1306,6 +1306,183 @@ def _apply_remote_flights(
         conn.execute("DELETE FROM flight")
 
 
+SHARED_PHOTO_KIND_PREFIX = "aircraft_photo_"
+SHARED_PHOTO_SEEN_KEY = "aircraft_shared_photo_seen"
+SHARED_PHOTO_ROW_KEY_PREFIX = "aircraft_shared_photo_row_"
+
+
+def _shared_photo_headers() -> dict:
+    service = bool(config.SUPABASE_SERVICE_ROLE_KEY)
+    return {**_anon_headers(service=service), "Prefer": "return=representation"}
+
+
+def _shared_photo_seen(conn: sqlite3.Connection) -> dict[str, str]:
+    try:
+        raw = _get(conn, SHARED_PHOTO_SEEN_KEY)
+        data = json.loads(raw) if raw else {}
+        return {str(k).upper(): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_shared_photo_seen(conn: sqlite3.Connection, seen: dict[str, str]) -> None:
+    set_setting(conn, SHARED_PHOTO_SEEN_KEY, json.dumps(seen, sort_keys=True))
+
+
+def push_shared_aircraft_photo(conn: sqlite3.Connection, reg: str, photo: str) -> bool:
+    """Publish (or clear) the shared fleet photo for an airframe in the Worker relay store.
+
+    Stored as a flight_events row kind ``aircraft_photo_<REG>`` so every pilot and the
+    phone relay can use the same photo without a Supabase schema migration. Best effort:
+    returns False when no Worker relay is configured / not signed in.
+    """
+    base = _edge_base()
+    if not base or not configured() or not authenticated(conn):
+        return False
+    code = str(reg or "").strip().upper()
+    if not code:
+        return False
+    kind = f"{SHARED_PHOTO_KIND_PREFIX}{code}"
+    row_key = f"{SHARED_PHOTO_ROW_KEY_PREFIX}{code}"
+    url = f"{base}/rest/v1/flight_events"
+    headers = _shared_photo_headers()
+    seen = _shared_photo_seen(conn)
+    if not photo:
+        # Clearing the custom photo removes the shared override for everyone; they fall
+        # back to the normal airframe-database photo.
+        res = _request("DELETE", f"{url}?kind=eq.{kind}", headers=_anon_headers(service=bool(config.SUPABASE_SERVICE_ROLE_KEY)))
+        if res.status_code >= 400:
+            raise CloudError(f"Aircraft photo sync failed: {_error_detail(res)}", 502)
+        conn.execute("DELETE FROM settings WHERE key = ?", (row_key,))
+        seen.pop(code, None)
+        _save_shared_photo_seen(conn, seen)
+        return True
+    now_iso = iso(now_utc())
+    user = current_user(conn) or {}
+    detail = json.dumps({
+        "reg": code,
+        "photo": photo,
+        "updated_at": now_iso,
+        "updated_by": user.get("id"),
+        "updated_by_name": user.get("display_name"),
+    }, separators=(",", ":"), ensure_ascii=False)
+    body = {"kind": kind, "detail": detail, "at_utc": now_iso}
+    row_id = _get(conn, row_key).strip()
+    done = False
+    if row_id.isdigit():
+        res = _request("PATCH", f"{url}?id=eq.{row_id}", headers=headers, json={"detail": detail, "at_utc": now_iso})
+        if res.status_code >= 400:
+            raise CloudError(f"Aircraft photo sync failed: {_error_detail(res)}", 502)
+        try:
+            done = bool(res.json())
+        except ValueError:
+            done = False
+    if not done:
+        res = _request("GET", f"{url}?kind=eq.{kind}&select=id&order=id.desc&limit=1", headers=headers)
+        if res.status_code >= 400:
+            raise CloudError(f"Aircraft photo sync failed: {_error_detail(res)}", 502)
+        found = res.json() if res.status_code < 400 else []
+        if isinstance(found, list) and found and isinstance(found[0], dict) and found[0].get("id") is not None:
+            rid = found[0]["id"]
+            res = _request("PATCH", f"{url}?id=eq.{rid}", headers=headers, json={"detail": detail, "at_utc": now_iso})
+        else:
+            res = _request("POST", url, headers=headers, json=body)
+        if res.status_code >= 400:
+            raise CloudError(f"Aircraft photo sync failed: {_error_detail(res)}", 502)
+        try:
+            created = res.json()
+        except ValueError:
+            created = None
+        rid = None
+        if isinstance(created, list) and created and isinstance(created[0], dict):
+            rid = created[0].get("id")
+        elif isinstance(created, dict):
+            rid = created.get("id")
+        if rid is not None:
+            set_setting(conn, row_key, str(rid))
+    seen[code] = now_iso
+    _save_shared_photo_seen(conn, seen)
+    return True
+
+
+def _pull_shared_aircraft_photos(conn: sqlite3.Connection) -> list[str]:
+    """Pull custom fleet photos from the Worker relay store; returns changed regs.
+
+    One Worker request per cloud pull. A photo published by any pilot becomes the shared
+    override for every pilot and reaches the phone snapshot; clearing it restores the
+    database photo for everyone.
+    """
+    base = _edge_base()
+    if not base or not configured() or not authenticated(conn):
+        return []
+    url = f"{base}/rest/v1/flight_events?kind=like.{SHARED_PHOTO_KIND_PREFIX}*&select=id,kind,detail,at_utc&limit=1000"
+    res = _request("GET", url, headers=_anon_headers(service=bool(config.SUPABASE_SERVICE_ROLE_KEY)))
+    if res.status_code >= 400:
+        raise CloudError(f"Aircraft photo pull failed: {_error_detail(res)}", 502)
+    try:
+        items = res.json()
+    except ValueError:
+        items = []
+    if not isinstance(items, list):
+        items = []
+    seen = _shared_photo_seen(conn)
+    remote_regs: set[str] = set()
+    changed: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        if not kind.startswith(SHARED_PHOTO_KIND_PREFIX):
+            continue
+        reg = kind[len(SHARED_PHOTO_KIND_PREFIX):].strip().upper()
+        if not reg:
+            continue
+        detail = item.get("detail")
+        try:
+            detail = json.loads(detail) if isinstance(detail, str) else detail
+        except ValueError:
+            detail = None
+        if not isinstance(detail, dict):
+            continue
+        photo = str(detail.get("photo") or "")
+        if not photo.startswith("data:image/") or "," not in photo:
+            continue
+        remote_regs.add(reg)
+        remote_updated = str(detail.get("updated_at") or item.get("at_utc") or iso(now_utc()))
+        seen[reg] = remote_updated
+        current = row(conn, "SELECT photo, updated_at FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))
+        if current and str(current.get("photo") or "") == photo:
+            continue
+        # Keep a newer local upload that has not been pushed yet; otherwise remote wins.
+        if current and current.get("updated_at") and str(current["updated_at"]) > remote_updated:
+            continue
+        conn.execute(
+            """INSERT INTO aircraft_photo (reg, photo, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(reg) DO UPDATE SET photo = excluded.photo, updated_at = excluded.updated_at""",
+            (reg, photo, remote_updated),
+        )
+        changed.append(reg)
+    # A previously shared photo that is no longer on the relay was cleared by a pilot:
+    # remove it only if the local copy is still that shared version.
+    for reg, remote_updated in list(seen.items()):
+        if reg in remote_regs:
+            continue
+        current = row(conn, "SELECT photo, updated_at FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))
+        if current and str(current.get("updated_at") or "") == str(remote_updated):
+            conn.execute("DELETE FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))
+            changed.append(reg)
+        seen.pop(reg, None)
+    _save_shared_photo_seen(conn, seen)
+    if changed:
+        try:
+            from . import mobile as mobile_service
+            for reg in changed:
+                mobile_service.clear_airframe_media_cache(reg)
+        except Exception:  # noqa: BLE001 - cache clear is best effort
+            pass
+    return changed
+
+
 def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
     """Pull shared fleet/flights from Supabase incrementally into local SQLite."""
     if not authenticated(conn):
@@ -1327,6 +1504,14 @@ def pull(conn: sqlite3.Connection, include_flights: bool = True) -> dict:
     set_setting(conn, "cloud_aircraft_since", pull_started)
     counts: dict[str, Any] = {"aircraft": len(remote_aircraft)}
     if include_flights:
+        try:
+            photo_changed = _pull_shared_aircraft_photos(conn)
+            if photo_changed:
+                counts["aircraft_photos"] = photo_changed
+        except CloudError:
+            # Shared photos are best effort; never fail the whole cloud pull because the
+            # photo relay is temporarily unreachable.
+            pass
         remote_ids = _select_ids(conn, "flights")
         remote_flights = _select_changed(
             conn, "flights", "created_at.asc", _since("cloud_flights_since")
