@@ -1408,15 +1408,16 @@ def push_shared_aircraft_photo(conn: sqlite3.Connection, reg: str, photo: str) -
 def _pull_shared_aircraft_photos(conn: sqlite3.Connection) -> list[str]:
     """Pull custom fleet photos from the Worker relay store; returns changed regs.
 
-    One Worker request per cloud pull. A photo published by any pilot becomes the shared
-    override for every pilot and reaches the phone snapshot; clearing it restores the
-    database photo for everyone.
+    Steady-state pulls fetch only tiny metadata rows (id, kind, at_utc); a photo's
+    detail (base64 image) is downloaded only when that row is new or changed. This
+    keeps the shared photo feature from adding meaningful CPU/egress on idle pulls.
     """
     base = _edge_base()
     if not base or not configured() or not authenticated(conn):
         return []
-    url = f"{base}/rest/v1/flight_events?kind=like.{SHARED_PHOTO_KIND_PREFIX}*&select=id,kind,detail,at_utc&limit=1000"
-    res = _request("GET", url, headers=_anon_headers(service=bool(config.SUPABASE_SERVICE_ROLE_KEY)))
+    headers = _anon_headers(service=bool(config.SUPABASE_SERVICE_ROLE_KEY))
+    url = f"{base}/rest/v1/flight_events?kind=like.{SHARED_PHOTO_KIND_PREFIX}*&select=id,kind,at_utc&limit=1000"
+    res = _request("GET", url, headers=headers)
     if res.status_code >= 400:
         raise CloudError(f"Aircraft photo pull failed: {_error_detail(res)}", 502)
     try:
@@ -1435,9 +1436,27 @@ def _pull_shared_aircraft_photos(conn: sqlite3.Connection) -> list[str]:
         if not kind.startswith(SHARED_PHOTO_KIND_PREFIX):
             continue
         reg = kind[len(SHARED_PHOTO_KIND_PREFIX):].strip().upper()
-        if not reg:
+        rid = item.get("id")
+        at_utc = str(item.get("at_utc") or "")
+        if not reg or rid is None:
             continue
-        detail = item.get("detail")
+        remote_regs.add(reg)
+        stamp = f"{rid}|{at_utc}"
+        prev = seen.get(reg) or ""
+        prev_parts = prev.split("|", 2)
+        prev_stamp = "|".join(prev_parts[:2]) if len(prev_parts) >= 2 else prev
+        if prev_stamp == stamp and len(prev_parts) == 3:
+            continue  # unchanged shared photo: no detail download
+        dres = _request("GET", f"{base}/rest/v1/flight_events?id=eq.{rid}&select=detail", headers=headers)
+        if dres.status_code >= 400:
+            continue
+        try:
+            detail_rows = dres.json()
+        except ValueError:
+            detail_rows = []
+        if not isinstance(detail_rows, list) or not detail_rows or not isinstance(detail_rows[0], dict):
+            continue
+        detail = detail_rows[0].get("detail")
         try:
             detail = json.loads(detail) if isinstance(detail, str) else detail
         except ValueError:
@@ -1447,9 +1466,8 @@ def _pull_shared_aircraft_photos(conn: sqlite3.Connection) -> list[str]:
         photo = str(detail.get("photo") or "")
         if not photo.startswith("data:image/") or "," not in photo:
             continue
-        remote_regs.add(reg)
-        remote_updated = str(detail.get("updated_at") or item.get("at_utc") or iso(now_utc()))
-        seen[reg] = remote_updated
+        remote_updated = str(detail.get("updated_at") or at_utc or iso(now_utc()))
+        seen[reg] = f"{stamp}|{remote_updated}"
         current = row(conn, "SELECT photo, updated_at FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))
         if current and str(current.get("photo") or "") == photo:
             continue
@@ -1464,9 +1482,11 @@ def _pull_shared_aircraft_photos(conn: sqlite3.Connection) -> list[str]:
         changed.append(reg)
     # A previously shared photo that is no longer on the relay was cleared by a pilot:
     # remove it only if the local copy is still that shared version.
-    for reg, remote_updated in list(seen.items()):
+    for reg, value in list(seen.items()):
         if reg in remote_regs:
             continue
+        parts = str(value).split("|", 2)
+        remote_updated = parts[2] if len(parts) == 3 else parts[-1]
         current = row(conn, "SELECT photo, updated_at FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))
         if current and str(current.get("updated_at") or "") == str(remote_updated):
             conn.execute("DELETE FROM aircraft_photo WHERE UPPER(reg) = ?", (reg,))

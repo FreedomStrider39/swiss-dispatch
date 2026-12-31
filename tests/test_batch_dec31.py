@@ -38,6 +38,10 @@ def _fake_worker_store():
         if method == "GET":
             kind = (q.get("kind") or [""])[0]
             items = list(store.values())
+            rid_filter = (q.get("id") or [""])[0]
+            if rid_filter.startswith("eq."):
+                rid = int(rid_filter.split(".", 1)[1])
+                items = [r for r in items if r["id"] == rid]
             if kind.startswith("eq."):
                 items = [r for r in items if r["kind"] == kind[3:]]
             elif kind.startswith("like."):

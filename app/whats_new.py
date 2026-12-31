@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.96": {
+        "title": "Keep idle CPU low after shared aircraft photos",
+        "message": "Shared aircraft photo sync now only downloads tiny photo metadata on regular cloud pulls and fetches the photo itself only when it is new or changed, so the feature does not add CPU or data usage while idle.",
+        "highlights": [
+            {"kind": "improved", "text": "Shared photo sync is metadata-first: steady-state cloud pulls fetch only id/kind/timestamp rows; the base64 photo is downloaded only when another pilot uploads, changes or clears it."},
+        ],
+    },
     "0.16.95": {
         "title": "My flight: detailed route navlog lower on the page, top route strip removed",
         "message": "My flight no longer shows the plain full-route strip at the top. A compact Route & navlog card now sits below the SimBrief OFP briefing with the full route and every waypoint's planned altitude, speed, wind and OAT.",
