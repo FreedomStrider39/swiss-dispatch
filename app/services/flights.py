@@ -941,18 +941,33 @@ def _airport_notams(plan: dict | None, icao: str) -> list[str]:
     if not key:
         return []
 
-    def norm_list(vals) -> list[str]:
+    def norm_list(vals) -> list:
         if isinstance(vals, str):
             vals = [vals]
         if not isinstance(vals, list):
             return []
-        out = []
+        out: list = []
+        keys = ("id", "icao", "name", "kind", "nrc", "qcode", "effective", "expire", "text", "report")
         for item in vals:
             if isinstance(item, dict):
+                if item.get("text") or item.get("id"):
+                    rec = {k: str(item.get(k) or "").strip()[:1800] for k in keys if str(item.get(k) or "").strip()}
+                    if rec.get("text") and rec not in out:
+                        out.append(rec)
+                    continue
                 item = item.get("notam") or item.get("text") or item.get("raw") or ""
             text = str(item or "").strip()
             if text and text not in out:
                 out.append(text[:1800])
+        # Legacy imported OFPs stored SimBrief's flattened token list instead of NOTAM
+        # records. Keep only the full raw NOTAM strings from that flat token soup so old
+        # flights still show readable NOTAMs; a fresh OFP import gives full structured cards.
+        if out and all(isinstance(x, str) for x in out):
+            avg_len = sum(len(x) for x in out) / len(out)
+            if avg_len < 45:
+                full = [x for x in out if len(x) >= 45 and ("\n" in x or ")" in x or "SNOWTAM" in x.upper())]
+                if full:
+                    return full[:20]
         return out[:20]
 
     raw = plan.get("notams")

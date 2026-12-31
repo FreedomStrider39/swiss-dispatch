@@ -5562,6 +5562,59 @@ function renderTurnSection(f) {
     </section>`;
 }
 
+function notamPlainText(value) {
+  return String(value || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .split('\n').map((line) => line.replace(/\s+$/g, '')).join('\n').trim();
+}
+
+function notamWhen(iso) {
+  const text = String(iso || '').trim();
+  if (!text) return '';
+  const d = new Date(text);
+  if (!Number.isFinite(d.getTime())) return text;
+  return `${d.toISOString().slice(0, 16).replace('T', ' ')}Z`;
+}
+
+// Readable NOTAM list: summary first (plain English from SimBrief), then the raw NOTAM
+// in a collapsible block with ID, type, Q-code and validity on one flat header row.
+function renderNotamList(notams) {
+  const list = Array.isArray(notams) ? notams.filter(Boolean) : [];
+  if (!list.length) return '';
+  return list.map((n) => {
+    if (typeof n === 'string' || !n || typeof n !== 'object') {
+      const raw = notamPlainText(n);
+      if (!raw) return '';
+      return `<article class="notam-item"><pre class="notam-raw-text">${esc(raw)}</pre></article>`;
+    }
+    const kind = String(n.kind || 'NOTAM').toUpperCase();
+    const id = String(n.id || '').trim();
+    const raw = notamPlainText(n.text || '');
+    const summary = notamPlainText(n.report || '');
+    const validFrom = notamWhen(n.effective);
+    const validTo = notamWhen(n.expire);
+    const metaBits = [n.nrc, n.qcode].filter(Boolean).join(' ');
+    const headBits = [kind, metaBits, n.name].filter(Boolean).join(' \u00b7 ');
+    const rawBlock = raw
+      ? `<details class="notam-raw"><summary>Raw NOTAM text</summary><pre class="notam-raw-text">${esc(raw)}</pre></details>`
+      : '';
+    return `<article class="notam-item">
+      <div class="notam-head">
+        <b class="notam-id mono">${esc(id || kind)}</b>
+        <span class="notam-meta">${esc(headBits)}</span>
+        <span class="notam-valid mono">${esc(validFrom)}${validTo ? ` \u2192 ${esc(validTo)}` : ''}</span>
+      </div>
+      ${summary ? `<p class="notam-summary">${esc(summary)}</p>` : ''}
+      ${rawBlock || (!summary ? `<pre class="notam-raw-text">${esc(raw)}</pre>` : '')}
+    </article>`;
+  }).join('');
+}
+
 function briefingDropdownsHtml(f, briefing, side) {
   const runways = briefing.runways || [];
   const runwayChips = runways.map((r) => `<span class="ops-runway">${esc(fmtRunway(r))}</span>`).join('');
@@ -5572,9 +5625,8 @@ function briefingDropdownsHtml(f, briefing, side) {
   const rwSec = `${side}-runways`;
   const frSec = `${side}-freqs`;
   const ntSec = `${side}-notams`;
-  const notams = (Array.isArray(briefing.notams) ? briefing.notams : [])
-    .map((n) => String(n || '').trim()).filter(Boolean);
-  const notamHtml = notams.map((n) => `<div class="ops-notam">${esc(n)}</div>`).join('');
+  const notams = (Array.isArray(briefing.notams) ? briefing.notams : []).filter(Boolean);
+  const notamHtml = renderNotamList(notams);
   return `
       <div class="ops-drops">
         <details class="ops-more fdrop" data-sec="${rwSec}"${detailOpenAttr(rwSec, false)}>
@@ -9887,11 +9939,15 @@ function renderMyFlightPerfView(f, side) {
   const apName = isDep ? (f.ofp_plan?.briefing?.origin?.name || ap?.name || '') : (f.ofp_plan?.briefing?.dest?.name || ap?.name || '');
   const refreshBtn = `<button type="button" class="btn tiny ghost" data-ofp-refresh="${f.id}" title="Recalculate the SimBrief OFP performance for this flight">Refresh from SimBrief</button>`;
   const toolsBtn = `<button type="button" class="btn tiny ghost" data-open-simbrief-tools title="Open SimBrief Performance &amp; Tools inside Dispatch for custom takeoff/landing calculations">SimBrief Performance &amp; Tools</button>`;
+  const title = isDep ? 'Takeoff performance' : 'Landing performance';
   if (!data || (!cond.airport && !runways.length) || (!isDep && !data.dry && !data.wet && !runways.length)) {
-    return `<div class="mf-section-view"><section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>${isDep ? 'Departure PERF' : 'Arrival PERF'}</h4><span class="fcard-meta">No SimBrief performance data on file</span>${toolsBtn}${refreshBtn}</header>
-      <div class="empty small">Generate the OFP on SimBrief for this flight, then press <b>Refresh from SimBrief</b>. Dispatch reads SimBrief's exact takeoff and landing performance (V-speeds, flex/thrust, runway lengths and landing distances).</div>
-    </section></div>`;
+    return `<div class="mf-section-view mf-perf2">
+      <header class="perf2-head">
+        <div><span class="mf-perf-eyebrow">${isDep ? 'DEPARTURE PERFORMANCE' : 'ARRIVAL PERFORMANCE'} \u00b7 ${esc(ap?.icao || '')}</span><h2>${esc(title)}</h2><p class="perf2-sub">${esc(apName || '')}</p></div>
+        <div class="perf2-actions">${toolsBtn}${refreshBtn}</div>
+      </header>
+      <section class="perf2-section perf2-empty"><p>No SimBrief performance data on file for this flight.</p><p class="muted small">Generate the OFP on SimBrief for this flight, then press <b>Refresh from SimBrief</b>. Dispatch reads SimBrief's exact takeoff and landing performance (V-speeds, flex/thrust, runway lengths and landing distances).</p></section>
+    </div>`;
   }
   const plannedId = String(cond.runway || runways[0]?.id || '');
   const pickKey = `${f.id}:${side}`;
@@ -9900,120 +9956,136 @@ function renderMyFlightPerfView(f, side) {
   const selected = runways.find((r) => String(r.id) === selectedId) || runways[0] || {};
   const surface = String(cond.surface || '').toLowerCase();
   const landingDist = isDep ? null : ((surface.includes('wet') || surface.includes('ice') || surface.includes('snow')) && data.wet ? data.wet : (data.dry || data.wet || {}));
-  const otherLandingDist = isDep ? null : (data.dry === landingDist ? data.wet : data.dry);
   const rwyButtons = runways.map((r) => {
     const id = String(r.id || '');
     const isSel = id === selectedId;
     const isPlan = id === plannedId;
-    return `<button type="button" class="mf-perf-rwy-btn${isSel ? ' active' : ''}${isPlan ? ' planned' : ''}" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}" title="${isPlan ? 'SimBrief planned runway' : 'Show SimBrief data for this runway'}">
-      <b>RWY ${esc(id)}</b>${isPlan ? '<small>PLANNED</small>' : ''}</button>`;
+    return `<button type="button" class="perf2-rwy-btn${isSel ? ' active' : ''}${isPlan ? ' planned' : ''}" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}" title="${isPlan ? 'SimBrief planned runway' : 'Show SimBrief data for this runway'}">
+      <b class="mono">RWY ${esc(id)}</b>${isPlan ? '<small>PLANNED</small>' : ''}</button>`;
   }).join('');
-  const conditionItems = isDep ? [
-    mfDetailItem('Takeoff weight', mfPerfNum(cond.weight, unit), 'mono'),
-    mfDetailItem('Wind', mfPerfWind(cond.wind_dir, cond.wind_kt), 'mono'),
-    mfDetailItem('Temperature', cond.temp_c != null ? `${mfPerfNum(cond.temp_c)}\u00b0C` : 'N/A', 'mono'),
-    mfDetailItem('Altimeter', cond.altimeter ? `${esc(cond.altimeter)} inHg` : 'N/A', 'mono'),
-    mfDetailItem('Surface', String(cond.surface || 'N/A').toUpperCase(), 'mono'),
-    mfDetailItem('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A', 'mono'),
-    mfDetailItem('Runway wind', `${selected.headwind_kt != null && Number(selected.headwind_kt) >= 0 ? 'HW' : 'TW'} ${Math.abs(Number(selected.headwind_kt) || 0)} kt \u00b7 XW ${Math.abs(Number(selected.crosswind_kt) || 0)} kt`, 'mono'),
-    mfDetailItem('Field elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
-  ].join('') : [
-    mfDetailItem('Landing weight', mfPerfNum(cond.weight, unit), 'mono'),
-    mfDetailItem('Wind', mfPerfWind(cond.wind_dir, cond.wind_kt), 'mono'),
-    mfDetailItem('Temperature', cond.temp_c != null ? `${mfPerfNum(cond.temp_c)}\u00b0C` : 'N/A', 'mono'),
-    mfDetailItem('Altimeter', cond.altimeter ? `${esc(cond.altimeter)} inHg` : 'N/A', 'mono'),
-    mfDetailItem('Surface', String(cond.surface || 'N/A').toUpperCase(), 'mono'),
-    mfDetailItem('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A', 'mono'),
-    mfDetailItem('Landing flap', cond.flap || selected.flap || 'N/A', 'mono'),
-    mfDetailItem('Runway wind', `${selected.headwind_kt != null && Number(selected.headwind_kt) >= 0 ? 'HW' : 'TW'} ${Math.abs(Number(selected.headwind_kt) || 0)} kt \u00b7 XW ${Math.abs(Number(selected.crosswind_kt) || 0)} kt`, 'mono'),
-  ].join('');
-  let speedCards = '';
-  let configHtml = '';
-  let fieldHtml = '';
-  let landingCards = '';
+  const row = (label, value) => `<div class="perf2-row"><span>${esc(label)}</span><b class="mono">${esc(value)}</b></div>`;
+  const windTxt = `${selected.headwind_kt != null && Number(selected.headwind_kt) >= 0 ? 'HW' : 'TW'} ${Math.abs(Number(selected.headwind_kt) || 0)} kt \u00b7 XW ${Math.abs(Number(selected.crosswind_kt) || 0)} kt`;
+  const windDir = mfPerfWind(cond.wind_dir, cond.wind_kt);
+  const tempTxt = cond.temp_c != null ? `${mfPerfNum(cond.temp_c)}\u00b0C` : 'N/A';
+  const altimTxt = cond.altimeter ? `${cond.altimeter} inHg` : 'N/A';
+  const courseTxt = selected.mag_course ? `${selected.mag_course}\u00b0` : 'N/A';
+  const ilsTxt = selected.ils ? `${selected.ils} MHz` : 'N/A';
+  let metrics = '';
+  let conditionRows = '';
+  let runwayRows = '';
+  let configRows = '';
+  let landingTable = '';
   if (isDep) {
-    speedCards = `
-      <div class="mf-perf-speed"><span>V1</span><b class="mono">${esc(mfPerfSpeed(selected.v1))}</b><small>Decision speed</small></div>
-      <div class="mf-perf-speed"><span>VR</span><b class="mono">${esc(mfPerfSpeed(selected.vr))}</b><small>Rotate</small></div>
-      <div class="mf-perf-speed"><span>V2</span><b class="mono">${esc(mfPerfSpeed(selected.v2))}</b><small>Takeoff safety${selected.v2_id ? ` \u00b7 ${esc(String(selected.v2_id))}` : ''}</small></div>
-      <div class="mf-perf-speed"><span>${esc(selected.other_id || 'OTHER')}</span><b class="mono">${esc(mfPerfSpeed(selected.other))}</b><small>SimBrief extra speed</small></div>`;
-    configHtml = [
-      mfDetailItem('Flap setting', selected.flap || 'N/A', 'mono'),
-      mfDetailItem('Thrust setting', selected.thrust || 'N/A', 'mono'),
-      mfDetailItem('Flex temperature', selected.flex_temp != null ? `${mfPerfNum(selected.flex_temp)}\u00b0C` : 'N/A', 'mono'),
-      mfDetailItem('Max temperature', selected.max_temp != null ? `${mfPerfNum(selected.max_temp)}\u00b0C` : 'N/A', 'mono'),
-      mfDetailItem('Bleed', selected.bleed || 'N/A', 'mono'),
-      mfDetailItem('Anti-ice', selected.anti_ice || 'N/A', 'mono'),
-      mfDetailItem('Max takeoff weight', mfPerfNum(selected.max_weight, unit), 'mono'),
-      mfDetailItem('Limit code', selected.limit_code || 'N/A', 'mono'),
-      mfDetailItem('Thrust value', [selected.thrust_value, selected.thrust_id].filter(Boolean).join(' ') || 'N/A', 'mono'),
+    metrics = [
+      ['V1', mfPerfSpeed(selected.v1), 'Decision speed'],
+      ['VR', mfPerfSpeed(selected.vr), 'Rotate'],
+      ['V2', mfPerfSpeed(selected.v2), 'Takeoff safety'],
+      ['Flap', selected.flap || 'N/A', 'Takeoff setting'],
+      ['Thrust', selected.thrust || 'N/A', 'Derated / TO'],
+      ['Flex temp', selected.flex_temp != null ? `${mfPerfNum(selected.flex_temp)}\u00b0C` : 'N/A', selected.max_temp != null ? `Max ${mfPerfNum(selected.max_temp)}\u00b0C` : 'Assumed temp'],
+    ].map(([label, value, sub]) => `<div class="perf2-metric"><span>${esc(label)}</span><b class="mono">${esc(value)}</b><small>${esc(sub)}</small></div>`).join('');
+    conditionRows = [
+      row('Takeoff weight', mfPerfNum(cond.weight, unit)),
+      row('Wind', windDir),
+      row('Temperature', tempTxt),
+      row('Altimeter', altimTxt),
+      row('Surface', String(cond.surface || 'N/A').toUpperCase()),
+      row('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A'),
+      row('Runway wind', windTxt),
+      row('Field elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`),
     ].join('');
-    fieldHtml = [
-      mfDetailItem('TORA', mfPerfNum(selected.tora_ft, 'ft'), 'mono'),
-      mfDetailItem('TODA', mfPerfNum(selected.toda_ft, 'ft'), 'mono'),
-      mfDetailItem('ASDA', mfPerfNum(selected.asda_ft, 'ft'), 'mono'),
-      mfDetailItem('LDA', mfPerfNum(selected.lda_ft, 'ft'), 'mono'),
-      mfDetailItem('Runway length', mfPerfNum(selected.length_ft, 'ft'), 'mono'),
-      mfDetailItem('Elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
-      mfDetailItem('Magnetic course', selected.mag_course ? `${esc(selected.mag_course)}\u00b0` : 'N/A', 'mono'),
-      mfDetailItem('ILS / LOC', selected.ils ? `${esc(selected.ils)} MHz` : 'N/A', 'mono'),
-      mfDetailItem('Accelerate-stop / V1', mfPerfNum(selected.dist_decide, 'ft'), 'mono'),
-      mfDetailItem('Accelerate-reject', mfPerfNum(selected.dist_reject, 'ft'), 'mono'),
-      mfDetailItem('Continue distance', mfPerfNum(selected.dist_continue, 'ft'), 'mono'),
-      mfDetailItem('Stop margin', mfPerfNum(selected.dist_margin, 'ft'), 'mono'),
+    runwayRows = [
+      row('TORA', mfPerfNum(selected.tora_ft, 'ft')),
+      row('TODA', mfPerfNum(selected.toda_ft, 'ft')),
+      row('ASDA', mfPerfNum(selected.asda_ft, 'ft')),
+      row('LDA', mfPerfNum(selected.lda_ft, 'ft')),
+      row('Runway length', mfPerfNum(selected.length_ft, 'ft')),
+      row('Magnetic course', courseTxt),
+      row('ILS / LOC', ilsTxt),
+      row('Accelerate-stop / V1', mfPerfNum(selected.dist_decide, 'ft')),
+      row('Accelerate-reject', mfPerfNum(selected.dist_reject, 'ft')),
+      row('Continue distance', mfPerfNum(selected.dist_continue, 'ft')),
+      row('Stop margin', mfPerfNum(selected.dist_margin, 'ft')),
+    ].join('');
+    configRows = [
+      row('Flap setting', selected.flap || 'N/A'),
+      row('Thrust setting', selected.thrust || 'N/A'),
+      row('Flex temperature', selected.flex_temp != null ? `${mfPerfNum(selected.flex_temp)}\u00b0C` : 'N/A'),
+      row('Max temperature', selected.max_temp != null ? `${mfPerfNum(selected.max_temp)}\u00b0C` : 'N/A'),
+      row('Bleed', selected.bleed || 'N/A'),
+      row('Anti-ice', selected.anti_ice || 'N/A'),
+      row('Max takeoff weight', mfPerfNum(selected.max_weight, unit)),
+      row('Limit code', selected.limit_code || 'N/A'),
+      row('Thrust value', [selected.thrust_value, selected.thrust_id].filter(Boolean).join(' ') || 'N/A'),
     ].join('');
   } else {
     const vref = landingDist?.vref ?? data.dry?.vref ?? data.wet?.vref ?? selected.vref;
-    speedCards = `
-      <div class="mf-perf-speed"><span>VREF</span><b class="mono">${esc(mfPerfSpeed(vref))}</b><small>${esc(String(cond.flap || landingDist?.flap || 'Landing'))} flap</small></div>
-      <div class="mf-perf-speed"><span>DRY DIST</span><b class="mono">${esc(mfPerfNum(data.dry?.factored_ft))}</b><small>Factored ft</small></div>
-      <div class="mf-perf-speed"><span>WET DIST</span><b class="mono">${esc(mfPerfNum(data.wet?.factored_ft))}</b><small>Factored ft</small></div>
-      <div class="mf-perf-speed"><span>LDA</span><b class="mono">${esc(mfPerfNum(selected.lda_ft))}</b><small>Landing distance available ft</small></div>`;
-    const distCard = (label, d) => {
-      if (!d || (d.actual_ft == null && d.factored_ft == null && d.vref == null)) return '';
-      return `<div class="mf-perf-subcard"><h5>${esc(label)}</h5><div class="mf-detail-grid">
-        ${mfDetailItem('Landing weight', mfPerfNum(d.weight, unit), 'mono')}
-        ${mfDetailItem('Flap', d.flap || 'N/A', 'mono')}
-        ${mfDetailItem('Brake setting', d.brake || 'N/A', 'mono')}
-        ${mfDetailItem('Reverser credit', d.reverser || 'N/A', 'mono')}
-        ${mfDetailItem('VREF', mfPerfNum(d.vref, 'kt'), 'mono')}
-        ${mfDetailItem('Actual distance', mfPerfNum(d.actual_ft, 'ft'), 'mono')}
-        ${mfDetailItem('Factored distance', mfPerfNum(d.factored_ft, 'ft'), 'mono')}
-        ${mfDetailItem('Runway length available', mfPerfNum(selected.lda_ft, 'ft'), 'mono')}
-      </div></div>`;
-    };
-    landingCards = distCard('Landing distance - dry runway', data.dry) + distCard('Landing distance - wet runway', data.wet);
-    if (otherLandingDist === landingDist) landingCards += '';
-    configHtml = [
-      mfDetailItem('Planned landing weight', mfPerfNum(cond.weight, unit), 'mono'),
-      mfDetailItem('Landing flap', cond.flap || 'N/A', 'mono'),
-      mfDetailItem('Selected landing distance', landingDist === data.wet ? 'Wet' : (landingDist === data.dry ? 'Dry' : 'N/A'), 'mono'),
-      mfDetailItem('VREF (selected)', mfPerfNum(landingDist?.vref, 'kt'), 'mono'),
-      mfDetailItem('Max landing weight dry', mfPerfNum(selected.max_weight_dry, unit), 'mono'),
-      mfDetailItem('Max landing weight wet', mfPerfNum(selected.max_weight_wet, unit), 'mono'),
+    metrics = [
+      ['VREF', mfPerfSpeed(vref), `${String(cond.flap || landingDist?.flap || 'Landing')} flap`],
+      ['Dry factored', mfPerfNum(data.dry?.factored_ft), 'ft'],
+      ['Wet factored', mfPerfNum(data.wet?.factored_ft), 'ft'],
+      ['LDA', mfPerfNum(selected.lda_ft), 'ft available'],
+      ['Flap', cond.flap || landingDist?.flap || 'N/A', 'Landing setting'],
+      ['Surface', String(cond.surface || 'N/A').toUpperCase(), 'Runway condition'],
+    ].map(([label, value, sub]) => `<div class="perf2-metric"><span>${esc(label)}</span><b class="mono">${esc(value)}</b><small>${esc(sub)}</small></div>`).join('');
+    conditionRows = [
+      row('Landing weight', mfPerfNum(cond.weight, unit)),
+      row('Wind', windDir),
+      row('Temperature', tempTxt),
+      row('Altimeter', altimTxt),
+      row('Surface', String(cond.surface || 'N/A').toUpperCase()),
+      row('Planned runway', plannedId ? `RWY ${plannedId}` : 'N/A'),
+      row('Landing flap', cond.flap || selected.flap || 'N/A'),
+      row('Runway wind', windTxt),
     ].join('');
-    fieldHtml = [
-      mfDetailItem('LDA', mfPerfNum(selected.lda_ft, 'ft'), 'mono'),
-      mfDetailItem('TORA', mfPerfNum(selected.tora_ft, 'ft'), 'mono'),
-      mfDetailItem('TODA', mfPerfNum(selected.toda_ft, 'ft'), 'mono'),
-      mfDetailItem('ASDA', mfPerfNum(selected.asda_ft, 'ft'), 'mono'),
-      mfDetailItem('Runway length', mfPerfNum(selected.length_ft, 'ft'), 'mono'),
-      mfDetailItem('Elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`, 'mono'),
-      mfDetailItem('Magnetic course', selected.mag_course ? `${esc(selected.mag_course)}\u00b0` : 'N/A', 'mono'),
-      mfDetailItem('ILS / LOC', selected.ils ? `${esc(selected.ils)} MHz` : 'N/A', 'mono'),
+    runwayRows = [
+      row('LDA', mfPerfNum(selected.lda_ft, 'ft')),
+      row('TORA', mfPerfNum(selected.tora_ft, 'ft')),
+      row('TODA', mfPerfNum(selected.toda_ft, 'ft')),
+      row('ASDA', mfPerfNum(selected.asda_ft, 'ft')),
+      row('Runway length', mfPerfNum(selected.length_ft, 'ft')),
+      row('Elevation / slope', `${mfPerfNum(selected.elev_ft, 'ft')} / ${selected.gradient != null ? mfPerfNum(selected.gradient) + '%' : 'N/A'}`),
+      row('Magnetic course', courseTxt),
+      row('ILS / LOC', ilsTxt),
     ].join('');
+    configRows = [
+      row('Planned landing weight', mfPerfNum(cond.weight, unit)),
+      row('Landing flap', cond.flap || 'N/A'),
+      row('Selected landing distance', landingDist === data.wet ? 'Wet' : (landingDist === data.dry ? 'Dry' : 'N/A')),
+      row('VREF (selected)', mfPerfNum(landingDist?.vref, 'kt')),
+      row('Max landing weight dry', mfPerfNum(selected.max_weight_dry, unit)),
+      row('Max landing weight wet', mfPerfNum(selected.max_weight_wet, unit)),
+    ].join('');
+    const dCell = (v, unitTxt = '') => (v == null || v === '' ? '\u2014' : mfPerfNum(v, unitTxt));
+    landingTable = `<section class="perf2-section">
+      <div class="perf2-section-head"><h3>Landing distance \u2014 runway ${esc(selectedId)}</h3><span>SimBrief TLR \u00b7 ${esc(unit)}</span></div>
+      <div class="mf-wp-table-wrap perf2-table-wrap">
+        <table class="mf-wp-table perf2-table perf2-dist-table">
+          <thead><tr><th>Landing data</th><th>Dry runway</th><th>Wet runway</th></tr></thead>
+          <tbody>
+            <tr><td>Landing weight</td><td class="mono">${esc(dCell(data.dry?.weight, unit))}</td><td class="mono">${esc(dCell(data.wet?.weight, unit))}</td></tr>
+            <tr><td>Flap</td><td class="mono">${esc(data.dry?.flap || '\u2014')}</td><td class="mono">${esc(data.wet?.flap || '\u2014')}</td></tr>
+            <tr><td>Brake setting</td><td class="mono">${esc(data.dry?.brake || '\u2014')}</td><td class="mono">${esc(data.wet?.brake || '\u2014')}</td></tr>
+            <tr><td>Reverser credit</td><td class="mono">${esc(data.dry?.reverser || '\u2014')}</td><td class="mono">${esc(data.wet?.reverser || '\u2014')}</td></tr>
+            <tr><td>VREF</td><td class="mono">${esc(dCell(data.dry?.vref, 'kt'))}</td><td class="mono">${esc(dCell(data.wet?.vref, 'kt'))}</td></tr>
+            <tr><td>Actual landing distance</td><td class="mono">${esc(dCell(data.dry?.actual_ft, 'ft'))}</td><td class="mono">${esc(dCell(data.wet?.actual_ft, 'ft'))}</td></tr>
+            <tr><td>Factored landing distance</td><td class="mono">${esc(dCell(data.dry?.factored_ft, 'ft'))}</td><td class="mono">${esc(dCell(data.wet?.factored_ft, 'ft'))}</td></tr>
+            <tr><td>Runway length available (LDA)</td><td class="mono" colspan="2">${esc(dCell(selected.lda_ft, 'ft'))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>`;
   }
   const rwyTableRows = runways.map((r) => {
     const id = String(r.id || '');
     const isSel = id === selectedId;
     const isPlan = id === plannedId;
+    const cls = `${isSel ? 'selected' : ''}${isPlan ? ' planned' : ''}`;
+    const btn = `<button type="button" class="perf2-rwy-link" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}"><b class="mono">RWY ${esc(id)}</b>${isPlan ? ' <em>PLAN</em>' : ''}</button>`;
     if (isDep) {
-      return `<tr class="${isSel ? 'selected' : ''}${isPlan ? ' planned' : ''}">
-        <td><button type="button" class="mf-perf-link" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}"><b class="mono">RWY ${esc(id)}</b>${isPlan ? ' <em>PLAN</em>' : ''}</button></td>
-        <td class="mono">${esc(mfPerfNum(r.tora_ft))}</td>
-        <td class="mono">${esc(mfPerfNum(r.toda_ft))}</td>
-        <td class="mono">${esc(mfPerfNum(r.asda_ft))}</td>
-        <td class="mono">${esc(mfPerfNum(r.lda_ft))}</td>
+      return `<tr class="${cls}">
+        <td>${btn}</td>
+        <td class="mono">${esc(mfPerfNum(r.tora_ft))}</td><td class="mono">${esc(mfPerfNum(r.toda_ft))}</td><td class="mono">${esc(mfPerfNum(r.asda_ft))}</td><td class="mono">${esc(mfPerfNum(r.lda_ft))}</td>
         <td class="mono">${esc(mfPerfNum(r.elev_ft))}</td>
         <td class="mono">${esc(mfPerfSpeed(r.v1))} / ${esc(mfPerfSpeed(r.vr))} / ${esc(mfPerfSpeed(r.v2))}</td>
         <td class="mono">${esc(r.flap || '-')}</td>
@@ -10021,43 +10093,35 @@ function renderMyFlightPerfView(f, side) {
         <td class="mono">${esc(mfPerfNum(r.max_weight))}</td>
       </tr>`;
     }
-    return `<tr class="${isSel ? 'selected' : ''}${isPlan ? ' planned' : ''}">
-      <td><button type="button" class="mf-perf-link" data-mf-perf-runway="${isDep ? 'departure' : 'arrival'}" data-runway="${esc(id)}"><b class="mono">RWY ${esc(id)}</b>${isPlan ? ' <em>PLAN</em>' : ''}</button></td>
-      <td class="mono">${esc(mfPerfNum(r.lda_ft))}</td>
-      <td class="mono">${esc(mfPerfNum(r.length_ft))}</td>
-      <td class="mono">${esc(mfPerfNum(r.elev_ft))}</td>
+    return `<tr class="${cls}">
+      <td>${btn}</td>
+      <td class="mono">${esc(mfPerfNum(r.lda_ft))}</td><td class="mono">${esc(mfPerfNum(r.length_ft))}</td><td class="mono">${esc(mfPerfNum(r.elev_ft))}</td>
       <td class="mono">${esc(String(r.headwind_kt != null && Number(r.headwind_kt) >= 0 ? 'HW' : 'TW'))} ${esc(Math.abs(Number(r.headwind_kt) || 0))} / XW ${esc(Math.abs(Number(r.crosswind_kt) || 0))}</td>
       <td class="mono">${r.ils ? esc(r.ils) : '-'}</td>
       <td class="mono">${esc(mfPerfNum(r.max_weight_dry))}</td>
       <td class="mono">${esc(mfPerfNum(r.max_weight_wet))}</td>
     </tr>`;
   }).join('');
-  return `<div class="mf-section-view mf-perf-view">
-    <section class="fcard mf-detail-card mf-perf-head-card">
-      <header class="fcard-head">
-        <div><span class="mf-perf-eyebrow">${isDep ? 'DEPARTURE PERF' : 'ARRIVAL PERF'} \u00b7 ${esc(ap?.icao || cond.airport || '')}</span><h4>${esc(apName || (isDep ? 'Takeoff performance' : 'Landing performance'))}</h4></div>
-        <span class="fcard-meta">SimBrief TLR \u00b7 exact OFP performance</span>${toolsBtn}${refreshBtn}
-      </header>
-      <div class="mf-perf-rwy-picker"><span>Runway selection</span><div class="mf-perf-rwy-btns">${rwyButtons}</div></div>
-      <div class="mf-detail-grid mf-perf-conditions">${conditionItems}</div>
-      <div class="mf-perf-source">All speeds, weights and distances below are SimBrief's TLR calculations for this OFP. Select another runway to view its SimBrief performance; press <b>Refresh from SimBrief</b> to recalculate after changing the plan.</div>
+  return `<div class="mf-section-view mf-perf2">
+    <header class="perf2-head">
+      <div><span class="mf-perf-eyebrow">${isDep ? 'DEPARTURE PERFORMANCE' : 'ARRIVAL PERFORMANCE'} \u00b7 ${esc(ap?.icao || cond.airport || '')}</span><h2>${esc(title)}</h2><p class="perf2-sub">${esc(apName || '')} \u00b7 SimBrief TLR \u00b7 exact OFP performance</p></div>
+      <div class="perf2-actions">${toolsBtn}${refreshBtn}</div>
+    </header>
+    <div class="perf2-metrics">${metrics}</div>
+    <section class="perf2-section">
+      <div class="perf2-section-head"><h3>Runway selection</h3><span>SimBrief planned RWY ${esc(plannedId)} highlighted</span></div>
+      <div class="perf2-rwy-list">${rwyButtons}</div>
     </section>
-    <section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>${isDep ? 'Takeoff V-speeds' : 'Landing speeds'}</h4><span class="fcard-meta">Runway ${esc(selectedId)}</span></header>
-      <div class="mf-perf-speeds">${speedCards}</div>
-      ${isDep ? `<div class="mf-perf-subtitle">Takeoff configuration</div><div class="mf-detail-grid mf-detail-grid-3">${configHtml}</div>` : `<div class="mf-perf-subtitle">Landing configuration</div><div class="mf-detail-grid mf-detail-grid-3">${configHtml}</div>`}
-    </section>
-    ${isDep ? `<section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>Field performance</h4><span class="fcard-meta">Runway ${esc(selectedId)} \u00b7 distances in feet</span></header>
-      <div class="mf-detail-grid mf-detail-grid-4">${fieldHtml}</div>
-    </section>` : `${landingCards}<section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>Runway performance</h4><span class="fcard-meta">Runway ${esc(selectedId)} \u00b7 distances in feet</span></header>
-      <div class="mf-detail-grid mf-detail-grid-4">${fieldHtml}</div>
-    </section>`}
-    <section class="fcard mf-detail-card">
-      <header class="fcard-head"><h4>All runways</h4><span class="fcard-meta">${runways.length} runways \u00b7 SimBrief data</span></header>
-      <div class="mf-wp-table-wrap mf-perf-table-wrap">
-        <table class="mf-wp-table mf-perf-table">
+    <div class="perf2-grid">
+      <section class="perf2-section"><div class="perf2-section-head"><h3>Conditions</h3></div><div class="perf2-rows">${conditionRows}</div></section>
+      <section class="perf2-section"><div class="perf2-section-head"><h3>Runway ${esc(selectedId)}</h3><span>Distances in feet</span></div><div class="perf2-rows">${runwayRows}</div></section>
+    </div>
+    ${landingTable}
+    <section class="perf2-section"><div class="perf2-section-head"><h3>${isDep ? 'Takeoff configuration' : 'Landing configuration'}</h3><span>Runway ${esc(selectedId)}</span></div><div class="perf2-rows perf2-rows-2">${configRows}</div></section>
+    <section class="perf2-section" id="perf-rwy-table">
+      <div class="perf2-section-head"><h3>All runways</h3><span>${runways.length} runways \u00b7 click a runway to select it above</span></div>
+      <div class="mf-wp-table-wrap perf2-table-wrap">
+        <table class="mf-wp-table perf2-table">
           <thead><tr>${isDep
             ? '<th>Runway</th><th>TORA ft</th><th>TODA ft</th><th>ASDA ft</th><th>LDA ft</th><th>Elev ft</th><th>V1 / VR / V2</th><th>Flap</th><th>Flex</th><th>Max weight</th>'
             : '<th>Runway</th><th>LDA ft</th><th>Length ft</th><th>Elev ft</th><th>Head / crosswind kt</th><th>ILS</th><th>Max dry</th><th>Max wet</th>'}</tr></thead>
@@ -10065,9 +10129,9 @@ function renderMyFlightPerfView(f, side) {
         </table>
       </div>
     </section>
+    <p class="perf2-note">All speeds, weights and distances are SimBrief's TLR calculations for this OFP. Select another runway to view its performance; press <b>Refresh from SimBrief</b> after changing the plan.</p>
   </div>`;
 }
-
 function openSimbriefTools() {
   const modal = $('#simbrief-tools-modal');
   const frame = $('#simbrief-tools-frame');
@@ -10295,10 +10359,10 @@ function renderRouteBriefingCard(f) {
   return `
     <section class="fcard mf-route-card" data-card="route-briefing">
       <header class="fcard-head">
-        <h4>Route &amp; navlog</h4>
+        <h4>Planned route &amp; navlog</h4>
         <span class="fcard-meta">${esc(metaBits.join(' \u00b7 ') || 'Filed route')}</span>
       </header>
-      ${route ? `<div class="mf-route-line"><span class="mf-route-label">Route</span><span class="mf-route-text mono">${esc(route)}</span></div>` : ''}
+      ${route ? `<div class="mf-route-line"><span class="mf-route-label">Planned route</span><span class="mf-route-text mono">${esc(route)}</span></div>` : ''}
       ${fixes.length ? `
       <div class="mf-route-table-wrap" tabindex="0" aria-label="SimBrief route navlog with planned altitude and speed">
         <table class="mf-route-table">
@@ -10308,7 +10372,7 @@ function renderRouteBriefingCard(f) {
           <tbody>${rows}</tbody>
         </table>
       </div>` : `<p class="muted small mf-route-empty">No SimBrief navlog fixes on file yet. Generate or import the OFP to see planned altitude, speed, wind and OAT for every waypoint.</p>`}
-      <p class="mf-route-note muted small">Planned values from the SimBrief OFP briefing / navlog.${b?.stepclimb ? ` Step climb: ${esc(Array.isArray(b.stepclimb) ? b.stepclimb.join(' \u00b7 ') : String(b.stepclimb))}.` : ''}</p>
+      <p class="mf-route-note muted small">Planned values only &mdash; from the SimBrief OFP briefing / navlog; they do not update with live tracking.${b?.stepclimb ? ` Step climb: ${esc(Array.isArray(b.stepclimb) ? b.stepclimb.join(' \u00b7 ') : String(b.stepclimb))}.` : ''}</p>
     </section>`;
 }
 
@@ -10390,15 +10454,15 @@ function renderMyFlightPage() {
   const opsCol = `
       ${renderOfpBriefingCard(f)}
       ${renderRouteBriefingCard(f)}
-      ${renderTimelineCard(f, forecast)}
-      ${renderDelayReasonCard(f)}
-      ${renderEvents(f)}`;
+      ${renderTimelineCard(f, forecast)}`;
   const sideCol = `
       ${renderReleaseCard(f)}
       ${renderGatesSection(f, true)}
       ${renderForecastCard(f)}
       ${renderTracker(f)}
-      ${renderTurnaroundDropdown(f)}`;
+      ${renderDelayReasonCard(f)}
+      ${renderTurnaroundDropdown(f)}
+      ${renderEvents(f)}`;
   const airportRow = `
       <div class="mf-airport-grid">
         ${renderAirportWeatherBox(f, 'departure')}
@@ -12728,13 +12792,52 @@ function ensureFleetMap() {
     }).addTo(map);
   }
   const markersLayer = L.layerGroup().addTo(map);
-  FLEET_MAP_STATE = { map, markersLayer, cache: new Map(), fitted: false };
+  FLEET_MAP_STATE = { map, markersLayer, cache: new Map(), fitted: false, points: [] };
+  map.on('zoomend', () => { try { applyFleetMapSpread(FLEET_MAP_STATE); } catch { /* ignore */ } });
   return FLEET_MAP_STATE;
+}
+
+// Aircraft parked at the same airport share identical coordinates and used to stay stacked
+// on one another. When zoomed in (zoom >= 8) fan co-located markers out in a compact grid
+// proportional to zoom so every aircraft is visible and clickable; zoomed out they stay
+// together at the airport.
+function applyFleetMapSpread(fm) {
+  if (!fm || !fm.map) return;
+  const zoom = Number(fm.map.getZoom()) || 0;
+  const spread = zoom >= 8 ? Math.min(1, (zoom - 7) / 2) : 0;
+  const groups = new Map();
+  for (const p of fm.points || []) {
+    const key = `${Number(p.lat).toFixed(5)},${Number(p.lon).toFixed(5)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  for (const group of groups.values()) {
+    const n = group.length;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(n)));
+    const rows = Math.max(1, Math.ceil(n / cols));
+    group.forEach((p, i) => {
+      const marker = fm.cache.get(String(p.reg));
+      const el = marker && marker.getElement && marker.getElement();
+      const inner = el && el.querySelector ? el.querySelector('.fleet-map-marker') : null;
+      if (!inner) return;
+      let dx = 0, dy = 0;
+      if (n > 1 && spread > 0) {
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        const rowCount = Math.min(cols, n - row * cols);
+        dx = (col - (rowCount - 1) / 2) * 104 * spread;
+        dy = (row - (rows - 1) / 2) * 30 * spread;
+      }
+      inner.style.setProperty('--fleet-dx', `${dx}px`);
+      inner.style.setProperty('--fleet-dy', `${dy}px`);
+    });
+  }
 }
 
 function renderFleetMap(points, sideEl) {
   const fm = ensureFleetMap();
   if (!fm) return;
+  fm.points = points;
   const cache = fm.cache;
   const keep = new Set(points.map((p) => String(p.reg)));
   for (const [reg, marker] of Array.from(cache.entries())) {
@@ -12797,6 +12900,7 @@ function renderFleetMap(points, sideEl) {
         fm.map.fitBounds(bounds.pad(0.2), { maxZoom: 7, animate: false });
       } catch { /* ignore */ }
     }
+    applyFleetMapSpread(fm);
   });
 }
 
@@ -18630,6 +18734,10 @@ function liveTabRenderRadarFrame() {
     if (token !== LIVE_TAB.radarSwapToken) return;
     back.off('load', finish);
     if (!LIVE_TAB.radarLayers || LIVE_TAB.radarLayers[1 - LIVE_TAB.radarFront] !== back) return;
+    // Instant double-buffer swap in the same tick: the new frame is already fully loaded
+    // and placed on top, so there is no blank frame and no opacity cross-fade pulse.
+    back.setZIndex(6);
+    front.setZIndex(5);
     back.setOpacity(LIVE_RADAR_OPACITY);
     front.setOpacity(0);
     LIVE_TAB.radarFront = 1 - LIVE_TAB.radarFront;

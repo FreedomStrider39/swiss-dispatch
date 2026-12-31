@@ -4081,8 +4081,8 @@ body { padding-bottom: 50px; }
   .photo-crop-actions { padding: 10px 14px 14px; }
 }
 
-/* Weather radar double-buffered tile layers: cross-fade between frames (never a blank flash). */
-.leaflet-lvRadar-pane .leaflet-layer { transition: opacity 0.45s linear; }
+/* Weather radar double-buffered tile layers: instant swap once the hidden frame is fully loaded (no cross-fade pulse/blink). */
+.leaflet-lvRadar-pane .leaflet-layer { transition: none !important; }
 .leaflet-lvRadar-pane .lv-radar-tiles img.leaflet-tile { transition: none !important; }
 .airframe-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .airframe-type-line { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.2; color: var(--ink); }
@@ -8774,8 +8774,8 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .wallpaper-flights {
   display: flex;
   align-items: center;
-  min-height: clamp(128px, 11.5vw, 170px);
-  padding: clamp(20px, 2.4vw, 30px) clamp(20px, 3vw, 38px);
+  min-height: clamp(176px, 16vw, 236px);
+  padding: clamp(22px, 2.6vw, 34px) clamp(20px, 3vw, 38px);
   background-image: url("/static/header-flights.jpg");
   background-position: center 54%;
 }
@@ -8789,8 +8789,9 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 .wallpaper-zrh {
   background-image: url("/static/header-zrh.jpg");
-  background-position: center 66%;
-  padding: clamp(20px, 2.4vw, 30px) clamp(20px, 2.8vw, 34px);
+  background-position: center 62%;
+  min-height: clamp(200px, 18.5vw, 270px);
+  padding: clamp(24px, 2.8vw, 36px) clamp(22px, 3vw, 38px);
   align-items: center;
 }
 .wallpaper-zrh .zrh-board-tools { max-width: 720px; justify-content: flex-end; }
@@ -8996,4 +8997,118 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 @media (max-width: 560px) {
   .mf-route-table-wrap { max-height: 240px; }
   .mf-route-table th, .mf-route-table td { padding-left: 6px; padding-right: 6px; }
+}
+
+
+/* Readable airport NOTAMs: flat rows, plain summary first, raw NOTAM collapsible */
+.notam-item { padding: 10px 0 11px; border-bottom: 1px solid var(--line); }
+.notam-item:last-child { border-bottom: 0; padding-bottom: 2px; }
+.notam-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.notam-id { font-size: 12.5px; color: var(--ink); }
+.notam-meta { font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.notam-valid { margin-left: auto; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.notam-summary { margin: 5px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.notam-raw { margin-top: 6px; }
+.notam-raw > summary { cursor: pointer; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.notam-raw > summary:hover { color: var(--ink); }
+.notam-raw-text {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border-left: 2px solid var(--line-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .notam-valid { margin-left: 0; width: 100%; }
+}
+
+/* Fleet map: co-located aircraft fan out around the airport when zoomed in */
+.fleet-map-icon .fleet-map-marker {
+  transform: translate(var(--fleet-dx, 0px), var(--fleet-dy, 0px));
+  transition: transform .15s ease-out;
+}
+
+/* My flight route map: full-width page band matching the wider dashboard pages */
+.mf-route-wrap { max-width: 1520px; padding: 0 24px 36px; }
+.mf-route-wrap .mf-route-map,
+.mf-route-wrap .mf-route-map.leaflet-container { height: 480px; }
+@media (max-width: 760px) {
+  .mf-route-wrap { padding: 0 12px 28px; }
+  .mf-route-wrap .mf-route-map,
+  .mf-route-wrap .mf-route-map.leaflet-container { height: 360px; }
+}
+
+
+/* ---------- My flight DEP/ARR performance: flat, clean, no bubbles ---------- */
+.mf-perf2 { display: flex; flex-direction: column; gap: 0; padding: 4px 2px 8px; }
+.perf2-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; padding: 8px 0 16px; }
+.perf2-head h2 { margin: 4px 0 0; font-size: clamp(24px, 2.6vw, 32px); font-weight: 800; letter-spacing: -.02em; color: var(--ink); line-height: 1.1; }
+.perf2-sub { margin: 5px 0 0; font-size: 12px; color: var(--muted); }
+.perf2-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.perf2-actions .btn { border-radius: 4px !important; }
+.perf2-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  border-top: 1px solid var(--line-2);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.perf2-metric { display: flex; flex-direction: column; gap: 3px; padding: 14px 16px 14px 0; min-width: 0; }
+.perf2-metric + .perf2-metric { padding-left: 16px; border-left: 1px solid var(--line); }
+.perf2-metric span { font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.perf2-metric b { font-size: clamp(20px, 2.2vw, 28px); font-weight: 800; color: var(--ink); line-height: 1.05; }
+.perf2-metric small { font-size: 10.5px; color: var(--muted); }
+.perf2-section { padding: 18px 0 16px; border-top: 1px solid var(--line); min-width: 0; }
+.perf2-section:first-of-type { border-top: 0; }
+.perf2-section-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 12px; }
+.perf2-section-head h3 { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+.perf2-section-head > span { font-size: 10.5px; color: var(--muted); }
+.perf2-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 34px; border-top: 1px solid var(--line); }
+.perf2-grid .perf2-section { border-top: 0; }
+.perf2-rows { display: flex; flex-direction: column; }
+.perf2-rows-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 34px; }
+.perf2-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.perf2-row:last-child { border-bottom: 0; }
+.perf2-row span { font-size: 12px; color: var(--muted); }
+.perf2-row b { font-size: 12.5px; font-weight: 700; color: var(--ink); text-align: right; }
+.perf2-rwy-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.perf2-rwy-btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  appearance: none; border: 1px solid var(--line-2); border-radius: 4px;
+  background: transparent; color: var(--ink-2); padding: 7px 12px; cursor: pointer;
+  font: inherit; font-size: 12px; line-height: 1;
+}
+.perf2-rwy-btn b { font-size: 12.5px; font-weight: 800; }
+.perf2-rwy-btn small { font-size: 9px; font-weight: 800; letter-spacing: .07em; color: #e60005; }
+.perf2-rwy-btn:hover { border-color: var(--ink-2); color: var(--ink); }
+.perf2-rwy-btn.active { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.perf2-rwy-btn.active small { color: #ffb3b5; }
+.perf2-table-wrap { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); max-height: none; overflow-x: auto; margin-top: 0; }
+.perf2-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.perf2-table th { padding: 8px 10px; text-align: right; font-size: 9.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line-2); white-space: nowrap; background: transparent; position: static; }
+.perf2-table th:first-child, .perf2-table td:first-child { text-align: left; }
+.perf2-table td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.perf2-table tr:last-child td { border-bottom: 0; }
+.perf2-table tr.selected td { background: var(--panel-2); color: var(--ink); }
+.perf2-table tr.planned td:first-child { box-shadow: inset 2px 0 0 #e60005; }
+.perf2-rwy-link { appearance: none; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; font: inherit; text-align: left; }
+.perf2-rwy-link b { font-weight: 800; color: var(--ink); }
+.perf2-rwy-link em { font-style: normal; font-size: 9px; font-weight: 800; letter-spacing: .06em; color: #e60005; }
+.perf2-rwy-link:hover b { text-decoration: underline; }
+.perf2-dist-table th:not(:first-child), .perf2-dist-table td:not(:first-child) { text-align: right; }
+.perf2-note { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.5; color: var(--muted); }
+.perf2-empty { border-top: 1px solid var(--line); }
+.perf2-empty p { margin: 0 0 6px; font-size: 13px; color: var(--ink-2); }
+@media (max-width: 900px) {
+  .perf2-grid { grid-template-columns: 1fr; gap: 0; }
+  .perf2-rows-2 { grid-template-columns: 1fr; }
+  .perf2-metric { padding-left: 0; }
+  .perf2-metric + .perf2-metric { padding-left: 0; border-left: 0; }
+  .perf2-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .perf2-metric:nth-child(even) { padding-left: 14px; border-left: 1px solid var(--line); }
 }

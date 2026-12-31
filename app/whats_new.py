@@ -9,6 +9,18 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.99": {
+        "title": "Radar blink fix, taller ZRH/Flights headers, spread fleet map, readable NOTAMs, redesigned DEP/ARR",
+        "message": "Weather radar swaps frames instantly without the opacity pulse, ZRH and Flights header wallpapers are taller, fleet map markers fan out at co-located airports when zoomed in, My flight columns are balanced with a full-width route map and PLANNED ROUTE labels, NOTAMs are parsed into readable summary/raw cards, and the Departure/Arrival PERF pages are flat and clean.",
+        "highlights": [
+            {"kind": "fixed", "text": "Weather radar overlay: double-buffered frames now swap instantly in the same tick (no opacity cross-fade), removing the brightness pulse/blink every frame."},
+            {"kind": "improved", "text": "ZRH Live Timetable and Flights header wallpapers are much taller, showing the airport/aircraft scene properly."},
+            {"kind": "new", "text": "Fleet map: aircraft parked at the same airport fan out in a compact grid when you zoom in (zoom 8+), so all co-located aircraft are visible and clickable instead of stacked."},
+            {"kind": "improved", "text": "My flight: Delay/Events moved to the right column to balance the page, the route map now spans the full-width page band, and the route card is clearly labelled Planned route & navlog with planned-only values."},
+            {"kind": "fixed", "text": "NOTAMs: SimBrief NOTAM records are now parsed correctly (no more flattened token soup), and each NOTAM shows ID, type/Q-code, validity, a plain-English summary and collapsible raw text. Legacy flights keep the full raw NOTAMs and refresh cleanly on the next OFP import."},
+            {"kind": "new", "text": "Departure PERF and Arrival PERF pages redesigned flat and clean: key V-speeds/distances strip, runway selection, Conditions and Runway rows, landing-distance dry/wet table, configuration and all-runways table, with no bubble cards."},
+        ],
+    },
     "0.16.98": {
         "title": "Phone shows shared custom aircraft photos",
         "message": "The phone app now accepts custom fleet photos uploaded on the PC (data:image URLs) in the flight detail, flight review and map flight card, instead of rejecting them and showing 'No aircraft photo'.",

@@ -644,13 +644,46 @@ def _extract_notams(payload: dict, orig_icao: str, dest_icao: str, altn_icao: st
         lines = [re.sub(r"[ \t]+", " ", line).strip() for line in s.split("\n")]
         return "\n".join(line for line in lines if line)[:1800]
 
-    def add(icao, text) -> None:
+    def dtg_iso(value) -> str:
+        digits = re.sub(r"\D", "", str(value or ""))
+        if len(digits) == 12:
+            # SimBrief NOTAM DTG is YYYYMMDDHHMM (e.g. 202612091227 = 2026-12-09 12:27Z)
+            return f"{digits[0:4]}-{digits[4:6]}-{digits[6:8]}T{digits[8:10]}:{digits[10:12]}:00Z"
+        return ""
+
+    def structured_notam(item: dict, default_icao: str) -> dict | str:
+        """One SimBrief notamdrec record -> structured NOTAM dict (or plain raw text)."""
+        text = norm(item.get("notam_text") or "")
+        report = norm(item.get("notam_report") or "")
+        if not text and not report:
+            return ""
+        raw = text or report
+        rec = {
+            "id": str(item.get("notam_id") or "").strip(),
+            "icao": str(item.get("icao_id") or default_icao or "").strip().upper(),
+            "name": str(item.get("icao_name") or "").strip()[:80],
+            "kind": "SNOWTAM" if "SNOWTAM" in raw.upper()[:200] else "NOTAM",
+            "nrc": str(item.get("notam_nrc") or "").strip(),
+            "qcode": str(item.get("notam_qcode") or "").strip(),
+            "effective": dtg_iso(item.get("notam_effective_dtg")),
+            "expire": dtg_iso(item.get("notam_expire_dtg_estimated")),
+            "text": raw[:1800],
+            "report": report[:900],
+        }
+        return {k: v for k, v in rec.items() if v}
+
+    def add(icao, item) -> None:
         key = str(icao or "").strip().upper()
         if key not in targets:
             return
-        clean = norm(text)
-        if not clean:
-            return
+        if isinstance(item, dict):
+            clean = {k: v for k, v in item.items() if v}
+            if not clean.get("text"):
+                return
+        else:
+            clean = norm(item)
+            if not clean:
+                return
         bucket = out.setdefault(key, [])
         if clean not in bucket and len(bucket) < 20:
             bucket.append(clean)
@@ -658,7 +691,7 @@ def _extract_notams(payload: dict, orig_icao: str, dest_icao: str, altn_icao: st
     def icao_of(item) -> str:
         if not isinstance(item, dict):
             return ""
-        for key in ("icao", "icao_code", "airport", "airport_icao", "station", "location", "ident"):
+        for key in ("icao_id", "icao", "icao_code", "airport", "airport_icao", "station", "location", "ident"):
             value = item.get(key)
             if isinstance(value, str) and re.fullmatch(r"[A-Za-z]{4}", value.strip()):
                 return value.strip().upper()
@@ -690,6 +723,9 @@ def _extract_notams(payload: dict, orig_icao: str, dest_icao: str, altn_icao: st
             for item in value:
                 if isinstance(item, dict):
                     icao = icao_of(item) or default_icao
+                    if "notam_text" in item or "notam_report" in item or "notam_id" in item:
+                        add(icao, structured_notam(item, icao))
+                        continue
                     text = text_of(item)
                     if text:
                         add(icao, text)
@@ -699,6 +735,9 @@ def _extract_notams(payload: dict, orig_icao: str, dest_icao: str, altn_icao: st
                     parse(item, default_icao)
             return
         if isinstance(value, dict):
+            if "notam_text" in value or "notam_report" in value or "notam_id" in value:
+                add(icao_of(value) or default_icao, structured_notam(value, icao_of(value) or default_icao))
+                return
             direct = text_of(value)
             if direct:
                 add(icao_of(value) or default_icao, direct)

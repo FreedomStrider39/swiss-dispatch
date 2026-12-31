@@ -498,7 +498,7 @@ def test_welcome_hero_rule_is_grey_white_and_longer():
     assert "rgba(225, 229, 235, 0.42)" in seg
     assert "height: 1.5px" in seg
     html = Path("app/static/index.html").read_text(encoding="utf-8")
-    assert "/static/style.css?v=1698" in html
+    assert "/static/style.css?v=1699" in html
     assert "var(--red)" not in seg
 
 
@@ -2067,4 +2067,6 @@ def test_live_tab_radar_overlay_double_buffered_no_blink():
     render = js.split("function liveTabRenderRadarFrame()")[1].split("function liveTabUpdateWxLabel()")[0]
     assert render.index("back.on('load', finish);") < render.index("back.setUrl(")
     assert "removeLayer" not in render
-    assert ".leaflet-lvRadar-pane .leaflet-layer { transition: opacity 0.45s linear; }" in css
+    # Instant swap (no opacity cross-fade, which caused a brightness pulse every frame).
+    assert ".leaflet-lvRadar-pane .leaflet-layer { transition: none !important; }" in css
+    assert "back.setZIndex(6);" in render and "front.setZIndex(5);" in render
