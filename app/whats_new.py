@@ -9,6 +9,13 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.98": {
+        "title": "Phone shows shared custom aircraft photos",
+        "message": "The phone app now accepts custom fleet photos uploaded on the PC (data:image URLs) in the flight detail, flight review and map flight card, instead of rejecting them and showing 'No aircraft photo'.",
+        "highlights": [
+            {"kind": "fixed", "text": "Phone aircraft photo fix: custom fleet photos synced from the PC are displayed on the phone in flight details, flight review and flight cards, and still fall back to the default/database photo if none is shared."},
+        ],
+    },
     "0.16.97": {
         "title": "Reduced mode: lowest background CPU when the window is minimised/hidden",
         "message": "When the Dispatch window is minimised, hidden or closed to the tray, the UI now clears its long-lived timers completely and tells the backend to slow the background relay worker (idle 60 s, live 5 s, cloud pulls 2x slower). Restoring the window restarts everything immediately.",

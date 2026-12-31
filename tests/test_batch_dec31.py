@@ -303,3 +303,19 @@ def test_reduced_mode_stops_ui_timers_and_slows_background_worker():
             with session() as conn:
                 conn.execute("UPDATE settings SET value = '0' WHERE key = 'window_minimized'")
                 conn.commit()
+
+
+def test_phone_accepts_custom_shared_aircraft_photo_data_urls():
+    mob = Path("docs/mobile/app.js").read_text(encoding="utf-8")
+    assert "function safeAircraftPhotoUrl(value)" in mob
+    assert "data:image\\/(?:png|jpe?g|webp);base64" in mob
+    assert "s.length <= 1600000" in mob
+    # All three phone aircraft-photo spots use the aircraft-photo validator, not the
+    # plain http-only news/photo helper (which rejected custom data:image photos).
+    assert mob.count("safeAircraftPhotoUrl(ac.photo_url || ac.photo_thumb_url)") == 2
+    assert "safeAircraftPhotoUrl(ac && (ac.photo_url || ac.photo_thumb_url))" in mob
+    assert "safeHttpUrl(ac.photo_url" not in mob and "safeHttpUrl(ac && (ac.photo_url" not in mob
+    # javascript:/data:text/html URLs are still rejected by the helper.
+    helper = mob.split("function safeAircraftPhotoUrl(value) {", 1)[1].split("\n  }", 1)[0]
+    assert "/^https?:\\/\\//i.test(s)" in helper
+    assert "return '';" in helper

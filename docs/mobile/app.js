@@ -2540,7 +2540,7 @@
     const arrSchedLocal = fmtLocal(schedArrIso, dest.tz);
     const blockTxt = f.block_min ? `${Math.floor(Number(f.block_min) / 60)}h ${String(Number(f.block_min) % 60).padStart(2, '0')}m` : 'N/A';
     const typeTxt = [ac.type_icao, ac.type_name].filter(Boolean).join(' · ') || 'N/A';
-    const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
+    const photo = safeAircraftPhotoUrl(ac.photo_url || ac.photo_thumb_url);
     const photoCredit = ac.photo_credit || '';
     const progressMeta = distanceRemainingHtml(f);
     return `${backBtn}
@@ -2623,7 +2623,7 @@
     const plan = f.plan || {};
     const planFuel = plan.fuel || {};
     const planWeights = plan.weights || {};
-    const photo = safeHttpUrl(ac.photo_url || ac.photo_thumb_url);
+    const photo = safeAircraftPhotoUrl(ac.photo_url || ac.photo_thumb_url);
     const photoCredit = ac.photo_credit || '';
     const typeTxt = [ac.manufacturer, ac.type_name || ac.type_icao].filter(Boolean).join(' ') || 'N/A';
     const series = Array.isArray(f.track_series) ? f.track_series : [];
@@ -2984,6 +2984,15 @@
   function safeHttpUrl(value) {
     const s = String(value || '').trim();
     return /^https?:\/\//i.test(s) ? s : '';
+  }
+  // Aircraft photos can be normal web URLs OR a custom fleet photo uploaded on the PC
+  // (stored in the shared snapshot as a data:image/...;base64,... URL). Accept only
+  // https/http or a real image data URL (never javascript:/data:text/html/etc.).
+  function safeAircraftPhotoUrl(value) {
+    const s = String(value || '').trim();
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.length <= 1600000 && /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return s;
+    return '';
   }
   function timeAgo(isoOrRfc) {
     const t = Date.parse(isoOrRfc || '');
@@ -3792,7 +3801,7 @@
     return `${yrs} yr${yrs === 1 ? '' : 's'}`;
   }
   function mapPhotoHtml(ac) {
-    const src = safeHttpUrl(ac && (ac.photo_url || ac.photo_thumb_url));
+    const src = safeAircraftPhotoUrl(ac && (ac.photo_url || ac.photo_thumb_url));
     if (!src) return '';
     const credit = String((ac && ac.photo_credit) || '').trim();
     const page = safeHttpUrl(ac && ac.photo_page_url);
