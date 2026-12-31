@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.93": {
+        "title": "Fixed header wallpapers for Flights, ZRH timetable and Fleet",
+        "message": "The Flights, ZRH Live Timetable and Fleet pages now have fixed SWISS photo header wallpapers with a dark readable overlay and white titles. No setting needed - they are always on.",
+        "highlights": [
+            {"kind": "new", "text": "Flights header: SWISS widebody at dusk on the apron with a Flights title band above the flight list."},
+            {"kind": "new", "text": "ZRH Live Timetable header: Zurich airport apron with SWISS and Helvetic aircraft behind the Departures & arrivals title and filters."},
+            {"kind": "new", "text": "Fleet header: SWISS ramp scene with the Fleet title, fleet counts and Register airframe / File flight plan buttons over it."},
+            {"kind": "improved", "text": "All three wallpapers have a dark gradient overlay so white titles and controls stay readable in light and dark mode, with a compact layout on small screens."},
+        ],
+    },
     "0.16.92": {
         "title": "Phone sync: aircraft airline and photo follow the PC",
         "message": "The phone app now uses the same airline and photo as the PC airframe profile. Moving an airframe to another airline, refreshing its database photo or uploading a custom fleet photo on the PC reaches the phone snapshot quickly, and the mobile files are cache-busted so the update loads.",

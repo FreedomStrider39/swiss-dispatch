@@ -17,7 +17,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css?v=1692" />
+  <link rel="stylesheet" href="/static/style.css?v=1693" />
 </head>
 <body>
   <header class="topbar">
@@ -247,7 +247,7 @@
     <section id="tab-zrhboard" class="tab-panel" role="tabpanel" aria-labelledby="nav-zrhboard">
       <div class="zrh-board-page">
         <section class="home-board" id="zrh-live-board" aria-labelledby="zrh-board-title">
-          <div class="today-head board-head">
+          <div class="today-head board-head page-wallpaper wallpaper-zrh">
             <div>
               <span class="today-eyebrow">Zurich Airport &middot; Real-world live board</span>
               <h2 id="zrh-board-title">Departures &amp; arrivals</h2>
@@ -401,6 +401,15 @@
 
     <!-- ============================== ROTATION ============================== -->
     <section id="tab-rotation" class="tab-panel" role="tabpanel" aria-labelledby="nav-rotation">
+      <div class="rotation-head-wrap">
+        <header class="page-wallpaper wallpaper-flights">
+          <div class="page-wallpaper-copy">
+            <span class="page-eyebrow">SWISS &middot; Flight operations</span>
+            <h1>Flights</h1>
+            <p class="page-sub">Every flight in the shared fleet, sorted by time &mdash; turnarounds and delays coordinated automatically.</p>
+          </div>
+        </header>
+      </div>
       <div class="grid">
         <div class="col-main">
           <section class="panel chain-panel" aria-labelledby="chain-title">
@@ -466,7 +475,7 @@
     <!-- ================================ FLEET ================================ -->
     <section id="tab-fleet" class="tab-panel" role="tabpanel" aria-labelledby="nav-fleet">
       <div class="page-wrap fleet-wrap">
-        <header class="fleet-header">
+        <header class="fleet-header page-wallpaper wallpaper-fleet">
           <div>
             <span class="page-eyebrow">SWISS · Fleet</span>
             <h1 id="fleet-title">Fleet</h1>
@@ -1012,6 +1021,6 @@
   <script src="/static/vendor/leaflet/leaflet.js"></script>
   <script src="/static/vendor/protomaps-leaflet.js"></script>
   <script src="/static/vendor/pdf.min.js"></script>
-  <script src="/static/app.js?v=1692"></script>
+  <script src="/static/app.js?v=1693"></script>
 </body>
 </html>

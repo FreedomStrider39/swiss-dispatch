@@ -8728,3 +8728,121 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 
 /* Airline move hint inside the airframe Fleet settings / register forms. */
 .airframe-field-hint { display: block; margin-top: 3px; font-size: 10.5px; font-weight: 500; line-height: 1.3; color: var(--muted); }
+
+
+/* ---------- Fixed header wallpapers: Flights, ZRH board, Fleet ---------- */
+.rotation-head-wrap {
+  max-width: 1520px;
+  margin: 0 auto;
+  padding: 20px 24px 0;
+  box-sizing: border-box;
+}
+.page-wallpaper {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: #191b20;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center;
+  color: #ffffff;
+  box-shadow: 0 14px 34px -22px rgba(0, 0, 0, .6);
+}
+.page-wallpaper::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, rgba(7, 9, 13, .88) 0%, rgba(7, 9, 13, .70) 38%, rgba(7, 9, 13, .20) 72%, rgba(7, 9, 13, .34) 100%);
+}
+.page-wallpaper .page-eyebrow,
+.page-wallpaper .today-eyebrow { color: rgba(255, 255, 255, .84); }
+.page-wallpaper h1,
+.page-wallpaper h2 {
+  color: #ffffff !important;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, .45);
+}
+.page-wallpaper .page-sub {
+  margin: 7px 0 0;
+  max-width: 680px;
+  color: rgba(255, 255, 255, .88);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, .45);
+}
+.page-wallpaper-copy { position: relative; z-index: 1; max-width: 760px; }
+
+.wallpaper-flights {
+  display: flex;
+  align-items: flex-end;
+  min-height: clamp(170px, 15.5vw, 230px);
+  padding: clamp(20px, 2.6vw, 34px) clamp(20px, 3vw, 38px);
+  background-image: url("/static/header-flights.jpg");
+  background-position: center 54%;
+}
+.wallpaper-flights h1 {
+  margin: 0;
+  font-size: clamp(32px, 4vw, 46px);
+  font-weight: 700;
+  letter-spacing: -.03em;
+  line-height: 1;
+}
+
+.wallpaper-zrh {
+  background-image: url("/static/header-zrh.jpg");
+  background-position: center 66%;
+  padding: clamp(20px, 2.4vw, 30px) clamp(20px, 2.8vw, 34px);
+  align-items: center;
+}
+.wallpaper-zrh .zrh-board-tools { max-width: 720px; justify-content: flex-end; }
+.wallpaper-zrh .zrh-board-tab { color: rgba(255, 255, 255, .82); }
+.wallpaper-zrh .zrh-board-tab:hover,
+.wallpaper-zrh .zrh-board-tab:focus-visible { color: #ffffff; }
+.wallpaper-zrh .zrh-board-tab.active { color: #ffffff; border-bottom-color: #ffffff; }
+.wallpaper-zrh .zrh-carrier-filter {
+  background: rgba(12, 15, 21, .42);
+  border-color: rgba(255, 255, 255, .36);
+  color: rgba(255, 255, 255, .92);
+}
+.wallpaper-zrh .zrh-carrier-filter:hover { border-color: #ffffff; color: #ffffff; }
+.wallpaper-zrh .zrh-carrier-filter.active { background: #ffffff; border-color: #ffffff; color: #15171c; }
+.wallpaper-zrh .zrh-board-search,
+.wallpaper-zrh .zrh-board-select,
+.wallpaper-zrh .zrh-board-time-input {
+  background-color: rgba(12, 15, 21, .52);
+  border-color: rgba(255, 255, 255, .38);
+  color: #ffffff;
+  color-scheme: dark;
+}
+.wallpaper-zrh .zrh-board-search::placeholder { color: rgba(255, 255, 255, .74); }
+.wallpaper-zrh .zrh-board-search:focus,
+.wallpaper-zrh .zrh-board-select:focus,
+.wallpaper-zrh .zrh-board-time-input:focus { border-color: #ffffff; }
+.wallpaper-zrh .zrh-board-select option { background-color: #1b1f27; color: #ffffff; }
+.wallpaper-zrh .zrh-board-refresh { color: #ffffff; }
+.wallpaper-zrh .zrh-board-refresh:hover { color: #ff8a8d; }
+
+.wallpaper-fleet {
+  background-image: url("/static/header-fleet.jpg");
+  background-position: center 48%;
+  min-height: clamp(190px, 17vw, 240px);
+  padding: clamp(24px, 2.8vw, 38px) clamp(22px, 3vw, 40px);
+  align-items: flex-end;
+}
+.wallpaper-fleet .page-actions { align-items: center; }
+.wallpaper-fleet .btn.ghost {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, .55);
+  background: rgba(10, 12, 17, .28);
+  backdrop-filter: blur(4px);
+}
+.wallpaper-fleet .btn.ghost:hover { border-color: #ffffff; background: rgba(255, 255, 255, .16); color: #ffffff; }
+.wallpaper-fleet .btn.primary { box-shadow: 0 8px 18px -10px rgba(0, 0, 0, .7); }
+
+@media (max-width: 760px) {
+  .rotation-head-wrap { padding: 14px 12px 0; }
+  .page-wallpaper { border-radius: 12px; }
+  .wallpaper-flights, .wallpaper-fleet, .wallpaper-zrh { min-height: 150px; padding: 18px; }
+  .wallpaper-zrh { align-items: flex-start; gap: 12px; }
+  .wallpaper-zrh .zrh-board-tools { justify-content: flex-start; }
+  .wallpaper-fleet { flex-direction: column; align-items: flex-start; }
+}
