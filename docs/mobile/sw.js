@@ -1,5 +1,5 @@
 /* SWISS Dispatch mobile PWA service worker - Web Push notifications. */
-const APP_VERSION = 'lx-mobile-v0.16.99';
+const APP_VERSION = 'lx-mobile-v0.17.0';
 
 self.addEventListener('install', () => self.skipWaiting());
 

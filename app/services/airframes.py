@@ -303,6 +303,7 @@ def profile_from_rows(
         "active": bool(fleet.get("active", 1)) if in_fleet else None,
         "notes": fleet.get("notes") or "",
         "maint_location": fleet.get("maint_location") or "",
+        "location_override": (_clean(fleet.get("location_override")).upper() or None) if in_fleet else None,
     }
     custom_photo = _clean(fleet.get("custom_photo"))
     if custom_photo:
@@ -739,6 +740,7 @@ def fleet_for_airline(
                   ac.livery AS ac_livery, ac.min_turn AS ac_min_turn,
                   ac.category AS ac_category, ac.active AS ac_active,
                   ac.notes AS ac_notes, ac.maint_location AS ac_maint_location,
+                  ac.location_override AS ac_location_override,
                   ad.icao24 AS ad_icao24, ad.manufacturer, ad.model,
                   ad.type_icao AS ad_type_icao, ad.msn, ad.line_number, ad.engines,
                   ad.built, ad.first_flight, ad.registered, ad.operator,
@@ -768,6 +770,7 @@ def fleet_for_airline(
             "active": rec["ac_active"],
             "notes": rec["ac_notes"],
             "maint_location": rec["ac_maint_location"],
+            "location_override": rec["ac_location_override"],
             "custom_photo": rec["custom_photo"],
         }
         airframe_row = {
@@ -1045,6 +1048,15 @@ def update_aircraft(
         if key in patch and patch[key] is not None:
             sets.append(f"{key} = ?")
             params.append(_clean(patch[key])[:limit] or None)
+    if "location_override" in patch and patch["location_override"] is not None:
+        loc = _clean(patch["location_override"]).upper()
+        if loc:
+            if len(loc) != 4 or not row(conn, "SELECT icao FROM airport WHERE UPPER(icao) = ?", (loc,)):
+                raise ValueError(f"Unknown airport: {loc}. Use a valid 4-letter ICAO code.")
+            sets.append("location_override = ?")
+            params.append(loc)
+        else:
+            sets.append("location_override = NULL")
     if not sets:
         raise ValueError("No changes were provided.")
 

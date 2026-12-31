@@ -295,6 +295,8 @@ class AircraftCreate(BaseModel):
 class AircraftPatch(BaseModel):
     # Move the airframe to another operating airline (SWR / EDW / OAW / CSW).
     airline_icao: str | None = None
+    # Manual current location override (ICAO); empty clears it back to flight-derived location.
+    location_override: str | None = None
     category: Literal["light", "medium", "heavy"] | None = None
     min_turn: int | None = None
     active: bool | None = None

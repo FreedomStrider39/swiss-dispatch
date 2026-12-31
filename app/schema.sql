@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS aircraft (
     flight_hours REAL NOT NULL DEFAULT 0,
     landings     INTEGER NOT NULL DEFAULT 0,
     -- Hangar number / parking stand where the aircraft stays during maintenance.
-    maint_location TEXT
+    maint_location TEXT,
+    -- Manual current-location override (ICAO); cleared when the next flight is filed.
+    location_override TEXT
 );
 
 -- Manually uploaded airframe photo (resized crop as a JPEG data URL). Kept in its

@@ -2581,6 +2581,11 @@ def create_flight(
         ),
     )
     flight_id = cursor.fetchone()[0]
+    # A manually moved aircraft now follows the flight plan / tracker again.
+    conn.execute(
+        "UPDATE aircraft SET location_override = NULL WHERE id = ? AND location_override IS NOT NULL",
+        (fields["aircraft"]["id"],),
+    )
     conn.execute(
         "INSERT INTO flight_event (flight_id, at_utc, kind, detail) VALUES (?, ?, ?, ?)",
         (

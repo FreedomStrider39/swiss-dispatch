@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.17.0": {
+        "title": "Move aircraft to another airport from the airframe profile",
+        "message": "Airframe profile -> Fleet settings now has a Current location tool: search any airport and move the aircraft there manually (for example put outstation aircraft back at Zurich before starting Dispatch).",
+        "highlights": [
+            {"kind": "new", "text": "Move aircraft: open Fleet -> aircraft -> Fleet settings, search an airport by ICAO, IATA or city in Current location and click it. The aircraft moves there for the fleet list, fleet map and flight-plan departure origin."},
+            {"kind": "new", "text": "Manual overrides show as Moved to <ICAO>, count as ON STAND at that airport on the fleet map, and can be cleared with Use flights (auto)."},
+            {"kind": "improved", "text": "The override clears automatically when the aircraft's next flight is filed, so normal flight-derived location takes over again."},
+        ],
+    },
     "0.16.99": {
         "title": "Radar blink fix, taller ZRH/Flights headers, spread fleet map, readable NOTAMs, redesigned DEP/ARR",
         "message": "Weather radar swaps frames instantly without the opacity pulse, ZRH and Flights header wallpapers are taller, fleet map markers fan out at co-located airports when zoomed in, My flight columns are balanced with a full-width route map and PLANNED ROUTE labels, NOTAMs are parsed into readable summary/raw cards, and the Departure/Arrival PERF pages are flat and clean.",

@@ -1862,11 +1862,21 @@ function utcSpanLabel(f) {
   return `${fmt(iv.start)}Z–${fmt(iv.end)}Z`;
 }
 
+// Manual current-location override set from the airframe profile ("Move aircraft").
+function aircraftLocationOverride(reg) {
+  if (!reg) return '';
+  const ac = (typeof findFleetAircraft === 'function' && findFleetAircraft(reg)) || null;
+  return String(ac?.location_override || '').trim().toUpperCase();
+}
+
 // Where is the aircraft now? Destination of its last active (non-cancelled) flight in filed
-// order, or the home base (LSZH) when it has never flown. A flight departs from there.
+// order, or the home base (LSZH) when it has never flown. A manual move overrides this
+// until the aircraft's next flight is filed. A flight departs from there.
 function aircraftCurrentLocation(reg, excludeId = null) {
   const home = state.meta?.home?.icao || 'LSZH';
   if (!reg) return home;
+  const override = excludeId == null ? aircraftLocationOverride(reg) : '';
+  if (override) return override;
   const flights = (state.flights || [])
     .filter((f) => f.aircraft?.reg === reg && f.id !== Number(excludeId) && f.status !== 'cancelled')
     .sort((a, b) => Date.parse(a.filed_etd_utc) - Date.parse(b.filed_etd_utc));
@@ -3244,7 +3254,18 @@ function ownFirstSorted(list) {
     || Date.parse(a.etd_utc || 0) - Date.parse(b.etd_utc || 0));
 }
 
-function locationSummary(flights) {
+function locationSummary(flights, reg = '') {
+  const override = reg ? aircraftLocationOverride(reg) : '';
+  if (override) {
+    const ap = airportByIcao(override) || airportByCode(override) || { icao: override, name: '' };
+    return {
+      kind: ['LSZH', 'LSGG'].includes(override) ? 'home' : 'ground',
+      title: locationLabel(override, ap),
+      sub: `Moved manually - aircraft placed at ${override} (not from flights)`,
+      flight: null,
+      override: true,
+    };
+  }
   const sorted = ownFirstSorted(flights);
   const live = sorted.find((f) => f.status === 'live');
   if (live && flightIsAirborne(live)) {
@@ -11776,7 +11797,8 @@ function renderFleet() {
   const flights = state.flights || [];
   const cards = fleet.map((ac) => {
     const regFlights = flights.filter((f) => f.aircraft.reg === ac.reg);
-    const loc = locationSummary(regFlights);
+    const overrideLoc = aircraftLocationOverride(ac.reg);
+    const loc = locationSummary(regFlights, ac.reg);
     const sorted = [...regFlights].sort((a, b) => Date.parse(a.etd_utc) - Date.parse(b.etd_utc));
     const liveAir = sorted.find((f) => flightIsAirborne(f)) || null;
     const liveGround = sorted.find((f) => f.status === 'live' && !flightIsAirborne(f)) || null;
@@ -11810,6 +11832,9 @@ function renderFleet() {
     } else if (last) {
       chip = '<span class="chip completed">ON STAND</span>';
       stateKey = 'ground';
+    } else if (overrideLoc) {
+      chip = '<span class="chip completed">ON STAND</span>';
+      stateKey = 'ground';
     } else {
       chip = '<span class="badge dim">IDLE</span>';
       stateKey = 'idle';
@@ -11831,6 +11856,9 @@ function renderFleet() {
       nextSub = `Last flight ${esc(liveGround.flight_number)} · on stand at ${esc(liveGround.dest.iata || liveGround.dest.icao)}`;
     } else if (last) {
       nextSub = `Last flight ${esc(last.flight_number)}`;
+    } else if (overrideLoc) {
+      nextMain = `Moved to ${esc(overrideLoc)}`;
+      nextSub = 'Manual current location - clears when next flight is filed';
     }
 
     const baseSet = new Set((state.homeBases || ['LSZH', 'LSGG']).map((b) => String(b).toUpperCase()));
@@ -11856,18 +11884,20 @@ function renderFleet() {
     // at the destination of their last flight (hidden entirely when idle).
     let mapLat = NaN, mapLon = NaN;
     {
-      let ap = null;
-      if (liveAir) ap = liveAir.origin;
-      else if (liveGround) {
-        const tr = liveGround.track || {};
-        const arrived = tr.on_utc || tr.in_utc || ['landed', 'in_block'].includes(String(tr.status || '').toLowerCase());
-        ap = arrived ? liveGround.dest : liveGround.origin;
-      } else if (upcoming) ap = upcoming.origin;
-      else if (last) ap = last.dest;
+      let ap = overrideLoc ? (airportByIcao(overrideLoc) || airportByCode(overrideLoc)) : null;
+      if (!ap) {
+        if (liveAir) ap = liveAir.origin;
+        else if (liveGround) {
+          const tr = liveGround.track || {};
+          const arrived = tr.on_utc || tr.in_utc || ['landed', 'in_block'].includes(String(tr.status || '').toLowerCase());
+          ap = arrived ? liveGround.dest : liveGround.origin;
+        } else if (upcoming) ap = upcoming.origin;
+        else if (last) ap = last.dest;
+      }
       const aLat = Number(ap && ap.lat), aLon = Number(ap && ap.lon);
       if (Number.isFinite(aLat) && Number.isFinite(aLon)) { mapLat = aLat; mapLon = aLon; }
     }
-    const mapStatusText = liveAir ? 'IN FLIGHT' : liveGround ? 'ON STAND' : upcoming ? 'SCHEDULED' : last ? 'ON STAND' : 'IDLE';
+    const mapStatusText = liveAir ? 'IN FLIGHT' : liveGround ? 'ON STAND' : upcoming ? 'SCHEDULED' : (last || overrideLoc) ? 'ON STAND' : 'IDLE';
     const mapInfo = stateKey !== 'idle' && Number.isFinite(mapLat) && Number.isFinite(mapLon)
       ? {
           reg: ac.reg, airlineIcao: ac.airline_icao, stateKey,
@@ -13011,6 +13041,11 @@ function renderAirframeProfile(ac) {
   const refreshing = state.profileHydrating ? 'Refreshing.' : 'Refresh data';
   const airlineTitle = airlineDisplayName({ icao: ac.airline_icao, name: ac.airline_name });
   const airlineCode = [ac.airline_iata, ac.airline_icao].filter(Boolean).join(' / ');
+  const locOverride = String(ac.location_override || '').trim().toUpperCase();
+  const overrideAp = locOverride ? (airportByIcao(locOverride) || airportByCode(locOverride) || { icao: locOverride }) : null;
+  const overrideTxt = locOverride
+    ? `${locOverride}${overrideAp?.name ? ` - ${overrideAp.name}` : ''}`
+    : 'Automatic - follows the aircraft flights';
   const tabs = [
     ['overview', 'Overview'],
     ['checks', 'Maintenance checks'],
@@ -13068,6 +13103,16 @@ function renderAirframeProfile(ac) {
         </div>
         <form id="airframe-profile-form" class="airframe-fleet-form" data-reg="${esc(reg)}" autocomplete="off">
           <div class="airframe-form-grid">
+            <div class="field-wide airframe-move-box">
+              <span class="airframe-move-title">Current location</span>
+              <div class="airframe-move-current mono">${esc(overrideTxt)}</div>
+              <div class="airframe-move-row">
+                <input id="airframe-move-search" type="search" placeholder="Move aircraft: search airport by ICAO, IATA or city..." aria-label="Search airport to move aircraft" autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn small ghost" data-airframe-move-clear ${locOverride ? '' : 'disabled'} title="Clear the manual location and follow the aircraft flights again">Use flights (auto)</button>
+              </div>
+              <div id="airframe-move-results" class="airframe-move-results hidden" role="listbox" aria-label="Airport results"></div>
+              <small class="airframe-field-hint">Manually place this aircraft at an airport (for example move it back to LSZH). The move overrides its current location for the fleet list, fleet map and flight filing, and clears automatically when its next flight is filed.</small>
+            </div>
             ${airframeAirlineField(ac.airline_icao)}
             <label>Minimum gap at base (min)
               <input name="min_turn" type="number" min="10" max="240" step="1" value="${esc(String(minTurn))}" />
@@ -13665,6 +13710,60 @@ async function saveAirframeProfile(ev) {
   } catch (e) {
     toast(e.message);
     if (btn) btn.disabled = false;
+  }
+}
+
+async function searchAirframeMoveAirports(reg, query) {
+  const box = $('#airframe-move-results');
+  if (!box) return;
+  const q = String(query || '').trim();
+  if (q.length < 2) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  const seq = (state.airframeMoveSeq || 0) + 1;
+  state.airframeMoveSeq = seq;
+  try {
+    const data = await api(`/api/airports?q=${encodeURIComponent(q)}&limit=8`);
+    if (seq !== state.airframeMoveSeq || state.profileReg !== reg) return;
+    const list = Array.isArray(data?.airports) ? data.airports : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="airframe-move-empty">No airports found.</div>';
+      box.classList.remove('hidden');
+      return;
+    }
+    box.innerHTML = list.map((ap) => `<button type="button" class="airframe-move-option" data-move-airport="${esc(ap.icao)}" role="option">
+      <b class="mono">${esc(ap.icao)}</b>
+      <span>${esc([ap.iata, ap.name, ap.city, ap.country].filter(Boolean).join(' \u00b7 '))}</span>
+    </button>`).join('');
+    box.classList.remove('hidden');
+  } catch {
+    if (seq === state.airframeMoveSeq) { box.classList.add('hidden'); box.innerHTML = ''; }
+  }
+}
+
+async function moveAirframeToAirport(reg, icao) {
+  const target = String(icao || '').trim().toUpperCase();
+  try {
+    await api(`/api/aircraft/${encodeURIComponent(reg)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ location_override: target }),
+    });
+    await refreshMeta();
+    refreshFleetSelects();
+    await loadFlights();
+    renderFleet();
+    const updated = findFleetAircraft(reg);
+    if (updated && state.profileReg === reg) renderAirframeProfile(updated);
+    if (target) {
+      const ap = airportByIcao(target) || airportByCode(target) || {};
+      toast(`${reg} moved to ${target}${ap.name ? ` - ${ap.name}` : ''}`, 'ok');
+    } else {
+      toast(`${reg} location now follows its flights`, 'ok');
+    }
+  } catch (e) {
+    toast(e.message || 'Aircraft could not be moved');
   }
 }
 
@@ -15366,6 +15465,14 @@ function bindEvents() {
 
   /* ----- airframe profile modal ----- */
   initAirframePhotoCrop();
+  $('#airframe-modal').addEventListener('input', (ev) => {
+    if (ev.target && ev.target.id === 'airframe-move-search') {
+      searchAirframeMoveAirports(state.profileReg, ev.target.value);
+    }
+  });
+  $('#airframe-modal').addEventListener('keydown', (ev) => {
+    if (ev.target && ev.target.id === 'airframe-move-search' && ev.key === 'Enter') ev.preventDefault();
+  });
   $('#airframe-modal').addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) {
       closeAirframeProfile();
@@ -15398,6 +15505,17 @@ function bindEvents() {
     if (ev.target.closest('[data-airframe-delete]')) {
       const reg = state.profileReg;
       if (reg) removeAirframeFromFleet(reg);
+      return;
+    }
+    const moveOpt = ev.target.closest('[data-move-airport]');
+    if (moveOpt) {
+      const reg = state.profileReg;
+      if (reg) moveAirframeToAirport(reg, moveOpt.dataset.moveAirport);
+      return;
+    }
+    if (ev.target.closest('[data-airframe-move-clear]')) {
+      const reg = state.profileReg;
+      if (reg) moveAirframeToAirport(reg, '');
       return;
     }
     if (ev.target.closest('[data-airframe-flights]')) {
