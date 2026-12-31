@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.16.95": {
+        "title": "My flight: detailed route navlog lower on the page, top route strip removed",
+        "message": "My flight no longer shows the plain full-route strip at the top. A compact Route & navlog card now sits below the SimBrief OFP briefing with the full route and every waypoint's planned altitude, speed, wind and OAT.",
+        "highlights": [
+            {"kind": "improved", "text": "Removed the full-route strip from the top of My flight so the page starts with the flight header, countdown and departure/arrival boxes."},
+            {"kind": "new", "text": "Route & navlog card (below SimBrief OFP): full route text plus a clean scrollable table with Waypoint, Via, Dist, Plan alt, Plan GS, Wind and OAT from the SimBrief briefing/navlog, step-climb note and no bubble styling."},
+        ],
+    },
     "0.16.94": {
         "title": "Shared aircraft photos, SIM NOT DETECTED, cleaner My flight + Flights header",
         "message": "Custom fleet photos now sync to every pilot and the phone, SimConnect reports NOT DETECTED instead of a stale SIM PAUSED, the Flights header is bigger with no long description, the home video is fully closed unless Video is selected, My flight is reorganized with separate departure/arrival weather boxes and a categorized SimBrief OFP briefing, and turnaround legs no longer replace the active SimBrief OFP.",

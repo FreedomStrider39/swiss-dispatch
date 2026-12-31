@@ -235,3 +235,27 @@ def test_turnaround_leg_filing_does_not_open_simbrief_or_replace_active_ofp():
     # The early unconditional SimBrief open after filing is gone.
     before_settab = submit.split("setTab('myflight');", 1)[0]
     assert "sendFlightPlanToSimbrief(flight);" not in before_settab
+
+
+def test_my_flight_route_moved_from_top_to_detailed_navlog_card():
+    js = Path("app/static/app.js").read_text(encoding="utf-8")
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    page = js.split("function renderMyFlightPage() {", 1)[1].split("function updateMyFlightRouteMap", 1)[0]
+    # The plain full-route strip is gone from the top of My flight.
+    assert "renderFullRouteStrip(f)" not in page
+    assert "${renderRouteBriefingCard(f)}" in page
+    ops = page.split("const opsCol = `", 1)[1].split("const sideCol = `", 1)[0]
+    assert ops.index("renderOfpBriefingCard(f)") < ops.index("renderRouteBriefingCard(f)") < ops.index("renderTimelineCard(f, forecast)")
+    fn = js.split("function renderRouteBriefingCard(f) {", 1)[1].split("// One box per airport side", 1)[0]
+    assert "const fixes = (Array.isArray(plan.fixes) ? plan.fixes : [])" in fn
+    for col in ("Waypoint", "Via", "Dist", "Plan alt", "Plan GS", "Wind", "OAT"):
+        assert col in fn, col
+    assert "fmtAlt(x.alt)" in fn and "x.gs" in fn and "fmtWind(x.wd, x.ws)" in fn and "fmtOat(x.oat)" in fn
+    assert "FL${Math.round(n / 100)}" in fn and "${Math.round(gs)} kt" in fn
+    assert "b?.route || b?.route_ifps || f?.route" in fn
+    assert "No SimBrief navlog fixes on file yet" in fn
+    for cls in (".mf-route-line", ".mf-route-table-wrap", ".mf-route-table", ".mf-route-table th", ".mf-route-wp"):
+        assert cls in css, cls
+    assert "position: sticky;" in css and "max-height: 272px;" in css
+    # The route card is a flat table/rows (no bubble/pill classes).
+    assert "chip" not in fn and "badge" not in fn and "btn" not in fn

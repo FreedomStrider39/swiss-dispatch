@@ -10201,6 +10201,79 @@ function renderOfpBriefingCard(f) {
     </section>`;
 }
 
+// Detailed route spot (SimBrief navlog) placed lower in the Flight plan & operations
+// section instead of the plain full-route strip at the top of My flight. Compact table:
+// waypoint, via, distance, planned altitude, planned GS, wind and OAT. No bubbles.
+function renderRouteBriefingCard(f) {
+  const plan = f?.ofp_plan && typeof f.ofp_plan === 'object' ? f.ofp_plan : {};
+  const b = plan.briefing && typeof plan.briefing === 'object' ? plan.briefing : null;
+  const route = String(b?.route || b?.route_ifps || f?.route || '').trim();
+  const fixes = (Array.isArray(plan.fixes) ? plan.fixes : [])
+    .filter((x) => x && typeof x === 'object' && String(x.id || '').trim());
+  if (!route && !fixes.length) return '';
+  const fmtAlt = (v) => {
+    const n = Number(v);
+    if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return '\u2014';
+    if (n >= 18000) return `FL${Math.round(n / 100)}`;
+    return `${Math.round(n).toLocaleString('en-US')} ft`;
+  };
+  const fmtWind = (wd, ws) => {
+    const d = Number(wd), s = Number(ws);
+    if (wd == null || ws == null || !Number.isFinite(d) || !Number.isFinite(s)) return '\u2014';
+    return `${String(Math.round(d)).padStart(3, '0')}\u00b0 / ${Math.round(s)} kt`;
+  };
+  const fmtOat = (v) => {
+    const n = Number(v);
+    if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return '\u2014';
+    return `${Math.round(n)}\u00b0C`;
+  };
+  const fmtDist = (v) => {
+    const n = Number(v);
+    if (v === null || v === undefined || v === '' || !Number.isFinite(n)) return '\u2014';
+    return Number.isInteger(n) ? `${n} nm` : `${n.toFixed(1)} nm`;
+  };
+  const rows = fixes.map((x) => {
+    const gs = Number(x.gs);
+    const speedTxt = x.gs != null && Number.isFinite(gs) ? `${Math.round(gs)} kt` : '\u2014';
+    const altTxt = fmtAlt(x.alt);
+    const viaTxt = String(x.via || '').trim() || 'DCT';
+    const stage = String(x.st || '').trim();
+    return `<tr>
+      <td class="mono mf-route-wp">${esc(String(x.id || ''))}</td>
+      <td class="mono">${esc(viaTxt)}</td>
+      <td class="mono num">${esc(fmtDist(x.d))}</td>
+      <td class="mono num" title="${esc(altTxt === '\u2014' ? 'No planned altitude' : altTxt)}">${esc(altTxt)}</td>
+      <td class="mono num">${esc(speedTxt)}</td>
+      <td class="mono num">${esc(fmtWind(x.wd, x.ws))}</td>
+      <td class="mono num">${esc(fmtOat(x.oat))}</td>
+    </tr>`;
+  }).join('');
+  const metaBits = [];
+  if (b?.route_distance_nm != null) metaBits.push(`${mfBriefNum(b.route_distance_nm)} nm`);
+  const cruiseFt = Number(b?.cruise_alt_ft);
+  if (Number.isFinite(cruiseFt) && cruiseFt > 0) metaBits.push(`FL${Math.round(cruiseFt / 100)}`);
+  if (b?.cruise_mach) metaBits.push(`Mach ${String(b.cruise_mach).replace(/^\./, '0.')}`);
+  if (fixes.length) metaBits.push(`${fixes.length} waypoints`);
+  return `
+    <section class="fcard mf-route-card" data-card="route-briefing">
+      <header class="fcard-head">
+        <h4>Route &amp; navlog</h4>
+        <span class="fcard-meta">${esc(metaBits.join(' \u00b7 ') || 'Filed route')}</span>
+      </header>
+      ${route ? `<div class="mf-route-line"><span class="mf-route-label">Route</span><span class="mf-route-text mono">${esc(route)}</span></div>` : ''}
+      ${fixes.length ? `
+      <div class="mf-route-table-wrap" tabindex="0" aria-label="SimBrief route navlog with planned altitude and speed">
+        <table class="mf-route-table">
+          <thead><tr>
+            <th>Waypoint</th><th>Via</th><th class="num">Dist</th><th class="num">Plan alt</th><th class="num">Plan GS</th><th class="num">Wind</th><th class="num">OAT</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>` : `<p class="muted small mf-route-empty">No SimBrief navlog fixes on file yet. Generate or import the OFP to see planned altitude, speed, wind and OAT for every waypoint.</p>`}
+      <p class="mf-route-note muted small">Planned values from the SimBrief OFP briefing / navlog.${b?.stepclimb ? ` Step climb: ${esc(Array.isArray(b.stepclimb) ? b.stepclimb.join(' \u00b7 ') : String(b.stepclimb))}.` : ''}</p>
+    </section>`;
+}
+
 // One box per airport side: weather + airport facts + runways/ILS/NOTAMs. Replaces the
 // old single weather card that swapped between departure and arrival.
 function renderAirportWeatherBox(f, side) {
@@ -10278,6 +10351,7 @@ function renderMyFlightPage() {
   const mfView = ['overview', 'departure', 'arrival'].includes(state.mfView) ? state.mfView : 'overview';
   const opsCol = `
       ${renderOfpBriefingCard(f)}
+      ${renderRouteBriefingCard(f)}
       ${renderTimelineCard(f, forecast)}
       ${renderDelayReasonCard(f)}
       ${renderEvents(f)}`;
@@ -10345,7 +10419,6 @@ function renderMyFlightPage() {
                 : '<span class="badge dim" title="Another pilot completes this flight - view only">VIEW ONLY</span>'))}
         </div>
       </header>
-      ${renderFullRouteStrip(f)}
       <nav class="mf-nav" role="tablist" aria-label="My flight sections">
         ${mfTab('overview', 'Overview', 'Live, timeline &amp; operations')}
         ${mfTab('departure', 'Departure PERF', 'Takeoff, V-speeds &amp; field')}
