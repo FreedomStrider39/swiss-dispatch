@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.2": {
+        "title": "Search songs straight from the music player",
+        "message": "You can now type a song or artist into the music bar and press Search — results appear right in the lounge and one click plays the track. Pasting YouTube Music, YouTube or Audiomack links still works exactly as before.",
+        "highlights": [
+            {"kind": "new", "text": "Song search in the Music lounge: type a song, artist or band in the bar (the button turns into Search) and press Enter, then pick a result to add and play it instantly."},
+            {"kind": "improved", "text": "Search covers YouTube Music / YouTube and runs only when you submit a search, with a five-minute server-side cache. No search-as-you-type polling and no background requests; Audiomack stays link-based."},
+            {"kind": "improved", "text": "Links pasted into the same bar still queue straight away, and the lounge stays clean: search results only appear while you are searching."},
+        ],
+    },
     "0.18.1": {
         "title": "Dark-only app + a cozier, cleaner music lounge",
         "message": "Light mode is gone on both PC and phone — SWISS Dispatch stays in the dark theme everywhere. The in-flight music pop-up got a warmer, calmer redesign: a soft lounge card, vinyl-style empty state, simpler link bar, tidier queue and centred playback controls.",

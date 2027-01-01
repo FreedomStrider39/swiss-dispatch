@@ -563,6 +563,7 @@
       <symbol id="music-ic-up" viewBox="0 0 24 24"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></symbol>
       <symbol id="music-ic-down" viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></symbol>
       <symbol id="music-ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+      <symbol id="music-ic-plus" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></symbol>
       <symbol id="music-ic-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></symbol>
     </svg>
 
@@ -666,10 +667,19 @@
 
       <form id="music-add-form" class="music-add-form" autocomplete="off">
         <div class="music-add-row">
-          <input id="music-url-input" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="Paste a YouTube Music or Audiomack link" aria-label="Music link" />
+          <input id="music-url-input" type="text" inputmode="search" spellcheck="false" autocomplete="off" placeholder="Search songs or paste a link" aria-label="Search songs or paste a music link" />
           <button type="submit" id="music-add-btn" class="music-add-btn">Add &amp; play</button>
         </div>
       </form>
+
+      <div id="music-search-section" class="music-search-section" hidden>
+        <div class="music-queue-head">
+          <span id="music-search-title">Search results</span>
+          <button type="button" id="music-search-close" class="music-link-btn">Close</button>
+        </div>
+        <p id="music-search-status" class="music-search-status" hidden></p>
+        <ol id="music-search-results" class="music-queue music-search-results"></ol>
+      </div>
 
       <div id="music-queue-section" class="music-queue-section" hidden>
         <div class="music-queue-head">

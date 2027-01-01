@@ -19437,6 +19437,11 @@ const MUSIC_STATE = {
   progressTimer: null,
   marqueeRaf: 0,
   resolvingMissing: false,
+  searchQuery: '',
+  searchResults: [],
+  searchError: '',
+  searching: false,
+  searchSeq: 0,
   initialized: false,
 };
 
@@ -19529,6 +19534,13 @@ function musicExtractLinks(text) {
   while ((match = iframeRe.exec(raw))) fromIframes.push(match[1]);
   if (fromIframes.length) return fromIframes;
   return raw.split(/[\s,]+/).map((part) => part.trim()).filter(Boolean);
+}
+
+function musicLooksLikeLink(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (/<iframe[^>]+src=/i.test(raw)) return true;
+  return /(?:https?:\/\/|(?:www\.|music\.|m\.)?youtube\.com\/|youtu\.be\/|(?:www\.)?audiomack\.com\/)/i.test(raw);
 }
 
 function musicTrackKey(track) {
@@ -20142,8 +20154,32 @@ function musicUpdateUi() {
   if (queueTitle) queueTitle.textContent = `Queue · ${queue.length}`;
   const clearBtn = $('#music-clear');
   if (clearBtn) clearBtn.disabled = !queue.length;
-  const addBtn = $('#music-add-btn');
-  if (addBtn) addBtn.textContent = queue.length ? 'Add' : 'Add & play';
+
+  const searchActive = MUSIC_STATE.searching || !!MUSIC_STATE.searchError || MUSIC_STATE.searchResults.length > 0;
+  const searchSection = $('#music-search-section');
+  if (searchSection) searchSection.hidden = !searchActive;
+  const searchTitle = $('#music-search-title');
+  if (searchTitle) {
+    if (MUSIC_STATE.searching) searchTitle.textContent = 'Searching…';
+    else if (MUSIC_STATE.searchQuery) searchTitle.textContent = `Results for “${MUSIC_STATE.searchQuery}”`;
+    else searchTitle.textContent = 'Search results';
+  }
+  const searchResultsEl = $('#music-search-results');
+  if (searchResultsEl) {
+    const searchScroll = searchResultsEl.scrollTop;
+    searchResultsEl.innerHTML = musicSearchHtml();
+    searchResultsEl.scrollTop = searchScroll;
+    searchResultsEl.hidden = !MUSIC_STATE.searchResults.length;
+  }
+  const searchStatus = $('#music-search-status');
+  if (searchStatus) {
+    const statusText = MUSIC_STATE.searching ? 'Looking for songs…' : MUSIC_STATE.searchError;
+    searchStatus.textContent = statusText || '';
+    searchStatus.hidden = !statusText;
+    searchStatus.classList.toggle('error', !MUSIC_STATE.searching && !!MUSIC_STATE.searchError);
+  }
+
+  musicUpdateAddButton();
   const volume = $('#music-volume');
   if (volume && document.activeElement !== volume) volume.value = String(MUSIC_STATE.volume);
   const volumeWrap = $('#music-volume-wrap');
@@ -20192,11 +20228,119 @@ function musicSetExpanded(expanded, focusAfter = true) {
   }
 }
 
+function musicClearSearch(clearInput = false) {
+  MUSIC_STATE.searchSeq += 1;
+  MUSIC_STATE.searchQuery = '';
+  MUSIC_STATE.searchResults = [];
+  MUSIC_STATE.searchError = '';
+  MUSIC_STATE.searching = false;
+  if (clearInput) {
+    const input = $('#music-url-input');
+    if (input) input.value = '';
+  }
+  musicUpdateAddButton();
+}
+
+function musicNormalizeSearchResult(item) {
+  const videoId = String((item && item.videoId) || '');
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+  const parsed = parseMusicLink(`https://music.youtube.com/watch?v=${videoId}`);
+  if (!parsed) return null;
+  parsed.title = String((item && item.title) || parsed.title).trim() || parsed.title;
+  parsed.artist = String((item && item.artist) || parsed.artist).trim() || parsed.artist;
+  parsed.thumbnail = String((item && item.thumbnail) || parsed.thumbnail || '').trim();
+  parsed.duration = String((item && item.duration) || '').trim();
+  parsed.resolved = true;
+  return parsed;
+}
+
+function musicSearchHtml() {
+  return MUSIC_STATE.searchResults.map((track, index) => `<li class="music-queue-item music-search-item">
+    <button type="button" class="music-queue-pick" data-music-search-result="${index}" title="Play ${esc(track.title)}">
+      <span class="music-queue-num">${index + 1}</span>
+      <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
+    </button>
+    <span class="music-queue-provider">${esc(track.duration || 'YT Music')}</span>
+    <button type="button" class="music-queue-remove music-search-add" data-music-search-result="${index}" aria-label="Play ${esc(track.title)} now" title="Play now">
+      <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-plus"></use></svg>
+    </button>
+  </li>`).join('');
+}
+
+async function musicRunSearch(query) {
+  const clean = String(query || '').split(/\s+/).filter(Boolean).join(' ');
+  if (clean.length < 2) {
+    toast('Type at least 2 characters to search for a song.', 'error');
+    return;
+  }
+  const seq = ++MUSIC_STATE.searchSeq;
+  MUSIC_STATE.searchQuery = clean;
+  MUSIC_STATE.searchResults = [];
+  MUSIC_STATE.searchError = '';
+  MUSIC_STATE.searching = true;
+  musicUpdateUi();
+  try {
+    const data = await api(`/api/music/search?q=${encodeURIComponent(clean)}`, { timeout: 12000 });
+    if (seq !== MUSIC_STATE.searchSeq) return;
+    const results = Array.isArray(data && data.results) ? data.results : [];
+    MUSIC_STATE.searchResults = results.map(musicNormalizeSearchResult).filter(Boolean);
+    if (!MUSIC_STATE.searchResults.length) MUSIC_STATE.searchError = `No songs found for “${clean}”.`;
+  } catch (e) {
+    if (seq !== MUSIC_STATE.searchSeq) return;
+    MUSIC_STATE.searchResults = [];
+    MUSIC_STATE.searchError = (e && e.message) || 'Search failed. Please try again.';
+  }
+  MUSIC_STATE.searching = false;
+  musicUpdateUi();
+}
+
+function musicAddSearchResult(index) {
+  const result = MUSIC_STATE.searchResults[index];
+  if (!result) return;
+  const key = musicTrackKey(result);
+  let found = MUSIC_STATE.queue.findIndex((track) => musicTrackKey(track) === key);
+  if (found < 0) {
+    if (MUSIC_STATE.queue.length >= MUSIC_MAX_QUEUE) {
+      toast(`The music queue is full (${MUSIC_MAX_QUEUE} tracks).`, 'error');
+      return;
+    }
+    MUSIC_STATE.queue.push({ ...result, duration: '' });
+    found = MUSIC_STATE.queue.length - 1;
+  }
+  MUSIC_STATE.index = found;
+  musicClearSearch(true);
+  musicPersist();
+  musicPlayCurrent(true);
+  musicUpdateUi();
+}
+
+function musicUpdateAddButton() {
+  const input = $('#music-url-input');
+  const btn = $('#music-add-btn');
+  if (!input || !btn) return;
+  const raw = input.value.trim();
+  if (raw && !musicLooksLikeLink(raw)) {
+    btn.textContent = 'Search';
+    btn.title = 'Search YouTube Music for this song or artist';
+  } else {
+    btn.textContent = MUSIC_STATE.queue.length ? 'Add' : 'Add & play';
+    btn.title = 'Add a pasted YouTube Music or Audiomack link';
+  }
+}
+
 function musicHandleAdd(ev) {
   ev.preventDefault();
   const input = $('#music-url-input');
   if (!input) return;
-  const links = musicExtractLinks(input.value);
+  const raw = input.value.trim();
+  if (!raw) return;
+  // Plain text searches YouTube Music; a link is queued straight away.
+  if (!musicLooksLikeLink(raw)) {
+    musicRunSearch(raw);
+    return;
+  }
+  musicClearSearch(false);
+  const links = musicExtractLinks(raw);
   if (!links.length) return;
   const wasEmpty = MUSIC_STATE.queue.length === 0;
   const added = [];
@@ -20243,6 +20387,11 @@ function musicHandleRootClick(ev) {
     musicRemoveAt(Number(removeBtn.dataset.musicRemove));
     return;
   }
+  const searchBtn = ev.target.closest('[data-music-search-result]');
+  if (searchBtn) {
+    musicAddSearchResult(Number(searchBtn.dataset.musicSearchResult));
+    return;
+  }
   const pickBtn = ev.target.closest('[data-music-queue]');
   if (pickBtn) {
     const index = Number(pickBtn.dataset.musicQueue);
@@ -20282,6 +20431,8 @@ function initMusicPlayer() {
   }
   root.addEventListener('click', musicHandleRootClick);
   $('#music-add-form')?.addEventListener('submit', musicHandleAdd);
+  $('#music-url-input')?.addEventListener('input', musicUpdateAddButton);
+  $('#music-search-close')?.addEventListener('click', () => { musicClearSearch(false); musicUpdateUi(); });
   $('#music-clear')?.addEventListener('click', musicClearQueue);
   $('#music-volume')?.addEventListener('input', (ev) => {
     MUSIC_STATE.volume = Math.max(0, Math.min(100, Math.round(Number(ev.target.value) || 0)));

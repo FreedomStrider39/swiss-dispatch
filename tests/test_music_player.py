@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,101 @@ def test_resolve_audiomack_uses_oembed_and_keeps_artist_from_url():
     assert item["embedSrc"] == "https://audiomack.com/embed/song/famous-dex/annoyed"
 
 
+class _FakeSearchClient:
+    def __init__(self, html="", status=200):
+        self.html = html
+        self.status = status
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+        response = _FakeResponse({}, self.status)
+        response.text = self.html
+        return response
+
+
+def _search_page():
+    def video(video_id, title, owner, duration="3:34", shorts=False):
+        nav = {"commandMetadata": {"webCommandMetadata": {"url": f"/shorts/{video_id}" if shorts else f"/watch?v={video_id}"}}}
+        if shorts:
+            nav["reelWatchEndpoint"] = {"videoId": video_id}
+        return {"videoRenderer": {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "ownerText": {"runs": [{"text": owner}]},
+            "lengthText": {"simpleText": duration},
+            "navigationEndpoint": nav,
+            "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/x/low.jpg"}, {"url": "https://i.ytimg.com/vi/x/hq.jpg"}]},
+        }}
+    data = {"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [
+        {"itemSectionRenderer": {"contents": [
+            video("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley"),
+            video("shortshort1", "A Short", "Channel", shorts=True),
+            video("liveLive123", "Live Now", "News", duration=""),  # live: no length
+            video("M7lc1UVf-VE", "Embedded Player Demo", "Google for Developers", duration="22:23"),
+        ]}},
+    ]}}}}}
+    return f"<html><script>var ytInitialData = {json.dumps(data)};</script></html>"
+
+
+def test_search_youtube_extracts_songs_skips_shorts_and_live_and_caches():
+    music._SEARCH_CACHE.clear()
+    fake = _FakeSearchClient(_search_page())
+    results = music.search_youtube("rick astley", client=fake, limit=5)
+    assert [r["videoId"] for r in results] == ["dQw4w9WgXcQ", "M7lc1UVf-VE"]
+    assert results[0]["provider"] == "youtube"
+    assert results[0]["title"] == "Never Gonna Give You Up" and results[0]["artist"] == "Rick Astley"
+    assert results[0]["duration"] == "3:34"
+    assert results[0]["thumbnail"].endswith("/hq.jpg")
+    url, kwargs = fake.calls[0]
+    assert url == "https://www.youtube.com/results" and kwargs["params"]["search_query"] == "rick astley"
+    # Second identical query is served from the short TTL cache without another network hit.
+    again = music.search_youtube("  Rick   Astley ", client=_FakeSearchClient("", status=500))
+    assert [r["videoId"] for r in again] == ["dQw4w9WgXcQ", "M7lc1UVf-VE"]
+    # A stale cached result is still a usable fallback when the network fails later.
+    music._SEARCH_CACHE["rick astley"] = (0.0, results)
+    assert len(music.search_youtube("rick astley", client=_FakeSearchClient("", status=500))) == 2
+
+
+@pytest.mark.parametrize("query", ["", "a", "   "])
+def test_search_youtube_rejects_short_queries(query):
+    with pytest.raises(music.MusicError):
+        music.search_youtube(query, client=_FakeSearchClient(""))
+
+
+def test_search_youtube_reports_unexpected_page():
+    music._SEARCH_CACHE.clear()
+    with pytest.raises(music.MusicError):
+        music.search_youtube("coldplay yellow", client=_FakeSearchClient("<html>nothing here</html>"))
+    music._SEARCH_CACHE.clear()
+    with pytest.raises(music.MusicError):
+        music.search_youtube("coldplay yellow", client=_FakeSearchClient("", status=503))
+
+
+def test_music_search_endpoint(monkeypatch):
+    monkeypatch.setattr(music, "search_youtube", lambda q: [{
+        "provider": "youtube", "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "videoId": "dQw4w9WgXcQ", "embedSrc": "", "title": "Never Gonna Give You Up",
+        "artist": "Rick Astley", "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg", "duration": "3:34",
+    }])
+    with TestClient(app) as client:
+        res = client.get("/api/music/search", params={"q": "  rick   astley "})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["query"] == "rick astley"
+        assert body["results"][0]["videoId"] == "dQw4w9WgXcQ" and body["results"][0]["duration"] == "3:34"
+
+    def _bad(q):
+        raise music.MusicError("Type at least 2 characters to search for a song.")
+
+    monkeypatch.setattr(music, "search_youtube", _bad)
+    with TestClient(app) as client:
+        res = client.get("/api/music/search", params={"q": "a"})
+        assert res.status_code == 400 and "2 characters" in res.json()["detail"]
+
+
 def test_music_resolve_endpoint(monkeypatch):
     monkeypatch.setattr(music, "resolve", lambda url: {
         "provider": "youtube", "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -134,8 +230,13 @@ def test_music_player_markup_has_bubble_pill_and_global_panel():
     assert root.count('class="music-pill-text"') == 2  # duplicated text for the seamless marquee
     for needed in ('data-music-action="prev"', 'data-music-action="toggle"', 'data-music-action="next"',
                    'id="music-minimize"', 'id="music-yt-host"', 'id="music-am-host"',
-                   'id="music-add-form"', 'id="music-url-input"', 'id="music-queue"'):
+                   'id="music-add-form"', 'id="music-url-input"', 'id="music-queue"',
+                   'id="music-search-section"', 'id="music-search-results"', 'id="music-search-close"',
+                   'placeholder="Search songs or paste a link"', 'id="music-ic-plus"'):
         assert needed in root, needed
+    # Search state and the queue stay hidden until there is something to show.
+    assert 'id="music-search-section" class="music-search-section" hidden' in root
+    assert 'id="music-queue-section" class="music-queue-section" hidden' in root
     # YouTube's API is loaded lazily by the player code, never on initial page load.
     assert "youtube.com/iframe_api" not in html
     # Fixed overlay with three visual states and a CSS-only scrolling title/artist marquee.
@@ -150,6 +251,8 @@ def test_music_player_markup_has_bubble_pill_and_global_panel():
         "translateX(calc(-50% - 14px))",
         "prefers-reduced-motion: reduce",
         "animation-duration: var(--music-marquee-duration, 12s) !important;",
+        ".music-search-section {",
+        ".music-search-results { max-height: 192px; }",
     ):
         assert rule in css, rule
     # The panel is hidden with visibility (not display:none) so audio keeps playing in the pill.
@@ -175,11 +278,22 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "autoplay=1",
         "?autoplay=1",
         "/api/music/resolve?url=",
+        "/api/music/search?q=",
+        "function musicLooksLikeLink(text)",
+        "function musicRunSearch(query)",
+        "function musicAddSearchResult(index)",
+        "function musicUpdateAddButton()",
+        "function musicSearchHtml()",
+        "if (!musicLooksLikeLink(raw)) {",
+        "data-music-search-result",
         "data-music-action",
         "ev.composedPath",
         "path.includes(root)",
     ):
         assert needle in music_js, needle
+    # Search only fires on submit (no search-as-you-type timers).
+    assert "addEventListener('input', musicRunSearch)" not in music_js
+    assert "addEventListener('input', musicUpdateAddButton)" in music_js
     # No blind page-wide interval: progress updates only while the panel is open, playing and
     # the app is not in reduced mode; 1 s tick keeps timer wake-ups low.
     assert "setInterval(musicUpdateProgress, 1000)" in music_js

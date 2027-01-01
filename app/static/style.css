@@ -9611,6 +9611,13 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .music-queue-remove .music-ic { width: 11px; height: 11px; }
 .music-queue-remove:hover, .music-queue-remove:focus-visible { background: rgba(255, 255, 255, .08); color: #ff6b6f; outline: none; }
 
+.music-search-section { display: flex; flex-direction: column; gap: 3px; padding-top: 1px; }
+.music-search-status { margin: 0; padding: 9px 10px; border: 1px dashed rgba(255, 255, 255, .12); border-radius: 10px; font-size: 11px; line-height: 1.45; color: var(--m-muted); text-align: center; }
+.music-search-status.error { border-color: rgba(230, 0, 5, .36); color: #ff9a9d; }
+.music-search-results { max-height: 192px; }
+.music-search-add .music-ic { width: 13px; height: 13px; }
+.music-search-add:hover, .music-search-add:focus-visible { background: rgba(230, 0, 5, .2); color: #fff; }
+
 @media (max-width: 520px) {
   .music-player { right: 12px; bottom: 60px; }
   .music-panel { padding: 14px; border-radius: 20px; max-height: calc(100vh - 120px); gap: 10px; }

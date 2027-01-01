@@ -576,6 +576,16 @@ def music_resolve(url: str) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/music/search")
+def music_search(q: str) -> dict:
+    """Search YouTube Music for songs (on-demand only, cached briefly)."""
+    try:
+        results = music_service.search_youtube(q)
+    except music_service.MusicError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"query": " ".join(q.split())[:100], "results": results}
+
+
 @app.get("/api/whats-new")
 def whats_new(since: str | None = None) -> dict:
     """Release notes for the What's New popup (versions newer than ``since``)."""
