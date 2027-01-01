@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.5": {
+        "title": "One set of music controls",
+        "message": "The YouTube Music video window no longer shows its own duplicate player controls \u2014 the clean lounge deck underneath is now the single place for play/pause, previous/next, progress and volume.",
+        "highlights": [
+            {"kind": "fixed", "text": "YouTube Music: hid the embedded player's built-in control bar and keyboard shortcuts, so there is only one set of controls (the lounge deck below the video). The video window still shows the song video or artwork."},
+            {"kind": "improved", "text": "Audiomack stays unchanged with its own embedded controls; the Queue, Favorites, search and Discord Listening presence continue to work as before."},
+        ],
+    },
     "0.18.4": {
         "title": "Audiomack search + Discord Listening presence when idle",
         "message": "Searching in the Music lounge now checks YouTube Music and Audiomack together, so independent tracks, remixes and Audiomack uploads show up alongside YouTube results. And when no flight is live, Discord alternates between the normal idle messages and a Listening to your current song card.",

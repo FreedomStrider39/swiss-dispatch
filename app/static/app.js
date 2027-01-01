@@ -19968,6 +19968,8 @@ async function musicStartYoutube(track, autoplay) {
         rel: 0,
         iv_load_policy: 3,
         fs: 0,
+        controls: 0, // one set of controls only: the lounge deck below the video window
+        disablekb: 1,
         modestbranding: 1,
         origin: location.origin,
       },

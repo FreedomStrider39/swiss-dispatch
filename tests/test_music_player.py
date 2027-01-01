@@ -415,6 +415,7 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "data-music-favorite-pick",
         "data-music-tab",
         "favorites: []",
+        "controls: 0, // one set of controls only: the lounge deck below the video window",
         "function musicSyncDiscordPresence()",
         "'/api/music/presence'",
         "musicSyncDiscordPresence();",
