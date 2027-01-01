@@ -22,7 +22,6 @@
     prefs: 'lx_mobile_prefs_v1',
     device: 'lx_mobile_device_v1',
     follow: 'lx_mobile_follow_v1',
-    theme: 'lx_mobile_theme_v1',
     testPush: 'lx_mobile_test_push_seen_v1',
   };
   const DEFAULT_PREFS = {
@@ -155,7 +154,6 @@
     alertsDropOpen: false,
     alertsPage: 'notifications',
     heroSlide: 0,
-    theme: (() => { try { return localStorage.getItem('lx_mobile_theme_v1') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; } })(),
     timeMode: (() => { try { return localStorage.getItem('lx_mobile_time_mode_v1') === 'zulu' ? 'zulu' : 'lt'; } catch { return 'lt'; } })(),
     nativePrefsSig: '',
     nativeSessionSig: '',
@@ -241,16 +239,11 @@
   }
 
   function applyTheme() {
-    const light = state.theme === 'light';
-    document.documentElement.dataset.theme = light ? 'light' : 'dark';
+    // SWISS Dispatch mobile is dark only; drop any legacy light-mode preference.
+    document.documentElement.dataset.theme = 'dark';
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', light ? '#f2f4f7' : '#0b0e14');
-  }
-  function setTheme(light) {
-    state.theme = light ? 'light' : 'dark';
-    try { localStorage.setItem(LS.theme, state.theme); } catch { /* ignore */ }
-    applyTheme();
-    render();
+    if (meta) meta.setAttribute('content', '#0b0e14');
+    try { localStorage.removeItem('lx_mobile_theme_v1'); } catch { /* ignore */ }
   }
   function loadPrefs() {
     try {
@@ -3321,15 +3314,6 @@
           <label class="switch"><input type="checkbox" data-pref="battery_saver" ${state.prefs.battery_saver !== false ? 'checked' : ''} /><i></i></label>
         </div>
       </div>`;
-    const lightOn = state.theme === 'light';
-    const themeCard = `<div class="card theme-card">
-        <div class="card-head"><h3>Appearance</h3><span class="chip ${lightOn ? 'upcoming' : 'completed'}">${lightOn ? 'Light' : 'Dark'}</span></div>
-        <p class="muted small pref-card-desc">Choose the app theme. Light mode uses a bright background with dark text for daylight flying.</p>
-        <div class="toggle-row">
-          <div><b>Light mode</b><small>Switch between the dark cockpit theme and the light theme</small></div>
-          <label class="switch"><input type="checkbox" id="theme-light-toggle" ${lightOn ? 'checked' : ''} /><i></i></label>
-        </div>
-      </div>`;
     const syncAtMs = Number(state.syncAt) || 0;
     const desktopOnline = !state.syncError && syncAtMs > 0 && (Date.now() - syncAtMs) < 30000;
     const desktopCard = `<div class="card desktop-conn-card">
@@ -3340,8 +3324,7 @@
         <div class="pair-mini"><span class="muted small">Desktop last update</span><span class="small mono">${esc(state.snap && state.snap.updated_at ? fmtZ(state.snap.updated_at) : 'N/A')}</span></div>
       </div>`;
     return `
-      ${pageHead('SETTINGS', 'Settings', 'Appearance, app updates, battery, phone install, pairing and account')}
-      ${themeCard}
+      ${pageHead('SETTINGS', 'Settings', 'App updates, battery, phone install, pairing and account')}
       ${updateCard}
       ${batteryCard}
       ${installCard}
@@ -4309,7 +4292,6 @@ function mapCardHtml(f) {
       btn.addEventListener('click', () => { if (state.timeMode !== btn.dataset.timeMode) setMobileTimeMode(btn.dataset.timeMode); });
     });
     $('#enable-push', view)?.addEventListener('click', () => enablePush({ silent: false }));
-    $('#theme-light-toggle', view)?.addEventListener('change', (ev) => setTheme(Boolean(ev.target.checked)));
     $$('[data-alerts-page]', view).forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.dataset.alertsPage === 'alarm' ? 'alarm' : 'notifications';

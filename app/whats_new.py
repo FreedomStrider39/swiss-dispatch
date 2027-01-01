@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.1": {
+        "title": "Dark-only app + a cozier, cleaner music lounge",
+        "message": "Light mode is gone on both PC and phone — SWISS Dispatch stays in the dark theme everywhere. The in-flight music pop-up got a warmer, calmer redesign: a soft lounge card, vinyl-style empty state, simpler link bar, tidier queue and centred playback controls.",
+        "highlights": [
+            {"kind": "improved", "text": "Dark only: removed the theme toggle from the PC top bar and the Light mode switch from phone Settings. Both apps always stay dark and clear any old saved light preference."},
+            {"kind": "improved", "text": "Music lounge redesign: warm dark gradient, soft deck card, compact single-line paste bar, queue hidden until you add music, provider badge and clean progress and volume controls."},
+            {"kind": "improved", "text": "Lower background CPU: the progress ticker runs only while the panel is open, playing and visible, ticks once per second and stops in reduced mode. The title marquee pauses when the window is minimised while audio keeps playing, and YouTube's player still loads only when you press play."},
+        ],
+    },
     "0.18.0": {
         "title": "In-flight music player: floating bubble, scrolling player pill, YouTube Music + Audiomack",
         "message": "Every page now has a music bubble in the bottom corner. Click it to open the in-flight player, paste YouTube Music, YouTube or Audiomack links, and keep listening while you fly. Minimize while a queue is loaded and it turns into a pill with previous, play/pause and next plus a scrolling song title and artist.",

@@ -624,31 +624,12 @@ function fmtDur(ms) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-/* ---------- light / dark colour theme (toggle in the top bar, saved locally) ---------- */
+/* ---------- colour theme: SWISS Dispatch is dark only (no light-mode toggle) ---------- */
 
-const THEME_KEY = 'dispatch_theme';
-
-function currentTheme() {
-  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-}
-
-function applyTheme(theme, persist = false) {
-  const dark = theme === 'dark';
-  if (dark) document.documentElement.dataset.theme = 'dark';
-  else document.documentElement.removeAttribute('data-theme');
-  if (persist) {
-    try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); } catch { /* storage blocked */ }
-  }
-  const btn = $('#theme-toggle');
-  if (btn) {
-    btn.title = dark ? 'Light mode' : 'Dark mode';
-    btn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
-    btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
-  }
-}
-
-function toggleTheme() {
-  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+function applyTheme() {
+  document.documentElement.dataset.theme = 'dark';
+  // Drop any legacy light-mode preference from older builds.
+  try { localStorage.removeItem('dispatch_theme'); } catch (e) { /* storage blocked */ }
 }
 
 /* ---------- idle CPU saver: pause timers & CSS animations while the window is minimised/hidden ---------- */
@@ -689,6 +670,8 @@ function uiSuspended() {
 
 function syncSuspendedUi() {
   document.body.classList.toggle('is-suspended', uiSuspended());
+  // Stop the music progress ticker in reduced mode too (CSS pauses the marquee automatically).
+  try { musicUpdateProgressTimer(); } catch (e) { /* music player not ready yet */ }
 }
 
 function resumeUiWork() {
@@ -16218,7 +16201,6 @@ function bindEvents() {
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && !$('#simbrief-tools-modal')?.classList.contains('hidden')) closeSimbriefTools();
   });
-  $('#theme-toggle')?.addEventListener('click', toggleTheme);
   $('#tz-toggle')?.addEventListener('click', toggleTimeMode);
   $('#settings-install-update')?.addEventListener('click', installUpdate);
   $('#update-ready-install')?.addEventListener('click', () => { closeUpdateReadyModal(); installUpdate(); });
@@ -19713,8 +19695,8 @@ function musicUpdateStage(track) {
   const emptyText = $('#music-stage-empty-text');
   if (!track) {
     empty.hidden = false;
-    if (emptyTitle) emptyTitle.textContent = 'No track loaded';
-    if (emptyText) emptyText.textContent = 'Paste a YouTube Music or Audiomack link below to start listening.';
+    if (emptyTitle) emptyTitle.textContent = 'Ready when you are';
+    if (emptyText) emptyText.textContent = 'Paste a YouTube Music or Audiomack link to set the mood.';
     return;
   }
   if (isYt && MUSIC_STATE.ytPlayer && MUSIC_STATE.ytLoadedVideoId === track.videoId) {
@@ -19728,16 +19710,16 @@ function musicUpdateStage(track) {
   empty.hidden = false;
   if (isYt) {
     const loading = MUSIC_STATE.playing || !!MUSIC_STATE.ytPending;
-    if (emptyTitle) emptyTitle.textContent = loading ? 'Loading YouTube player…' : 'Ready to play';
+    if (emptyTitle) emptyTitle.textContent = loading ? 'Tuning in…' : 'Cued up';
     if (emptyText) emptyText.textContent = loading
-      ? 'Getting your track ready. Playback starts as soon as the player has loaded.'
-      : 'Press play to start this YouTube Music track.';
+      ? 'Getting your track ready — playback starts as soon as the player has loaded.'
+      : 'Press play to start this track.';
   } else {
     const loading = MUSIC_STATE.playing;
-    if (emptyTitle) emptyTitle.textContent = loading ? 'Loading Audiomack player…' : 'Ready to play';
+    if (emptyTitle) emptyTitle.textContent = loading ? 'Opening Audiomack…' : 'Ready when you are';
     if (emptyText) emptyText.textContent = loading
-      ? 'The Audiomack player will appear here in a moment.'
-      : 'Press play inside the Audiomack player once it loads.';
+      ? 'The player will appear here in a moment.'
+      : 'Use the play button in the Audiomack player above.';
   }
 }
 
@@ -20054,10 +20036,10 @@ function musicUpdateProgress() {
 function musicUpdateProgressTimer() {
   const track = musicCurrent();
   const should = MUSIC_STATE.expanded && MUSIC_STATE.playing && !!track
-    && track.provider === 'youtube' && !document.hidden;
+    && track.provider === 'youtube' && !uiSuspended();
   if (should) {
     musicUpdateProgress();
-    if (!MUSIC_STATE.progressTimer) MUSIC_STATE.progressTimer = setInterval(musicUpdateProgress, 500);
+    if (!MUSIC_STATE.progressTimer) MUSIC_STATE.progressTimer = setInterval(musicUpdateProgress, 1000);
   } else if (MUSIC_STATE.progressTimer) {
     clearInterval(MUSIC_STATE.progressTimer);
     MUSIC_STATE.progressTimer = null;
@@ -20138,8 +20120,15 @@ function musicUpdateUi() {
 
   const nowTitle = $('#music-now-title');
   const nowArtist = $('#music-now-artist');
-  if (nowTitle) nowTitle.textContent = track ? track.title : 'Choose a track';
-  if (nowArtist) nowArtist.textContent = track ? track.artist : 'YouTube Music or Audiomack';
+  if (nowTitle) nowTitle.textContent = track ? track.title : 'Nothing playing yet';
+  if (nowArtist) nowArtist.textContent = track ? track.artist : 'Your in-flight soundtrack';
+  const nowProvider = $('#music-now-provider');
+  if (nowProvider) {
+    nowProvider.hidden = !track;
+    nowProvider.textContent = track ? (MUSIC_PROVIDER_LABEL[track.provider] || 'Music') : '';
+  }
+  const panelSub = $('#music-panel-sub');
+  if (panelSub) panelSub.textContent = MUSIC_STATE.playing ? 'Now playing' : (track ? 'Paused' : 'In-flight lounge');
 
   const queueEl = $('#music-queue');
   if (queueEl) {
@@ -20147,14 +20136,18 @@ function musicUpdateUi() {
     queueEl.innerHTML = musicQueueHtml();
     queueEl.scrollTop = scroll;
   }
-  const queueEmpty = $('#music-queue-empty');
-  if (queueEmpty) queueEmpty.hidden = queue.length > 0;
+  const queueSection = $('#music-queue-section');
+  if (queueSection) queueSection.hidden = !queue.length;
+  const queueTitle = $('#music-queue-title');
+  if (queueTitle) queueTitle.textContent = `Queue · ${queue.length}`;
   const clearBtn = $('#music-clear');
   if (clearBtn) clearBtn.disabled = !queue.length;
   const addBtn = $('#music-add-btn');
-  if (addBtn) addBtn.textContent = queue.length ? 'Add to queue' : 'Add & play';
+  if (addBtn) addBtn.textContent = queue.length ? 'Add' : 'Add & play';
   const volume = $('#music-volume');
   if (volume && document.activeElement !== volume) volume.value = String(MUSIC_STATE.volume);
+  const volumeWrap = $('#music-volume-wrap');
+  if (volumeWrap) volumeWrap.hidden = !track || track.provider === 'audiomack';
 
   const progressRow = $('#music-progress-row');
   if (progressRow) progressRow.hidden = !track || track.provider === 'audiomack';
@@ -20271,7 +20264,8 @@ function musicHandleRootClick(ev) {
     return;
   }
   if (ev.target.closest('[data-music-expand]')) { musicSetExpanded(true); return; }
-  if (ev.target.closest('#music-minimize')) musicSetExpanded(false);
+  // Only move focus back to the pill for keyboard activation (detail 0); mouse users keep the clean pill.
+  if (ev.target.closest('#music-minimize')) musicSetExpanded(false, ev.detail === 0);
 }
 
 function initMusicPlayer() {
@@ -20295,12 +20289,6 @@ function initMusicPlayer() {
       try { MUSIC_STATE.ytPlayer.setVolume(MUSIC_STATE.volume); } catch (e) { /* ignore */ }
     }
     musicPersist();
-  });
-  $('#music-url-input')?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
-      ev.preventDefault();
-      $('#music-add-form')?.requestSubmit();
-    }
   });
   document.addEventListener('click', (ev) => {
     if (!MUSIC_STATE.expanded) return;
@@ -20349,7 +20337,7 @@ async function init() {
     );
     return;
   }
-  applyTheme(currentTheme(), false);
+  applyTheme();
   applyTimeMode();
   applyMetaToChrome();
   populateStatic();

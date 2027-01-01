@@ -180,9 +180,11 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "path.includes(root)",
     ):
         assert needle in music_js, needle
-    # No blind page-wide interval: progress updates only while the panel is open and playing.
-    assert "setInterval(musicUpdateProgress, 500)" in music_js
-    assert "document.hidden" in music_js and "clearInterval(MUSIC_STATE.progressTimer)" in music_js
+    # No blind page-wide interval: progress updates only while the panel is open, playing and
+    # the app is not in reduced mode; 1 s tick keeps timer wake-ups low.
+    assert "setInterval(musicUpdateProgress, 1000)" in music_js
+    assert "!uiSuspended()" in music_js and "clearInterval(MUSIC_STATE.progressTimer)" in music_js
+    assert "musicUpdateProgressTimer();" in js.split("function syncSuspendedUi() {", 1)[1].split("}", 1)[0]
     # The pill's central button opens the Audiomack embed (its native player owns play/pause).
     assert "if (track.provider === 'audiomack')" in music_js
     assert "Open Audiomack player" in js

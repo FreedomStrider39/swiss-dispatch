@@ -114,7 +114,7 @@ def test_phone_uses_flight_airline_and_cache_busted_assets():
     main_src = Path("app/main.py").read_text(encoding="utf-8")
     mobile_src = Path("app/services/mobile.py").read_text(encoding="utf-8")
     assert "(f.airline && f.airline.name) || ac.operator || ac.manufacturer" in js
-    assert 'href="style.css?v=0.18.0"' in html and 'src="config.js?v=0.18.0"' in html and 'src="app.js?v=0.18.0"' in html
+    assert 'href="style.css?v=0.18.1"' in html and 'src="config.js?v=0.18.1"' in html and 'src="app.js?v=0.18.1"' in html
     assert "_MEDIA_CACHE_TTL_SEC = 15.0" in mobile_src
     assert "clear_airframe_media_cache" in main_src
     assert main_src.count("mobile_service.clear_airframe_media_cache(") >= 5
