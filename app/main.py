@@ -34,6 +34,7 @@ from .services import maintenance as maintenance_service
 from .services import metar as metar_service
 from .services import news as news_service
 from .services import mobile as mobile_service
+from .services import music as music_service
 from .services import recap as recap_service
 from .services import settings as runtime_settings
 from .services import simbrief as simbrief_service
@@ -564,6 +565,15 @@ def health() -> dict:
     with session() as conn:
         tracker = runtime_settings.tracker_name(conn)
     return {"ok": True, "tracker": tracker, "now_utc": iso(now_utc()), "version": app_version()}
+
+
+@app.get("/api/music/resolve")
+def music_resolve(url: str) -> dict:
+    """Resolve title/artist/thumbnail for a YouTube Music or Audiomack link."""
+    try:
+        return music_service.resolve(url)
+    except music_service.MusicError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/whats-new")

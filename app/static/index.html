@@ -566,6 +566,123 @@
     </div>
   </footer>
 
+  <!-- ================================ IN-FLIGHT MUSIC PLAYER ================================ -->
+  <div id="music-player" class="music-player" data-mode="bubble">
+    <svg class="music-sprite" aria-hidden="true" focusable="false">
+      <symbol id="music-ic-note" viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></symbol>
+      <symbol id="music-ic-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+      <symbol id="music-ic-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></symbol>
+      <symbol id="music-ic-prev" viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></symbol>
+      <symbol id="music-ic-next" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></symbol>
+      <symbol id="music-ic-up" viewBox="0 0 24 24"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></symbol>
+      <symbol id="music-ic-down" viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></symbol>
+      <symbol id="music-ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+      <symbol id="music-ic-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></symbol>
+    </svg>
+
+    <button type="button" id="music-fab" class="music-fab" data-music-expand aria-label="Open music player" title="Music player">
+      <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-note"></use></svg>
+    </button>
+
+    <div id="music-pill" class="music-pill" role="group" aria-label="Music player controls">
+      <button type="button" id="music-pill-art" class="music-pill-art" data-music-expand aria-label="Open music player" title="Open music player">
+        <img id="music-pill-art-img" class="music-pill-art-img" alt="" />
+        <svg class="music-ic music-pill-art-fallback" aria-hidden="true" focusable="false"><use href="#music-ic-note"></use></svg>
+      </button>
+      <button type="button" class="music-pill-meta" data-music-expand aria-label="Open music player" title="Open music player">
+        <span class="music-pill-marquee">
+          <span id="music-pill-track" class="music-pill-track">
+            <span class="music-pill-text">Nothing playing</span>
+            <span class="music-pill-text" aria-hidden="true">Nothing playing</span>
+          </span>
+        </span>
+        <span id="music-pill-provider" class="music-pill-provider">Music</span>
+      </button>
+      <div class="music-pill-controls">
+        <button type="button" class="music-ctl" data-music-action="prev" aria-label="Previous track" title="Previous track">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-prev"></use></svg>
+        </button>
+        <button type="button" class="music-ctl primary" data-music-action="toggle" aria-label="Play" title="Play">
+          <svg class="music-ic ic-play" aria-hidden="true" focusable="false"><use href="#music-ic-play"></use></svg>
+          <svg class="music-ic ic-pause" aria-hidden="true" focusable="false"><use href="#music-ic-pause"></use></svg>
+          <svg class="music-ic ic-up" aria-hidden="true" focusable="false"><use href="#music-ic-up"></use></svg>
+        </button>
+        <button type="button" class="music-ctl" data-music-action="next" aria-label="Next track" title="Next track">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-next"></use></svg>
+        </button>
+      </div>
+    </div>
+
+    <section id="music-panel" class="music-panel" role="dialog" aria-label="Music player" aria-hidden="true">
+      <header class="music-panel-head">
+        <div>
+          <span class="music-panel-eyebrow">In-flight music</span>
+          <h2>Music player</h2>
+        </div>
+        <button type="button" id="music-minimize" class="music-icon-btn" aria-label="Minimize music player" title="Minimize to player bar">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-down"></use></svg>
+        </button>
+      </header>
+
+      <div id="music-stage" class="music-panel-stage">
+        <div id="music-yt-host" class="music-yt-host" hidden></div>
+        <div id="music-am-host" class="music-am-host" hidden></div>
+        <div id="music-stage-empty" class="music-stage-empty">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-note"></use></svg>
+          <strong id="music-stage-empty-title">No track loaded</strong>
+          <span id="music-stage-empty-text">Paste a YouTube Music or Audiomack link below to start listening.</span>
+        </div>
+      </div>
+
+      <div class="music-now">
+        <div class="music-now-copy">
+          <strong id="music-now-title">Choose a track</strong>
+          <span id="music-now-artist">YouTube Music or Audiomack</span>
+        </div>
+        <div class="music-now-controls">
+          <button type="button" class="music-ctl" data-music-action="prev" aria-label="Previous track" title="Previous track">
+            <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-prev"></use></svg>
+          </button>
+          <button type="button" class="music-ctl primary" data-music-action="toggle" aria-label="Play" title="Play">
+            <svg class="music-ic ic-play" aria-hidden="true" focusable="false"><use href="#music-ic-play"></use></svg>
+            <svg class="music-ic ic-pause" aria-hidden="true" focusable="false"><use href="#music-ic-pause"></use></svg>
+            <svg class="music-ic ic-up" aria-hidden="true" focusable="false"><use href="#music-ic-up"></use></svg>
+          </button>
+          <button type="button" class="music-ctl" data-music-action="next" aria-label="Next track" title="Next track">
+            <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-next"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="music-progress-row" class="music-progress-row">
+        <span id="music-time-cur" class="music-time">0:00</span>
+        <div class="music-progress" aria-hidden="true"><div id="music-progress-fill" class="music-progress-fill"></div></div>
+        <span id="music-time-dur" class="music-time">0:00</span>
+        <label class="music-volume" title="Volume">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-volume"></use></svg>
+          <input id="music-volume" type="range" min="0" max="100" step="1" value="70" aria-label="Music volume" />
+        </label>
+      </div>
+      <p id="music-am-note" class="music-provider-note" hidden>Audiomack plays in its own embedded player above. Use its play/pause control there, or Previous / Next here to switch tracks.</p>
+
+      <form id="music-add-form" class="music-add-form" autocomplete="off">
+        <label for="music-url-input">Add a track</label>
+        <div class="music-add-row">
+          <textarea id="music-url-input" rows="2" spellcheck="false" placeholder="Paste YouTube Music, YouTube or Audiomack links (one per line)"></textarea>
+          <button type="submit" id="music-add-btn" class="btn primary">Add &amp; play</button>
+        </div>
+        <span class="music-add-hint">Works with music.youtube.com/watch?v=…, youtube.com/watch?v=…, youtu.be/… and audiomack.com/artist/song/… links.</span>
+      </form>
+
+      <div class="music-queue-head">
+        <span>Queue</span>
+        <button type="button" id="music-clear" class="music-link-btn">Clear queue</button>
+      </div>
+      <ol id="music-queue" class="music-queue"></ol>
+      <p id="music-queue-empty" class="music-queue-empty">Your queue is empty. Add a link above and it will start playing straight away.</p>
+    </section>
+  </div>
+
   <div id="filing-error-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="filing-error-title">
     <div class="modal-card filing-error-card">
       <header class="modal-head">

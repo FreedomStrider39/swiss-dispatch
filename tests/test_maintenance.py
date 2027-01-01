@@ -150,14 +150,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.17.3", None)
-    assert payload["version"] == "0.17.3"
+    payload = whats_new.notes_for("0.18.0", None)
+    assert payload["version"] == "0.18.0"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.17.3" in versions
-    newer = whats_new.notes_for("0.17.3", "0.17.2")
-    assert [e["version"] for e in newer["entries"]] == ["0.17.3"]
-    assert whats_new.notes_for("0.17.3", "0.17.3")["entries"] == []
-    generic = whats_new.notes_for("0.18.00", "0.17.3")
+    assert "0.18.0" in versions
+    newer = whats_new.notes_for("0.18.0", "0.17.3")
+    assert [e["version"] for e in newer["entries"]] == ["0.18.0"]
+    assert whats_new.notes_for("0.18.0", "0.18.0")["entries"] == []
+    generic = whats_new.notes_for("0.19.0", "0.18.0")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 

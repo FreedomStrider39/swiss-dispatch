@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.0": {
+        "title": "In-flight music player: floating bubble, scrolling player pill, YouTube Music + Audiomack",
+        "message": "Every page now has a music bubble in the bottom corner. Click it to open the in-flight player, paste YouTube Music, YouTube or Audiomack links, and keep listening while you fly. Minimize while a queue is loaded and it turns into a pill with previous, play/pause and next plus a scrolling song title and artist.",
+        "highlights": [
+            {"kind": "new", "text": "Floating music bubble: bottom-right on every page, opens the in-flight music panel without covering the footer or staying above dialogs."},
+            {"kind": "new", "text": "YouTube Music and Audiomack: paste watch / youtu.be / Shorts links or Audiomack song, album and playlist links (embed code works too), build a queue, jump between tracks, remove tracks and set the volume."},
+            {"kind": "new", "text": "Collapsed player pill: with a queue loaded and the panel minimized, the bubble becomes a big pill with album art, Previous, Play/Pause, Next and a song title + artist ticker that scrolls automatically when it is too long."},
+            {"kind": "improved", "text": "Music keeps playing while you switch pages or minimize the panel. The queue and volume survive a restart, nothing autoplays, and no player scripts load until you add music. YouTube Music uses YouTube's player; Audiomack play/pause stays in its own embedded player."},
+        ],
+    },
     "0.17.3": {
         "title": "Fleet airline sections now show the airline logos",
         "message": "The SWISS, Edelweiss, Helvetic and Chair sections in the Fleet list now show each airline's logo instead of the written airline name and codes.",
