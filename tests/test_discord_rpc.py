@@ -1,11 +1,14 @@
+import contextlib
 import json
 import struct
+import threading
 import time
 
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.discord_rpc import DiscordIPC, IDLE_LINES, build_activity, idle_activity
+from app.services import discord_rpc
+from app.services.discord_rpc import DiscordIPC, IDLE_LINES, build_activity, idle_activity, music_activity
 
 
 def _frame(opcode: int, payload: dict) -> bytes:
@@ -288,3 +291,145 @@ def test_discord_at_stand_shows_deboarding_when_gsx_is_deboarding():
     }
     states = {build_activity([landed_at_gate], now + i * 10000, gsx=idle_svc)["state"] for i in range(2)}
     assert any(s.startswith("AT STAND") for s in states), states
+
+
+def test_music_activity_is_listening_card_with_title_and_artist():
+    song = {"playing": True, "title": "Famous Dex - Annoyed (Remix)", "artist": "Famous Dex", "provider": "audiomack"}
+    act = music_activity(song)
+    assert act["type"] == 2  # Discord ActivityType.Listening -> "Listening to <details>"
+    assert act["details"] == "Famous Dex - Annoyed (Remix)"
+    assert act["state"] == "Famous Dex"
+    assert act["assets"]["large_image"] == "mweb-swiss_1_"
+    assert "SWISS Dispatch" in act["assets"]["large_text"]
+    assert music_activity({**song, "playing": False}) is None
+    assert music_activity({"playing": True, "title": "   ", "artist": "X"}) is None
+    long = music_activity({"playing": True, "title": "A" * 300, "artist": "B" * 300})
+    assert len(long["details"]) <= 128 and len(long["state"]) <= 128
+
+
+def test_idle_presence_alternates_between_listening_and_default_idle_messages(monkeypatch):
+    monkeypatch.setattr(discord_rpc, "_MUSIC_PRESENCE", None)
+    song = {"playing": True, "title": "Yellow", "artist": "Coldplay", "provider": "youtube"}
+    upcoming = {**_live_flight(), "status": "upcoming", "track": {"status": "scheduled"}}
+    # Listening phase uses the Listening card, over both idle lines and a next-flight card.
+    listen_lines = idle_activity(0, music=song, music_phase=True)
+    listen_next = build_activity([upcoming], 0, music=song, music_phase=True)
+    for act in (listen_lines, listen_next):
+        assert act["type"] == 2 and act["details"] == "Yellow" and act["state"] == "Coldplay"
+    # Default phase falls back to the normal idle/next-flight presence.
+    base_lines = idle_activity(0, music=song, music_phase=False)
+    base_next = build_activity([upcoming], 0, music=song, music_phase=False)
+    assert base_lines["details"].startswith("At the terminal \u00b7 LSZH \u00b7") and base_lines["state"] in IDLE_LINES
+    assert "type" not in base_lines
+    assert base_next["details"].startswith("Next: LX1165") and "type" not in base_next
+    # A live flight always wins over music, even in the music phase.
+    live = build_activity([_live_flight()], time.time() * 1000, music=song, music_phase=True)
+    assert live["details"].startswith("LX1165") and "type" not in live
+    # No music -> music phase flag is ignored.
+    assert idle_activity(0, music=None, music_phase=True)["state"] in IDLE_LINES
+
+
+def test_set_music_presence_stores_only_playing_tracks_and_wakes_worker(monkeypatch):
+    monkeypatch.setattr(discord_rpc, "_MUSIC_PRESENCE", None)
+    discord_rpc._WAKE.clear()
+    discord_rpc.set_music_presence({"playing": True, "title": "  Yellow  ", "artist": " Coldplay ", "provider": "YOUTUBE"})
+    assert discord_rpc._WAKE.is_set()
+    assert discord_rpc.music_presence() == {"playing": True, "title": "Yellow", "artist": "Coldplay", "provider": "youtube"}
+    discord_rpc._WAKE.clear()
+    discord_rpc.set_music_presence({"playing": False, "title": "Yellow", "artist": "Coldplay"})
+    assert discord_rpc.music_presence() is None and discord_rpc._WAKE.is_set()
+    discord_rpc._WAKE.clear()
+    discord_rpc.set_music_presence({"playing": True, "title": "  "})
+    assert discord_rpc.music_presence() is None
+    discord_rpc._WAKE.clear()
+
+
+def test_music_presence_endpoint(monkeypatch):
+    monkeypatch.setattr(discord_rpc, "_MUSIC_PRESENCE", None)
+    discord_rpc._WAKE.clear()
+    with TestClient(app) as client:
+        res = client.post("/api/music/presence", json={"playing": True, "title": "Annoyed", "artist": "Famous Dex", "provider": "audiomack"})
+        assert res.status_code == 200 and res.json()["ok"] is True
+        assert discord_rpc.music_presence() == {"playing": True, "title": "Annoyed", "artist": "Famous Dex", "provider": "audiomack"}
+        res = client.post("/api/music/presence", json={"playing": False})
+        assert res.status_code == 200 and discord_rpc.music_presence() is None
+    discord_rpc._WAKE.clear()
+
+
+def test_discord_worker_alternates_listening_and_idle_while_music_plays(monkeypatch):
+    """Idle + music: Listening first, then default idle lines, alternating every MUSIC_ALTERNATION_SEC."""
+    monkeypatch.setattr(discord_rpc, "_MUSIC_PRESENCE", None)
+    song = {"playing": True, "title": "Yellow", "artist": "Coldplay", "provider": "youtube"}
+    state = {"calls": 0, "activities": []}
+
+    class FakeClient:
+        connected = False
+        pipe = "pipe"
+
+        def connect(self):
+            self.connected = True
+
+        def close(self):
+            self.connected = False
+
+        def set_activity(self, activity):
+            state["activities"].append(activity)
+
+    @contextlib.contextmanager
+    def fake_session():
+        yield object()
+
+    def fake_list_flights(conn, now):
+        state["calls"] += 1
+        return []
+
+    monkeypatch.setattr(discord_rpc, "DiscordIPC", lambda client_id: FakeClient())
+    monkeypatch.setattr(discord_rpc, "session", fake_session)
+    monkeypatch.setattr(discord_rpc, "setting", lambda conn, key, default="": default)
+    monkeypatch.setattr(discord_rpc.runtime_settings, "discord_rpc_enabled", lambda conn: True)
+    monkeypatch.setattr(discord_rpc.runtime_settings, "tracker_name", lambda conn: "elevatex")
+    monkeypatch.setattr(discord_rpc, "MUSIC_ALTERNATION_SEC", 0.12)
+    monkeypatch.setattr(discord_rpc, "IDLE_HEARTBEAT_SEC", 5.0)
+    from app.services import flights as flights_service
+    monkeypatch.setattr(flights_service, "list_flights", fake_list_flights)
+
+    def wait_for(cond, timeout=3.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    discord_rpc._STOP.clear()
+    discord_rpc._WAKE.clear()
+    thread = threading.Thread(target=discord_rpc._run, name="test-discord-music-worker", daemon=True)
+    try:
+        thread.start()
+        assert wait_for(lambda: len(state["activities"]) == 1)
+        assert state["activities"][-1]["details"].startswith("At the terminal")  # no music yet: default idle
+        calls_before = state["calls"]
+        time.sleep(0.2)
+        assert state["calls"] == calls_before, "idle without music must not poll flights"
+
+        # Song starts -> Listening appears immediately and wakes the worker.
+        discord_rpc.set_music_presence(song)
+        assert wait_for(lambda: len(state["activities"]) >= 2 and state["activities"][-1].get("type") == 2)
+        assert state["activities"][-1]["details"] == "Yellow"
+        # Then it alternates to the default idle messages and back to Listening.
+        assert wait_for(lambda: len(state["activities"]) >= 3 and "type" not in state["activities"][-1])
+        assert state["activities"][-1]["details"].startswith("At the terminal")
+        assert wait_for(lambda: len(state["activities"]) >= 4 and state["activities"][-1].get("type") == 2)
+        # Music pauses -> back to plain idle and no more alternation polling.
+        discord_rpc.set_music_presence({"playing": False})
+        assert wait_for(lambda: "type" not in state["activities"][-1] and state["activities"][-1]["details"].startswith("At the terminal"))
+        time.sleep(0.15)
+        settled = state["calls"]
+        time.sleep(0.25)
+        assert state["calls"] == settled, "alternation polling must stop when music stops"
+    finally:
+        discord_rpc._STOP.set()
+        discord_rpc._WAKE.set()
+        thread.join(timeout=2.0)
+        discord_rpc._STOP.clear()
+        discord_rpc._WAKE.clear()

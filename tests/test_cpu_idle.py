@@ -39,7 +39,10 @@ def test_discord_notify_wakes_worker_and_worker_is_event_driven(monkeypatch):
     assert "IDLE_UPDATE_INTERVAL_SEC" not in src and "NEAR_DEPARTURE_MIN" not in src
     assert "if not refresh and not live_mode:" in src
     assert "woke = _WAKE.wait(delay)" in src and "refresh = bool(woke)" in src
-    assert "delay = UPDATE_INTERVAL_SEC if live_mode else IDLE_HEARTBEAT_SEC" in src
+    assert "MUSIC_ALTERNATION_SEC = 20.0" in src
+    assert "if live_mode:\n                        delay = UPDATE_INTERVAL_SEC" in src
+    assert "elif music_alternation:\n                        delay = max(0.25, min(IDLE_HEARTBEAT_SEC, music_due - time.monotonic()))" in src
+    assert "delay = IDLE_HEARTBEAT_SEC" in src
     main_src = Path("app/main.py").read_text(encoding="utf-8")
     assert "discord_rpc_service.notify()" in main_src
     assert main_src.count("discord_rpc_service.notify()") >= 3  # _cloud_post + /api/flights + settings
@@ -67,7 +70,7 @@ def test_discord_notify_wakes_worker_and_worker_is_event_driven(monkeypatch):
         state["calls"] += 1
         return list(state["flights"])
 
-    def fake_build_activity(flights, now_ms, tracker_name="elevatex"):
+    def fake_build_activity(flights, now_ms, tracker_name="elevatex", **kwargs):
         live = any(f.get("status") == "live" for f in flights)
         return {"details": "LIVE" if live else "IDLE", "state": tracker_name}
 

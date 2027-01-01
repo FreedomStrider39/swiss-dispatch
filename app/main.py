@@ -311,6 +311,14 @@ class WindowStateIn(BaseModel):
     minimized: bool = False
 
 
+class MusicPresenceIn(BaseModel):
+    """Current song from the in-flight player (used for Discord 'Listening to ...' when idle)."""
+    playing: bool = False
+    title: str = ""
+    artist: str = ""
+    provider: str = ""
+
+
 class AircraftPhotoIn(BaseModel):
     """Manual fleet photo as a resized image data URL; empty string clears it."""
     data: str = ""
@@ -577,13 +585,25 @@ def music_resolve(url: str) -> dict:
 
 
 @app.get("/api/music/search")
-def music_search(q: str) -> dict:
-    """Search YouTube Music for songs (on-demand only, cached briefly)."""
+def music_search(q: str, provider: Literal["all", "youtube", "audiomack"] = "all") -> dict:
+    """Search YouTube Music and/or Audiomack for songs (on-demand only, cached briefly)."""
     try:
-        results = music_service.search_youtube(q)
+        if provider == "youtube":
+            results = music_service.search_youtube(q)
+        elif provider == "audiomack":
+            results = music_service.search_audiomack(q)
+        else:
+            results = music_service.search_all(q)
     except music_service.MusicError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"query": " ".join(q.split())[:100], "results": results}
+    return {"query": " ".join(q.split())[:100], "provider": provider, "results": results}
+
+
+@app.post("/api/music/presence")
+def music_presence_update(payload: MusicPresenceIn) -> dict:
+    """Tell the Discord worker what is playing (only used while no flight is live)."""
+    discord_rpc_service.set_music_presence(payload.model_dump())
+    return {"ok": True}
 
 
 @app.get("/api/whats-new")

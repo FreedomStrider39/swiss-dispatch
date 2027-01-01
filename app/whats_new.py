@@ -9,6 +9,16 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.4": {
+        "title": "Audiomack search + Discord Listening presence when idle",
+        "message": "Searching in the Music lounge now checks YouTube Music and Audiomack together, so independent tracks, remixes and Audiomack uploads show up alongside YouTube results. And when no flight is live, Discord alternates between the normal idle messages and a Listening to your current song card.",
+        "highlights": [
+            {"kind": "new", "text": "Combined search: type a song or artist in the music bar and get interleaved results from YouTube Music and Audiomack, each labelled with its source and duration."},
+            {"kind": "new", "text": "Audiomack search results play in the Audiomack embed, go into the Queue, and can be added to Favorites with the heart."},
+            {"kind": "new", "text": "Discord Rich Presence when idle and listening: shows Listening to <song> with the artist under it, alternating every 20 seconds with the default idle messages / next flight. A live flight always takes priority, and pausing music returns to normal idle presence."},
+            {"kind": "improved", "text": "Audiomack lookup runs in parallel with YouTube only when you submit a search and shares the five-minute cache; if one catalogue is unavailable the other results still appear."},
+        ],
+    },
     "0.18.3": {
         "title": "Favorites tab in the Music lounge",
         "message": "You can now heart songs you love and find them again in a Favorites tab beside Queue. Favorites are saved with your queue and volume, so they are still there after a restart.",

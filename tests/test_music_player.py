@@ -176,23 +176,128 @@ def test_search_youtube_reports_unexpected_page():
         music.search_youtube("coldplay yellow", client=_FakeSearchClient("", status=503))
 
 
+class _FakeJsonClient:
+    def __init__(self, payload=None, status=200):
+        self.payload = payload
+        self.status = status
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return _FakeResponse(self.payload, self.status)
+
+
+def _audiomack_payload():
+    def song(title, artist, uploader, slug, duration="135", kind="song", image="https://i.audiomack.com/x.webp"):
+        return {"type": kind, "title": title, "artist": artist, "duration": duration, "image": image,
+                "url_slug": slug, "uploader": {"name": artist, "url_slug": uploader}}
+    return {"results": [
+        song("Annoyed", "Famous Dex", "famous-dex", "annoyed", "135"),
+        song("Annoyed", "Famous Dex", "trapdaily", "annoyed", "134"),  # repost duplicate: skipped
+        song("Rock &amp; Roll", "Some One", "some-one", "rock-roll", "200"),
+        song("Album only", "Some One", "some-one", "album-only", kind="album"),
+        song("Rock &amp; Roll", "Some One", "another-uploader", "rock-roll-2", "210"),  # same song from reposter
+    ]}
+
+
+def test_search_audiomack_signs_request_and_filters_reposts():
+    music._SEARCH_CACHE.clear()
+    fake = _FakeJsonClient(_audiomack_payload())
+    results = music.search_audiomack("famous dex annoyed", client=fake, limit=5)
+    assert [r["title"] for r in results] == ["Annoyed", "Rock & Roll"]
+    first, second = results
+    assert first["provider"] == "audiomack"
+    assert first["embedSrc"] == "https://audiomack.com/embed/song/famous-dex/annoyed"
+    assert first["url"] == "https://audiomack.com/famous-dex/song/annoyed"
+    assert first["artist"] == "Famous Dex" and first["duration"] == "2:15"
+    assert second["artist"] == "Some One" and second["duration"] == "3:20"
+    assert second["url"] == "https://audiomack.com/some-one/song/rock-roll"
+    url, kwargs = fake.calls[0]
+    assert url == "https://api.audiomack.com/v1/search"
+    params = kwargs["params"]
+    assert params["q"] == "famous dex annoyed" and params["show"] == "songs" and params["sort"] == "relevance"
+    assert params["oauth_consumer_key"] == "audiomack-web"
+    assert params["oauth_signature_method"] == "HMAC-SHA1"
+    assert params["oauth_signature"] and params["oauth_nonce"] and params["oauth_timestamp"]
+    # Cached for the short TTL, and a stale cache entry still works when the API fails.
+    assert len(music.search_audiomack("famous dex annoyed", client=_FakeJsonClient({}, 500))) == 2
+    music._SEARCH_CACHE["audiomack:famous dex annoyed"] = (0.0, results)
+    assert len(music.search_audiomack("famous dex annoyed", client=_FakeJsonClient({}, 500))) == 2
+
+
+def test_search_audiomack_uses_env_credentials_and_reports_failure(monkeypatch):
+    music._SEARCH_CACHE.clear()
+    monkeypatch.setenv("AUDIOMACK_CONSUMER_KEY", "my-key")
+    monkeypatch.setenv("AUDIOMACK_CONSUMER_SECRET", "my-secret")
+    fake = _FakeJsonClient(_audiomack_payload())
+    music.search_audiomack("famous dex", client=fake)
+    assert fake.calls[0][1]["params"]["oauth_consumer_key"] == "my-key"
+    music._SEARCH_CACHE.clear()
+    with pytest.raises(music.MusicError):
+        music.search_audiomack("famous dex", client=_FakeJsonClient({}, 503))
+    with pytest.raises(music.MusicError):
+        music.search_audiomack("a", client=_FakeJsonClient({}))
+
+
+def test_search_all_interleaves_providers_and_tolerates_one_failing(monkeypatch):
+    music._SEARCH_CACHE.clear()
+    yt = [{"provider": "youtube", "videoId": "y1"}, {"provider": "youtube", "videoId": "y2"}, {"provider": "youtube", "videoId": "y3"}]
+    am = [{"provider": "audiomack", "embedSrc": "a1"}, {"provider": "audiomack", "embedSrc": "a2"}]
+
+    def fake_yt(q, **kwargs):
+        return list(yt)
+
+    def fake_am(q, **kwargs):
+        return list(am)
+
+    monkeypatch.setattr(music, "search_youtube", fake_yt)
+    monkeypatch.setattr(music, "search_audiomack", fake_am)
+    combined = music.search_all("coldplay yellow", limit=4)
+    assert [r.get("videoId") or r.get("embedSrc") for r in combined] == ["y1", "a1", "y2", "a2"]
+
+    def failing_am(q, **kwargs):
+        raise music.MusicError("Audiomack is down")
+
+    monkeypatch.setattr(music, "search_audiomack", failing_am)
+    combined = music.search_all("coldplay yellow", limit=4)
+    assert [r["videoId"] for r in combined] == ["y1", "y2", "y3"]
+
+    def failing_yt(q, **kwargs):
+        raise music.MusicError("YouTube is down")
+
+    monkeypatch.setattr(music, "search_youtube", failing_yt)
+    with pytest.raises(music.MusicError):
+        music.search_all("coldplay yellow", limit=4)
+
+
 def test_music_search_endpoint(monkeypatch):
-    monkeypatch.setattr(music, "search_youtube", lambda q: [{
+    yt_payload = [{
         "provider": "youtube", "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
         "videoId": "dQw4w9WgXcQ", "embedSrc": "", "title": "Never Gonna Give You Up",
         "artist": "Rick Astley", "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg", "duration": "3:34",
-    }])
+    }]
+    am_payload = [{
+        "provider": "audiomack", "url": "https://audiomack.com/famous-dex/song/annoyed",
+        "videoId": "", "embedSrc": "https://audiomack.com/embed/song/famous-dex/annoyed",
+        "title": "Annoyed", "artist": "Famous Dex", "thumbnail": "", "duration": "2:15",
+    }]
+    monkeypatch.setattr(music, "search_youtube", lambda q, **kwargs: list(yt_payload))
+    monkeypatch.setattr(music, "search_audiomack", lambda q, **kwargs: list(am_payload))
     with TestClient(app) as client:
         res = client.get("/api/music/search", params={"q": "  rick   astley "})
         assert res.status_code == 200
         body = res.json()
-        assert body["query"] == "rick astley"
-        assert body["results"][0]["videoId"] == "dQw4w9WgXcQ" and body["results"][0]["duration"] == "3:34"
+        assert body["query"] == "rick astley" and body["provider"] == "all"
+        assert [r["provider"] for r in body["results"]] == ["youtube", "audiomack"]
+        only_yt = client.get("/api/music/search", params={"q": "rick astley", "provider": "youtube"}).json()
+        assert only_yt["provider"] == "youtube" and len(only_yt["results"]) == 1
+        only_am = client.get("/api/music/search", params={"q": "famous dex", "provider": "audiomack"}).json()
+        assert only_am["results"][0]["provider"] == "audiomack"
 
     def _bad(q):
         raise music.MusicError("Type at least 2 characters to search for a song.")
 
-    monkeypatch.setattr(music, "search_youtube", _bad)
+    monkeypatch.setattr(music, "search_all", _bad)
     with TestClient(app) as client:
         res = client.get("/api/music/search", params={"q": "a"})
         assert res.status_code == 400 and "2 characters" in res.json()["detail"]
@@ -294,6 +399,8 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "function musicAddSearchResult(index)",
         "function musicUpdateAddButton()",
         "function musicSearchHtml()",
+        "if (provider === 'audiomack') {",
+        "const providerTag = track.provider === 'audiomack'",
         "if (!musicLooksLikeLink(raw)) {",
         "data-music-search-result",
         "function musicHeartIcons()",
@@ -308,6 +415,11 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "data-music-favorite-pick",
         "data-music-tab",
         "favorites: []",
+        "function musicSyncDiscordPresence()",
+        "'/api/music/presence'",
+        "musicSyncDiscordPresence();",
+        "keepalive: true",
+        "presenceSig: null",
         "data-music-action",
         "ev.composedPath",
         "path.includes(root)",

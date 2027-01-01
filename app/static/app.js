@@ -19445,6 +19445,7 @@ const MUSIC_STATE = {
   searchError: '',
   searching: false,
   searchSeq: 0,
+  presenceSig: null,
   initialized: false,
 };
 
@@ -20201,6 +20202,29 @@ function musicFavoritesHtml() {
   }).join('');
 }
 
+function musicSyncDiscordPresence() {
+  const track = musicCurrent();
+  const playing = !!(MUSIC_STATE.playing && track && track.title);
+  const payload = playing
+    ? { playing: true, title: track.title, artist: track.artist || '', provider: track.provider || '' }
+    : { playing: false, title: '', artist: '', provider: '' };
+  const sig = playing ? `${payload.title}\u001f${payload.artist}\u001f${payload.provider}` : '';
+  if (sig === MUSIC_STATE.presenceSig) return;
+  MUSIC_STATE.presenceSig = sig;
+  // Local API only: remembers the song for Discord "Listening to ..." while no flight is live.
+  // It fires only when the playing song or play/pause state changes, never on progress ticks.
+  fetch('/api/music/presence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    keepalive: true,
+  }).then((res) => {
+    if (!res.ok && MUSIC_STATE.presenceSig === sig) MUSIC_STATE.presenceSig = null;
+  }).catch(() => {
+    if (MUSIC_STATE.presenceSig === sig) MUSIC_STATE.presenceSig = null;
+  });
+}
+
 function musicUpdateUi() {
   const root = $('#music-player');
   if (!root) return;
@@ -20353,6 +20377,7 @@ function musicUpdateUi() {
 
   musicUpdateStage(track);
   musicUpdateProgressTimer();
+  musicSyncDiscordPresence();
   if (mode === 'pill') {
     if (MUSIC_STATE.marqueeRaf) cancelAnimationFrame(MUSIC_STATE.marqueeRaf);
     MUSIC_STATE.marqueeRaf = requestAnimationFrame(() => {
@@ -20403,10 +20428,22 @@ function musicClearSearch(clearInput = false) {
 }
 
 function musicNormalizeSearchResult(item) {
-  const videoId = String((item && item.videoId) || '');
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
-  const parsed = parseMusicLink(`https://music.youtube.com/watch?v=${videoId}`);
-  if (!parsed) return null;
+  if (!item || typeof item !== 'object') return null;
+  const provider = String(item.provider || '').toLowerCase();
+  let parsed = null;
+  if (provider === 'audiomack') {
+    parsed = parseMusicLink(item.url || item.embedSrc || '');
+    if (item.embedSrc) {
+      const fromEmbed = parseMusicLink(item.embedSrc);
+      if (fromEmbed && fromEmbed.provider === 'audiomack') parsed = fromEmbed;
+    }
+    if (!parsed || parsed.provider !== 'audiomack') return null;
+  } else {
+    const videoId = String(item.videoId || '');
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+    parsed = parseMusicLink(`https://music.youtube.com/watch?v=${videoId}`);
+    if (!parsed) return null;
+  }
   parsed.title = String((item && item.title) || parsed.title).trim() || parsed.title;
   parsed.artist = String((item && item.artist) || parsed.artist).trim() || parsed.artist;
   parsed.thumbnail = String((item && item.thumbnail) || parsed.thumbnail || '').trim();
@@ -20419,12 +20456,14 @@ function musicSearchHtml() {
   return MUSIC_STATE.searchResults.map((track, index) => {
     const favorite = musicIsFavorite(track);
     const favLabel = favorite ? 'Remove from favorites' : 'Add to favorites';
+    const providerTag = track.provider === 'audiomack' ? 'Audiomack' : 'YT Music';
+    const providerText = track.duration ? `${providerTag} · ${track.duration}` : providerTag;
     return `<li class="music-queue-item music-search-item">
       <button type="button" class="music-queue-pick" data-music-search-result="${index}" title="Play ${esc(track.title)}">
         <span class="music-queue-num">${index + 1}</span>
         <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
       </button>
-      <span class="music-queue-provider">${esc(track.duration || 'YT Music')}</span>
+      <span class="music-queue-provider" title="${esc(MUSIC_PROVIDER_LABEL[track.provider] || 'Music')}">${esc(providerText)}</span>
       <span class="music-row-actions">
         <button type="button" class="music-row-heart music-heart${favorite ? ' is-fav' : ''}" data-music-favorite="${index}" data-music-favorite-scope="search" aria-label="${favLabel} for ${esc(track.title)}" title="${favLabel}">
           ${musicHeartIcons()}

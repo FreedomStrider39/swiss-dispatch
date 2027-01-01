@@ -39,6 +39,10 @@ UPDATE_INTERVAL_SEC = 8.0
 # cached presence every IDLE_HEARTBEAT_SEC so Discord reconnects after a Discord restart.
 IDLE_HEARTBEAT_SEC = 60.0
 RESEND_INTERVAL_SEC = 35.0
+# When music is playing while idle (no live flight), alternate between the Listening
+# presence and the normal idle messages on this cadence. Only this idle-music state
+# wakes the worker periodically; otherwise it stays event-driven.
+MUSIC_ALTERNATION_SEC = 20.0
 
 _STATUS: dict[str, Any] = {
     "configured": bool(config.DISCORD_CLIENT_ID),
@@ -58,6 +62,7 @@ _WAKE = threading.Event()
 _BRIDGE_LOCK = threading.Lock()
 _BRIDGE_LAST_LAUNCH = 0.0
 _BRIDGE_LAST_ERROR = ""
+_MUSIC_PRESENCE: dict[str, Any] | None = None
 
 
 def _set_status(**updates: Any) -> None:
@@ -77,6 +82,38 @@ def notify() -> None:
     flight keeps its own 8 s polling loop and ignores the wake-up flag.
     """
     _WAKE.set()
+
+
+def set_music_presence(payload: dict | None) -> None:
+    """Remember the player's current song and wake the idle presence worker.
+
+    Only an actively playing track is stored; pausing/stopping clears it so the
+    default idle messages come back. Live flight presence always takes priority.
+    """
+    global _MUSIC_PRESENCE
+    if isinstance(payload, dict) and payload.get("playing"):
+        title = " ".join(str(payload.get("title") or "").split())
+        artist = " ".join(str(payload.get("artist") or "").split())
+        provider = str(payload.get("provider") or "").strip().lower()
+        _MUSIC_PRESENCE = {
+            "playing": True,
+            "title": title[:128],
+            "artist": artist[:128],
+            "provider": provider[:20],
+        } if title else None
+    else:
+        _MUSIC_PRESENCE = None
+    notify()
+
+
+def music_presence() -> dict | None:
+    return dict(_MUSIC_PRESENCE) if _MUSIC_PRESENCE else None
+
+
+def _music_signature(music: dict | None) -> str:
+    if not isinstance(music, dict) or not music.get("playing"):
+        return ""
+    return f"{music.get('title') or ''}\u001f{music.get('artist') or ''}\u001f{music.get('provider') or ''}"
 
 
 # ---------------------------------------------------------------------------
@@ -632,9 +669,38 @@ def _duration_text(minutes: float) -> str:
     return f"{m}m"
 
 
+def music_activity(music: dict | None) -> dict | None:
+    """Discord 'Listening to <title>' card (activity type 2) for the in-flight player."""
+    if not isinstance(music, dict) or not music.get("playing"):
+        return None
+    title = " ".join(str(music.get("title") or "").split())
+    artist = " ".join(str(music.get("artist") or "").split())
+    if not title:
+        return None
+    provider = str(music.get("provider") or "").strip().lower()
+    provider_label = {"youtube": "YouTube Music", "audiomack": "Audiomack"}.get(provider, "In-flight music")
+    return {
+        "type": 2,  # Discord ActivityType.Listening -> renders as "Listening to <details>"
+        "details": _clip(title),
+        "state": _clip(artist or provider_label),
+        "assets": {
+            "large_image": "mweb-swiss_1_",
+            "large_text": f"SWISS Dispatch \u00b7 {provider_label}",
+        },
+        "instance": False,
+    }
+
+
 def idle_activity(now_ms: float | None = None, flights: list[dict] | None = None,
-                  tracker_name: str = "elevatex") -> dict:
+                  tracker_name: str = "elevatex", music: dict | None = None,
+                  music_phase: bool = False) -> dict:
     now_ms = float(now_ms if now_ms is not None else time.time() * 1000.0)
+    # While a song plays and no flight is live, the worker alternates between this
+    # Listening card and the normal idle/next-flight messages.
+    if music_phase:
+        listening = music_activity(music)
+        if listening:
+            return listening
     upcoming = []
     for f in flights or []:
         if not isinstance(f, dict) or str(f.get("status") or "") != "upcoming":
@@ -934,7 +1000,8 @@ def _ground_states(f: dict, now_ms: float, gsx: dict | None = None) -> list[str]
 
 
 def build_activity(flights: list[dict], now_ms: float | None = None,
-                   tracker_name: str = "elevatex", gsx: dict | None = None) -> dict:
+                   tracker_name: str = "elevatex", gsx: dict | None = None,
+                   music: dict | None = None, music_phase: bool = False) -> dict:
     """Discord presence, tuned to the app's own live status:
 
     * aircraft actually in the air -> live flight (remaining NM / Overhead place / ETE + timer)
@@ -962,7 +1029,8 @@ def build_activity(flights: list[dict], now_ms: float | None = None,
             continue
         active.append((candidate, forecast_for(candidate)))
     if not active:
-        return idle_activity(now_ms, flights, tracker_name=tracker_name)
+        return idle_activity(now_ms, flights, tracker_name=tracker_name,
+                             music=music, music_phase=music_phase)
     flying = [pair for pair in active if _flying(pair[0], pair[1])]
     flying.sort(key=lambda pair: (str(pair[0].get("etd_utc") or ""), int(pair[0].get("id") or 0)))
     if not flying:
@@ -1077,11 +1145,16 @@ def _run() -> None:
     cached_activity: dict[str, Any] | None = None
     cached_payload: str | None = None
     refresh = True
+    music_show = False
+    music_sig = ""
+    music_due = 0.0
+    music_alternation = False
     while not _STOP.is_set():
         now = now_utc()
         now_ms = now.timestamp() * 1000.0
         delay = UPDATE_INTERVAL_SEC
         force_refresh = False
+        music_alternation = False
         try:
             if not refresh and not live_mode:
                 # Idle heartbeat: NO database or flight polling. Only keep the Discord IPC
@@ -1101,6 +1174,7 @@ def _run() -> None:
                 delay = IDLE_HEARTBEAT_SEC
             else:
                 tracker_name = "elevatex"
+                music = None
                 with session() as conn:
                     enabled = runtime_settings.discord_rpc_enabled(conn)
                     if enabled:
@@ -1121,6 +1195,7 @@ def _run() -> None:
                         flights = []
                     if enabled:
                         tracker_name = runtime_settings.tracker_name(conn)
+                        music = music_presence()
                 # LIVE means an own/followed flight is actually live. Then presence polls
                 # every 8 s as before; otherwise it sleeps until notify() wakes it.
                 live_mode = bool(
@@ -1129,6 +1204,27 @@ def _run() -> None:
                         for f in flights
                     )
                 )
+                if enabled:
+                    # Idle + music: show Listening immediately when the song changes, then
+                    # alternate with the normal idle messages every MUSIC_ALTERNATION_SEC.
+                    now_mono = time.monotonic()
+                    sig = _music_signature(music)
+                    if not sig:
+                        music_show = False
+                        music_sig = ""
+                        music_due = 0.0
+                    elif sig != music_sig:
+                        music_sig = sig
+                        music_show = True
+                        music_due = now_mono + MUSIC_ALTERNATION_SEC
+                    elif not live_mode and now_mono >= music_due:
+                        music_show = not music_show
+                        music_due = now_mono + MUSIC_ALTERNATION_SEC
+                    music_alternation = bool(not live_mode and sig)
+                else:
+                    music_show = False
+                    music_sig = ""
+                    music_due = 0.0
                 if not enabled:
                     if client.connected and not disabled_sent:
                         try:
@@ -1151,7 +1247,10 @@ def _run() -> None:
                     )
                 else:
                     disabled_sent = False
-                    activity = build_activity(flights, now_ms, tracker_name=tracker_name)
+                    activity = build_activity(
+                        flights, now_ms, tracker_name=tracker_name,
+                        music=music, music_phase=music_show,
+                    )
                     payload = json.dumps(activity, sort_keys=True, ensure_ascii=False)
                     cached_activity = activity
                     cached_payload = payload
@@ -1174,7 +1273,12 @@ def _run() -> None:
                         )
                     else:
                         _set_status(enabled=True, connected=True, pipe=client.pipe)
-                    delay = UPDATE_INTERVAL_SEC if live_mode else IDLE_HEARTBEAT_SEC
+                    if live_mode:
+                        delay = UPDATE_INTERVAL_SEC
+                    elif music_alternation:
+                        delay = max(0.25, min(IDLE_HEARTBEAT_SEC, music_due - time.monotonic()))
+                    else:
+                        delay = IDLE_HEARTBEAT_SEC
         except Exception as exc:  # noqa: BLE001 - Discord is optional
             try:
                 client.close()
@@ -1182,6 +1286,7 @@ def _run() -> None:
                 pass
             last_payload = None
             live_mode = False
+            music_alternation = False
             force_refresh = True
             _set_status(
                 enabled=True,
@@ -1191,9 +1296,11 @@ def _run() -> None:
             )
         if _STOP.is_set():
             break
-        if live_mode or force_refresh:
+        if live_mode or force_refresh or music_alternation:
             # LIVE polling (or a failed refresh retry) runs on its own clock; notify() wakes
             # are only meaningful while idle, so never shorten the LIVE polling interval.
+            # Idle + music wakes on the alternation cadence (no flight polling is added
+            # beyond this short idle refresh, and it stops as soon as music/live state ends).
             _STOP.wait(delay)
             _WAKE.clear()
             refresh = True
