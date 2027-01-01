@@ -1,4 +1,7 @@
+import asyncio
 from urllib.parse import parse_qs, urlparse
+
+import pytest
 
 from app.services.simbrief import (
     _ofp_pdf_url,
@@ -186,6 +189,52 @@ def test_ofp_matches_flight_requires_exact_identity_and_date():
     no_times = _sample_simbrief_payload()
     no_times["times"] = {}
     assert ofp_matches_flight(no_times, **exact) is False
+    # Only the explicit static_id path may skip the date check; identity still has to match.
+    relaxed = {**exact, "require_date": False}
+    assert ofp_matches_flight(wrong_day, **relaxed) is True
+    assert ofp_matches_flight(wrong_route, **relaxed) is False
+    assert ofp_matches_flight(edw, **relaxed) is False
+    assert ofp_matches_flight(suffix_sim, **{**relaxed, "flight_number": "LX1022A"}) is False
+
+
+def test_fetch_matching_ofp_accepts_own_static_id_across_a_one_day_date_drift(monkeypatch):
+    from app.services import flights as flights_service
+    from app.services import simbrief as simbrief_service
+
+    payload = _sample_simbrief_payload()
+    payload["params"]["static_id"] = "DISPATCH_39"
+    # SimBrief's schedule is the day after the filed flight date (midnight/timezone drift).
+    payload["times"]["sched_out"] = str(int(payload["times"]["sched_out"]) + 86400)
+    payload["times"]["est_out"] = payload["times"]["sched_out"]
+    airports = {11: {"icao": "LSZH", "tz": "Europe/Zurich"}, 22: {"icao": "EDDB", "tz": "Europe/Berlin"}}
+    monkeypatch.setattr(flights_service, "row", lambda conn, sql, params: airports.get(params[0]))
+    calls = []
+
+    async def fake_fetch(pilot, static_id=None):
+        calls.append(static_id)
+        return payload
+
+    monkeypatch.setattr(simbrief_service, "_fetch_ofp_json", fake_fetch)
+    base = {
+        "id": 39, "flight_number": "LX1022", "origin_id": 11, "dest_id": 22,
+        "etd_utc": "2027-06-15T04:30:00Z", "filed_etd_utc": "2027-06-15T04:30:00Z",
+    }
+    # The flight's own DISPATCH_39 OFP is accepted even though the dates differ by a day.
+    assert flights_service.static_id_for(39) == "DISPATCH_39"
+    assert asyncio.run(flights_service._fetch_matching_ofp(None, 39, base, "123456")) is payload
+    assert calls[0] == "DISPATCH_39"
+
+    # A different static id with the same date drift is not accepted (and the latest strict
+    # fallback also refuses it), so unrelated recurring OFPs can never overwrite the flight.
+    payload["params"]["static_id"] = "DISPATCH_OTHER"
+    with pytest.raises(ValueError, match="no OFP matching"):
+        asyncio.run(flights_service._fetch_matching_ofp(None, 39, base, "123456"))
+
+    # Even the right static id cannot import a different route or flight number.
+    payload["params"]["static_id"] = "DISPATCH_39"
+    payload["destination"]["icao_code"] = "LSGG"
+    with pytest.raises(ValueError, match="no OFP matching"):
+        asyncio.run(flights_service._fetch_matching_ofp(None, 39, base, "123456"))
 
 
 def test_parse_latest_ofp_maps_simbrief_fields_to_filing():

@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.7": {
+        "title": "SimBrief OFP import fix for date-drift flights",
+        "message": "Importing the SimBrief OFP for a flight now works even when SimBrief's scheduled departure falls one calendar day after the filed date \u2014 for example an overnight flight filed with the previous date. The flight's own DISPATCH_<id> OFP is accepted once carrier, flight number and route still match; the generic latest-OFP fallback stays date-strict.",
+        "highlights": [
+            {"kind": "fixed", "text": "Import SimBrief OFP / auto-import: an OFP generated from this flight's own SimBrief link (DISPATCH_<id>) no longer gets rejected by a one-day date mismatch between the filed departure date and SimBrief's schedule. Carrier, flight number and origin/destination are still verified."},
+            {"kind": "fixed", "text": "Other recurring OFPs with a different static id or date are still refused, so the wrong day's flight plan can never overwrite yours."},
+        ],
+    },
     "0.18.6": {
         "title": "Flat, bubble-free Music popup",
         "message": "The Music lounge popup is now flat inside: no nested rounded cards or pill containers. Controls, search line, tabs, queue rows and progress sit directly on the warm dark panel, so it stays cozy without looking bubbly.",

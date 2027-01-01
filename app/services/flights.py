@@ -3123,7 +3123,7 @@ async def _fetch_matching_ofp(
     base_filed_etd = base.get("filed_etd_utc")
     origin_tz = origin_row.get("tz")
 
-    def matches(payload: dict) -> bool:
+    def matches(payload: dict, require_date: bool = True) -> bool:
         # Exact flight identity: carrier + full flight number (including suffix),
         # route and departure date. A mismatched OFP is ignored so the flight keeps
         # its previously loaded OFP instead of being overwritten.
@@ -3135,6 +3135,7 @@ async def _fetch_matching_ofp(
             etd_utc=base_etd,
             filed_etd_utc=base_filed_etd,
             origin_tz=origin_tz,
+            require_date=require_date,
         )
 
     candidates: list[tuple[int, int, dict]] = []
@@ -3149,7 +3150,18 @@ async def _fetch_matching_ofp(
             if static_id is None:
                 latest_error = exc
             continue
-        if not isinstance(payload, dict) or not matches(payload):
+        if not isinstance(payload, dict):
+            continue
+        is_match = matches(payload)
+        if not is_match and static_id is not None:
+            # The OFP was requested with this flight's own DISPATCH_<id> static id.
+            # Midnight/timezone date drift between the filed date and SimBrief's
+            # schedule must not reject it when SimBrief confirms that same static id
+            # and the carrier, flight number and route still match.
+            payload_static = str((payload.get("params") or {}).get("static_id") or "").strip()
+            if payload_static.upper() == static_id.upper() and matches(payload, require_date=False):
+                is_match = True
+        if not is_match:
             continue
         try:
             generated = int(str((payload.get("params") or {}).get("time_generated") or "0").strip())

@@ -372,6 +372,7 @@ def ofp_matches_flight(
     etd_utc: str | None,
     filed_etd_utc: str | None = None,
     origin_tz: str | None = None,
+    require_date: bool = True,
 ) -> bool:
     """True only when this SimBrief OFP is for the exact Dispatch flight.
 
@@ -379,6 +380,11 @@ def ofp_matches_flight(
     214A), same origin and destination, and same departure date in the origin's
     local timezone. Recurring flights on another date or a same-number flight from
     another SWISS Group carrier must never be loaded over the flight's own OFP.
+
+    ``require_date=False`` is only used for an OFP requested with this flight's own
+    ``DISPATCH_<id>`` static_id: that id is unique to this Dispatch flight, so a
+    midnight/date mismatch between the filed date and SimBrief's schedule must not
+    block loading it. Flight number, carrier and route are still checked.
     """
     if not isinstance(payload, dict):
         return False
@@ -394,6 +400,8 @@ def ofp_matches_flight(
     sim_number, _airline = _flight_number(general, aircraft, atc)
     if not _flight_numbers_match(flight_number, sim_number):
         return False
+    if not require_date:
+        return True
 
     times = _dict(payload.get("times"))
     sched_out = None
