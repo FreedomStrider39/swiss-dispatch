@@ -230,7 +230,8 @@ def _fetch_check(conn, aircraft_id: int, check_type: str) -> dict | None:
     )
 
 
-def all_checks(conn, aircraft_id: int, airline_icao: str | None = None) -> list[dict]:
+def all_checks(conn, aircraft_id: int, airline_icao: str | None = None,
+               now: Any = None) -> list[dict]:
     ac = row(conn, "SELECT flight_hours, landings, type_icao FROM aircraft WHERE id = ?",
              (aircraft_id,))
     if not ac:
@@ -246,7 +247,7 @@ def all_checks(conn, aircraft_id: int, airline_icao: str | None = None) -> list[
                            WHEN 'c' THEN 2 WHEN 'd' THEN 3 ELSE 4 END""",
         (aircraft_id,),
     )
-    now = now_utc()
+    now = now or now_utc()
     out = [_check_status(dict(c), type_icao, total_fh, total_landings, now)
            for c in checks]
     usage = None
@@ -368,7 +369,7 @@ def flight_would_expire_check(conn, aircraft_id: int, block_min: int,
     landing, or would drop into the narrow (block) threshold.
     """
     now = now or now_utc()
-    checks = all_checks(conn, aircraft_id)
+    checks = all_checks(conn, aircraft_id, now=now)
     blocked = False
     warning = False
     block_hours = block_min / 60.0

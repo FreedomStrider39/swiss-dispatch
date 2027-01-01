@@ -10,6 +10,11 @@ def test_fixed_page_header_wallpapers_for_flights_zrh_and_fleet():
     assert '<header class="page-wallpaper wallpaper-flights">' in rotation
     assert "<h1>Flights</h1>" in rotation
     assert 'class="fleet-header page-wallpaper wallpaper-fleet"' in html
+    fleet_head = html.split('class="fleet-header page-wallpaper wallpaper-fleet"', 1)[1].split("</header>", 1)[0]
+    assert "<h1 id=\"fleet-title\">Fleet</h1>" in fleet_head
+    # Fleet header shows only the big title and actions: no eyebrow line and no fleet-count subtitle.
+    assert "page-eyebrow" not in fleet_head and "SWISS · Fleet" not in fleet_head
+    assert "fleet-count" not in fleet_head
     zrh = html.split('id="tab-zrhboard"')[1].split('id="tab-flightplan"')[0]
     assert 'class="today-head board-head page-wallpaper wallpaper-zrh"' in zrh
     assert "header-fleet.jpg" not in zrh and "header-flights.jpg" not in zrh
@@ -27,6 +32,9 @@ def test_fixed_page_header_wallpapers_for_flights_zrh_and_fleet():
         ".wallpaper-zrh .zrh-carrier-filter.active",
         ".wallpaper-fleet .btn.ghost",
         "min-height: clamp(190px, 17vw, 240px)",
+        ".wallpaper-fleet h1",
+        "font-size: clamp(46px, 5.8vw, 72px)",
+        ".wallpaper-fleet {\n  background-image: url(\"/static/header-fleet.jpg\");\n  background-position: center 62%;",
     ):
         assert rule in css, rule
     bad = [f for f in ("app/static/index.html", "app/static/style.css") if "\ufffd" in Path(f).read_text(encoding="utf-8")]

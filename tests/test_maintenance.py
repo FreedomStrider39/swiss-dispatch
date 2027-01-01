@@ -1,6 +1,8 @@
 """Tests for periodic aircraft maintenance tracking and the What's New popup."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 
 from app import whats_new
@@ -148,14 +150,14 @@ def test_accrue_flight_adds_hours_and_landings():
 
 
 def test_whats_new_notes_for_current_and_since():
-    payload = whats_new.notes_for("0.17.1", None)
-    assert payload["version"] == "0.17.1"
+    payload = whats_new.notes_for("0.17.2", None)
+    assert payload["version"] == "0.17.2"
     versions = [e["version"] for e in payload["entries"]]
-    assert "0.17.1" in versions
-    newer = whats_new.notes_for("0.17.1", "0.17.0")
-    assert [e["version"] for e in newer["entries"]] == ["0.17.1"]
-    assert whats_new.notes_for("0.17.1", "0.17.1")["entries"] == []
-    generic = whats_new.notes_for("0.18.00", "0.17.1")
+    assert "0.17.2" in versions
+    newer = whats_new.notes_for("0.17.2", "0.17.1")
+    assert [e["version"] for e in newer["entries"]] == ["0.17.2"]
+    assert whats_new.notes_for("0.17.2", "0.17.2")["entries"] == []
+    generic = whats_new.notes_for("0.18.00", "0.17.2")
     assert generic["entries"] and generic["entries"][0]["title"].startswith("Thanks for updating")
 
 
@@ -399,17 +401,23 @@ def test_filing_blocked_by_maintenance_check_via_api():
                 (ac_id, ap, ap),
             )
             conn.commit()
+        # File for tomorrow so the fresh weekly check (due in 8 days) is still valid
+        # after the A check is serviced; a fixed far-future date would legitimately
+        # trip the next calendar check once the real clock catches up to it.
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+            hour=14, minute=0, second=0, microsecond=0)
+        at = tomorrow.strftime("%Y-%m-%dT%H:%M:%SZ")
         payload = {
             "aircraft": "hb-blk", "flight_number": "LX1022", "origin": "LSZH", "dest": "EDDB",
-            "date": "2027-06-15", "etd_local": "06:30", "block_min": 70,
+            "date": tomorrow.strftime("%Y-%m-%d"), "etd_local": "15:00", "block_min": 70,
         }
-        r = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        r = client.post(f"/api/flights?at={at}", json=payload)
         assert r.status_code == 400, r.text
         assert "maintenance" in r.text.lower() and "blocked" in r.text.lower()
         # Service the A check -> the aircraft is airworthy again and filing works.
         with session() as conn:
             maintenance.complete_check(conn, ac_id, "a")
-        r2 = client.post("/api/flights?at=2027-06-15T03:00:00Z", json=payload)
+        r2 = client.post(f"/api/flights?at={at}", json=payload)
         assert r2.status_code == 200, r2.text
         assert r2.json()["flight"]["ferry"] is False
 

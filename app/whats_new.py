@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.17.2": {
+        "title": "Fleet header: new SWISS hangar photo and a bigger Fleet title",
+        "message": "The Fleet page header now uses a new SWISS hangar photo. The small SWISS · Fleet line and the aircraft-count subtitle are gone, and the Fleet title is much bigger over the picture.",
+        "highlights": [
+            {"kind": "new", "text": "New Fleet header photo: a SWISS widebody inside the maintenance hangar, framed to keep the aircraft and SWISS livery in view."},
+            {"kind": "improved", "text": "Bigger Fleet title matching the Flights header, with the SWISS · Fleet eyebrow and the fleet-count subtitle removed for a cleaner look."},
+        ],
+    },
     "0.17.1": {
         "title": "Maintenance tab: pop-up definitions and guide for checks, statuses and locations",
         "message": "The Maintenance tab now explains itself: click any status chip, check name, term or the new Maintenance guide button to see what it means and what it does.",

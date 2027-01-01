@@ -1526,7 +1526,7 @@ def create_flight(payload: FlightIn, at: str | None = None) -> dict:
                     # Previously idle airframe: its maintenance schedule starts now.
                     maintenance_service.activate_schedule(conn, ac_id, clock)
                 mcheck = maintenance_service.flight_would_expire_check(
-                    conn, ac_id, block_min)
+                    conn, ac_id, block_min, now=clock)
                 if mcheck["blocked"]:
                     raise ValueError(
                         "Filing blocked: a maintenance check would expire "

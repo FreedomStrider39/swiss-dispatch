@@ -11775,17 +11775,14 @@ function renderFleet() {
   };
   const airlines = fleetAirlines();
   const fleet = allFleetAircraft();
-  const countEl = $('#fleet-count');
 
   if (view === 'maintenance') {
-    if (countEl) countEl.textContent = `${fleet.length} aircraft`;
     setFleetViewState();
     renderMaintenance();
     return;
   }
 
   if (!fleet.length) {
-    if (countEl) countEl.textContent = '0 aircraft — register your first airframe to get started';
     if (airlineFiltersEl) airlineFiltersEl.innerHTML = '';
     setFleetViewState();
     if (view === 'map') renderFleetMap([], $('#fleet-map-side'));
@@ -11981,10 +11978,6 @@ function renderFleet() {
   airlines.forEach((al) => { airlineCounts[al.icao] = 0; });
   cards.forEach((c) => { airlineCounts[c.airlineIcao] = (airlineCounts[c.airlineIcao] || 0) + 1; });
 
-  if (countEl) {
-    const airlineParts = airlines.map((al) => `${airlineDisplayName(al)} ${airlineCounts[al.icao] || 0}`);
-    countEl.textContent = `${fleet.length} aircraft · ${airlineParts.join(' · ')}`;
-  }
   if (airlineFiltersEl) {
     const airlineDefs = [
       ['all', 'All airlines', fleet.length],
