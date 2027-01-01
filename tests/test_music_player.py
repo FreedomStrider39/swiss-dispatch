@@ -375,6 +375,36 @@ def test_music_player_markup_has_bubble_pill_and_global_panel():
     assert "visibility: hidden;" in panel_css and "display: none" not in panel_css
 
 
+def test_music_popup_is_flat_without_inner_bubbles():
+    css = Path("app/static/style.css").read_text(encoding="utf-8")
+    panel = css.split(".music-panel {", 1)[1].split("}", 1)[0]
+    assert "border-radius: 10px;" in panel and "border-radius: 22px;" not in panel
+    for selector, snippet in (
+        (".music-panel-stage", "border-radius: 2px;"),
+        (".music-deck", "border-radius: 0;"),
+        (".music-now-provider", "border-radius: 0;"),
+        (".music-progress", "border-radius: 0;"),
+        (".music-transport .music-ctl.primary", "border-radius: 4px;"),
+        (".music-add-row", "border-radius: 0;"),
+        (".music-add-btn", "border-radius: 3px;"),
+        (".music-tabs", "border-radius: 0;"),
+        (".music-tab", "border-radius: 0;"),
+        (".music-queue-item", "border-radius: 0;"),
+        (".music-fav-btn", "border-radius: 2px;"),
+        (".music-row-heart", "border-radius: 2px;"),
+    ):
+        assert selector + " {" in css, selector
+        block = css.split(selector + " {", 1)[1].split("}", 1)[0]
+        assert snippet in block, (selector, snippet)
+    # No vinyl bubble in the empty state, no pill wrapper around the library tabs.
+    assert ".music-empty-disc::before { display: none; }" in css
+    assert ".music-library-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0; border-bottom: 1px solid var(--m-line); }" in css
+    assert ".music-tab.active { background: transparent; color: #fff; box-shadow: inset 0 -2px 0 #e60005; }" in css
+    # The collapsed pill (outside the popup) stays a classic rounded pill.
+    pill = css.split("\n.music-pill {", 1)[1].split("}", 1)[0]
+    assert "border-radius: 999px;" in pill
+
+
 def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
     js = Path("app/static/app.js").read_text(encoding="utf-8")
     music_js = js.split("/* ---------- In-flight music player", 1)[1].split("async function init() {", 1)[0]

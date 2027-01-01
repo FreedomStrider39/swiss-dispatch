@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.6": {
+        "title": "Flat, bubble-free Music popup",
+        "message": "The Music lounge popup is now flat inside: no nested rounded cards or pill containers. Controls, search line, tabs, queue rows and progress sit directly on the warm dark panel, so it stays cozy without looking bubbly.",
+        "highlights": [
+            {"kind": "improved", "text": "Removed bubble styling inside the Music popup: flat deck with underline sections, square-ish play button, underline search bar, underline Queue/Favorites tabs, flat list rows, plain provider labels and hearts, and no vinyl disc in the empty state."},
+            {"kind": "improved", "text": "The outer popup keeps only a subtle 10px corner radius. The collapsed bubble/pill and all music features (search, Audiomack, favorites, Discord Listening presence) are unchanged."},
+        ],
+    },
     "0.18.5": {
         "title": "One set of music controls",
         "message": "The YouTube Music video window no longer shows its own duplicate player controls \u2014 the clean lounge deck underneath is now the single place for play/pause, previous/next, progress and volume.",
