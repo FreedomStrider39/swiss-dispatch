@@ -12055,6 +12055,83 @@ function fetchMaintenance() {
   return MAINTENANCE_FETCHING;
 }
 
+// ---------- Maintenance glossary pop-up tips ----------
+// Definitions shown when clicking a term, status chip or the Maintenance guide button.
+const MAINT_GLOSSARY = {
+  upcoming: { group: 'Overview', title: 'Upcoming maintenance', body: 'Shows active aircraft that have a check due (check due / due now / overdue) or a check coming due within the next 10 days. Idle aircraft with no live, scheduled or completed flight are hidden. Rows are sorted with the most urgent/earliest check first.' },
+  status_ok: { group: 'Status', title: 'AIRWORTHY', body: 'No maintenance check is due. The aircraft is within all check limits and can be dispatched normally.' },
+  status_warning: { group: 'Status', title: 'CHECK DUE', body: 'A check is due soon (within the upcoming window or inside its limit). Keep flying is possible in Dispatch, but plan maintenance at the check location; the row appears here so you can prepare early.' },
+  status_critical: { group: 'Status', title: 'DUE NOW', body: 'The check limit has been reached. The aircraft needs that check now; press Service now / Complete check once it has been carried out in the sim.' },
+  status_expired: { group: 'Status', title: 'OVERDUE', body: 'The check is past its due limit. It should be serviced immediately; Dispatch highlights it in red and the aircraft remains listed here until the check is completed.' },
+  weekly: { group: 'Check types', title: 'Weekly check', body: 'A line check repeated every week. It is normally done at a served line station (ZRH / GVA) on a normal scheduled flight; completing it resets the weekly interval.' },
+  a: { group: 'Check types', title: 'A check', body: 'A light line-maintenance check (letter check A) performed at a served station during a normal scheduled flight. Due by flight hours and/or landings depending on the type.' },
+  c: { group: 'Check types', title: 'C check', body: 'A heavy maintenance check done at the airline C/D base (for example EHBK Maastricht, LMML Malta or VHHH Hong Kong). If the base is not served by the schedule, position the aircraft there with an empty ferry flight.' },
+  d: { group: 'Check types', title: 'D check', body: 'The most extensive heavy check (hangar check). It follows the same C/D base and ferry rules as a C check and is always listed last in the checks list.' },
+  flight_hours: { group: 'Check types', title: 'Flight hours (FH)', body: 'Accumulated flight time used for maintenance intervals. Flight hours are added from completed flights; the checks show how many hours remain until the next due point.' },
+  landings: { group: 'Check types', title: 'Landings', body: 'Number of landings counted since the last check. Some checks are due by landings and/or flight hours; the check card shows the count since it was last done.' },
+  remaining: { group: 'Status', title: 'Remaining', body: 'Time left until the check is due, shown in calendar days or flight hours. When it reaches zero (or goes negative) the check is due now / overdue.' },
+  due_within: { group: 'Status', title: 'Due within 10 days', body: 'The check is still AIRWORTHY, but its calendar due date or projected flight-hour date falls inside the next 10 days. It is included in Upcoming maintenance so it can be planned before it becomes due.' },
+  check_location: { group: 'Locations', title: 'Check location', body: 'The airport where this check must be carried out. If the airline serves it, fly a normal flight and stop there; if it is marked FERRY the station is not served and the aircraft must be positioned with an empty ferry flight.' },
+  ferry: { group: 'Locations', title: 'FERRY (empty positioning)', body: 'The maintenance station is not served by the airline regular network. Position the aircraft there on an empty ferry flight: file a flight with this aircraft departing from its current airport to the maintenance airport.' },
+  current_location: { group: 'Locations', title: 'Current location', body: 'Where the aircraft is now. It follows the aircraft last flight, or a manual location set with Move aircraft in the airframe profile (Fleet -> aircraft -> Fleet settings -> Current location).' },
+  base: { group: 'Locations', title: 'C/D base', body: 'The maintenance base for heavy C and D checks. Aircraft must be positioned at this airport for those checks.' },
+  line: { group: 'Locations', title: 'Weekly / A line', body: 'The station where weekly and A line checks are carried out - a served line station, normally ZRH or GVA.' },
+  hangar: { group: 'Locations', title: 'Hangar / stand', body: 'Optional parking note for where the aircraft stays during maintenance (for example Hangar 7 - Stand 42). It is shown on maintenance strips and in the detail drawer.' },
+  action_complete: { group: 'Actions', title: 'Complete check / Service now', body: 'Press after the check has been carried out in the sim. Dispatch resets that check interval (flight hours, landings and calendar due date) and removes it from the upcoming list if no other check is due.' },
+  swap: { group: 'Planning', title: 'Swap plan', body: 'Plans C/D check deliveries so a replacement aircraft arrives on the day another aircraft comes out of the hangar. Deliveries are never late and up to 60 days early; otherwise the crew deadheads home. Each delivery can be assigned to a pilot.' },
+  activity: { group: 'Overview', title: 'Aircraft activity', body: 'IN FLIGHT / ON STAND / SCHEDULED comes from the aircraft filed flights. Idle aircraft (no live, scheduled or recent completed flight) are hidden from the Upcoming maintenance board.' },
+  guide: { group: 'Overview', title: 'Maintenance guide', body: 'Click any highlighted term, status chip or check name for its definition. This guide lists every term used on the Maintenance tab.' },
+};
+
+function maintTip(key, text, cls = '') {
+  const item = MAINT_GLOSSARY[key];
+  if (!item) return esc(text || '');
+  return `<span class="maint-tip-term ${cls}" data-maint-tip="${esc(key)}" role="button" tabindex="0" title="Click for definition: ${esc(item.title)}">${esc(text || item.title)}</span>`;
+}
+
+function maintTipBtn(key, label = '?') {
+  const item = MAINT_GLOSSARY[key];
+  return `<button type="button" class="maint-tip-btn" data-maint-tip="${esc(key)}" aria-label="Definition: ${esc(item ? item.title : key)}" title="What is this?">${esc(label)}</button>`;
+}
+
+function closeMaintTip() {
+  const pop = document.getElementById('maint-tip-pop');
+  if (!pop) return;
+  pop.classList.add('hidden');
+  pop.dataset.tipKey = '';
+}
+
+function openMaintTip(key, anchor) {
+  const pop = document.getElementById('maint-tip-pop');
+  if (!pop) return;
+  const item = MAINT_GLOSSARY[key];
+  if (!item) return;
+  if (pop.dataset.tipKey === key && !pop.classList.contains('hidden')) { closeMaintTip(); return; }
+  if (key === 'guide') {
+    const groups = [];
+    for (const [k, v] of Object.entries(MAINT_GLOSSARY)) {
+      if (k === 'guide') continue;
+      let g = groups.find((x) => x.name === v.group);
+      if (!g) { g = { name: v.group, items: [] }; groups.push(g); }
+      g.items.push(v);
+    }
+    pop.innerHTML = `<div class="maint-tip-head"><b>Maintenance guide</b><button type="button" class="maint-tip-close" data-close-maint-tip aria-label="Close tips">&times;</button></div>
+      <div class="maint-tip-body">${groups.map((g) => `<div class="maint-tip-group"><h5>${esc(g.name)}</h5>${g.items.map((v) => `<div class="maint-tip-item"><b>${esc(v.title)}</b><span>${esc(v.body)}</span></div>`).join('')}</div>`).join('')}</div>`;
+  } else {
+    pop.innerHTML = `<div class="maint-tip-head"><b>${esc(item.title)}</b><button type="button" class="maint-tip-close" data-close-maint-tip aria-label="Close tip">&times;</button></div>
+      <div class="maint-tip-body"><p>${esc(item.body)}</p></div>`;
+  }
+  pop.dataset.tipKey = key;
+  pop.classList.remove('hidden');
+  const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 20, right: 20, top: 80, bottom: 80, width: 0, height: 0 };
+  const pw = pop.offsetWidth || 360, ph = pop.offsetHeight || 160;
+  let left = Math.min(window.innerWidth - pw - 12, Math.max(12, r.left + r.width / 2 - pw / 2));
+  let top = r.bottom + 8;
+  if (top + ph > window.innerHeight - 12) top = Math.max(12, r.top - ph - 8);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
 function checkStatusChip(status) {
   const map = {
     ok: { label: 'AIRWORTHY', class: 'chip ok' },
@@ -12063,7 +12140,8 @@ function checkStatusChip(status) {
     expired: { label: 'OVERDUE', class: 'chip expired' },
   };
   const m = map[status] || map.ok;
-  return `<span class="${m.class}">${m.label}</span>`;
+  const tipKey = `status_${status in map ? status : 'ok'}`;
+  return `<span class="${m.class} maint-tip-term" data-maint-tip="${tipKey}" title="Click for definition: ${m.label}">${m.label}</span>`;
 }
 
 function fmtRemaining(c) {
@@ -12237,19 +12315,19 @@ function maintCheckCard(c, acReg) {
   return `
     <div class="mcheck mcheck--${c.status}" data-check="${c.check_type}" data-reg="${esc(acReg)}">
       <div class="mcheck-head">
-        <span class="mcheck-name">${esc(name)}</span>
+        <span class="mcheck-name">${maintTip(c.check_type, name)}</span>
         ${checkStatusChip(c.status)}
       </div>
       <div class="mcheck-main">
-        <span class="mcheck-remaining">${esc(remaining)} left</span>
+        <span class="mcheck-remaining">${maintTip('remaining', `${remaining} left`)}</span>
         ${due ? `<span class="mcheck-due">${esc(due)}</span>` : ''}
       </div>
       <dl class="mcheck-facts">
-        <div><dt>Check location</dt><dd>${esc(loc)} ${modeTag}</dd></div>
+        <div><dt>${maintTip('check_location', 'Check location')}</dt><dd>${esc(loc)} ${modeTag}</dd></div>
         <div><dt>Last done</dt><dd>${esc(last)} · ${esc(since)}</dd></div>
       </dl>
       <p class="mcheck-note">${esc(note)}</p>
-      ${btn ? `<div class="mcheck-action">${btn}</div>` : ''}
+      ${btn ? `<div class="mcheck-action"><span class="maint-tip-inline">${maintTipBtn('action_complete')}</span>${btn}</div>` : ''}
     </div>`;
 }
 
@@ -12333,17 +12411,17 @@ function maintStrip(entry, ac) {
         <div class="maint-strip-body">
           <div class="maint-strip-check">
             <div class="maint-strip-check-line">
-              <span class="maint-strip-checkname">${esc(checkName)} check</span>
+              <span class="maint-strip-checkname">${top ? maintTip(top.check_type, `${checkName} check`) : esc(`${checkName} check`)}</span>
               <span class="maint-strip-arrow" aria-hidden="true">→</span>
-              <span class="maint-strip-remaining">${esc(remaining)} left</span>
+              <span class="maint-strip-remaining">${top ? maintTip('remaining', `${remaining} left`) : esc(`${remaining} left`)}</span>
             </div>
             <div class="maint-strip-info">${esc(info)}${esc(more)}</div>
-            <div class="maint-strip-loc"><span class="maint-k">Check location</span> <span>${esc(checkLoc)}</span>${modeTag}</div>
+            <div class="maint-strip-loc"><span class="maint-k">${maintTip('check_location', 'Check location')}</span> <span>${esc(checkLoc)}</span>${modeTag}</div>
           </div>
           <div class="maint-strip-now">
-            <span class="maint-k">Current location</span>
+            <span class="maint-k">${maintTip('current_location', 'Current location')}</span>
             <span class="maint-strip-now-value">${esc(nowLabel)}</span>
-            ${hangar ? `<span class="maint-strip-now-sub"><span class="maint-k">Hangar / stand</span> ${esc(hangar)}</span>` : ''}
+            ${hangar ? `<span class="maint-strip-now-sub"><span class="maint-k">${maintTip('hangar', 'Hangar / stand')}</span> ${esc(hangar)}</span>` : ''}
           </div>
         </div>
       </div>
@@ -12382,12 +12460,12 @@ function renderMaintDrawer(item) {
     ${photo ? `<div class="maint-drawer-photo"><img src="${esc(photo)}" alt="" referrerpolicy="no-referrer" onerror="this.parentElement.remove()" /></div>` : ''}
     <div class="maint-drawer-status">${airlineLogoChip(ac)}${checkStatusChip(item.worst)}${maintStateChip(activity)}</div>
     <section class="maint-drawer-section">
-      <h3 class="maint-drawer-section-title">Location &amp; next flight</h3>
+      <h3 class="maint-drawer-section-title">Location &amp; next flight ${maintTipBtn('upcoming')}</h3>
       <dl class="maint-drawer-meta">
-        <div class="is-wide"><dt>Current location</dt><dd><strong>${esc(nowLabel)}</strong>${nowLoc?.sub ? `<br><span class="muted">${esc(nowLoc.sub)}</span>` : ''}</dd></div>
+        <div class="is-wide"><dt>${maintTip('current_location', 'Current location')}</dt><dd><strong>${esc(nowLabel)}</strong>${nowLoc?.sub ? `<br><span class="muted">${esc(nowLoc.sub)}</span>` : ''}</dd></div>
         <div class="is-wide"><dt>Next flight</dt><dd><strong class="mono">${next.main}</strong><br><span class="muted">${next.sub}</span></dd></div>
-        <div><dt>Weekly / A line</dt><dd>${esc(lineLoc)}</dd></div>
-        <div><dt>C/D base</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
+        <div><dt>${maintTip('line', 'Weekly / A line')}</dt><dd>${esc(lineLoc)}</dd></div>
+        <div><dt>${maintTip('base', 'C/D base')}</dt><dd>${esc(base || '—')} · ${esc(baseName)}</dd></div>
         <div class="is-wide maint-hangar-row">
           <dt>Hangar / stand</dt>
           <dd>
@@ -12400,11 +12478,11 @@ function renderMaintDrawer(item) {
       </dl>
     </section>
     <section class="maint-drawer-section">
-      <h3 class="maint-drawer-section-title">Checks</h3>
+      <h3 class="maint-drawer-section-title">Checks ${maintTipBtn('weekly')}</h3>
       <div class="maint-drawer-checks">${checksHtml}</div>
     </section>
     <section class="maint-drawer-section" id="maint-drawer-swap">
-      <h3 class="maint-drawer-section-title">Swap plan</h3>
+      <h3 class="maint-drawer-section-title">Swap plan ${maintTipBtn('swap')}</h3>
       ${maintSwapSectionInner(reg)}
     </section>
     <div class="maint-drawer-actions">
@@ -12509,7 +12587,7 @@ async function renderMaintenance() {
     const expiredCount = items.filter((x) => x.worst === 'expired').length;
     const criticalCount = items.filter((x) => x.worst === 'critical').length;
     const warnCount = items.filter((x) => x.worst === 'warning').length;
-    if (title) title.textContent = `Upcoming maintenance (${items.length})`;
+    if (title) title.innerHTML = `Upcoming maintenance (${items.length}) ${maintTipBtn('guide')}`;
     if (sub) {
       const parts = [];
       if (expiredCount) parts.push(`<strong>${expiredCount} overdue</strong>`);
@@ -15367,13 +15445,34 @@ function bindEvents() {
   });
 
   /* ---------- Maintenance tab: strips open the detail drawer ---------- */
+  document.addEventListener('click', (ev) => {
+    const pop = document.getElementById('maint-tip-pop');
+    if (ev.target.closest && ev.target.closest('[data-close-maint-tip]')) { closeMaintTip(); return; }
+    const trigger = ev.target.closest && ev.target.closest('[data-maint-tip]');
+    if (trigger) {
+      if (trigger.closest('#maint-tip-pop')) return;
+      ev.preventDefault();
+      openMaintTip(trigger.dataset.maintTip, trigger);
+      return;
+    }
+    if (pop && !pop.classList.contains('hidden') && !(ev.target.closest && ev.target.closest('#maint-tip-pop'))) closeMaintTip();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeMaintTip();
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.closest) {
+      const trigger = ev.target.closest('[data-maint-tip]');
+      if (trigger && !trigger.closest('#maint-tip-pop')) { ev.preventDefault(); openMaintTip(trigger.dataset.maintTip, trigger); }
+    }
+  });
   $('#maint-board')?.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-maint-tip]')) return;
     const row = ev.target.closest('.maint-strip');
     if (!row) return;
     openMaintDrawer(row.dataset.maintReg);
   });
   $('#maint-board')?.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.target.closest('[data-maint-tip]')) return;
     const row = ev.target.closest('.maint-strip');
     if (!row) return;
     ev.preventDefault();

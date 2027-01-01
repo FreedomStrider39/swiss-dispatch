@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.17.1": {
+        "title": "Maintenance tab: pop-up definitions and guide for checks, statuses and locations",
+        "message": "The Maintenance tab now explains itself: click any status chip, check name, term or the new Maintenance guide button to see what it means and what it does.",
+        "highlights": [
+            {"kind": "new", "text": "Maintenance guide popup (click the ? next to Upcoming maintenance): all definitions grouped into Overview, Status, Check types, Locations, Actions and Planning."},
+            {"kind": "new", "text": "Clickable terms in maintenance strips and the detail drawer: status chips (AIRWORTHY / CHECK DUE / DUE NOW / OVERDUE), check names (Weekly, A, C, D), Remaining, Check location, Current location, Weekly / A line, C/D base, Hangar / stand, FERRY and Complete check."},
+            {"kind": "improved", "text": "Each popup gives a plain-English definition plus what to do - e.g. FERRY explains positioning the aircraft on an empty flight, and Complete check explains resetting the maintenance interval after doing the check in the sim."},
+        ],
+    },
     "0.17.0": {
         "title": "Move aircraft to another airport from the airframe profile",
         "message": "Airframe profile -> Fleet settings now has a Current location tool: search any airport and move the aircraft there manually (for example put outstation aircraft back at Zurich before starting Dispatch).",

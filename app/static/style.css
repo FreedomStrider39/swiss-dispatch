@@ -9143,3 +9143,46 @@ button.news-item { width: 100%; font: inherit; text-align: left; cursor: pointer
 .airframe-move-option:hover, .airframe-move-option:focus-visible { background: rgba(215, 10, 20, .09); color: var(--ink); outline: none; }
 .airframe-move-empty { padding: 10px; font-size: 12px; color: var(--muted); }
 .airframe-move-box .airframe-field-hint { margin-top: 0; }
+
+
+/* ---------- Maintenance glossary pop-up tips ---------- */
+.maint-tip-term { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; text-decoration-color: rgba(160, 175, 190, .55); }
+.maint-tip-term:hover { text-decoration-color: currentColor; }
+.chip.maint-tip-term, .badge.maint-tip-term { text-decoration: none; cursor: pointer; }
+.maint-tip-btn {
+  display: inline-grid; place-items: center;
+  width: 19px; height: 19px; padding: 0; margin-left: 6px; vertical-align: middle;
+  border: 1px solid var(--line-2); border-radius: 50%;
+  background: transparent; color: var(--muted);
+  font: inherit; font-size: 10.5px; font-weight: 800; line-height: 1; cursor: pointer;
+}
+.maint-tip-btn:hover, .maint-tip-btn:focus-visible { color: var(--ink); border-color: var(--ink-2); outline: none; }
+.maint-tip-inline { display: inline-flex; align-items: center; margin-right: 2px; }
+.maint-tip-inline .maint-tip-btn { margin-left: 0; }
+.maint-tip-pop {
+  position: fixed; z-index: 4000;
+  width: min(390px, calc(100vw - 24px));
+  max-height: min(72vh, 580px); overflow: auto;
+  background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line-2); border-radius: 10px;
+  box-shadow: 0 26px 70px -20px rgba(0, 0, 0, .72);
+  scrollbar-width: thin;
+}
+.maint-tip-pop.hidden { display: none !important; }
+.maint-tip-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 13px 10px; border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 1; background: var(--panel);
+}
+.maint-tip-head b { font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.maint-tip-close { appearance: none; border: 0; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 2px; cursor: pointer; }
+.maint-tip-close:hover { color: var(--ink); }
+.maint-tip-body { padding: 11px 13px 14px; }
+.maint-tip-body p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
+.maint-tip-group { padding: 9px 0 6px; border-top: 1px solid var(--line); }
+.maint-tip-group:first-child { border-top: 0; padding-top: 0; }
+.maint-tip-group h5 { margin: 0 0 7px; font-size: 9.5px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.maint-tip-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.maint-tip-item:last-child { border-bottom: 0; }
+.maint-tip-item b { font-size: 11.5px; font-weight: 800; color: var(--ink); }
+.maint-tip-item span { font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
