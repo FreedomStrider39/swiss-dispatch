@@ -9,6 +9,15 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.3": {
+        "title": "Favorites tab in the Music lounge",
+        "message": "You can now heart songs you love and find them again in a Favorites tab beside Queue. Favorites are saved with your queue and volume, so they are still there after a restart.",
+        "highlights": [
+            {"kind": "new", "text": "Favorites tab: the Music lounge now has Queue and Favorites tabs with live counts. Click a favorite to play it; it is queued automatically if needed."},
+            {"kind": "new", "text": "Heart buttons on the now-playing deck, queue rows and search results add or remove a song from Favorites in one click."},
+            {"kind": "improved", "text": "Favorites are stored locally with your queue and volume (up to 100 songs), survive restarts, and never preload the player or add background work."},
+        ],
+    },
     "0.18.2": {
         "title": "Search songs straight from the music player",
         "message": "You can now type a song or artist into the music bar and press Search — results appear right in the lounge and one click plays the track. Pasting YouTube Music, YouTube or Audiomack links still works exactly as before.",

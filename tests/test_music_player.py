@@ -232,11 +232,16 @@ def test_music_player_markup_has_bubble_pill_and_global_panel():
                    'id="music-minimize"', 'id="music-yt-host"', 'id="music-am-host"',
                    'id="music-add-form"', 'id="music-url-input"', 'id="music-queue"',
                    'id="music-search-section"', 'id="music-search-results"', 'id="music-search-close"',
-                   'placeholder="Search songs or paste a link"', 'id="music-ic-plus"'):
+                   'placeholder="Search songs or paste a link"', 'id="music-ic-plus"',
+                   'id="music-fav-toggle"', 'id="music-ic-heart"', 'id="music-ic-heart-o"',
+                   'id="music-library"', 'data-music-tab="queue"', 'data-music-tab="favorites"',
+                   'id="music-tab-queue-count"', 'id="music-tab-favorites-count"',
+                   'id="music-favorites"', 'id="music-favorites-section"'):
         assert needed in root, needed
-    # Search state and the queue stay hidden until there is something to show.
+    # Search, library tabs and lists stay hidden until there is something to show.
     assert 'id="music-search-section" class="music-search-section" hidden' in root
-    assert 'id="music-queue-section" class="music-queue-section" hidden' in root
+    assert 'id="music-library" class="music-library" hidden' in root
+    assert 'id="music-favorites-section" class="music-queue-section" hidden' in root
     # YouTube's API is loaded lazily by the player code, never on initial page load.
     assert "youtube.com/iframe_api" not in html
     # Fixed overlay with three visual states and a CSS-only scrolling title/artist marquee.
@@ -253,6 +258,11 @@ def test_music_player_markup_has_bubble_pill_and_global_panel():
         "animation-duration: var(--music-marquee-duration, 12s) !important;",
         ".music-search-section {",
         ".music-search-results { max-height: 192px; }",
+        ".music-tabs {",
+        ".music-tab.active {",
+        ".music-row-heart {",
+        ".music-heart.is-fav .ic-heart-on { display: block; }",
+        ".music-fav-btn.is-fav {",
     ):
         assert rule in css, rule
     # The panel is hidden with visibility (not display:none) so audio keeps playing in the pill.
@@ -286,6 +296,18 @@ def test_music_player_javascript_supports_youtube_music_audiomack_and_restore():
         "function musicSearchHtml()",
         "if (!musicLooksLikeLink(raw)) {",
         "data-music-search-result",
+        "function musicHeartIcons()",
+        "function musicIsFavorite(track)",
+        "function musicToggleFavorite(track)",
+        "function musicEffectiveTab()",
+        "function musicPlayFavorite(index)",
+        "function musicStoredTrack(track)",
+        "const favorites = MUSIC_STATE.favorites.map(musicStoredTrack);",
+        "data-music-favorite-scope",
+        "data-music-favorite-current",
+        "data-music-favorite-pick",
+        "data-music-tab",
+        "favorites: []",
         "data-music-action",
         "ev.composedPath",
         "path.includes(root)",

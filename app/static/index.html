@@ -564,6 +564,8 @@
       <symbol id="music-ic-down" viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></symbol>
       <symbol id="music-ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
       <symbol id="music-ic-plus" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></symbol>
+      <symbol id="music-ic-heart" viewBox="0 0 24 24"><path d="M12 20.4c-.3 0-.6-.1-.8-.3C8.7 18 3 13.7 3 8.9 3 6.2 5.1 4 7.7 4c1.7 0 3.3.9 4.3 2.3C13 4.9 14.6 4 16.3 4 18.9 4 21 6.2 21 8.9c0 4.8-5.7 9.1-8.2 11.2-.2.2-.5.3-.8.3z"/></symbol>
+      <symbol id="music-ic-heart-o" viewBox="0 0 24 24"><path d="M12 20.4c-.3 0-.6-.1-.8-.3C8.7 18 3 13.7 3 8.9 3 6.2 5.1 4 7.7 4c1.7 0 3.3.9 4.3 2.3C13 4.9 14.6 4 16.3 4 18.9 4 21 6.2 21 8.9c0 4.8-5.7 9.1-8.2 11.2-.2.2-.5.3-.8.3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
       <symbol id="music-ic-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></symbol>
     </svg>
 
@@ -634,7 +636,13 @@
             <strong id="music-now-title">Nothing playing yet</strong>
             <span id="music-now-artist">Your in-flight soundtrack</span>
           </div>
-          <span id="music-now-provider" class="music-now-provider" hidden>YouTube Music</span>
+          <div class="music-now-side">
+            <span id="music-now-provider" class="music-now-provider" hidden>YouTube Music</span>
+            <button type="button" id="music-fav-toggle" class="music-heart music-fav-btn" data-music-favorite-current="1" aria-label="Add to favorites" title="Add to favorites" hidden>
+              <svg class="music-ic ic-heart-on" aria-hidden="true" focusable="false"><use href="#music-ic-heart"></use></svg>
+              <svg class="music-ic ic-heart-off" aria-hidden="true" focusable="false"><use href="#music-ic-heart-o"></use></svg>
+            </button>
+          </div>
         </div>
 
         <div id="music-progress-row" class="music-progress-row">
@@ -681,12 +689,22 @@
         <ol id="music-search-results" class="music-queue music-search-results"></ol>
       </div>
 
-      <div id="music-queue-section" class="music-queue-section" hidden>
-        <div class="music-queue-head">
-          <span id="music-queue-title">Queue</span>
-          <button type="button" id="music-clear" class="music-link-btn">Clear</button>
+      <div id="music-library" class="music-library" hidden>
+        <div class="music-library-head">
+          <div class="music-tabs" role="tablist" aria-label="Music library">
+            <button type="button" class="music-tab" data-music-tab="queue" role="tab" aria-selected="true">Queue <span id="music-tab-queue-count">0</span></button>
+            <button type="button" class="music-tab" data-music-tab="favorites" role="tab" aria-selected="false">Favorites <span id="music-tab-favorites-count">0</span></button>
+          </div>
+          <button type="button" id="music-clear" class="music-link-btn">Clear queue</button>
         </div>
-        <ol id="music-queue" class="music-queue"></ol>
+        <div id="music-queue-section" class="music-queue-section">
+          <ol id="music-queue" class="music-queue"></ol>
+          <p id="music-queue-empty-tab" class="music-search-status" hidden>Your queue is empty. Search for a song or paste a link above.</p>
+        </div>
+        <div id="music-favorites-section" class="music-queue-section" hidden>
+          <ol id="music-favorites" class="music-queue music-favorites-list"></ol>
+          <p id="music-favorites-empty" class="music-search-status" hidden>No favorites yet. Tap the heart on a song to keep it here.</p>
+        </div>
       </div>
     </section>
   </div>

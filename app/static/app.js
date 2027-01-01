@@ -19417,11 +19417,14 @@ function closeLiveTabMenu() {
 
 const MUSIC_STORE_KEY = 'swiss_dispatch_music_v1';
 const MUSIC_MAX_QUEUE = 60;
+const MUSIC_MAX_FAVORITES = 100;
 const MUSIC_PROVIDER_LABEL = { youtube: 'YouTube Music', audiomack: 'Audiomack' };
 const MUSIC_PROVIDER_SHORT = { youtube: 'YT Music', audiomack: 'Audiomack' };
 
 const MUSIC_STATE = {
   queue: [],
+  favorites: [],
+  libraryTab: '',
   index: -1,
   volume: 70,
   expanded: false,
@@ -19552,19 +19555,111 @@ function musicCurrent() {
   return MUSIC_STATE.queue[MUSIC_STATE.index] || null;
 }
 
+function musicHeartIcons() {
+  return '<svg class="music-ic ic-heart-on" aria-hidden="true" focusable="false"><use href="#music-ic-heart"></use></svg>'
+    + '<svg class="music-ic ic-heart-off" aria-hidden="true" focusable="false"><use href="#music-ic-heart-o"></use></svg>';
+}
+
+function musicFavoriteIndex(track) {
+  if (!track) return -1;
+  const key = musicTrackKey(track);
+  return MUSIC_STATE.favorites.findIndex((fav) => musicTrackKey(fav) === key);
+}
+
+function musicIsFavorite(track) {
+  return musicFavoriteIndex(track) >= 0;
+}
+
+function musicToggleFavorite(track) {
+  if (!track) return;
+  const key = musicTrackKey(track);
+  const index = MUSIC_STATE.favorites.findIndex((fav) => musicTrackKey(fav) === key);
+  if (index >= 0) {
+    MUSIC_STATE.favorites.splice(index, 1);
+    if (!MUSIC_STATE.favorites.length && MUSIC_STATE.libraryTab === 'favorites') MUSIC_STATE.libraryTab = '';
+  } else {
+    if (MUSIC_STATE.favorites.length >= MUSIC_MAX_FAVORITES) {
+      toast(`Favorites is full (${MUSIC_MAX_FAVORITES} songs).`, 'error');
+      return;
+    }
+    MUSIC_STATE.favorites.push({ ...track, duration: '' });
+  }
+  musicPersist();
+  musicUpdateUi();
+}
+
+function musicEffectiveTab() {
+  const tab = MUSIC_STATE.libraryTab;
+  if (tab === 'favorites') return 'favorites';
+  if (tab === 'queue') return 'queue';
+  if (!MUSIC_STATE.queue.length && MUSIC_STATE.favorites.length) return 'favorites';
+  return 'queue';
+}
+
+function musicPlayFavorite(index) {
+  const favorite = MUSIC_STATE.favorites[index];
+  if (!favorite) return;
+  const key = musicTrackKey(favorite);
+  let found = MUSIC_STATE.queue.findIndex((track) => musicTrackKey(track) === key);
+  if (found < 0) {
+    if (MUSIC_STATE.queue.length >= MUSIC_MAX_QUEUE) {
+      toast(`The music queue is full (${MUSIC_MAX_QUEUE} tracks).`, 'error');
+      return;
+    }
+    MUSIC_STATE.queue.push({ ...favorite, duration: '' });
+    found = MUSIC_STATE.queue.length - 1;
+  }
+  MUSIC_STATE.index = found;
+  musicPersist();
+  musicPlayCurrent(true);
+  musicUpdateUi();
+}
+
+function musicStoredTrack(track) {
+  return {
+    provider: track.provider,
+    url: track.url,
+    videoId: track.videoId || '',
+    embedSrc: track.embedSrc || '',
+    title: track.title,
+    artist: track.artist,
+    thumbnail: track.thumbnail || '',
+    resolved: !!track.resolved,
+  };
+}
+
+function musicRestoreTrack(item) {
+  if (!item || typeof item !== 'object') return null;
+  const parsed = parseMusicLink(item.url || item.embedSrc || item.videoId || '');
+  if (!parsed) return null;
+  if (item.provider && parsed.provider !== item.provider) return null;
+  if (parsed.provider === 'youtube' && item.videoId && parsed.videoId !== item.videoId) return null;
+  if (parsed.provider === 'audiomack' && item.embedSrc && parsed.embedSrc !== item.embedSrc) return null;
+  parsed.title = String(item.title || parsed.title).trim() || parsed.title;
+  parsed.artist = String(item.artist || parsed.artist).trim() || parsed.artist;
+  parsed.thumbnail = String(item.thumbnail || parsed.thumbnail || '').trim();
+  parsed.resolved = !!item.resolved;
+  return parsed;
+}
+
+function musicSyncFavoriteMeta(key, source) {
+  if (!key || !source) return;
+  MUSIC_STATE.favorites.forEach((fav) => {
+    if (musicTrackKey(fav) !== key) return;
+    if (source.title) fav.title = source.title;
+    if (source.artist) fav.artist = source.artist;
+    if (source.thumbnail) fav.thumbnail = source.thumbnail;
+    fav.resolved = true;
+  });
+}
+
 function musicPersist() {
   try {
-    const queue = MUSIC_STATE.queue.map((track) => ({
-      provider: track.provider,
-      url: track.url,
-      videoId: track.videoId || '',
-      embedSrc: track.embedSrc || '',
-      title: track.title,
-      artist: track.artist,
-      thumbnail: track.thumbnail || '',
-      resolved: !!track.resolved,
+    const queue = MUSIC_STATE.queue.map(musicStoredTrack);
+    const favorites = MUSIC_STATE.favorites.map(musicStoredTrack);
+    localStorage.setItem(MUSIC_STORE_KEY, JSON.stringify({
+      queue, favorites, index: MUSIC_STATE.index, volume: MUSIC_STATE.volume,
     }));
-    localStorage.setItem(MUSIC_STORE_KEY, JSON.stringify({ queue, index: MUSIC_STATE.index, volume: MUSIC_STATE.volume }));
   } catch (e) { /* storage blocked */ }
 }
 
@@ -19574,21 +19669,22 @@ function musicLoadSaved() {
     if (!raw) return;
     const saved = JSON.parse(raw);
     const list = Array.isArray(saved && saved.queue) ? saved.queue : [];
+    const favList = Array.isArray(saved && saved.favorites) ? saved.favorites : [];
     const savedVolume = Number(saved && saved.volume);
     MUSIC_STATE.volume = Number.isFinite(savedVolume) ? Math.max(0, Math.min(100, Math.round(savedVolume))) : 70;
     for (const item of list) {
-      if (!item || MUSIC_STATE.queue.length >= MUSIC_MAX_QUEUE) break;
-      const parsed = parseMusicLink(item.url || item.embedSrc || item.videoId || '');
+      if (MUSIC_STATE.queue.length >= MUSIC_MAX_QUEUE) break;
+      const parsed = musicRestoreTrack(item);
       if (!parsed) continue;
-      if (item.provider && parsed.provider !== item.provider) continue;
-      if (parsed.provider === 'youtube' && item.videoId && parsed.videoId !== item.videoId) continue;
-      if (parsed.provider === 'audiomack' && item.embedSrc && parsed.embedSrc !== item.embedSrc) continue;
-      parsed.title = String(item.title || parsed.title).trim() || parsed.title;
-      parsed.artist = String(item.artist || parsed.artist).trim() || parsed.artist;
-      parsed.thumbnail = String(item.thumbnail || parsed.thumbnail || '').trim();
-      parsed.resolved = !!item.resolved;
       if (MUSIC_STATE.queue.some((track) => musicTrackKey(track) === musicTrackKey(parsed))) continue;
       MUSIC_STATE.queue.push(parsed);
+    }
+    for (const item of favList) {
+      if (MUSIC_STATE.favorites.length >= MUSIC_MAX_FAVORITES) break;
+      const parsed = musicRestoreTrack(item);
+      if (!parsed) continue;
+      if (MUSIC_STATE.favorites.some((track) => musicTrackKey(track) === musicTrackKey(parsed))) continue;
+      MUSIC_STATE.favorites.push(parsed);
     }
     const savedIndex = Number(saved && saved.index);
     MUSIC_STATE.index = MUSIC_STATE.queue.length
@@ -19596,6 +19692,7 @@ function musicLoadSaved() {
       : -1;
   } catch (e) {
     MUSIC_STATE.queue = [];
+    MUSIC_STATE.favorites = [];
     MUSIC_STATE.index = -1;
   }
 }
@@ -19612,6 +19709,7 @@ async function musicResolveMeta(track) {
     if (data && data.artist) live.artist = String(data.artist).trim() || live.artist;
     if (data && data.thumbnail) live.thumbnail = String(data.thumbnail).trim() || live.thumbnail;
     live.resolved = true;
+    musicSyncFavoriteMeta(key, live);
     musicPersist();
     musicUpdateUi();
   } catch (e) {
@@ -19688,6 +19786,7 @@ function musicSyncYtMeta() {
   if (artist && artist !== 'YouTube' && artist !== track.artist) { track.artist = artist; changed = true; }
   if (!changed) return;
   track.resolved = true;
+  musicSyncFavoriteMeta(musicTrackKey(track), track);
   musicPersist();
   musicUpdateUi();
 }
@@ -20062,15 +20161,42 @@ function musicQueueHtml() {
   return MUSIC_STATE.queue.map((track, index) => {
     const active = index === MUSIC_STATE.index;
     const num = active && MUSIC_STATE.playing ? '&#9835;' : String(index + 1);
+    const favorite = musicIsFavorite(track);
+    const favLabel = favorite ? 'Remove from favorites' : 'Add to favorites';
     return `<li class="music-queue-item${active ? ' active' : ''}">
       <button type="button" class="music-queue-pick" data-music-queue="${index}" title="Play ${esc(track.title)}">
         <span class="music-queue-num">${num}</span>
         <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
       </button>
       <span class="music-queue-provider">${esc(MUSIC_PROVIDER_SHORT[track.provider] || 'Music')}</span>
-      <button type="button" class="music-queue-remove" data-music-remove="${index}" aria-label="Remove ${esc(track.title)}" title="Remove track">
-        <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-close"></use></svg>
+      <span class="music-row-actions">
+        <button type="button" class="music-row-heart music-heart${favorite ? ' is-fav' : ''}" data-music-favorite="${index}" data-music-favorite-scope="queue" aria-label="${favLabel} for ${esc(track.title)}" title="${favLabel}">
+          ${musicHeartIcons()}
+        </button>
+        <button type="button" class="music-queue-remove" data-music-remove="${index}" aria-label="Remove ${esc(track.title)}" title="Remove track">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-close"></use></svg>
+        </button>
+      </span>
+    </li>`;
+  }).join('');
+}
+
+function musicFavoritesHtml() {
+  const currentKey = musicTrackKey(musicCurrent());
+  return MUSIC_STATE.favorites.map((track, index) => {
+    const active = !!currentKey && musicTrackKey(track) === currentKey;
+    const num = active && MUSIC_STATE.playing ? '&#9835;' : String(index + 1);
+    return `<li class="music-queue-item${active ? ' active' : ''}">
+      <button type="button" class="music-queue-pick" data-music-favorite-pick="${index}" title="Play ${esc(track.title)}">
+        <span class="music-queue-num">${num}</span>
+        <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
       </button>
+      <span class="music-queue-provider">${esc(MUSIC_PROVIDER_SHORT[track.provider] || 'Music')}</span>
+      <span class="music-row-actions">
+        <button type="button" class="music-row-heart music-heart is-fav" data-music-favorite="${index}" data-music-favorite-scope="favorites" aria-label="Remove ${esc(track.title)} from favorites" title="Remove from favorites">
+          ${musicHeartIcons()}
+        </button>
+      </span>
     </li>`;
   }).join('');
 }
@@ -20142,18 +20268,53 @@ function musicUpdateUi() {
   const panelSub = $('#music-panel-sub');
   if (panelSub) panelSub.textContent = MUSIC_STATE.playing ? 'Now playing' : (track ? 'Paused' : 'In-flight lounge');
 
+  const favToggle = $('#music-fav-toggle');
+  if (favToggle) {
+    const isFavorite = !!track && musicIsFavorite(track);
+    favToggle.hidden = !track;
+    favToggle.classList.toggle('is-fav', isFavorite);
+    const favLabel = isFavorite ? 'Remove from favorites' : 'Add to favorites';
+    favToggle.setAttribute('aria-label', favLabel);
+    favToggle.title = favLabel;
+  }
+
+  const favorites = MUSIC_STATE.favorites;
+  const libraryActive = queue.length > 0 || favorites.length > 0;
+  const library = $('#music-library');
+  if (library) library.hidden = !libraryActive;
+  const activeTab = musicEffectiveTab();
+  root.querySelectorAll('[data-music-tab]').forEach((btn) => {
+    const on = btn.dataset.musicTab === activeTab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const queueCount = $('#music-tab-queue-count');
+  if (queueCount) queueCount.textContent = String(queue.length);
+  const favoritesCount = $('#music-tab-favorites-count');
+  if (favoritesCount) favoritesCount.textContent = String(favorites.length);
+
   const queueEl = $('#music-queue');
   if (queueEl) {
     const scroll = queueEl.scrollTop;
     queueEl.innerHTML = musicQueueHtml();
     queueEl.scrollTop = scroll;
   }
+  const favoritesEl = $('#music-favorites');
+  if (favoritesEl) {
+    const favScroll = favoritesEl.scrollTop;
+    favoritesEl.innerHTML = musicFavoritesHtml();
+    favoritesEl.scrollTop = favScroll;
+  }
   const queueSection = $('#music-queue-section');
-  if (queueSection) queueSection.hidden = !queue.length;
-  const queueTitle = $('#music-queue-title');
-  if (queueTitle) queueTitle.textContent = `Queue · ${queue.length}`;
+  if (queueSection) queueSection.hidden = activeTab !== 'queue';
+  const favoritesSection = $('#music-favorites-section');
+  if (favoritesSection) favoritesSection.hidden = activeTab !== 'favorites';
+  const queueEmptyTab = $('#music-queue-empty-tab');
+  if (queueEmptyTab) queueEmptyTab.hidden = !(activeTab === 'queue' && !queue.length);
+  const favoritesEmpty = $('#music-favorites-empty');
+  if (favoritesEmpty) favoritesEmpty.hidden = !(activeTab === 'favorites' && !favorites.length);
   const clearBtn = $('#music-clear');
-  if (clearBtn) clearBtn.disabled = !queue.length;
+  if (clearBtn) clearBtn.hidden = !(activeTab === 'queue' && queue.length > 0);
 
   const searchActive = MUSIC_STATE.searching || !!MUSIC_STATE.searchError || MUSIC_STATE.searchResults.length > 0;
   const searchSection = $('#music-search-section');
@@ -20255,16 +20416,25 @@ function musicNormalizeSearchResult(item) {
 }
 
 function musicSearchHtml() {
-  return MUSIC_STATE.searchResults.map((track, index) => `<li class="music-queue-item music-search-item">
-    <button type="button" class="music-queue-pick" data-music-search-result="${index}" title="Play ${esc(track.title)}">
-      <span class="music-queue-num">${index + 1}</span>
-      <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
-    </button>
-    <span class="music-queue-provider">${esc(track.duration || 'YT Music')}</span>
-    <button type="button" class="music-queue-remove music-search-add" data-music-search-result="${index}" aria-label="Play ${esc(track.title)} now" title="Play now">
-      <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-plus"></use></svg>
-    </button>
-  </li>`).join('');
+  return MUSIC_STATE.searchResults.map((track, index) => {
+    const favorite = musicIsFavorite(track);
+    const favLabel = favorite ? 'Remove from favorites' : 'Add to favorites';
+    return `<li class="music-queue-item music-search-item">
+      <button type="button" class="music-queue-pick" data-music-search-result="${index}" title="Play ${esc(track.title)}">
+        <span class="music-queue-num">${index + 1}</span>
+        <span class="music-queue-copy"><strong>${esc(track.title)}</strong><small>${esc(track.artist)}</small></span>
+      </button>
+      <span class="music-queue-provider">${esc(track.duration || 'YT Music')}</span>
+      <span class="music-row-actions">
+        <button type="button" class="music-row-heart music-heart${favorite ? ' is-fav' : ''}" data-music-favorite="${index}" data-music-favorite-scope="search" aria-label="${favLabel} for ${esc(track.title)}" title="${favLabel}">
+          ${musicHeartIcons()}
+        </button>
+        <button type="button" class="music-queue-remove music-search-add" data-music-search-result="${index}" aria-label="Play ${esc(track.title)} now" title="Play now">
+          <svg class="music-ic" aria-hidden="true" focusable="false"><use href="#music-ic-plus"></use></svg>
+        </button>
+      </span>
+    </li>`;
+  }).join('');
 }
 
 async function musicRunSearch(query) {
@@ -20381,6 +20551,26 @@ function musicHandleAdd(ev) {
 function musicHandleRootClick(ev) {
   const root = $('#music-player');
   if (!root) return;
+  const favBtn = ev.target.closest('[data-music-favorite]');
+  if (favBtn) {
+    const scope = favBtn.dataset.musicFavoriteScope || 'queue';
+    const list = scope === 'favorites'
+      ? MUSIC_STATE.favorites
+      : (scope === 'search' ? MUSIC_STATE.searchResults : MUSIC_STATE.queue);
+    const entry = list[Number(favBtn.dataset.musicFavorite)];
+    if (entry) musicToggleFavorite(entry);
+    return;
+  }
+  if (ev.target.closest('[data-music-favorite-current]')) {
+    const current = musicCurrent();
+    if (current) musicToggleFavorite(current);
+    return;
+  }
+  const favPick = ev.target.closest('[data-music-favorite-pick]');
+  if (favPick) {
+    musicPlayFavorite(Number(favPick.dataset.musicFavoritePick));
+    return;
+  }
   const removeBtn = ev.target.closest('[data-music-remove]');
   if (removeBtn) {
     ev.stopPropagation();
@@ -20402,6 +20592,12 @@ function musicHandleRootClick(ev) {
         musicPlayCurrent(true);
       }
     }
+    return;
+  }
+  const tabBtn = ev.target.closest('[data-music-tab]');
+  if (tabBtn) {
+    MUSIC_STATE.libraryTab = tabBtn.dataset.musicTab === 'favorites' ? 'favorites' : 'queue';
+    musicUpdateUi();
     return;
   }
   const actionBtn = ev.target.closest('[data-music-action]');
