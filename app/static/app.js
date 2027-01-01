@@ -12012,15 +12012,19 @@ function renderFleet() {
   airlines.forEach((al) => {
     const airlineCards = visible.filter((c) => c.airlineIcao === al.icao);
     if (!airlineCards.length) return;
+    const airlineLogo = AIRLINE_LOGOS[String(al.icao || '').toUpperCase()];
+    const airlineBrand = airlineLogo
+      ? `<span class="fleet-airline-logo"><img src="${esc(airlineLogo.src)}" alt="${esc(airlineLogo.name)}" /></span>`
+      : `<span class="airline-dot" aria-hidden="true"></span>
+            <div>
+              <h2>${esc(airlineDisplayName(al))}</h2>
+              <span class="fleet-airline-sub">${esc(al.name)} · ${esc(al.iata || '')} ${esc(al.icao)}</span>
+            </div>`;
     html.push(`
       <section class="fleet-airline airline-${esc(String(al.icao).toLowerCase())}" aria-label="${esc(al.name)} fleet">
         <header class="fleet-airline-head">
           <div class="fleet-airline-title">
-            <span class="airline-dot" aria-hidden="true"></span>
-            <div>
-              <h2>${esc(airlineDisplayName(al))}</h2>
-              <span class="fleet-airline-sub">${esc(al.name)} · ${esc(al.iata || '')} ${esc(al.icao)}</span>
-            </div>
+            ${airlineBrand}
           </div>
           <span class="fleet-airline-count">${airlineCards.length} ${airlineCards.length === 1 ? 'aircraft' : 'aircraft'}</span>
         </header>

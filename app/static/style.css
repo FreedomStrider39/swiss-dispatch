@@ -3617,6 +3617,20 @@ body { padding-bottom: 50px; }
 }
 .fleet-airline-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .fleet-airline-title > div { min-width: 0; }
+/* Fleet section heading: airline logo on a white plaque so every livery reads on dark & light. */
+.fleet-airline-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 42px;
+  max-width: min(280px, 100%);
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .1);
+}
+.fleet-airline-logo img { display: block; height: 26px; width: auto; max-width: 230px; object-fit: contain; }
 .airline-dot {
   flex: none;
   width: 10px;

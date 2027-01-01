@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.17.3": {
+        "title": "Fleet airline sections now show the airline logos",
+        "message": "The SWISS, Edelweiss, Helvetic and Chair sections in the Fleet list now show each airline's logo instead of the written airline name and codes.",
+        "highlights": [
+            {"kind": "improved", "text": "Airline logos in Fleet: every airline section header displays the carrier logo (SWISS, Edelweiss, Helvetic, Chair) on a clean white plaque, with the aircraft count still on the right."},
+            {"kind": "improved", "text": "The colored dot, written airline name and IATA/ICAO subtitle are removed from those headers; airlines without a logo still fall back to the text heading."},
+        ],
+    },
     "0.17.2": {
         "title": "Fleet header: new SWISS hangar photo and a bigger Fleet title",
         "message": "The Fleet page header now uses a new SWISS hangar photo. The small SWISS · Fleet line and the aircraft-count subtitle are gone, and the Fleet title is much bigger over the picture.",
