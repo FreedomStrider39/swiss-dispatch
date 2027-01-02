@@ -76,6 +76,35 @@ def test_normalize_payload_maps_real_feed_shape():
     assert state.raw["id"] == "elvtx-flight-1"
 
 
+def test_normalize_payload_ignores_stale_arrival_before_scheduled_departure():
+    # ElevateX can leave yesterday's aldt/aibt on a new boarding flight. With no
+    # departure evidence and an "arrival" before EOBT, it must stay scheduled.
+    stale = normalize_payload(
+        [feed_record(
+            eobt="2026-12-19T04:30:00Z", ctot="2026-12-19T04:50:00Z",
+            aobt=None, atot=None, offBlocks=None, onBlocks=None,
+            aldt="2026-12-18T23:46:00Z", aibt="2026-12-18T23:47:23Z",
+            position={"latitude": 40.6416, "longitude": -73.7915, "altitude": 9.0,
+                      "groundSpeed": 0.0, "heading": 307.0, "verticalSpeed": 0.0, "onGround": True},
+            updatedAt="2026-12-19T03:55:00Z",
+        )],
+        {"reg": "D-AIXY"},
+    )[0]
+    assert stale.status == "scheduled"
+    assert stale.out_utc is None and stale.off_utc is None
+    assert stale.on_utc is None and stale.in_utc is None
+    assert stale.on_ground is True
+    # A genuine in-block report (has departure evidence and arrival after EOBT) still works.
+    real = normalize_payload(
+        [feed_record(
+            eobt="2026-12-19T03:50:00Z", aobt="2026-12-19T05:41:40Z", atot="2026-12-19T05:59:56Z",
+            aldt="2026-12-19T15:09:00Z", aibt="2026-12-19T15:15:00Z",
+        )],
+        {"reg": "D-AIXY"},
+    )[0]
+    assert real.status == "in_block" and real.in_utc == "2026-12-19T15:15:00Z"
+
+
 def test_normalize_payload_user_id_matching_is_case_insensitive():
     payload = [feed_record(user={"userId": 42, "username": "Pilot_One"})]
     assert len(normalize_payload(payload, {"reg": "D-AIXY"}, user_id="pilot_one")) == 1

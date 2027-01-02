@@ -45,6 +45,28 @@ POSITION_FIELDS = (
 MATCH_TOLERANCE = timedelta(hours=18)
 
 
+def _actual_times_impossible(flight: dict) -> bool:
+    """True when stored arrivals happen at/before off-blocks (a stale/bogus tracker state)."""
+    raw_out = flight.get("actual_out_utc")
+    if not raw_out:
+        return False
+    try:
+        out = parse_iso(str(raw_out))
+    except (TypeError, ValueError):
+        return False
+    for key in ("actual_on_utc", "actual_in_utc"):
+        raw = flight.get(key)
+        if not raw:
+            continue
+        try:
+            arrival = parse_iso(str(raw))
+        except (TypeError, ValueError):
+            continue
+        if arrival <= out:
+            return True
+    return False
+
+
 def _state_window(state: TrackState) -> tuple[datetime, datetime] | None:
     values = []
     for attr in ("out_utc", "off_utc", "on_utc", "in_utc"):
@@ -216,9 +238,13 @@ def apply_state(
     # Once a flight has actually departed, a tracker reconnect / stale predeparture
     # report ("scheduled"/"boarding") must never erase its departure or downgrade it
     # back to scheduled. Resetting a flight is only done by an explicit amendment.
+    # Exception: if the stored arrivals are physically impossible (at/before the
+    # recorded off-blocks, e.g. stale aibt/aldt from a previous leg), let the
+    # predeparture report below clear them instead of sticking LIVE in_block.
     if (
         state.status in ("scheduled", "boarding")
         and (flight.get("actual_out_utc") or flight.get("actual_off_utc"))
+        and not _actual_times_impossible(flight)
     ):
         return None
 
@@ -321,9 +347,12 @@ def apply_state(
         and not flight.get("deboarding_required")
     ):
         updates["deboarding_required"] = 1
-    if predeparture and flight.get("deboarding_done_utc"):
-        updates["deboarding_done_utc"] = None
+    if predeparture and (flight.get("deboarding_required") or flight.get("deboarding_done_utc")):
+        # A predeparture report (boarding/scheduled) means no landing has happened yet;
+        # clear any stale deboarding reminder left from a bogus/previous in-block state.
         updates["deboarding_required"] = 0
+        if flight.get("deboarding_done_utc"):
+            updates["deboarding_done_utc"] = None
 
     position = {}
     for attr, key in POSITION_FIELDS:

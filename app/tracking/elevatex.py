@@ -143,6 +143,20 @@ def normalize_payload(
         off = _parse_time(item.get("atot"))
         on = _parse_time(item.get("aldt"))
         inb = _parse_time(item.get("aibt") or item.get("onBlocks"))
+        eobt = _parse_time(item.get("eobt") or item.get("ctot"))
+        # Stale arrival timestamps (aldt/aibt) can be left on the feed entry from a
+        # previous leg while the aircraft is still boarding. Without any departure
+        # evidence (aobt/offBlocks or atot), an "arrival" that is before the scheduled
+        # off-blocks time cannot belong to this flight -> treat it as scheduled.
+        if not out and not off and eobt and (on or inb):
+            try:
+                eobt_dt = datetime.fromisoformat(eobt.replace("Z", "+00:00"))
+                arrivals = [datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (on, inb) if t]
+                if arrivals and max(arrivals) <= eobt_dt:
+                    on = None
+                    inb = None
+            except ValueError:
+                pass
         status = _derive_status(item, out, off, on, inb)
 
         position = item.get("position") if isinstance(item.get("position"), dict) else {}
@@ -174,7 +188,6 @@ def normalize_payload(
             str(xpdr).strip() if xpdr not in (None, "") else None
         )
 
-        eobt = _parse_time(item.get("eobt") or item.get("ctot"))
         delay_min = None
         if out and eobt:
             try:

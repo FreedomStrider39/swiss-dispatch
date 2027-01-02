@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.8": {
+        "title": "Boarding flights stay scheduled: ignore stale landed/in-block timestamps",
+        "message": "ElevateX sometimes keeps yesterday's landing and in-block timestamps (aldt/aibt) on a new flight while the aircraft is still boarding. The tracker now ignores arrivals that happen before the scheduled departure when there is no departure evidence, and a boarding report clears bogus actual times and deboarding reminders.",
+        "highlights": [
+            {"kind": "fixed", "text": "Boarding / on stand: stale ElevateX arrival timestamps without aobt/atot are ignored when they fall before EOBT, so the flight stays scheduled instead of showing landed/in-block actual times and a deboarding reminder."},
+            {"kind": "fixed", "text": "Tracker self-heal: a scheduled/boarding report can clear impossible actuals (arrival at or before off-blocks) and the deboarding reminder; genuinely departed flights still ignore stale predeparture reports."},
+        ],
+    },
     "0.18.7": {
         "title": "SimBrief OFP import fix for date-drift flights",
         "message": "Importing the SimBrief OFP for a flight now works even when SimBrief's scheduled departure falls one calendar day after the filed date \u2014 for example an overnight flight filed with the previous date. The flight's own DISPATCH_<id> OFP is accepted once carrier, flight number and route still match; the generic latest-OFP fallback stays date-strict.",
