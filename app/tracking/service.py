@@ -303,9 +303,7 @@ def apply_state(
                 # mid-flight must never overwrite the real departure with "now". Heal a
                 # previously corrupted later value from the earliest track snapshot too.
                 snap_col = "out_utc" if column == "actual_out_utc" else "off_utc"
-                # A stored off-blocks with arrival times at/before it is bogus (stale
-                # previous-leg timestamps), so never let it win "first observed".
-                candidates = [] if (column == "actual_out_utc" and _actual_times_impossible(flight)) else [existing]
+                snap_value = None
                 try:
                     # Ignore corrupt snapshots where the arrival is at/before the departure
                     # (those out/off times came from stale previous-leg arrival timestamps).
@@ -319,9 +317,20 @@ def apply_state(
                         (flight["id"],),
                     ).fetchone()
                     if snap and snap["v"]:
-                        candidates.append(snap["v"])
+                        snap_value = snap["v"]
                 except Exception:  # noqa: BLE001 - healing is best effort
                     pass
+                if column == "actual_out_utc":
+                    # For off-blocks the earliest VALID snapshot is authoritative: a stored
+                    # off-blocks older than that is the stale-arrival fallback from the old bug.
+                    if snap_value:
+                        candidates = [snap_value]
+                    elif _actual_times_impossible(flight):
+                        candidates = []
+                    else:
+                        candidates = [existing]
+                else:
+                    candidates = [existing] + ([snap_value] if snap_value else [])
                 try:
                     for cand in candidates:
                         if cand and parse_iso(str(cand)) < parse_iso(str(chosen)):
