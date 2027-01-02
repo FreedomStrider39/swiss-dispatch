@@ -2385,14 +2385,21 @@ def test_elevatex_stale_arrival_while_boarding_clears_actuals_and_deboarding():
     with TestClient(app) as client:
         flight = file_flight(client, callsign="SWR1022")
         with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
             conn.execute(
                 "UPDATE flight SET actual_out_utc = ?, actual_on_utc = ?, actual_in_utc = ?, "
                 "track_status = 'in_block', track_source = 'elevatex', deboarding_required = 1, "
                 "deboarding_done_utc = NULL WHERE id = ?",
                 ("2027-06-15T03:46:00Z", "2027-06-15T03:46:00Z", "2027-06-15T03:47:23Z", flight["id"]),
             )
+            # Corrupt snapshot from the old bug: out-blocks copied from the bogus arrival.
+            conn.execute(
+                "INSERT INTO track_snapshot (aircraft_id, flight_id, source, observed_at, status, "
+                "out_utc, on_utc, in_utc) VALUES (?, ?, 'elevatex', ?, 'in_block', ?, ?, ?)",
+                (aircraft["id"], flight["id"], "2027-06-15T03:47:00Z",
+                 "2027-06-15T03:46:00Z", "2027-06-15T03:46:00Z", "2027-06-15T03:47:23Z"),
+            )
             conn.commit()
-            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
             states = normalize_payload([{
                 "id": "elvx-boarding", "userId": 42, "user": {"userId": 42, "username": "pilot_one"},
                 "aircraftRegistration": "HB-IJL", "callsign": "SWR1022", "flightNumber": "LX1022",

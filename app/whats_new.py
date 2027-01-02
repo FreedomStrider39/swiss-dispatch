@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.10": {
+        "title": "Boarding fix part 3: correct bogus off-blocks from stale snapshots",
+        "message": "The off-blocks actual time is no longer taken from corrupt track snapshots where the landing or in-block time was at or before departure; the real AOBT from ElevateX is used instead, so boarding and taxiing flights show the right actual departure time.",
+        "highlights": [
+            {"kind": "fixed", "text": "Track snapshot healing now ignores corrupt snapshots whose arrivals are at or before the out/off-blocks time, so a flight that was stuck with an old 23:46 off-blocks picks up its real AOBT."},
+            {"kind": "fixed", "text": "Once the stale arrival actuals and deboarding reminder are cleared, the departure actual time stays correct on following tracker polls."},
+        ],
+    },
     "0.18.9": {
         "title": "Boarding fix part 2: ignore stale arrivals after off-blocks too",
         "message": "ElevateX can keep the previous leg's landing/in-block times even after the new flight's off-blocks appears. Arrival timestamps at or before the actual departure are now ignored, so a taxiing/boarding flight is never marked landed or asked to deboard; impossible stored actuals are corrected on the next tracker poll.",

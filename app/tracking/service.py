@@ -307,9 +307,15 @@ def apply_state(
                 # previous-leg timestamps), so never let it win "first observed".
                 candidates = [] if (column == "actual_out_utc" and _actual_times_impossible(flight)) else [existing]
                 try:
+                    # Ignore corrupt snapshots where the arrival is at/before the departure
+                    # (those out/off times came from stale previous-leg arrival timestamps).
+                    bad_snap = (
+                        f"AND NOT ((on_utc IS NOT NULL AND on_utc <= {snap_col}) "
+                        f"OR (in_utc IS NOT NULL AND in_utc <= {snap_col}))"
+                    )
                     snap = conn.execute(
                         f"SELECT MIN({snap_col}) AS v FROM track_snapshot "
-                        f"WHERE flight_id = ? AND {snap_col} IS NOT NULL",
+                        f"WHERE flight_id = ? AND {snap_col} IS NOT NULL {bad_snap}",
                         (flight["id"],),
                     ).fetchone()
                     if snap and snap["v"]:
