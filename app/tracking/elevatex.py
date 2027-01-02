@@ -157,6 +157,19 @@ def normalize_payload(
                     inb = None
             except ValueError:
                 pass
+        # Same idea once off-blocks exist: a landing/in-block timestamp at or before
+        # the actual departure cannot belong to this flight (leftover previous leg).
+        if (out or off) and (on or inb):
+            try:
+                departures = [datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (out, off) if t]
+                earliest_dep = min(departures) if departures else None
+                if earliest_dep is not None:
+                    if on and datetime.fromisoformat(on.replace("Z", "+00:00")) <= earliest_dep:
+                        on = None
+                    if inb and datetime.fromisoformat(inb.replace("Z", "+00:00")) <= earliest_dep:
+                        inb = None
+            except ValueError:
+                pass
         status = _derive_status(item, out, off, on, inb)
 
         position = item.get("position") if isinstance(item.get("position"), dict) else {}

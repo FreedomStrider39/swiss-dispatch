@@ -2398,21 +2398,22 @@ def test_elevatex_stale_arrival_while_boarding_clears_actuals_and_deboarding():
                 "aircraftRegistration": "HB-IJL", "callsign": "SWR1022", "flightNumber": "LX1022",
                 "origin": {"icao": "LSZH"}, "destination": {"icao": "EDDB"},
                 "eobt": "2027-06-15T04:30:00Z", "ctot": "2027-06-15T04:50:00Z",
-                "aobt": None, "atot": None, "offBlocks": None, "onBlocks": None,
-                "aldt": "2027-06-15T03:46:00Z", "aibt": "2027-06-15T03:47:23Z",
+                "aobt": "2027-06-15T04:15:17Z", "atot": None, "offBlocks": None, "onBlocks": None,
+                "aldt": "2027-06-14T23:46:00Z", "aibt": "2027-06-14T23:47:23Z",
                 "position": {"latitude": 47.4647, "longitude": 8.5492, "altitude": 411.0,
-                             "groundSpeed": 0.0, "heading": 307.0, "verticalSpeed": 0.0, "onGround": True},
-                "updatedAt": "2027-06-15T03:55:00Z", "completed": False, "cancelled": False,
+                             "groundSpeed": 4.0, "heading": 307.0, "verticalSpeed": 0.0, "onGround": True},
+                "updatedAt": "2027-06-15T04:17:00Z", "completed": False, "cancelled": False,
             }], aircraft)
-            assert len(states) == 1 and states[0].status == "scheduled"
+            assert len(states) == 1 and states[0].status == "taxi"
+            assert states[0].out_utc == "2027-06-15T04:15:17Z"
             assert states[0].on_utc is None and states[0].in_utc is None
-            event = apply_state(conn, aircraft, states[0], parse_iso("2027-06-15T03:55:00Z"))
+            event = apply_state(conn, aircraft, states[0], parse_iso("2027-06-15T04:17:00Z"))
             assert event and event["flight_id"] == flight["id"]
             conn.commit()
             got = row(conn, "SELECT * FROM flight WHERE id = ?", (flight["id"],))
-    assert got["actual_out_utc"] is None and got["actual_off_utc"] is None
+    assert got["actual_out_utc"] == "2027-06-15T04:15:17Z" and got["actual_off_utc"] is None
     assert got["actual_on_utc"] is None and got["actual_in_utc"] is None
-    assert got["track_status"] == "scheduled"
+    assert got["track_status"] == "taxi"
     assert got["deboarding_required"] == 0 and got["deboarding_done_utc"] is None
     pos = json.loads(got["position_json"])
     assert pos["on_ground"] == 1 and pos["alt_ft"] == round(411.0 * 3.28084)

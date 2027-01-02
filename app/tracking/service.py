@@ -303,7 +303,9 @@ def apply_state(
                 # mid-flight must never overwrite the real departure with "now". Heal a
                 # previously corrupted later value from the earliest track snapshot too.
                 snap_col = "out_utc" if column == "actual_out_utc" else "off_utc"
-                candidates = [existing]
+                # A stored off-blocks with arrival times at/before it is bogus (stale
+                # previous-leg timestamps), so never let it win "first observed".
+                candidates = [] if (column == "actual_out_utc" and _actual_times_impossible(flight)) else [existing]
                 try:
                     snap = conn.execute(
                         f"SELECT MIN({snap_col}) AS v FROM track_snapshot "
@@ -324,6 +326,37 @@ def apply_state(
                 updates[column] = chosen
         elif predeparture and flight.get(column):
             updates[column] = None
+
+    # Taxi/airborne observation with no arrival times: stored landing/in-block times at or
+    # before the actual departure are stale leftovers from a previous leg — clear them so
+    # the flight is not stuck showing landed/deboarding while it is pushing back.
+    if state.status in ("taxi", "airborne") and not (state.on_utc or state.in_utc):
+        dep_candidates = (
+            [state.out_utc, state.off_utc] if (state.out_utc or state.off_utc)
+            else [flight.get("actual_out_utc"), flight.get("actual_off_utc")]
+        )
+        earliest_dep = None
+        for raw in dep_candidates:
+            if not raw:
+                continue
+            try:
+                parsed = parse_iso(str(raw))
+            except (TypeError, ValueError):
+                continue
+            if earliest_dep is None or parsed < earliest_dep:
+                earliest_dep = parsed
+        if earliest_dep is not None:
+            for attr, column in (("on_utc", "actual_on_utc"), ("in_utc", "actual_in_utc")):
+                if getattr(state, attr):
+                    continue
+                raw = flight.get(column)
+                if not raw:
+                    continue
+                try:
+                    if parse_iso(str(raw)) <= earliest_dep:
+                        updates[column] = None
+                except (TypeError, ValueError):
+                    pass
 
     # First movement (pushback / taxi) without an explicit AOBT still marks the actual
     # off-blocks time so the UI can strike out the estimate and show the actual time.
@@ -347,9 +380,14 @@ def apply_state(
         and not flight.get("deboarding_required")
     ):
         updates["deboarding_required"] = 1
-    if predeparture and (flight.get("deboarding_required") or flight.get("deboarding_done_utc")):
-        # A predeparture report (boarding/scheduled) means no landing has happened yet;
-        # clear any stale deboarding reminder left from a bogus/previous in-block state.
+    effective_on = updates["actual_on_utc"] if "actual_on_utc" in updates else flight.get("actual_on_utc")
+    effective_in = updates["actual_in_utc"] if "actual_in_utc" in updates else flight.get("actual_in_utc")
+    deboarding_clear = predeparture or (
+        state.status in ("taxi", "airborne") and effective_on is None and effective_in is None
+    )
+    if deboarding_clear and (flight.get("deboarding_required") or flight.get("deboarding_done_utc")):
+        # No landing has happened for this leg yet; clear any stale deboarding reminder
+        # left from a bogus/previous in-block state.
         updates["deboarding_required"] = 0
         if flight.get("deboarding_done_utc"):
             updates["deboarding_done_utc"] = None

@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.9": {
+        "title": "Boarding fix part 2: ignore stale arrivals after off-blocks too",
+        "message": "ElevateX can keep the previous leg's landing/in-block times even after the new flight's off-blocks appears. Arrival timestamps at or before the actual departure are now ignored, so a taxiing/boarding flight is never marked landed or asked to deboard; impossible stored actuals are corrected on the next tracker poll.",
+        "highlights": [
+            {"kind": "fixed", "text": "Taxi/boarding with stale arrival times: an aldt/aibt at or before aobt/atot/offBlocks is discarded, the flight shows taxi or airborne instead of in_block, and any deboarding reminder is cleared."},
+            {"kind": "fixed", "text": "A stored off-blocks that originally came from a bogus arrival is replaced by the real off-blocks; genuinely departed flights remain protected from stale predeparture reports."},
+        ],
+    },
     "0.18.8": {
         "title": "Boarding flights stay scheduled: ignore stale landed/in-block timestamps",
         "message": "ElevateX sometimes keeps yesterday's landing and in-block timestamps (aldt/aibt) on a new flight while the aircraft is still boarding. The tracker now ignores arrivals that happen before the scheduled departure when there is no departure evidence, and a boarding report clears bogus actual times and deboarding reminders.",

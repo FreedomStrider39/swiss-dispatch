@@ -94,6 +94,22 @@ def test_normalize_payload_ignores_stale_arrival_before_scheduled_departure():
     assert stale.out_utc is None and stale.off_utc is None
     assert stale.on_utc is None and stale.in_utc is None
     assert stale.on_ground is True
+    # Once off-blocks exist (taxiing), yesterday's arrival timestamps at/before AOBT
+    # are still ignored; the aircraft is taxiing, not landed/in-block.
+    stale_taxi = normalize_payload(
+        [feed_record(
+            eobt="2026-12-19T04:30:00Z", ctot="2026-12-19T04:50:00Z",
+            aobt="2026-12-19T04:15:17Z", atot=None, offBlocks=None, onBlocks=None,
+            aldt="2026-12-18T23:46:00Z", aibt="2026-12-18T23:47:23Z",
+            position={"latitude": 40.6416, "longitude": -73.7915, "altitude": 9.0,
+                      "groundSpeed": 4.0, "heading": 307.0, "verticalSpeed": 0.0},
+            updatedAt="2026-12-19T04:17:00Z",
+        )],
+        {"reg": "D-AIXY"},
+    )[0]
+    assert stale_taxi.status == "taxi"
+    assert stale_taxi.out_utc == "2026-12-19T04:15:17Z"
+    assert stale_taxi.on_utc is None and stale_taxi.in_utc is None
     # A genuine in-block report (has departure evidence and arrival after EOBT) still works.
     real = normalize_payload(
         [feed_record(
