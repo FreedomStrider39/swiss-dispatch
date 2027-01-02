@@ -1251,7 +1251,10 @@ def test_release_window_only_opens_when_flight_is_live_and_briefing_must_match()
     assert "function aircraftOnStandLive(f)" in js
     assert "renderDelayReasonCard(f)" in js
     assert "data-delay-reason" in js
-    assert "Flight release can only be signed once the aircraft is detected LIVE on stand" in Path("app/services/flights.py").read_text(encoding="utf-8")
+    assert "Flight release can only be signed once the flight is LIVE in the sim" in Path("app/services/flights.py").read_text(encoding="utf-8")
+    # Late releases are allowed while LIVE in flight: the old on-stand-only gate is gone.
+    assert "_aircraft_on_stand(" not in Path("app/services/flights.py").read_text(encoding="utf-8")
+    assert "if (f.status === 'live') return true;" in js
     # Refresh OFP reloads the whole matching OFP (route + navlog + briefing/PERF) via the
     # import endpoint; no need to open SimBrief.
     refresh_seg = js.split("async function refreshOfpPerf(fid)")[1].split("function renderOfpBriefingCard")[0]

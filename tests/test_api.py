@@ -873,7 +873,7 @@ def test_flight_release_signoff_void_on_amendment_and_completion():
             json={"signature": "Etienne Pilot", "signature_image": SIG_PNG},
         )
         assert blocked.status_code == 400
-        assert "detected LIVE on stand" in blocked.json()["detail"]
+        assert "once the flight is LIVE" in blocked.json()["detail"]
         mark_live_on_stand(fid)
 
         # PIC signs the release (signature image stored; whitespace-normalized name, UTC time + event).
@@ -954,6 +954,44 @@ def test_flight_release_signoff_void_on_amendment_and_completion():
             ).status_code
             == 404
         )
+
+
+def test_flight_release_can_be_signed_late_while_airborne():
+    """Late release: a live flight already in the air can still be signed before completion."""
+    with TestClient(app) as client:
+        flight = file_flight(client, etd_local="06:30")
+        fid = flight["id"]
+        assert client.patch("/api/settings", json={"pilot_name": "Etienne Pilot"}).status_code == 200
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            event = apply_state(
+                conn,
+                aircraft,
+                TrackState(
+                    reg="HB-IJL", callsign="SWR1022", flight_number="LX1022",
+                    status="airborne", out_utc="2027-06-15T04:45:00Z",
+                    off_utc="2027-06-15T04:55:00Z",
+                    lat=49.2, lon=10.5, alt_ft=32000, ground_speed_kt=440,
+                    heading_deg=45, on_ground=False, source="elevatex",
+                ),
+                parse_iso("2027-06-15T05:20:00Z"),
+            )
+            assert event is not None
+            conn.commit()
+            live = row(conn, "SELECT actual_out_utc, actual_off_utc, actual_on_utc, actual_in_utc, track_status FROM flight WHERE id = ?", (fid,))
+            assert live["actual_off_utc"] == "2027-06-15T04:55:00Z" and live["track_status"] == "airborne"
+
+        signed_at = "2027-06-15T05:25:00Z"
+        r = client.post(
+            f"/api/flights/{fid}/release?at={signed_at}",
+            json={"signature": "Etienne Pilot", "signature_image": SIG_PNG},
+        )
+        assert r.status_code == 200, r.text
+        released = r.json()["flight"]
+        assert released["status"] == "live"
+        assert released["released"] is True and released["released_by"] == "Etienne Pilot"
+        assert released["released_at_utc"] == signed_at and released["release_signature"] == SIG_PNG
+        assert released["events"][0]["kind"] == "released"
 
 
 def test_full_swiss_group_fleet_and_geneva_second_home_base():
@@ -2788,7 +2826,7 @@ def test_flight_detected_on_stand_is_live_and_release_only_on_stand():
         assert up["status"] == "upcoming" and up["released"] is False
         early = client.post(f"/api/flights/{fid}/release?at={AT}", json=body)
         assert early.status_code == 400
-        assert "detected LIVE on stand" in early.json()["detail"]
+        assert "once the flight is LIVE" in early.json()["detail"]
         # Tracker sees the parked aircraft in the sim (predeparture state): LIVE immediately.
         with session() as conn:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
@@ -2802,7 +2840,8 @@ def test_flight_detected_on_stand_is_live_and_release_only_on_stand():
         signed = client.post(f"/api/flights/{fid}/release?at={AT}", json=body)
         assert signed.status_code == 200, signed.text
         assert signed.json()["flight"]["released"] is True
-        # Once pushback/taxi starts the release can no longer be signed.
+        # Late release: once pushback/taxi or take-off has started, a LIVE flight can still
+        # be signed until it is completed.
         assert client.delete(f"/api/flights/{fid}/release?at={AT}").status_code == 200
         with session() as conn:
             aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
@@ -2811,11 +2850,29 @@ def test_flight_detected_on_stand_is_live_and_release_only_on_stand():
                 out_utc="2027-06-15T04:35:00Z", lat=47.4647, lon=8.5492, alt_ft=1417,
                 ground_speed_kt=15, on_ground=True, source="elevatex",
             ), parse_iso("2027-06-15T04:36:00Z"))
+            conn.commit()
         offstand = client.post(
             f"/api/flights/{fid}/release?at=2027-06-15T04:36:00Z", json=body
         )
-        assert offstand.status_code == 400
-        assert "on stand" in offstand.json()["detail"]
+        assert offstand.status_code == 200, offstand.text
+        assert offstand.json()["flight"]["released"] is True
+        assert offstand.json()["flight"]["track"]["status"] == "taxi"
+        assert client.delete(f"/api/flights/{fid}/release?at=2027-06-15T04:37:00Z").status_code == 200
+        with session() as conn:
+            aircraft = row(conn, "SELECT * FROM aircraft WHERE reg = 'HB-IJL'")
+            apply_state(conn, aircraft, TrackState(
+                reg="HB-IJL", callsign="SWR1022", flight_number="LX1022", status="airborne",
+                out_utc="2027-06-15T04:35:00Z", off_utc="2027-06-15T04:45:00Z",
+                lat=49.2, lon=10.5, alt_ft=32000, ground_speed_kt=440, heading_deg=45,
+                on_ground=False, source="elevatex",
+            ), parse_iso("2027-06-15T05:20:00Z"))
+            conn.commit()
+        inflight = client.post(
+            f"/api/flights/{fid}/release?at=2027-06-15T05:25:00Z", json=body
+        )
+        assert inflight.status_code == 200, inflight.text
+        assert inflight.json()["flight"]["released"] is True
+        assert inflight.json()["flight"]["track"]["status"] == "airborne"
 
 
 def test_tracker_on_stand_state_clears_stale_predeparture_on_other_flight_of_same_aircraft():

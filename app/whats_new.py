@@ -9,6 +9,14 @@ from __future__ import annotations
 from .updater import is_newer, parse_version
 
 RELEASES: dict[str, dict] = {
+    "0.18.12": {
+        "title": "Late release: sign an in-flight flight release",
+        "message": "The flight release can now be signed after pushback and even while airborne, as long as the flight is LIVE and not yet completed. Upcoming flights still cannot be released before they go live.",
+        "highlights": [
+            {"kind": "fixed", "text": "Late flight release: removed the on-stand-only restriction, so Sign & Release works at the gate, during taxi, in the air, or while still deboarding after landing."},
+            {"kind": "fixed", "text": "Completed flights, cancelled flights and upcoming flights without a landed previous leg remain blocked as before."},
+        ],
+    },
     "0.18.11": {
         "title": "Boarding fix part 4: keep the real off-blocks time",
         "message": "The off-blocks actual time now prefers the earliest valid tracker snapshot, so an older bogus timestamp from the stale-arrival bug is replaced by the real AOBT and stays replaced on later polls.",

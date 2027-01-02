@@ -2939,29 +2939,6 @@ async def ensure_release_briefing_matches(conn: sqlite3.Connection, base: dict) 
         )
 
 
-def _aircraft_on_stand(record: dict) -> bool:
-    """True while the tracked aircraft is still parked at the gate (before pushback)."""
-    if record.get("actual_off_utc") or record.get("actual_on_utc") or record.get("actual_in_utc"):
-        return False
-    status = str(record.get("track_status") or "").strip().lower()
-    if status in ("taxi", "airborne", "landed", "in_block", "cancelled", "diverted"):
-        return False
-    try:
-        pos = json.loads(record.get("position_json") or "{}")
-    except (TypeError, ValueError):
-        pos = {}
-    if isinstance(pos, dict):
-        on_ground = pos.get("on_ground")
-        if on_ground in (False, 0, "0", "false", "False"):
-            return False
-        try:
-            if float(pos.get("gs_kt") or 0) > 50:
-                return False
-        except (TypeError, ValueError):
-            pass
-    return status in ("scheduled", "boarding")
-
-
 def sign_release(
     conn: sqlite3.Connection,
     flight_id: int,
@@ -2995,19 +2972,14 @@ def sign_release(
         raise ValueError(
             "This flight is already completed - a flight release can no longer be signed."
         )
-    # The release is signed at the gate: the aircraft must be detected LIVE on stand in the
-    # sim (tracker sees this flight), or have just landed here from the previous flight and
-    # still be at the stand. Upcoming (not in the sim yet) or already pushed back flights
-    # cannot be released.
+    # The release can be signed once the flight is LIVE — at the gate, but also late after
+    # pushback / take-off while the flight is still active in the air. Only upcoming flights
+    # (not in the sim yet, unless the previous leg has already landed here) and completed
+    # flights cannot be released.
     if status != "live" and not prev_landed_here:
         raise ValueError(
-            "Flight release can only be signed once the aircraft is detected LIVE on stand "
-            "in the sim (tracker active at the departure gate)."
-        )
-    if not prev_landed_here and not _aircraft_on_stand(base):
-        raise ValueError(
-            "Flight release can only be signed while the aircraft is on stand - it has "
-            "already left the gate or is not parked yet."
+            "Flight release can only be signed once the flight is LIVE in the sim "
+            "(tracker active on this flight, on stand or already in flight)."
         )
     conn.execute(
         "UPDATE flight SET released_at_utc = ?, released_by = ?, release_signature = ?, "
